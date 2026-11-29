@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { ELEMENT_KEYS, type ElementKey } from "dd-core";
+import { allocateInvoice } from "../../../allocate";
 import { recordApproval, recordBillingParty, recordDecision, withReviewDb } from "../../../review-data";
 import { runChecksForInvoice } from "../../../rules-run";
 import type { DecisionCommand } from "../../../review-view";
@@ -49,6 +50,11 @@ export async function approveInvoice(
     if (!result.ok) return { message: result.message };
   } catch {
     return { message: NOT_SAVED };
+  }
+  try {
+    await withReviewDb((sql) => allocateInvoice(sql, invoiceId));
+  } catch {
+    // The approval is already committed. `pnpm allocate` links the lines.
   }
   try {
     await withReviewDb((sql) => runChecksForInvoice(sql, invoiceId));

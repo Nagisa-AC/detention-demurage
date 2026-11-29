@@ -32,6 +32,10 @@ model Customer {
   configVersions CustomerConfigVersion[]
   reportExports  ReportExport[]
   portalUsers    PortalUser[]
+  billers        Biller[]
+  shipments      Shipment[]
+  trips          ContainerTrip[]
+  allocations    ChargeAllocation[]
 
   @@map("Customer")
 }
@@ -69,17 +73,23 @@ model Invoice {
   pageCount     Int       @map("page_count")
   /// Stitch fragments. Null until a read records them. An empty array means the stitch left none.
   unresolved    Json?     @db.JsonB
+  /// Null when the billing party is not in this customer's config.
+  billerId      String?   @map("biller_id") @db.Uuid
   createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
 
   customer      Customer       @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   document      Document       @relation(fields: [documentId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  biller        Biller?        @relation(fields: [billerId, customerId], references: [id, customerId], onDelete: Restrict, onUpdate: Restrict)
   elementValues ElementValue[]
   chargeLines   ChargeLine[]
   runs          ProcessingRun[]
   findings      Finding[]
+  shipments     Shipment[]
 
+  @@unique([id, customerId])
   @@index([customerId])
   @@index([documentId])
+  @@index([billerId])
   @@map("Invoice")
 }
 
@@ -132,12 +142,95 @@ model ChargeLine {
   ratePage      Int? @map("rate_page")
   amountPage    Int? @map("amount_page")
 
-  customer Customer @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
-  invoice  Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  customer    Customer           @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  invoice     Invoice            @relation(fields: [invoiceId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  allocation  ChargeAllocation?
 
   @@unique([invoiceId, lineId])
+  @@unique([id, customerId])
   @@index([customerId])
   @@map("ChargeLine")
+}
+
+/// One company that bills this customer. The settings form is the editor. Kind is copied on each save.
+model Biller {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId String   @map("customer_id") @db.Uuid
+  partyId    String   @map("party_id")
+  kind       String
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  customer Customer  @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  invoices Invoice[]
+
+  @@unique([id, customerId])
+  @@unique([customerId, partyId])
+  @@index([customerId])
+  @@map("Biller")
+}
+
+/// One bill of lading, or one invoice when the bill of lading was not on the invoice.
+/// Booking and origin stay empty until a document supplies them.
+model Shipment {
+  id                String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId        String   @map("customer_id") @db.Uuid
+  sourceInvoiceId   String   @map("source_invoice_id") @db.Uuid
+  blNumber          String?  @map("bl_number")
+  blPage            Int?     @map("bl_page")
+  portOfDischarge   String?  @map("port_of_discharge")
+  portPage          Int?     @map("port_page")
+  booking           String?
+  origin            String?
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  customer Customer        @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  source   Invoice         @relation(fields: [sourceInvoiceId, customerId], references: [id, customerId], onDelete: Restrict, onUpdate: Restrict)
+  trips    ContainerTrip[]
+
+  @@unique([id, customerId])
+  @@index([customerId])
+  @@index([sourceInvoiceId])
+  @@map("Shipment")
+}
+
+/// One container on one shipment. Availability and gate times arrive with events.
+model ContainerTrip {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId   String   @map("customer_id") @db.Uuid
+  shipmentId   String   @map("shipment_id") @db.Uuid
+  container    String
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  customer    Customer           @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  shipment    Shipment           @relation(fields: [shipmentId, customerId], references: [id, customerId], onDelete: Restrict, onUpdate: Restrict)
+  allocations ChargeAllocation[]
+
+  @@unique([id, customerId])
+  @@unique([shipmentId, container])
+  @@index([customerId])
+  @@map("ContainerTrip")
+}
+
+/// One charge line, one trip. suggested until a person confirms it. This table never confirms a link.
+model ChargeAllocation {
+  id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId   String    @map("customer_id") @db.Uuid
+  chargeLineId String    @unique @map("charge_line_id") @db.Uuid
+  tripId       String    @map("trip_id") @db.Uuid
+  match        String
+  confirmedBy  String?   @map("confirmed_by")
+  confirmedAt  DateTime? @map("confirmed_at") @db.Timestamptz(6)
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  customer   Customer      @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  chargeLine ChargeLine    @relation(fields: [chargeLineId, customerId], references: [id, customerId], onDelete: Restrict, onUpdate: Restrict)
+  trip       ContainerTrip @relation(fields: [tripId, customerId], references: [id, customerId], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([id, customerId])
+  @@unique([chargeLineId, customerId])
+  @@index([customerId])
+  @@index([tripId])
+  @@map("ChargeAllocation")
 }
 
 /// Extract runs store a page-status array in page_records.

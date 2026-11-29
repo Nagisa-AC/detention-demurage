@@ -16,6 +16,7 @@ import {
 } from "dd-core";
 import type { PrismaClient } from "@prisma/client";
 import { appDatabaseUrl, testDatabaseUrl } from "./guard";
+import { allocateCustomer, matchingQueue } from "../allocate";
 import { replayReview } from "../review-store";
 import { insertSettingsVersion, type SettingsSql } from "../settings";
 
@@ -25,9 +26,12 @@ const appendOnly = ["Submission", "LedgerEntry", "AuditEvent", "CustomerConfigVe
 const laterTables = ["Case", "CaseLine", "Submission", "LedgerEntry", "FeeInvoice", "ReportExport"] as const;
 const customerTables = [
   "AuditEvent",
+  "Biller",
   "Case",
   "CaseLine",
+  "ChargeAllocation",
   "ChargeLine",
+  "ContainerTrip",
   "Customer",
   "CustomerConfigVersion",
   "Document",
@@ -39,6 +43,7 @@ const customerTables = [
   "PortalUser",
   "ProcessingRun",
   "ReportExport",
+  "Shipment",
   "Submission",
 ] as const;
 
@@ -93,7 +98,8 @@ describe("database", () => {
 
   beforeEach(async () => {
     await owner.query(`TRUNCATE TABLE
-      "ReportExport", "Finding", "ProcessingRun", "ChargeLine", "ElementValue", "Invoice", "Document",
+      "ChargeAllocation", "ContainerTrip", "Shipment",
+      "ReportExport", "Finding", "ProcessingRun", "ChargeLine", "ElementValue", "Invoice", "Biller", "Document",
       "CaseLine", "Case", "Submission", "LedgerEntry", "FeeInvoice", "AuditEvent", "PortalUser",
       "CustomerConfigVersion", "FirmProfileVersion", "Customer"`);
   });
@@ -552,6 +558,186 @@ describe("database", () => {
       "23514",
     );
   });
+
+  it("keeps billers, shipments, trips, and allocations on their own customer", async () => {
+    const left = await seedLinkedCustomer("left_home", "Left");
+    const right = await seedLinkedCustomer("right_home", "Right");
+    for (const table of ["Biller", "Shipment", "ContainerTrip", "ChargeAllocation"] as const) {
+      const rows = await app.query<{ customer_id: string }>(
+        `SELECT customer_id FROM ${quoteTable(table)} WHERE customer_id = $1`,
+        [left.customerId],
+      );
+      expect(rows.rows.map((row) => row.customer_id)).toEqual([left.customerId]);
+    }
+    await expectSqlState(
+      app.query(`UPDATE "Invoice" SET biller_id = $2 WHERE id = $1`, [left.invoiceId, right.billerId]),
+      "23503",
+    );
+    const extra = await app.query<{ id: string }>(
+      `INSERT INTO "ChargeLine" (
+         customer_id, invoice_id, line_id, container, charge, charged_from, charged_to, days, rate, amount, currency
+       ) VALUES (
+         $1, $2, 'ln2', 'SLLU0000027', 'detention', DATE '2026-02-01', DATE '2026-02-04', 4, 10, 40, 'USD'
+       ) RETURNING id`,
+      [left.customerId, left.invoiceId],
+    );
+    const extraLineId = extra.rows[0]?.id;
+    if (extraLineId === undefined) throw new Error("missing charge line");
+    await expectSqlState(
+      app.query(
+        `INSERT INTO "ChargeAllocation" (customer_id, charge_line_id, trip_id, "match")
+         VALUES ($1, $2, $3, 'suggested')`,
+        [left.customerId, extraLineId, right.tripId],
+      ),
+      "23503",
+    );
+  });
+
+  it("updates the biller kind when settings are saved again", async () => {
+    const customerId = await insertHarbor();
+    const yaml = fs.readFileSync(path.resolve(webRoot, "../../fixtures/config/harbor_home.yaml"), "utf8");
+    const first = await insertSettingsVersion(settingsSql(), { customerId, yaml, actor: "Ada" });
+    expect(first.ok).toBe(true);
+    const changed = `${yaml}billing_party_kinds:\n  sample_line: terminal\n`;
+    const second = await insertSettingsVersion(settingsSql(), { customerId, yaml: changed, actor: "Bea" });
+    expect(second.ok).toBe(true);
+    const billers = await app.query<{ party_id: string; kind: string }>(
+      `SELECT party_id, kind FROM "Biller" WHERE customer_id = $1 ORDER BY party_id`,
+      [customerId],
+    );
+    expect(billers.rows).toEqual([
+      { party_id: "cobalt_line", kind: "ocean_carrier" },
+      { party_id: "northbay_line", kind: "ocean_carrier" },
+      { party_id: "sample_line", kind: "terminal" },
+    ]);
+  });
+
+  it("allocates approved lines and leaves the rest for a second run to skip", async () => {
+    const customerId = await insertHarbor();
+    const yaml = fs.readFileSync(path.resolve(webRoot, "../../fixtures/config/harbor_home.yaml"), "utf8");
+    await insertSettingsVersion(settingsSql(), { customerId, yaml, actor: "Ada" });
+    const first = await seedReviewedInvoice(customerId, {
+      number: "SYN-A",
+      hash: "a".repeat(64),
+      bl: "MAEU1",
+      approved: true,
+      lines: [
+        { lineId: "dem", container: "SLLU0000027", charge: "demurrage", from: "2026-01-01", to: "2026-01-05" },
+        { lineId: "det", container: "SLLU0000027", charge: "detention", from: "2026-06-01", to: "2026-06-05" },
+      ],
+    });
+    const second = await seedReviewedInvoice(customerId, {
+      number: "SYN-B",
+      hash: "b".repeat(64),
+      bl: "MAEU2",
+      approved: true,
+      lines: [{ lineId: "one", container: "SLLU0000027", charge: "demurrage", from: "2026-01-01", to: "2026-01-04" }],
+    });
+    const waiting = await seedReviewedInvoice(customerId, {
+      number: "SYN-C",
+      hash: "c".repeat(64),
+      bl: null,
+      approved: false,
+      lines: [{ lineId: "open", container: "SLLU0000027", charge: "demurrage", from: "2026-01-01", to: "2026-01-04" }],
+    });
+
+    const linked = await allocateCustomer(settingsSql(), customerId);
+    expect(linked).toEqual({ suggested: 3, queued: 0 });
+    const trips = await app.query<{ invoice_id: string; n: number }>(
+      `SELECT s.source_invoice_id AS invoice_id, count(DISTINCT t.id)::int AS n
+       FROM "ContainerTrip" t
+       JOIN "Shipment" s ON s.id = t.shipment_id
+       WHERE t.customer_id = $1
+       GROUP BY s.source_invoice_id
+       ORDER BY invoice_id`,
+      [customerId],
+    );
+    const byInvoice = new Map(trips.rows.map((row) => [row.invoice_id, row.n]));
+    expect(byInvoice.get(first)).toBe(1);
+    expect(byInvoice.get(second)).toBe(1);
+    expect(byInvoice.has(waiting)).toBe(false);
+
+    const sameTrip = await app.query<{ n: number }>(
+      `SELECT count(DISTINCT a.trip_id)::int AS n
+       FROM "ChargeAllocation" a
+       JOIN "ChargeLine" l ON l.id = a.charge_line_id
+       WHERE l.invoice_id = $1`,
+      [first],
+    );
+    expect(sameTrip.rows[0]?.n).toBe(1);
+
+    const waitingLines = await app.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM "ChargeAllocation" a
+       JOIN "ChargeLine" l ON l.id = a.charge_line_id
+       WHERE l.invoice_id = $1`,
+      [waiting],
+    );
+    expect(waitingLines.rows[0]?.n).toBe(0);
+
+    const again = await allocateCustomer(settingsSql(), customerId);
+    expect(again).toEqual({ suggested: 0, queued: 0 });
+    const allocations = await app.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM "ChargeAllocation" WHERE customer_id = $1`,
+      [customerId],
+    );
+    expect(allocations.rows[0]?.n).toBe(3);
+
+    const biller = await app.query<{ party_id: string }>(
+      `SELECT b.party_id
+       FROM "Invoice" i
+       JOIN "Biller" b ON b.id = i.biller_id
+       WHERE i.id = $1`,
+      [first],
+    );
+    expect(biller.rows[0]?.party_id).toBe("sample_line");
+    expect((await matchingQueue(settingsSql(), customerId)).length).toBe(0);
+  });
+
+  it("queues a line that overlaps two trips and suggests one overlap", async () => {
+    const customerId = await insertHarbor();
+    const yaml = fs.readFileSync(path.resolve(webRoot, "../../fixtures/config/harbor_home.yaml"), "utf8");
+    await insertSettingsVersion(settingsSql(), { customerId, yaml, actor: "Ada" });
+    await seedReviewedInvoice(customerId, {
+      number: "SYN-JAN",
+      hash: "d".repeat(64),
+      bl: null,
+      approved: true,
+      lines: [{ lineId: "jan", container: "SLLU0000027", charge: "demurrage", from: "2026-01-01", to: "2026-01-10" }],
+    });
+    await seedReviewedInvoice(customerId, {
+      number: "SYN-MAR",
+      hash: "e".repeat(64),
+      bl: null,
+      approved: true,
+      lines: [{ lineId: "mar", container: "SLLU0000027", charge: "demurrage", from: "2026-03-01", to: "2026-03-10" }],
+    });
+    await allocateCustomer(settingsSql(), customerId);
+    const overlap = await seedReviewedInvoice(customerId, {
+      number: "SYN-SPAN",
+      hash: "f".repeat(64),
+      bl: null,
+      approved: true,
+      lines: [{ lineId: "span", container: "SLLU0000027", charge: "detention", from: "2026-01-08", to: "2026-03-05" }],
+    });
+    const one = await seedReviewedInvoice(customerId, {
+      number: "SYN-MID",
+      hash: "1".repeat(64),
+      bl: null,
+      approved: true,
+      lines: [{ lineId: "mid", container: "SLLU0000027", charge: "demurrage", from: "2026-01-04", to: "2026-01-06" }],
+    });
+    const result = await allocateCustomer(settingsSql(), customerId);
+    expect(result).toEqual({ suggested: 1, queued: 1 });
+    const queue = await matchingQueue(settingsSql(), customerId);
+    expect(queue.map((row) => row.invoiceId)).toEqual([overlap]);
+    const midTrip = await app.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM "ChargeAllocation" a
+       JOIN "ChargeLine" l ON l.id = a.charge_line_id
+       WHERE l.invoice_id = $1 AND a."match" = 'suggested' AND a.confirmed_by IS NULL`,
+      [one],
+    );
+    expect(midTrip.rows[0]?.n).toBe(1);
+  });
 });
 
 function settingsSql(): SettingsSql {
@@ -640,6 +826,137 @@ function appQuery<T extends Record<string, unknown>>(text: string, values?: unkn
 }
 
 let sharedApp: Client | undefined;
+
+async function seedLinkedCustomer(configId: string, name: string): Promise<{
+  customerId: string;
+  invoiceId: string;
+  billerId: string;
+  chargeLineId: string;
+  tripId: string;
+}> {
+  const customer = await appQuery<{ id: string }>(
+    `INSERT INTO "Customer" (config_id, display_name) VALUES ($1, $2) RETURNING id`,
+    [configId, name],
+  );
+  const customerId = requiredId(customer.rows[0]?.id, "customer");
+  const biller = await appQuery<{ id: string }>(
+    `INSERT INTO "Biller" (customer_id, party_id, kind) VALUES ($1, 'sample_line', 'ocean_carrier') RETURNING id`,
+    [customerId],
+  );
+  const billerId = requiredId(biller.rows[0]?.id, "biller");
+  const document = await appQuery<{ id: string }>(
+    `INSERT INTO "Document" (customer_id, sha256, byte_size) VALUES ($1, $2, 128) RETURNING id`,
+    [customerId, createHash("sha256").update(configId).digest("hex")],
+  );
+  const documentId = requiredId(document.rows[0]?.id, "document");
+  const invoice = await appQuery<{ id: string }>(
+    `INSERT INTO "Invoice" (
+       customer_id, document_id, invoice_number, billing_party, billed_party, currency, page_count, biller_id
+     ) VALUES ($1, $2, 'INV', 'Sample', 'Buyer', 'USD', 1, $3)
+     RETURNING id`,
+    [customerId, documentId, billerId],
+  );
+  const invoiceId = requiredId(invoice.rows[0]?.id, "invoice");
+  const charge = await appQuery<{ id: string }>(
+    `INSERT INTO "ChargeLine" (
+       customer_id, invoice_id, line_id, container, charge, charged_from, charged_to, days, rate, amount, currency
+     ) VALUES (
+       $1, $2, 'ln', 'SLLU0000027', 'demurrage', DATE '2026-01-01', DATE '2026-01-04', 4, 10, 40, 'USD'
+     ) RETURNING id`,
+    [customerId, invoiceId],
+  );
+  const chargeLineId = requiredId(charge.rows[0]?.id, "charge line");
+  const shipment = await appQuery<{ id: string }>(
+    `INSERT INTO "Shipment" (customer_id, source_invoice_id) VALUES ($1, $2) RETURNING id`,
+    [customerId, invoiceId],
+  );
+  const shipmentId = requiredId(shipment.rows[0]?.id, "shipment");
+  const trip = await appQuery<{ id: string }>(
+    `INSERT INTO "ContainerTrip" (customer_id, shipment_id, container) VALUES ($1, $2, 'SLLU0000027') RETURNING id`,
+    [customerId, shipmentId],
+  );
+  const tripId = requiredId(trip.rows[0]?.id, "trip");
+  await appQuery(
+    `INSERT INTO "ChargeAllocation" (customer_id, charge_line_id, trip_id, "match") VALUES ($1, $2, $3, 'suggested')`,
+    [customerId, chargeLineId, tripId],
+  );
+  return { customerId, invoiceId, billerId, chargeLineId, tripId };
+}
+
+async function seedReviewedInvoice(
+  customerId: string,
+  input: {
+    number: string;
+    hash: string;
+    bl: string | null;
+    approved: boolean;
+    lines: { lineId: string; container: string; charge: string; from: string; to: string }[];
+  },
+): Promise<string> {
+  const document = await appQuery<{ id: string }>(
+    `INSERT INTO "Document" (customer_id, sha256, byte_size) VALUES ($1, $2, 128) RETURNING id`,
+    [customerId, input.hash],
+  );
+  const documentId = requiredId(document.rows[0]?.id, "document");
+  const invoice = await appQuery<{ id: string }>(
+    `INSERT INTO "Invoice" (
+       customer_id, document_id, invoice_number, billing_party, billed_party, currency, page_count
+     ) VALUES ($1, $2, $3, 'Sample Line Logistics', 'Harbor Home Goods', 'USD', 1)
+     RETURNING id`,
+    [customerId, documentId, input.number],
+  );
+  const invoiceId = requiredId(invoice.rows[0]?.id, "invoice");
+  for (const key of ELEMENT_KEYS) {
+    const present = key === "bl_number" && input.bl !== null;
+    await appQuery(
+      `INSERT INTO "ElementValue" (customer_id, invoice_id, element_key, state, text, page, grounded)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [
+        customerId,
+        invoiceId,
+        key,
+        present ? "present" : "not_applicable",
+        present ? input.bl : null,
+        present ? 1 : null,
+        present ? true : null,
+      ],
+    );
+  }
+  for (const line of input.lines) {
+    await appQuery(
+      `INSERT INTO "ChargeLine" (
+         customer_id, invoice_id, line_id, container, charge, charged_from, charged_to, days, rate, amount, currency
+       ) VALUES ($1, $2, $3, $4, $5, $6::date, $7::date, 1, 10, 10, 'USD')`,
+      [customerId, invoiceId, line.lineId, line.container, line.charge, line.from, line.to],
+    );
+  }
+  if (input.approved) {
+    await appQuery(
+      `INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
+       VALUES ($1, 'Ada', 'review_decision', $2::jsonb)`,
+      [
+        customerId,
+        JSON.stringify({
+          document_hash: input.hash,
+          element_key: "charge_lines",
+          extracted_text: null,
+          outcome: "approved",
+          page: null,
+          decided_by: "Ada",
+          decided_at: "2026-11-29T12:00:00.000Z",
+          party_id: "sample_line",
+          settings_version: 1,
+        }),
+      ],
+    );
+  }
+  return invoiceId;
+}
+
+function requiredId(id: string | undefined, label: string): string {
+  if (id === undefined) throw new Error(`missing ${label}`);
+  return id;
+}
 
 function quoteTable(table: string): string {
   if (!/^[A-Za-z]+$/.test(table)) throw new Error("unexpected table name");
