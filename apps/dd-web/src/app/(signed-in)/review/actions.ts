@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { ELEMENT_KEYS, type ElementKey } from "dd-core";
 import { allocateInvoice } from "../../../allocate";
+import { logAllocateFailure } from "../../../log";
 import { recordApproval, recordBillingParty, recordDecision, withReviewDb } from "../../../review-data";
 import { runChecksForInvoice } from "../../../rules-run";
 import type { DecisionCommand } from "../../../review-view";
@@ -53,8 +54,18 @@ export async function approveInvoice(
   }
   try {
     await withReviewDb((sql) => allocateInvoice(sql, invoiceId));
-  } catch {
-    // The approval is already committed. `pnpm allocate` links the lines.
+  } catch (error) {
+    // The approval is already committed. The log is ids only, so the operator can run pnpm allocate.
+    let customerId: string | null = null;
+    try {
+      const found = await withReviewDb((sql) =>
+        sql.query<{ customer_id: string }>(`SELECT customer_id FROM "Invoice" WHERE id = $1::uuid`, [invoiceId]),
+      );
+      customerId = found?.rows[0]?.customer_id ?? null;
+    } catch {
+      // The lookup failed. The log still names the invoice.
+    }
+    logAllocateFailure(invoiceId, customerId, error);
   }
   try {
     await withReviewDb((sql) => runChecksForInvoice(sql, invoiceId));
