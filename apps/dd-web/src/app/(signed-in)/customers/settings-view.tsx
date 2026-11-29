@@ -3,16 +3,19 @@
 import { useState } from "react";
 import type { CustomerConfig } from "dd-core";
 import type { SettingsCards } from "../../../settings-cards";
+import type { TermDraft } from "../../../settings-draft";
 import { RealDocumentsForm } from "./real-documents-form";
 import { SettingsForm } from "./settings-form";
 
 export function SettingsView({
   cards,
+  terms = [],
   configId,
   config,
   editable,
 }: {
   cards: SettingsCards;
+  terms?: TermDraft[];
   configId: string;
   config: CustomerConfig | null;
   editable: boolean;
@@ -128,6 +131,7 @@ export function SettingsView({
               configId={configId}
               displayName={cards.displayName}
               config={config}
+              terms={terms}
             />
           ) : (
             <p className="empty">This version cannot be edited because it could not be read.</p>

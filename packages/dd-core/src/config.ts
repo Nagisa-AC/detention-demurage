@@ -48,18 +48,24 @@ const rateTierSchema = z
 
 type RateTier = z.infer<typeof rateTierSchema>;
 
+const contractSourceSchema = z.enum(
+  ["service_contract", "carrier_tariff", "nvocc_terms", "terminal_schedule"],
+  "must be service_contract, carrier_tariff, nvocc_terms, or terminal_schedule",
+);
+
 const contractTermSchema = z
   .strictObject({
     billing_party: partyIdSchema,
     service_contract: z.string().min(1, "must be a non-empty string"),
+    source_kind: contractSourceSchema.exactOptional(),
     valid_from: isoDateSchema,
-    valid_to: isoDateSchema,
+    valid_to: isoDateSchema.exactOptional(),
     demurrage: freeTimeSchema,
     detention: freeTimeSchema,
     rates: z.array(rateTierSchema),
   })
   .superRefine((term, ctx) => {
-    if (term.valid_to < term.valid_from) {
+    if (term.valid_to !== undefined && term.valid_to < term.valid_from) {
       ctx.addIssue({
         code: "custom",
         path: ["valid_to"],
@@ -382,7 +388,9 @@ function crossContractOverlaps(terms: readonly ContractTerm[]): ContractOverlap[
       const left = terms[earlier];
       if (left === undefined) continue;
       if (left.billing_party !== right.billing_party) continue;
-      if (left.valid_from > right.valid_to || right.valid_from > left.valid_to) continue;
+      const leftTo = left.valid_to ?? "9999-12-31";
+      const rightTo = right.valid_to ?? "9999-12-31";
+      if (left.valid_from > rightTo || right.valid_from > leftTo) continue;
       for (const overlap of tierOverlaps([...left.rates, ...right.rates])) {
         if (overlap.index < left.rates.length) continue;
         overlaps.push({

@@ -7,6 +7,7 @@ import { ELEMENT_KEYS } from "../elements.js";
 import { dayCount } from "../normalize/dates.js";
 import { assignPresence } from "../presence.js";
 import { startReview } from "../review.js";
+import { catalogFromConfig, CONTRACT_MISSING } from "../contracts.js";
 import { freeTime, type FreeInvoice, type FreeLine } from "./freeTime.js";
 import {
   fixtureTruthSchema,
@@ -33,15 +34,16 @@ describe("freeTime", () => {
     expect(dayCount("2026-02-10", "2026-02-20", "day1") - 5).toBe(6);
     expect(dayCount("2026-02-10", "2026-02-20", "day0") - 5).toBe(5);
 
-    const day1 = freeTime(invoice, config, party, "day1");
-    const day0 = freeTime(invoice, config, party, "day0");
+    const day1 = judge(invoice, config, party, "day1");
+    const day0 = judge(invoice, config, party, "day0");
     expect(day1).toEqual({
       outcome: "finding",
+      contractVersionId: "cfg:sample_line:SC-SYNTH-001:1",
       convention_sensitive: true,
       findings: [
         {
           rule: "R3",
-          rule_version: 2,
+          rule_version: 3,
           ground: "billing_error",
           citations: [citation],
           invoice_id: "SYN-1004",
@@ -68,11 +70,12 @@ describe("freeTime", () => {
     });
     expect(day0).toEqual({
       outcome: "finding",
+      contractVersionId: "cfg:sample_line:SC-SYNTH-001:1",
       convention_sensitive: true,
       findings: [
         {
           rule: "R3",
-          rule_version: 2,
+          rule_version: 3,
           ground: "billing_error",
           citations: [citation],
           invoice_id: "SYN-1004",
@@ -102,24 +105,33 @@ describe("freeTime", () => {
   it("does not match the printed billing-party name, and does nothing without terms", () => {
     const invoice = overbill();
     const config = harbor();
-    expect(freeTime(invoice, config, "Sample Line Logistics", "day1")).toEqual({ outcome: "not_evaluable" });
-    expect(freeTime(invoice, { contract_terms: [] }, party, "day1")).toEqual({ outcome: "not_evaluable" });
-    expect(freeTime(invoice, {}, party, "day0")).toEqual({ outcome: "not_evaluable" });
+    expect(judge(invoice, config, "Sample Line Logistics", "day1")).toEqual({
+      outcome: "needs_info",
+      missing: CONTRACT_MISSING.noContract,
+    });
+    expect(judge(invoice, { contract_terms: [] }, party, "day1")).toEqual({
+      outcome: "needs_info",
+      missing: CONTRACT_MISSING.noContract,
+    });
+    expect(judge(invoice, {}, party, "day0")).toEqual({
+      outcome: "needs_info",
+      missing: CONTRACT_MISSING.noContract,
+    });
   });
 
   it("returns none when the billed amount equals or is under the expected amount", () => {
     const config = harbor();
     const equal = withAmounts(overbill(), ["600.00", "500.00"]);
-    expect(freeTime(equal, config, party, "day1")).toEqual({ outcome: "none", convention_sensitive: true });
-    expect(freeTime(equal, config, party, "day0")).toMatchObject({
+    expect(judge(equal, config, party, "day1")).toMatchObject({ outcome: "none", convention_sensitive: true });
+    expect(judge(equal, config, party, "day0")).toMatchObject({
       outcome: "finding",
       convention_sensitive: true,
       findings: [{ disputable_amount: "250.00", convention: "day0" }],
     });
 
     const under = withAmounts(overbill(), ["100.00", "100.00"]);
-    expect(freeTime(under, config, party, "day1")).toEqual({ outcome: "none", convention_sensitive: false });
-    expect(freeTime(under, config, party, "day0")).toEqual({ outcome: "none", convention_sensitive: false });
+    expect(judge(under, config, party, "day1")).toMatchObject({ outcome: "none", convention_sensitive: false });
+    expect(judge(under, config, party, "day0")).toMatchObject({ outcome: "none", convention_sensitive: false });
   });
 
   it("is not evaluable for a second container", () => {
@@ -128,39 +140,43 @@ describe("freeTime", () => {
     const second = invoice.lines[1];
     if (first === undefined || second === undefined) throw new Error("overbill has two lines");
     const two = { ...invoice, lines: [first, { ...second, container: "SLLU0000099" }] };
-    expect(freeTime(two, harbor(), party, "day1")).toEqual({ outcome: "not_evaluable" });
+    expect(judge(two, harbor(), party, "day1")).toEqual({ outcome: "not_evaluable" });
   });
 
   it("is not evaluable for detention, an overlap, a gap, or a currency that is not the invoice currency", () => {
     const config = harbor();
     const detention = mapLines(overbill(), (line, index) => (index === 1 ? { ...line, charge: "detention" } : line));
-    expect(freeTime(detention, config, party, "day1")).toEqual({ outcome: "not_evaluable" });
+    expect(judge(detention, config, party, "day1")).toEqual({ outcome: "not_evaluable" });
 
     const overlap = mapLines(overbill(), (line, index) => (index === 1 ? { ...line, charged_from: "2026-02-16" } : line));
-    expect(freeTime(overlap, config, party, "day1")).toEqual({ outcome: "not_evaluable" });
+    expect(judge(overlap, config, party, "day1")).toEqual({ outcome: "not_evaluable" });
 
     const gap = mapLines(overbill(), (line, index) => (index === 1 ? { ...line, charged_from: "2026-02-18" } : line));
-    expect(freeTime(gap, config, party, "day1")).toEqual({ outcome: "not_evaluable" });
+    expect(judge(gap, config, party, "day1")).toEqual({ outcome: "not_evaluable" });
 
     const lineCurrency = mapLines(overbill(), (line, index) => (index === 0 ? { ...line, amount: "600.00 EUR" } : line));
-    expect(freeTime(lineCurrency, config, party, "day1")).toEqual({ outcome: "not_evaluable" });
+    expect(judge(lineCurrency, config, party, "day1")).toEqual({ outcome: "not_evaluable" });
 
     const tierCurrency = harbor();
     const rate = tierCurrency.contract_terms?.[0]?.rates[0];
     if (rate === undefined) throw new Error("harbor_home has a rate");
     rate.currency = "EUR";
-    expect(freeTime(overbill(), tierCurrency, party, "day1")).toEqual({ outcome: "not_evaluable" });
+    expect(judge(overbill(), tierCurrency, party, "day1")).toEqual({ outcome: "not_evaluable" });
   });
 
-  it("is not evaluable when the charge period crosses the contract dates", () => {
-    expect(freeTime(preparedInvoice("late_37"), harbor(), party, "day1")).toEqual({ outcome: "not_evaluable" });
-    expect(freeTime(preparedInvoice("late_37"), harbor(), party, "day0")).toEqual({ outcome: "not_evaluable" });
+  it("needs the contract version when the charge period is outside it", () => {
+    const missing = { outcome: "needs_info", missing: CONTRACT_MISSING.uncovered };
+    expect(judge(preparedInvoice("late_37"), harbor(), party, "day1")).toEqual(missing);
+    expect(judge(preparedInvoice("late_37"), harbor(), party, "day0")).toEqual(missing);
   });
 
-  it("is not evaluable for every other synthetic invoice under harbor_home", () => {
+  it("does not price any other synthetic invoice under harbor_home", () => {
     const config = harbor();
     for (const id of others) {
-      expect(freeTime(truthInvoice(id), config, party, "day1")).toEqual({ outcome: "not_evaluable" });
+      const result = judge(truthInvoice(id), config, party, "day1");
+      const quiet = result.outcome === "not_evaluable"
+        || (result.outcome === "needs_info" && result.missing === CONTRACT_MISSING.uncovered);
+      expect(quiet, id).toBe(true);
     }
   });
 
@@ -181,7 +197,7 @@ describe("freeTime", () => {
     session.confirmAbsent("applicable_rule");
     session.approveLines();
     const reviewed = session.finish();
-    const result = freeTime(
+    const result = judge(
       {
         invoice_number: "SYN-1004",
         currency: "USD",
@@ -203,17 +219,20 @@ describe("freeTime", () => {
       ...invoice.elements,
       bl_number: { state: "unreadable", text: "SECRET-UNREADABLE", page: 1 },
     };
-    const result = freeTime(invoice, harbor(), party, "day1");
+    const result = judge(invoice, harbor(), party, "day1");
     expect(result).toEqual({ outcome: "not_evaluable" });
     expect(JSON.stringify(result)).not.toContain("SECRET-UNREADABLE");
   });
 
-  it("is not evaluable when two terms cover the same charge dates", () => {
+  it("needs a review when two versions cover the same charge dates", () => {
     const config = harbor();
     const term = config.contract_terms?.[0];
     if (term === undefined || config.contract_terms === undefined) throw new Error("harbor_home has terms");
     config.contract_terms.push(structuredClone(term));
-    expect(freeTime(overbill(), config, party, "day1")).toEqual({ outcome: "not_evaluable" });
+    expect(judge(overbill(), config, party, "day1")).toEqual({
+      outcome: "needs_info",
+      missing: CONTRACT_MISSING.span,
+    });
   });
 
   it("is not evaluable when free time is counted in business days", () => {
@@ -221,12 +240,12 @@ describe("freeTime", () => {
     const term = config.contract_terms?.[0];
     if (term === undefined) throw new Error("harbor_home has terms");
     term.demurrage.day_basis = "business";
-    expect(freeTime(overbill(), config, party, "day1")).toEqual({ outcome: "not_evaluable" });
+    expect(judge(overbill(), config, party, "day1")).toEqual({ outcome: "not_evaluable" });
   });
 
   it("accepts a line amount that already names the invoice currency", () => {
     const invoice = withAmounts(overbill(), ["600.00 USD", "1000.00 USD"]);
-    expect(freeTime(invoice, harbor(), party, "day1")).toMatchObject({
+    expect(judge(invoice, harbor(), party, "day1")).toMatchObject({
       outcome: "finding",
       findings: [{ disputable_amount: "500.00", convention: "day1" }],
     });
@@ -235,6 +254,15 @@ describe("freeTime", () => {
 
 function harbor(): CustomerConfig {
   return structuredClone(loadCustomerConfig(harborPath));
+}
+
+function judge(
+  invoice: FreeInvoice,
+  config: Pick<CustomerConfig, "contract_terms" | "store_contract_terms">,
+  party: string,
+  convention: "day0" | "day1",
+) {
+  return freeTime(invoice, catalogFromConfig(config), party, convention);
 }
 
 function overbill(): FreeInvoice {

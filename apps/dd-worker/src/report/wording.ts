@@ -337,6 +337,7 @@ export function cardCopy(
   lines: readonly ReportLine[],
   bands: readonly RateBand[],
   mark: (citations: readonly string[]) => string,
+  termsUnrecorded = false,
 ): CardCopy {
   const lead = largestFinding(findings);
   const rule = lead?.rule ?? "manual";
@@ -345,7 +346,7 @@ export function cardCopy(
     : rule === "R2"
       ? r2Card(findings, mark)
       : rule === "R3"
-        ? r3Card(findings, lines, bands, mark)
+        ? r3Card(findings, lines, bands, mark, termsUnrecorded)
         : rule === "R4"
           ? r4Card(findings, lines, mark)
           : rule === "R5"
@@ -427,14 +428,17 @@ function r3Card(
   lines: readonly ReportLine[],
   bands: readonly RateBand[],
   mark: (citations: readonly string[]) => string,
+  termsUnrecorded = false,
 ): CardCopy {
   const finding = findings[0];
   const parsed = finding === undefined ? null : parseR3(finding.explain);
   const chargedFrom = earliest(lines.map((line) => line.chargedFrom));
   const cites = mark(finding?.citations ?? []);
-  const formula = parsed === null ? null : rateFormula(bands, parsed.chargeable, parsed.expected);
+  const formula = termsUnrecorded || parsed === null ? null : rateFormula(bands, parsed.chargeable, parsed.expected);
   const chargeableStart = parsed === null ? null : addDays(parsed.lastFree, 1);
-  const body = parsed === null || chargedFrom === null || chargeableStart === null
+  const body = termsUnrecorded
+    ? `The terms used aren't recorded.${cites}`
+    : parsed === null || chargedFrom === null || chargeableStart === null
     ? `The invoice bills days inside free time.${cites} ${finding?.explain ?? ""}`
     : `The invoice states free time ending ${longDate(parsed.lastFree)}, yet charges begin ${longDate(chargedFrom)}. Only ${longDate(chargeableStart)} to ${monthDay(parsed.chargedTo)} are chargeable${formula === null ? `, expected ${formatAmount(parsed.expected)}` : `, at ${formula.phrase}`}.${cites}`;
   const detail = parsed === null || chargedFrom === null

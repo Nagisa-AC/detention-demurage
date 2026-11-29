@@ -16,6 +16,7 @@ import {
   settingsYaml,
   type CarrierStance,
   type SettingsDraft,
+  type TermDraft,
 } from "../../../settings-draft";
 import { saveSettings, type SettingsFormState } from "./save-settings";
 
@@ -26,15 +27,18 @@ export function SettingsForm({
   configId,
   displayName,
   config,
+  terms = [],
 }: {
   customerId: string;
   configId: string;
   displayName: string;
   config: CustomerConfig | null;
+  terms?: TermDraft[];
 }) {
-  const [draft, setDraft] = useState<SettingsDraft>(() =>
-    config === null ? blankDraft({ configId, name: displayName }) : draftFromConfig(config),
-  );
+  const [draft, setDraft] = useState<SettingsDraft>(() => {
+    const base = config === null ? blankDraft({ configId, name: displayName }) : draftFromConfig(config);
+    return { ...base, terms, contractTermsPresent: terms.length > 0 };
+  });
   const [yaml, setYaml] = useState(false);
   const [state, action, pending] = useActionState(saveSettings, initial);
   const base = useId();
@@ -340,7 +344,47 @@ export function SettingsForm({
                       }
                     />
                   </Field>
+                  <Field
+                    id={`${base}-kind-${termIndex}`}
+                    label="Contract kind"
+                    error={take(`contract_terms.${termIndex}.source_kind`)}
+                  >
+                    <select
+                      id={`${base}-kind-${termIndex}`}
+                      value={term.sourceKind}
+                      onChange={(event) => setDraft(updateTerm(draft, termIndex, { sourceKind: event.target.value }))}
+                    >
+                      <option value="service_contract">Service contract</option>
+                      <option value="carrier_tariff">Carrier tariff</option>
+                      <option value="nvocc_terms">NVOCC terms</option>
+                      <option value="terminal_schedule">Terminal schedule</option>
+                    </select>
+                  </Field>
                 </div>
+                <fieldset className="choice">
+                  <legend>What does this save do?</legend>
+                  <label>
+                    <input
+                      type="radio"
+                      name={`${base}-change`}
+                      checked={draft.termChange === "amendment"}
+                      onChange={() => setDraft({ ...draft, termChange: "amendment" })}
+                    />
+                    The terms changed on a date
+                  </label>
+                  <label>
+                    <input
+                      type="radio"
+                      name={`${base}-change`}
+                      checked={draft.termChange === "correction"}
+                      onChange={() => setDraft({ ...draft, termChange: "correction" })}
+                    />
+                    Fix a mistake in these terms
+                  </label>
+                  <p className="help">
+                    A date change starts a new version. A correction keeps these dates, and the previous version stays on file as superseded.
+                  </p>
+                </fieldset>
                 <div className="field-row">
                   <Field
                     id={`${base}-from-${termIndex}`}
@@ -369,6 +413,7 @@ export function SettingsForm({
                     />
                   </Field>
                 </div>
+                <p className="help">Valid from is the first day these terms apply. To change a number, set this to the day the change starts. Leave valid to empty when the terms have no end date.</p>
                 <div className="field-row">
                   <Field
                     id={`${base}-demurrage-days-${termIndex}`}

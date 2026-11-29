@@ -2,11 +2,13 @@ import { Client } from "pg";
 import {
   ReviewError,
   customerConfigSchema,
+  contractVersionUsed,
   runRules,
   type CustomerConfig,
   type ReportFinding,
   type RunReport,
 } from "dd-core";
+import { loadContractCatalog } from "./contracts";
 import { shownPartyId } from "./billing-party";
 import { linkFinding } from "./finding-status";
 import type { ReviewSql } from "./review-data";
@@ -48,7 +50,7 @@ export type LatestChecks =
 
 type Prepared = {
   summary: RulesSummary;
-  findings: { invoiceId: string; finding: ReportFinding; convention: "day0" | "day1" }[];
+  findings: { invoiceId: string; finding: ReportFinding; convention: "day0" | "day1"; contractVersionId: string | null }[];
 };
 
 const NO_PARTY = "Choose a billing party before the checks can run.";
@@ -130,9 +132,12 @@ async function prepareChecks(sql: ReviewSql, customerId: string): Promise<Prepar
     parties[invoice.invoiceNumber] = invoice.partyId;
     return { id: invoice.id, run: buildRunInvoice(invoice.stored) };
   });
-  const day0 = runRules(built.map((invoice) => invoice.run), settings.config, "day0", parties, []);
-  const day1 = runRules(built.map((invoice) => invoice.run), settings.config, "day1", parties, []);
+  const catalog = await loadContractCatalog(sql, customerId);
+  const runs = built.map((invoice) => invoice.run);
+  const day0 = runRules(runs, settings.config, "day0", parties, [], catalog);
+  const day1 = runRules(runs, settings.config, "day1", parties, [], catalog);
   const byNumber = new Map(built.map((invoice) => [invoice.run.invoice_number, invoice.id]));
+  const byRun = new Map(built.map((invoice) => [invoice.run.invoice_number, invoice.run]));
   return {
     summary: {
       failed: false,
@@ -143,7 +148,7 @@ async function prepareChecks(sql: ReviewSql, customerId: string): Promise<Prepar
       total_disputable: { day0: day0.total_disputable, day1: day1.total_disputable },
       invoices: { day0: invoiceAmounts(day0, byNumber), day1: invoiceAmounts(day1, byNumber) },
     },
-    findings: [...rowsOf(day0, byNumber), ...rowsOf(day1, byNumber)],
+    findings: [...rowsOf(day0, byNumber, byRun, parties, catalog), ...rowsOf(day1, byNumber, byRun, parties, catalog)],
   };
 }
 
@@ -165,12 +170,34 @@ function invoiceAmounts(report: RunReport, byNumber: ReadonlyMap<string, string>
 function rowsOf(
   report: RunReport,
   byNumber: ReadonlyMap<string, string>,
+  byRun: ReadonlyMap<string, ReturnType<typeof buildRunInvoice>>,
+  parties: Readonly<Record<string, string>>,
+  catalog: Awaited<ReturnType<typeof loadContractCatalog>>,
 ): Prepared["findings"] {
   return report.findings.map((finding) => {
     const invoiceId = byNumber.get(finding.invoice_id);
     if (invoiceId === undefined) throw new RulesInputError(`No invoice for ${finding.invoice_id}.`);
-    return { invoiceId, finding, convention: report.convention };
+    return {
+      invoiceId,
+      finding,
+      convention: report.convention,
+      contractVersionId: versionUsed(finding, byRun.get(finding.invoice_id), parties[finding.invoice_id] ?? "", catalog),
+    };
   });
+}
+
+function versionUsed(
+  finding: ReportFinding,
+  invoice: ReturnType<typeof buildRunInvoice> | undefined,
+  partyId: string,
+  catalog: Awaited<ReturnType<typeof loadContractCatalog>>,
+): string | null {
+  if (finding.rule !== "R3" || invoice === undefined) return null;
+  const versionId = contractVersionUsed(invoice, catalog, partyId);
+  if (versionId === null || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(versionId)) {
+    return null;
+  }
+  return versionId;
 }
 
 async function writeSuccess(sql: ReviewSql, customerId: string, prepared: Prepared): Promise<void> {
@@ -228,11 +255,11 @@ async function insertFinding(
     `INSERT INTO "Finding" (
        customer_id, invoice_id, processing_run_id, rule, rule_version, ground,
        citations, line_ids, expected, actual, disputable_amount, currency,
-       evidence, explain, convention, rule_set, finding_status_id
+       evidence, explain, convention, rule_set, finding_status_id, contract_version_id
      ) VALUES (
        $1::uuid, $2::uuid, $3::uuid, $4, $5, $6,
        $7::jsonb, $8::jsonb, $9, $10, $11::numeric, $12,
-       $13::jsonb, $14, $15, $16, $17::uuid
+       $13::jsonb, $14, $15, $16, $17::uuid, $18::uuid
      )`,
     [
       customerId,
@@ -252,6 +279,7 @@ async function insertFinding(
       row.convention,
       finding.rule_set ?? null,
       statusId,
+      row.contractVersionId,
     ],
   );
 }

@@ -37,6 +37,9 @@ model Customer {
   trips          ContainerTrip[]
   allocations    ChargeAllocation[]
   findingStatuses FindingStatus[]
+  contracts       Contract[]
+  contractVersions ContractVersion[]
+  contractTerms   ContractTerm[]
 
   @@map("Customer")
 }
@@ -163,13 +166,90 @@ model Biller {
   kind       String
   createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  customer Customer  @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
-  invoices Invoice[]
+  customer  Customer   @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  invoices  Invoice[]
+  contracts Contract[]
 
   @@unique([id, customerId])
   @@unique([customerId, partyId])
   @@index([customerId])
   @@map("Biller")
+}
+
+/// One agreement with one biller. The reference is the contract number, tariff, or schedule.
+model Contract {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId String   @map("customer_id") @db.Uuid
+  billerId   String   @map("biller_id") @db.Uuid
+  reference  String
+  sourceKind String   @map("source_kind")
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  customer Customer          @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  biller   Biller            @relation(fields: [billerId, customerId], references: [id, customerId], onDelete: Restrict, onUpdate: Restrict)
+  versions ContractVersion[]
+
+  @@unique([id, customerId])
+  @@unique([customerId, billerId, reference])
+  @@index([customerId])
+  @@map("Contract")
+}
+
+/// One dated edition. A saved edition is not rewritten except to close its end or to mark it superseded, once.
+model ContractVersion {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId    String    @map("customer_id") @db.Uuid
+  contractId    String    @map("contract_id") @db.Uuid
+  versionNumber Int       @map("version_number")
+  effectiveFrom DateTime  @map("effective_from") @db.Date
+  effectiveTo   DateTime? @map("effective_to") @db.Date
+  note          String    @default("")
+  createdBy     String    @map("created_by")
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  /// The transaction that inserted this version. Terms may be inserted only in that same transaction.
+  creatingTxid  BigInt    @default(dbgenerated("txid_current()")) @map("creating_txid")
+  supersededBy  String?   @map("superseded_by") @db.Uuid
+
+  customer   Customer        @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  contract   Contract        @relation(fields: [contractId, customerId], references: [id, customerId], onDelete: Restrict, onUpdate: Restrict)
+  successor  ContractVersion? @relation("VersionSuperseded", fields: [supersededBy, customerId], references: [id, customerId], onDelete: Restrict, onUpdate: Restrict)
+  predecessors ContractVersion[] @relation("VersionSuperseded")
+  terms      ContractTerm[]
+  findings   Finding[]
+
+  @@unique([id, customerId])
+  @@unique([customerId, contractId, versionNumber])
+  @@index([customerId])
+  @@map("ContractVersion")
+}
+
+/// One fact inside an edition. Rows are insert-only.
+model ContractTerm {
+  id                      String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId              String   @map("customer_id") @db.Uuid
+  versionId               String   @map("version_id") @db.Uuid
+  termType                String   @map("term_type")
+  charge                  String
+  freeDays                Int?     @map("free_days")
+  dayBasis                String?  @map("day_basis")
+  countsWeekendsHolidays  Boolean? @map("counts_weekends_holidays")
+  fromDay                 Int?     @map("from_day")
+  toDay                   Int?     @map("to_day")
+  perDay                  Decimal? @map("per_day") @db.Decimal(12, 2)
+  currency                String?  @db.VarChar(3)
+  sourceSection           String   @map("source_section")
+  sourcePage              Int?     @map("source_page")
+  status                  String
+  confirmedBy             String   @map("confirmed_by")
+  confirmedAt             DateTime @map("confirmed_at") @db.Timestamptz(6)
+
+  customer Customer        @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  version  ContractVersion @relation(fields: [versionId, customerId], references: [id, customerId], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([id, customerId])
+  @@index([customerId])
+  @@index([versionId])
+  @@map("ContractTerm")
 }
 
 /// One bill of lading, or one invoice when the bill of lading was not on the invoice.
@@ -287,11 +367,14 @@ model Finding {
   ruleSet          String? @map("rule_set")
   /// Null on a finding stored before statuses. A rules run sets it.
   findingStatusId  String? @map("finding_status_id") @db.Uuid
+  /// Null when R3 did not price from a stored contract version.
+  contractVersionId String? @map("contract_version_id") @db.Uuid
 
-  customer      Customer       @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
-  invoice       Invoice        @relation(fields: [invoiceId], references: [id], onDelete: Restrict, onUpdate: Restrict)
-  processingRun ProcessingRun  @relation(fields: [processingRunId], references: [id], onDelete: Restrict, onUpdate: Restrict)
-  findingStatus FindingStatus? @relation(fields: [findingStatusId, customerId], references: [id, customerId], onDelete: Restrict, onUpdate: Restrict)
+  customer        Customer         @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  invoice         Invoice          @relation(fields: [invoiceId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  processingRun   ProcessingRun    @relation(fields: [processingRunId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  findingStatus   FindingStatus?   @relation(fields: [findingStatusId, customerId], references: [id, customerId], onDelete: Restrict, onUpdate: Restrict)
+  contractVersion ContractVersion? @relation(fields: [contractVersionId, customerId], references: [id, customerId], onDelete: Restrict, onUpdate: Restrict)
 
   @@index([customerId])
   @@index([invoiceId])
@@ -462,7 +545,7 @@ model ReportExport {
   series           String
   year             Int
   sequence         Int
-  settingsVersion  Int      @map("settings_version")
+  settingsVersion  Int?     @map("settings_version")
   firmVersion      Int      @map("firm_version")
   convention       String
   pdfSha256        String   @map("pdf_sha256") @db.Char(64)

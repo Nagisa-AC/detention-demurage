@@ -16,6 +16,7 @@
     "worker:bundle": "node apps/dd-worker/bundle.mjs",
     "dd": "tsx apps/dd-cli/src/main.ts",
     "allocate": "tsx apps/dd-web/src/allocate-command.ts",
+    "contracts": "tsx apps/dd-web/src/import-contracts-command.ts",
     "evals": "tsx evals/harness.ts",
     "evals:capture": "tsx evals/capture.ts"
   },

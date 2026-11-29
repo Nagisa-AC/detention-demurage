@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { billerKind, customerConfigSchema, parseCustomerConfig, type ConfigProblem, type CustomerConfig } from "dd-core";
+import { billerKind, catalogFromConfig, customerConfigSchema, parseCustomerConfig, type ConfigProblem, type CustomerConfig } from "dd-core";
 import { describe, expect, it } from "vitest";
 import { SettingsForm } from "./app/(signed-in)/customers/settings-form";
 import { insertSettingsVersion, type SettingsSql } from "./settings";
@@ -14,6 +14,7 @@ import {
   carrierKindProblems,
   documentFromDraft,
   draftFromConfig,
+  termDraftsFromCatalog,
   removeRate,
   removeTerm,
   settingsYaml,
@@ -31,7 +32,7 @@ describe("settings form draft", () => {
     const loaded = parseCustomerConfig(fs.readFileSync(harborPath, "utf8"), "settings");
     const turnedOn = { ...loaded, accepts_real_documents: true };
     for (const config of [loaded, turnedOn]) {
-      const yaml = settingsYaml(draftFromConfig(config));
+      const yaml = settingsYaml(openedTerms(config));
       expect(yaml).not.toContain("accepts_real_documents");
       const sql = fakeSql(config);
       const saved = await insertSettingsVersion(sql, { customerId: CUSTOMER, yaml, actor: "Ada" });
@@ -46,7 +47,7 @@ describe("settings form draft", () => {
   });
 
   it("names each field the form can invalidate", () => {
-    const draft = draftFromConfig(parseCustomerConfig(fs.readFileSync(harborPath, "utf8"), "settings"));
+    const draft = openedTerms(parseCustomerConfig(fs.readFileSync(harborPath, "utf8"), "settings"));
     expect(problems(withFee(draft, "101"))).toEqual([
       { path: "fee_pct", message: "must be a decimal string from 0 through 1" },
     ]);
@@ -96,7 +97,7 @@ describe("settings form draft", () => {
 
   it("adds and removes contract terms and rate tiers", () => {
     const loaded = parseCustomerConfig(fs.readFileSync(harborPath, "utf8"), "settings");
-    let draft = addTerm(draftFromConfig(loaded));
+    let draft = addTerm(openedTerms(loaded));
     draft = patchTerm(draft, 1, {
       billingParty: "cobalt_line",
       serviceContract: "SC-SYNTH-002",
@@ -157,6 +158,7 @@ describe("settings form", () => {
         configId: config.id,
         displayName: config.name,
         config,
+        terms: openedTerms(config).terms,
       }),
     );
     expect(html).toContain("View as YAML");
@@ -167,6 +169,8 @@ describe("settings form", () => {
     expect(html).toContain("Ocean carrier");
     expect(html).toContain(">Kind</label>");
     expect(html).toContain("Add contract term");
+    expect(html).toContain("The terms changed on a date");
+    expect(html).toContain("Fix a mistake in these terms");
     expect(html).toContain("Add rate tier");
     expect(html).toContain("Accepts real documents");
     expect(html).toContain('value="harbor_home"');
@@ -188,6 +192,12 @@ function problems(draft: SettingsDraft): ConfigProblem[] {
 
 function withFee(draft: SettingsDraft, percent: string): SettingsDraft {
   return { ...draft, feePercent: percent };
+}
+
+function openedTerms(config: CustomerConfig): SettingsDraft {
+  const draft = draftFromConfig(config);
+  const terms = termDraftsFromCatalog(catalogFromConfig(config)).map((term) => ({ ...term, openedVersionId: "" }));
+  return { ...draft, terms, contractTermsPresent: terms.length > 0 };
 }
 
 function patchTerm(draft: SettingsDraft, index: number, patch: Partial<SettingsDraft["terms"][number]>): SettingsDraft {
@@ -221,6 +231,10 @@ function fakeSql(current: CustomerConfig): SettingsSql & { inserts: unknown[][] 
     async query<T extends Record<string, unknown>>(text: string, values?: readonly unknown[]): Promise<{ rows: T[] }> {
       const row = (value: unknown): T => value as unknown as T;
       if (text.includes('FROM "Customer"')) return { rows: [row({ config_id: "harbor_home" })] };
+      if (text.includes('FROM "Biller"')) {
+        return { rows: [row({ id: "00000000-0000-4000-8000-0000000000b1", party_id: "sample_line", kind: "ocean_carrier" })] };
+      }
+      if (text.includes("RETURNING")) return { rows: [row({ id: "00000000-0000-4000-8000-0000000000c1" })] };
       if (text.includes("SELECT version, config")) return { rows: [row({ version: 1, config: current })] };
       if (text.includes("MAX(version)")) return { rows: [row({ version: 1 })] };
       if (text.includes('INSERT INTO "CustomerConfigVersion"')) {

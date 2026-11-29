@@ -7,6 +7,7 @@ import {
   assignPresence,
   fixtureTruthSchema,
   isUnreadable,
+  catalogFromConfig,
   loadCustomerConfig,
   pageExtractionSchema,
   parseDate,
@@ -118,11 +119,11 @@ export function scoreDirectory(dir: string, options: ScoreOptions): ScoreReport 
 
   const day0 = pairFindings(
     loaded.flatMap((entry) => expectedFindings(entry, "day0")),
-    actualFindings(runRules(invoices, config, "day0", parties, []).findings),
+    actualFindings(runRules(invoices, config, "day0", parties, [], catalogFromConfig(config)).findings),
   );
   const day1 = pairFindings(
     loaded.flatMap((entry) => expectedFindings(entry, "day1")),
-    actualFindings(runRules(invoices, config, "day1", parties, []).findings),
+    actualFindings(runRules(invoices, config, "day1", parties, [], catalogFromConfig(config)).findings),
   );
   const notes = [...new Set([...loaded.flatMap((entry) => entry.notes), ...day0.notes, ...day1.notes])].sort(compare);
 

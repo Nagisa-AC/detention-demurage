@@ -1,6 +1,8 @@
 import { CustomerConfigError, customerConfigSchema, parseCustomerConfig, type CustomerConfig } from "dd-core";
 import { Client } from "pg";
 import { syncBillers } from "./billers";
+import { contractWriteProblem, loadContractCatalog, recordContractChange, type OpenedContract, type TermChange } from "./contracts";
+import { termDraftsFromCatalog, type TermDraft } from "./settings-draft";
 
 export type SettingsProblem = { path: string; message: string };
 
@@ -74,10 +76,29 @@ export async function readCustomerSettings(): Promise<CustomerSettings[]> {
   }
 }
 
+/** Contract terms the settings form shows. Loaded from the latest live version of each contract. */
+export async function readContractTermDrafts(customerId: string): Promise<TermDraft[]> {
+  const url = process.env.DATABASE_URL;
+  if (url === undefined || url === "") return [];
+  const client = new Client({ connectionString: url });
+  await client.connect();
+  try {
+    const catalog = await loadContractCatalog(
+      { query: (text, values) => client.query(text, values === undefined ? undefined : [...values]) },
+      customerId,
+    );
+    return termDraftsFromCatalog(catalog);
+  } finally {
+    await client.end();
+  }
+}
+
 export async function saveCustomerSettings(input: {
   customerId: string;
   yaml: string;
   actor: string;
+  termChange?: TermChange | null;
+  opened?: readonly OpenedContract[];
 }): Promise<SettingsWrite> {
   const url = process.env.DATABASE_URL;
   if (url === undefined || url === "") return { ok: false, problems: [NOT_CONFIGURED] };
@@ -98,7 +119,7 @@ export async function saveCustomerSettings(input: {
 /** Insert the next settings version and one settings_saved audit row. The payload is the version number only. */
 export async function insertSettingsVersion(
   sql: SettingsSql,
-  input: { customerId: string; yaml: string; actor: string },
+  input: { customerId: string; yaml: string; actor: string; termChange?: TermChange | null; opened?: readonly OpenedContract[] },
 ): Promise<SettingsWrite> {
   if (!UUID.test(input.customerId)) {
     return { ok: false, problems: [{ path: "customer", message: "is not a customer" }] };
@@ -134,7 +155,7 @@ export async function insertSettingsVersion(
       if (previous !== null) config = { ...config, accepts_real_documents: previous.accepts_real_documents };
     }
 
-    return await commitConfig(sql, input.customerId, config, input.actor);
+    return await commitConfig(sql, input.customerId, config, input.actor, input.termChange ?? null, input.opened);
   } catch (error) {
     await sql.query("ROLLBACK");
     throw error;
@@ -192,6 +213,7 @@ export async function insertRealDocumentsFlag(
       input.customerId,
       { ...current.config, accepts_real_documents: input.accepts },
       input.actor,
+      null,
     );
   } catch (error) {
     await sql.query("ROLLBACK");
@@ -204,7 +226,26 @@ async function commitConfig(
   customerId: string,
   config: CustomerConfig,
   actor: string,
+  change: TermChange | null,
+  opened?: readonly OpenedContract[],
 ): Promise<SettingsWrite> {
+  if ((config.contract_terms?.length ?? 0) > 0 && config.store_contract_terms !== true) {
+    await sql.query("ROLLBACK");
+    return { ok: false, problems: [{ path: "store_contract_terms", message: "Contract terms are stored only with consent." }] };
+  }
+  await syncBillers(sql, customerId, config);
+  let stored: CustomerConfig;
+  try {
+    const recorded = await recordContractChange(sql, customerId, config, actor, change, opened);
+    if (recorded.problems.length > 0) {
+      await sql.query("ROLLBACK");
+      return { ok: false, problems: recorded.problems };
+    }
+    stored = recorded.config;
+  } catch (error) {
+    await sql.query("ROLLBACK");
+    return { ok: false, problems: [contractWriteProblem(error)] };
+  }
   const current = await sql.query<{ version: number }>(
     `SELECT COALESCE(MAX(version), 0)::int AS version
      FROM "CustomerConfigVersion"
@@ -215,14 +256,13 @@ async function commitConfig(
   await sql.query(
     `INSERT INTO "CustomerConfigVersion" (customer_id, version, config, created_by)
      VALUES ($1::uuid, $2::int, $3::jsonb, $4)`,
-    [customerId, version, JSON.stringify(config), actor],
+    [customerId, version, JSON.stringify(stored), actor],
   );
   await sql.query(
     `INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
      VALUES ($1::uuid, $2, 'settings_saved', $3::jsonb)`,
     [customerId, actor, JSON.stringify({ version })],
   );
-  await syncBillers(sql, customerId, config);
   await sql.query("COMMIT");
   return { ok: true, version };
 }

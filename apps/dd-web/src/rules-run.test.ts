@@ -6,6 +6,7 @@ import {
   assignPresence,
   fixtureTruthSchema,
   parseCustomerConfig,
+  catalogFromConfig,
   runRules,
   startReview,
   stitch,
@@ -38,8 +39,9 @@ describe("rules run", () => {
     reviewed.sort((left, right) => left.number.localeCompare(right.number));
     const parties = Object.fromEntries(reviewed.map((invoice) => [invoice.number, "sample_line"]));
     for (const convention of ["day0", "day1"] as const) {
-      const cli = runRules(reviewed.map((invoice) => invoice.cli), config, convention, parties, []);
-      const web = runRules(reviewed.map((invoice) => invoice.web), config, convention, parties, []);
+      const catalog = catalogFromConfig(config);
+      const cli = runRules(reviewed.map((invoice) => invoice.cli), config, convention, parties, [], catalog);
+      const web = runRules(reviewed.map((invoice) => invoice.web), config, convention, parties, [], catalog);
       expect(slice(web), convention).toEqual(slice(cli));
     }
   });
@@ -341,6 +343,7 @@ function recording(config: CustomerConfig, invoices: readonly Stored[]): { sql: 
         return { rows: invoices.flatMap((invoice) => invoice.decisions.map((decision) => ({ payload: decision }))) as unknown as T[] };
       }
       if (text.includes("billing_party_set")) return { rows: [] as T[] };
+      if (text.includes('FROM "ContractVersion"') || text.includes('FROM "ContractTerm"')) return { rows: [] as T[] };
       if (text.includes('FROM "Invoice"')) {
         return {
           rows: invoices.map((invoice) => ({

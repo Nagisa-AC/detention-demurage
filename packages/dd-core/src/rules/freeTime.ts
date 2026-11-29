@@ -1,5 +1,5 @@
 import { Decimal } from "decimal.js";
-import type { CustomerConfig } from "../config.js";
+import { pickContract, type ContractCatalog } from "../contracts.js";
 import { ELEMENT_KEYS, type ElementKey } from "../elements.js";
 import { addDays, dayCount, isUnreadable, parseDate, type DayConvention } from "../normalize/dates.js";
 import { parseMoney } from "../normalize/money.js";
@@ -26,12 +26,10 @@ export type FreeInvoice = {
   lines: readonly FreeLine[];
 };
 
-/** Contract terms only. The printed billing-party name is not read here. */
-export type FreeConfig = Pick<CustomerConfig, "contract_terms">;
-
 export type FreeResult =
-  | { outcome: "finding"; findings: Finding[]; convention_sensitive: boolean }
-  | { outcome: "none"; convention_sensitive: boolean }
+  | { outcome: "finding"; findings: Finding[]; convention_sensitive: boolean; contractVersionId: string }
+  | { outcome: "none"; convention_sensitive: boolean; contractVersionId: string }
+  | { outcome: "needs_info"; missing: string }
   | { outcome: "not_evaluable" };
 
 const notEvaluable = { outcome: "not_evaluable" } as const;
@@ -44,22 +42,32 @@ const isoDate = /^\d{4}-\d{2}-\d{2}$/;
  * Day 0 and day 1 are both judged so one call can say whether they disagree.
  * Detention has no pickup date, so a detention line is not evaluable.
  */
+/** The version R3 would price from. Null when R3 would not price. */
+export function contractVersionUsed(invoice: FreeInvoice, catalog: ContractCatalog, partyId: string): string | null {
+  const facts = readFacts(invoice, catalog, partyId);
+  if (facts === null || "missing" in facts) return null;
+  return facts.versionId;
+}
+
 export function freeTime(
   invoice: FreeInvoice,
-  config: FreeConfig,
+  catalog: ContractCatalog,
   billingPartyId: string,
   convention: DayConvention,
 ): FreeResult {
   if (convention !== "day0" && convention !== "day1") throw new TypeError("convention must be day0 or day1");
-  const facts = readFacts(invoice, config, billingPartyId);
+  const facts = readFacts(invoice, catalog, billingPartyId);
   if (facts === null) return notEvaluable;
+  if ("missing" in facts) return { outcome: "needs_info", missing: facts.missing };
 
   const judged = price(facts, convention);
   const other = price(facts, convention === "day0" ? "day1" : "day0");
   if (judged === null || other === null) return notEvaluable;
 
   const conventionSensitive = verdictKey(facts.billed, judged.expected) !== verdictKey(facts.billed, other.expected);
-  if (!facts.billed.greaterThan(judged.expected)) return { outcome: "none", convention_sensitive: conventionSensitive };
+  if (!facts.billed.greaterThan(judged.expected)) {
+    return { outcome: "none", convention_sensitive: conventionSensitive, contractVersionId: facts.versionId };
+  }
 
   const countedAs = convention === "day0" ? "day 0" : "day 1";
   const expectedText = judged.expected.toFixed(2);
@@ -70,10 +78,11 @@ export function freeTime(
   return {
     outcome: "finding",
     convention_sensitive: conventionSensitive,
+    contractVersionId: facts.versionId,
     findings: [
       findingSchema.parse({
         rule: "R3",
-        rule_version: 2,
+        rule_version: 3,
         ground: "billing_error",
         citations: [facts.citation],
         invoice_id: invoice.invoice_number,
@@ -108,6 +117,7 @@ type ReadyRate = {
 };
 
 type Facts = {
+  versionId: string;
   availability: string;
   availabilityPage: number;
   citation: string;
@@ -126,14 +136,17 @@ type Priced = {
   lastFree: string;
 };
 
-function readFacts(invoice: FreeInvoice, config: FreeConfig, billingPartyId: string): Facts | null {
+function readFacts(invoice: FreeInvoice, catalog: ContractCatalog, billingPartyId: string): Facts | { missing: string } | null {
   if (!/^[A-Z]{3}$/.test(invoice.currency) || invoice.invoice_number.trim() === "") return null;
   const cited = readElements(invoice);
   if (cited === null) return null;
   const lines = readLines(invoice);
   if (lines === null) return null;
-  const term = matchTerm(config.contract_terms, billingPartyId, lines, invoice.currency);
-  if (term === null) return null;
+  const lastTo = [...lines].sort(byStart).at(-1)?.charged_to;
+  if (lastTo === undefined || cited.availability > lastTo) return null;
+  const picked = pickContract(catalog, billingPartyId, { from: cited.availability, to: lastTo }, invoice.currency);
+  if (picked.status === "needs_info") return { missing: picked.missing };
+  if (picked.status !== "priced") return null;
 
   const ordered = [...lines].sort(byStart);
   const first = ordered[0];
@@ -152,8 +165,9 @@ function readFacts(invoice: FreeInvoice, config: FreeConfig, billingPartyId: str
     billed,
     billedDays: dayCount(first.charged_from, last.charged_to, "day1"),
     lastTo: last.charged_to,
-    freeDays: term.freeDays,
-    rates: term.rates,
+    freeDays: picked.freeDays,
+    rates: picked.rates,
+    versionId: picked.versionId,
   };
 }
 
@@ -238,51 +252,6 @@ function byStart(left: ReadyLine, right: ReadyLine): number {
   if (left.charged_from !== right.charged_from) return left.charged_from < right.charged_from ? -1 : 1;
   if (left.charged_to === right.charged_to) return 0;
   return left.charged_to < right.charged_to ? -1 : 1;
-}
-
-type MatchedTerm = {
-  freeDays: number;
-  rates: ReadyRate[];
-};
-
-function matchTerm(
-  terms: CustomerConfig["contract_terms"],
-  billingPartyId: string,
-  lines: readonly ReadyLine[],
-  currency: string,
-): MatchedTerm | null {
-  if (billingPartyId.trim() === "") return null;
-  const candidates = (terms ?? []).filter((term) => term.billing_party === billingPartyId);
-  if (candidates.length === 0) return null;
-
-  const covering = candidates.filter((term) => covers(term, lines));
-  const term = covering.length === 1 ? covering[0] : undefined;
-  if (term === undefined) return null;
-  if (term.demurrage.day_basis !== "calendar") return null;
-  if (!Number.isInteger(term.demurrage.free_days) || term.demurrage.free_days < 0) return null;
-
-  const rates: ReadyRate[] = [];
-  for (const rate of term.rates) {
-    if (rate.currency !== currency || !moneyText.test(rate.per_day)) return null;
-    if (!Number.isInteger(rate.from_day) || rate.from_day < 1) return null;
-    if (rate.to_day !== undefined && (!Number.isInteger(rate.to_day) || rate.to_day < rate.from_day)) return null;
-    if (rate.charge !== "demurrage") continue;
-    const ready: ReadyRate = { from_day: rate.from_day, per_day: rate.per_day };
-    if (rate.to_day !== undefined) ready.to_day = rate.to_day;
-    rates.push(ready);
-  }
-  return { freeDays: term.demurrage.free_days, rates };
-}
-
-function covers(term: NonNullable<CustomerConfig["contract_terms"]>[number], lines: readonly ReadyLine[]): boolean {
-  if (!isoDate.test(term.valid_from) || !isoDate.test(term.valid_to) || term.valid_to < term.valid_from) return false;
-  return lines.every(
-    (line) =>
-      line.charged_from >= term.valid_from
-      && line.charged_from <= term.valid_to
-      && line.charged_to >= term.valid_from
-      && line.charged_to <= term.valid_to,
-  );
 }
 
 function price(facts: Facts, convention: DayConvention): Priced | null {

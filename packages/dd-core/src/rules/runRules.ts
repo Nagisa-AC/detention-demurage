@@ -1,4 +1,5 @@
 import { Decimal } from "decimal.js";
+import type { ContractCatalog } from "../contracts.js";
 import { billerKind, billingPartyListed, type CustomerConfig } from "../config.js";
 import { ELEMENT_KEYS, type ElementKey } from "../elements.js";
 import { isUnreadable, parseDate, type DayConvention } from "../normalize/dates.js";
@@ -9,7 +10,7 @@ import type { ElementValue, Finding } from "../schema.js";
 import { arithmetic, type ArithmeticInvoice } from "./arithmetic.js";
 import { duplicates, type DuplicateInvoice, type ReissueLink } from "./duplicates.js";
 import { OSRA_2022_ELEMENTS, part541Elements, type ListedElement } from "./elementLists.js";
-import { freeTime, type FreeInvoice } from "./freeTime.js";
+import { freeTime, type FreeInvoice, type FreeResult } from "./freeTime.js";
 import { lateIssuance, type LateInvoice, type LateResult } from "./lateIssuance.js";
 import { requiredElements, type RuleInvoice } from "./requiredElements.js";
 import { ruleSetFor, type RuleSetId, type RuleSetPlan } from "./ruleSet.js";
@@ -57,6 +58,8 @@ export type RuleOutcome = {
   outcome: "finding" | "none" | "not_evaluable" | "not_applicable" | "needs_info";
   convention_sensitive?: boolean;
   not_evaluable?: true;
+  /** Why R3 stopped. Absent for every other rule. It names no term value. */
+  missing?: string;
 };
 
 export type ReportElement = {
@@ -84,6 +87,7 @@ export type ReportInvoice = {
 export type NotEvaluable = {
   invoice_id: string;
   rule: RuleOutcome["rule"];
+  missing?: string;
 };
 
 export type RunReport = {
@@ -109,6 +113,7 @@ export function runRules(
   convention: DayConvention,
   parties: Readonly<Record<string, string>>,
   reissues: readonly ReissueLink[],
+  contracts?: ContractCatalog,
 ): RunReport {
   if (convention !== "day0" && convention !== "day1") throw new TypeError("convention must be day0 or day1");
 
@@ -127,8 +132,9 @@ export function runRules(
   const r5Findings = duplicateResult.outcome === "finding" ? duplicateResult.findings : [];
   const r5Blocked = new Set(duplicateResult.not_evaluable);
 
+  const catalog = contracts ?? [];
   const judged = invoices.map((invoice) =>
-    judgeInvoice(invoice, invoices, config, convention, parties, reissues, repeated.has(invoice.invoice_number)),
+    judgeInvoice(invoice, invoices, config, catalog, convention, parties, reissues, repeated.has(invoice.invoice_number)),
   );
 
   const findings: Finding[] = [];
@@ -169,7 +175,13 @@ export function runRules(
       if (outcome.outcome === "not_evaluable" || outcome.not_evaluable === true) {
         notEvaluable.push({ invoice_id: invoice.invoice_number, rule: outcome.rule });
       }
-      if (outcome.outcome === "needs_info") needsInfo.push({ invoice_id: invoice.invoice_number, rule: outcome.rule });
+      if (outcome.outcome === "needs_info") {
+        needsInfo.push({
+          invoice_id: invoice.invoice_number,
+          rule: outcome.rule,
+          ...(outcome.missing === undefined ? {} : { missing: outcome.missing }),
+        });
+      }
     }
     return toReportInvoice(invoice, outcomes, countedRow, row.ruleSet);
   });
@@ -211,6 +223,7 @@ function judgeInvoice(
   invoice: RunInvoice,
   invoices: readonly RunInvoice[],
   config: CustomerConfig,
+  catalog: ContractCatalog,
   convention: DayConvention,
   parties: Readonly<Record<string, string>>,
   reissues: readonly ReissueLink[],
@@ -252,8 +265,8 @@ function judgeInvoice(
     ? { outcome: "not_applicable" as const }
     : requiredElements(toRequired(invoice), elementList(plan), movement);
   const free = plan.r3
-    ? freeTime(toFree(invoice), config, parties[invoice.invoice_number] ?? "", convention)
-    : { outcome: "not_applicable" as const, convention_sensitive: false };
+    ? freeTime(toFree(invoice), catalog, parties[invoice.invoice_number] ?? "", convention)
+    : { outcome: "not_applicable" as const, convention_sensitive: false as const };
   const arith = arithmetic(toArithmetic(invoice));
   const late = r2ForPlan(plan, selected.inferred, invoice, invoices, convention, reissues);
 
@@ -274,11 +287,7 @@ function judgeInvoice(
     outcomes: [
       simpleOutcome("R1", required.outcome),
       late.outcome,
-      {
-        rule: "R3",
-        outcome: free.outcome === "finding" ? "finding" : free.outcome,
-        convention_sensitive: free.outcome === "not_evaluable" || free.outcome === "not_applicable" ? false : free.convention_sensitive,
-      },
+      r3Outcome(free),
       simpleOutcome("R4", arith.outcome),
     ],
   };
@@ -287,6 +296,16 @@ function judgeInvoice(
 type Selection =
   | { held: true }
   | { held: false; plan: RuleSetPlan; inferred: boolean };
+
+function r3Outcome(free: FreeResult | { outcome: "not_applicable"; convention_sensitive: false }): RuleOutcome {
+  if (free.outcome === "needs_info") {
+    return { rule: "R3", outcome: "needs_info", convention_sensitive: false, missing: free.missing };
+  }
+  if (free.outcome === "finding" || free.outcome === "none") {
+    return { rule: "R3", outcome: free.outcome, convention_sensitive: free.convention_sensitive };
+  }
+  return { rule: "R3", outcome: free.outcome, convention_sensitive: false };
+}
 
 function selectionFor(
   invoice: RunInvoice,
