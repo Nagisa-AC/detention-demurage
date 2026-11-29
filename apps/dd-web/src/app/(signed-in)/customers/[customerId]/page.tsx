@@ -15,6 +15,8 @@ import { FindingsTable } from "../findings-table";
 import { PublishButton } from "../publish-button";
 import { RerunForm } from "../rerun-form";
 import { UploadForm } from "../upload-form";
+import { loadCustomerTrips } from "../../../../events";
+import { TripTable } from "../../../../events-view";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -34,6 +36,7 @@ export default async function CustomerPage({ params }: { params: Promise<{ custo
   const config = current?.config ?? null;
   const acceptsReal = config?.accepts_real_documents === true;
   const refusals = await readUploadRefusals(customer.id);
+  const trips = await loadCustomerTrips(customer.id);
   const meta = [
     config === null ? null : `Fee ${feePercent(config.fee_pct)}`,
     config === null ? null : `authorization valid to ${config.authorization.valid_until}`,
@@ -65,6 +68,12 @@ export default async function CustomerPage({ params }: { params: Promise<{ custo
         </div>
       ) : null}
       {board === null ? <p className="empty">No invoices yet.</p> : <FindingsTable customerId={customer.id} board={board} />}
+      <section className="panel" aria-label="Container trips">
+        <div className="ph">
+          <h2>Container trips</h2>
+        </div>
+        <TripTable customerId={customer.id} trips={trips} />
+      </section>
       <div className="page">
         <section className="panel upload-panel" aria-label="Upload invoices">
           <div className="ph">
