@@ -16,6 +16,7 @@ import {
   type BillingPartyPayload,
   type PartyOption,
 } from "./billing-party";
+import { readFindingMismatches } from "./finding-status";
 import {
   approvalDecision,
   buildDecision,
@@ -112,7 +113,13 @@ export async function withReviewDb<T>(run: (sql: ReviewSql) => Promise<T>): Prom
   }
 }
 
-export async function readQueue(sql: ReviewSql): Promise<{ invoices: QueueInvoice[]; manual: ManualDocument[] }> {
+export async function readQueue(
+  sql: ReviewSql,
+): Promise<{
+  invoices: QueueInvoice[];
+  manual: ManualDocument[];
+  mismatches: { customerId: string; invoiceId: string; message: string }[];
+}> {
   const invoices = await sql.query<{
     id: string;
     customer_id: string;
@@ -173,7 +180,11 @@ export async function readQueue(sql: ReviewSql): Promise<{ invoices: QueueInvoic
     finishedAt: instant(row.finished_at),
     pageRecords: row.page_records,
   }));
-  return { invoices: reviewQueue(sources), manual: manualEntries(finished) };
+  return {
+    invoices: reviewQueue(sources),
+    manual: manualEntries(finished),
+    mismatches: await readFindingMismatches(sql),
+  };
 }
 
 export async function readInvoice(sql: ReviewSql, invoiceId: string): Promise<LoadedInvoice | null> {
