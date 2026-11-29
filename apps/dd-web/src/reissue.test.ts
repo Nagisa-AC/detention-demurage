@@ -27,8 +27,7 @@ import { runCustomerChecks, type RulesSummary } from "./rules-run";
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = path.resolve(webRoot, "../..");
-const fixtureIds = ["duplicate_a", "duplicate_b", "late_37"] as const;
-type FixtureId = (typeof fixtureIds)[number];
+type FixtureId = "duplicate_a" | "duplicate_b" | "late_37";
 const reviewedAt = "2026-11-10T16:00:00Z";
 const RUN_KEY = /[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/i;
 
