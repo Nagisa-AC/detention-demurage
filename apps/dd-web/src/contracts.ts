@@ -12,10 +12,15 @@ import {
 } from "dd-core";
 import type { SettingsProblem, SettingsSql } from "./settings";
 
-export const IMPORT_NOTE = "imported from settings.";
+export const IMPORT_NOTE = "carried over from settings; not re-checked against the contract document.";
 export const SAVE_NOTE = "saved from settings.";
+export const STALE_TERMS = "These terms changed since you opened the page; reload";
 
 export type TermChange = "amendment" | "correction";
+
+export type OpenedContract = { partyId: string; reference: string; versionId: string };
+
+export type ContractImport = { versions: number; skippedParties: string[]; drifted: boolean };
 
 type VersionRow = {
   id: string;
@@ -88,6 +93,7 @@ export async function recordContractChange(
   config: CustomerConfig,
   actor: string,
   change: TermChange | null,
+  opened?: readonly OpenedContract[],
 ): Promise<{ config: CustomerConfig; problems: SettingsProblem[] }> {
   const terms = config.contract_terms ?? [];
   if (terms.length === 0) return { config, problems: [] };
@@ -105,7 +111,9 @@ export async function recordContractChange(
     }
     const window = windows[0];
     if (window === undefined) continue;
-    const saved = await saveWindow(sql, customerId, window, actor, change);
+    const listed = opened?.find((item) => item.partyId === window.billing_party && item.reference === window.service_contract);
+    const openedVersionId = opened === undefined ? undefined : (listed?.versionId ?? "");
+    const saved = await saveWindow(sql, customerId, window, actor, change, openedVersionId);
     if (saved.problem !== undefined) return { config, problems: [saved.problem] };
     if (saved.dates !== undefined) {
       const index = terms.indexOf(window);
@@ -120,34 +128,46 @@ export async function recordContractChange(
   return { config: { ...config, contract_terms: rewritten }, problems: [] };
 }
 
-/** Copy settings into version 1. A customer that already has an imported version is left alone. */
+/**
+ * Copy settings into versions. A window already carried over is left alone, so a second
+ * run adds nothing and a run that stopped halfway continues. confirmedBy is the person
+ * who saved the settings version these terms came from.
+ */
 export async function importCustomerContracts(
   sql: SettingsSql,
   customerId: string,
   config: CustomerConfig,
-): Promise<{ versions: number; skipped: boolean }> {
+  confirmedBy: string,
+): Promise<ContractImport> {
   if (config.store_contract_terms !== true || (config.contract_terms ?? []).length === 0) {
-    return { versions: 0, skipped: true };
+    return { versions: 0, skippedParties: [], drifted: false };
   }
-  const existing = await sql.query<{ id: string }>(
-    `SELECT id FROM "ContractVersion" WHERE customer_id = $1::uuid AND note = $2 LIMIT 1`,
-    [customerId, IMPORT_NOTE],
-  );
-  if (existing.rows.length > 0) return { versions: 0, skipped: true };
+  const skippedParties: string[] = [];
   let versions = 0;
   for (const windows of groupWindows(config.contract_terms ?? []).values()) {
     const ordered = [...windows].sort((left, right) => left.valid_from.localeCompare(right.valid_from));
     const first = ordered[0];
     if (first === undefined) continue;
+    const billerId = await billerIdFor(sql, customerId, first.billing_party);
+    if (billerId === null) {
+      if (!skippedParties.includes(first.billing_party)) skippedParties.push(first.billing_party);
+      continue;
+    }
     const contractId = await ensureContract(sql, customerId, first);
-    let number = 1;
     for (const window of ordered) {
-      await insertVersion(sql, customerId, contractId, number, window, "import", IMPORT_NOTE);
-      number += 1;
+      const present = await sql.query<{ id: string }>(
+        `SELECT id FROM "ContractVersion"
+         WHERE customer_id = $1::uuid AND contract_id = $2::uuid AND note = $3 AND effective_from = $4::date
+         LIMIT 1`,
+        [customerId, contractId, IMPORT_NOTE, window.valid_from],
+      );
+      if (present.rows.length > 0) continue;
+      const next = await nextNumber(sql, customerId, contractId);
+      await insertVersion(sql, customerId, contractId, next, window, confirmedBy, IMPORT_NOTE);
       versions += 1;
     }
   }
-  return { versions, skipped: false };
+  return { versions, skippedParties, drifted: await importedTermsDiffer(sql, customerId, config) };
 }
 
 function groupWindows(terms: Window[]): Map<string, Window[]> {
@@ -167,17 +187,29 @@ async function saveWindow(
   window: Window,
   actor: string,
   change: TermChange | null,
+  openedVersionId: string | undefined,
 ): Promise<{ problem?: SettingsProblem; dates?: { from: string; to: string | null } }> {
-  const contractId = await contractIdFor(sql, customerId, window);
+  let contractId = await contractIdFor(sql, customerId, window);
   if (contractId === null) {
-    const created = await ensureContract(sql, customerId, window);
-    await insertVersion(sql, customerId, created, 1, window, actor, SAVE_NOTE);
-    return {};
+    if (openedVersionId !== undefined && openedVersionId !== "") {
+      return { problem: { path: "contract_terms", message: STALE_TERMS } };
+    }
+    contractId = await ensureContract(sql, customerId, window);
   }
+  // Contract is append-only, so the app role cannot SELECT it FOR UPDATE.
+  // The live version rows are the ones an amendment or correction changes, and that role can lock them.
+  await sql.query(
+    `SELECT id FROM "ContractVersion"
+     WHERE customer_id = $1::uuid AND contract_id = $2::uuid AND superseded_by IS NULL
+     ORDER BY version_number
+     FOR UPDATE`,
+    [customerId, contractId],
+  );
   const current = await liveVersion(sql, customerId, contractId);
+  const expected = openedVersionId === undefined ? (current?.id ?? "") : openedVersionId;
+  if ((current?.id ?? "") !== expected) return { problem: { path: "contract_terms", message: STALE_TERMS } };
   if (current === null) {
-    const next = await nextNumber(sql, customerId, contractId);
-    await insertVersion(sql, customerId, contractId, next, window, actor, SAVE_NOTE);
+    await insertVersion(sql, customerId, contractId, 1, window, actor, SAVE_NOTE);
     return {};
   }
   const same = sameTerms(current.terms, termsFromWindow(window));
@@ -239,6 +271,62 @@ async function contractIdFor(sql: SettingsSql, customerId: string, window: Windo
     [customerId, billerId, window.service_contract],
   );
   return found.rows[0]?.id ?? null;
+}
+
+async function importedTermsDiffer(sql: SettingsSql, customerId: string, config: CustomerConfig): Promise<boolean> {
+  for (const windows of groupWindows(config.contract_terms ?? []).values()) {
+    const window = [...windows].sort((left, right) => left.valid_from.localeCompare(right.valid_from)).at(-1);
+    if (window === undefined) continue;
+    const contractId = await contractIdFor(sql, customerId, window);
+    if (contractId === null) continue;
+    const imported = await sql.query<{ id: string }>(
+      `SELECT id FROM "ContractVersion"
+       WHERE customer_id = $1::uuid AND contract_id = $2::uuid AND note = $3
+       ORDER BY version_number DESC
+       LIMIT 1`,
+      [customerId, contractId, IMPORT_NOTE],
+    );
+    const importedId = imported.rows[0]?.id;
+    if (importedId === undefined) continue;
+    const stored = await liveVersion(sql, customerId, contractId);
+    if (stored === null || stored.id !== importedId) {
+      const row = await sql.query<VersionRow>(
+        `SELECT v.id, v.contract_id, b.party_id, c.reference, c.source_kind, v.version_number,
+                v.effective_from::text AS effective_from, v.effective_to::text AS effective_to, v.superseded_by
+         FROM "ContractVersion" v
+         JOIN "Contract" c ON c.id = v.contract_id
+         JOIN "Biller" b ON b.id = c.biller_id
+         WHERE v.customer_id = $1::uuid AND v.id = $2::uuid`,
+        [customerId, importedId],
+      );
+      const version = row.rows[0];
+      if (version === undefined) continue;
+      const terms = await termsFor(sql, customerId, importedId);
+      if (!sameWindow(versionView(version, terms), window)) return true;
+      continue;
+    }
+    if (!sameWindow(stored, window)) return true;
+  }
+  return false;
+}
+
+function sameWindow(version: ContractVersionView, window: Window): boolean {
+  const sameDates = version.effectiveFrom === window.valid_from && (version.effectiveTo ?? "") === (window.valid_to ?? "");
+  return sameDates && sameTerms(version.terms, termsFromWindow(window));
+}
+
+async function termsFor(sql: SettingsSql, customerId: string, versionId: string): Promise<ContractTermView[]> {
+  const terms = await sql.query<TermRow>(
+    `SELECT version_id, term_type, charge, free_days, day_basis, counts_weekends_holidays,
+            from_day, to_day, per_day::text AS per_day, currency, status, source_section, source_page
+     FROM "ContractTerm"
+     WHERE customer_id = $1::uuid AND version_id = $2::uuid`,
+    [customerId, versionId],
+  );
+  return terms.rows.flatMap((term) => {
+    const view = termView(term);
+    return view === null ? [] : [view];
+  });
 }
 
 async function billerIdFor(sql: SettingsSql, customerId: string, partyId: string): Promise<string | null> {
@@ -423,7 +511,8 @@ export function contractWriteProblem(error: unknown): SettingsProblem {
     || message === "A contract version end date cannot be extended."
     || message === "A contract version end date cannot move before it starts."
     || message === "A saved contract term cannot be edited."
-    || message === "A saved contract cannot be edited.") {
+    || message === "A saved contract cannot be edited."
+    || message === "A contract term can only be added when its version is created.") {
     return { path: "contract_terms", message };
   }
   return { path: "contract_terms", message: "Contract terms could not be saved." };

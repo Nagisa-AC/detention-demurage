@@ -11,7 +11,7 @@ import {
   type CustomerConfig,
 } from "dd-core";
 import { syncBillers } from "./billers";
-import { contractWriteProblem, importCustomerContracts, loadContractCatalog, recordContractChange } from "./contracts";
+import { contractWriteProblem, IMPORT_NOTE, importCustomerContracts, loadContractCatalog, recordContractChange, STALE_TERMS } from "./contracts";
 import { appDatabaseUrl, testDatabaseUrl } from "./db/guard";
 import { insertSettingsVersion, type SettingsSql } from "./settings";
 
@@ -67,10 +67,11 @@ describe("contract versions", () => {
     const config = secretConfig();
     const customerId = await customer(config);
     await syncBillers(sql(), customerId, config);
-    const first = await importCustomerContracts(sql(), customerId, config);
-    const second = await importCustomerContracts(sql(), customerId, config);
+    const first = await committed(() => importCustomerContracts(sql(), customerId, config, "Ada"));
+    const second = await committed(() => importCustomerContracts(sql(), customerId, config, "Ada"));
     expect(first.versions).toBe(1);
-    expect(second).toEqual({ versions: 0, skipped: true });
+    expect(second.versions).toBe(0);
+    expect(second.drifted).toBe(false);
     const stored = await owner.query<{ n: number }>(`SELECT count(*)::int AS n FROM "ContractVersion" WHERE customer_id = $1`, [customerId]);
     expect(stored.rows[0]?.n).toBe(1);
     const audit = await owner.query<{ payload: string }>(`SELECT payload::text AS payload FROM "AuditEvent"`);
@@ -83,7 +84,7 @@ describe("contract versions", () => {
     const config = secretConfig();
     const customerId = await customer(config);
     await syncBillers(sql(), customerId, config);
-    await importCustomerContracts(sql(), customerId, config);
+    await committed(() => importCustomerContracts(sql(), customerId, config, "Ada"));
     const refused = await recordContractChange(sql(), customerId, { ...config, store_contract_terms: false }, "Ada", null);
     expect(refused.problems.map((problem) => problem.message).join(" ")).toContain("consent");
     expect(refused.problems.map((problem) => problem.message).join(" ")).not.toContain(SECRET_RATE);
@@ -133,7 +134,7 @@ describe("contract versions", () => {
     expect(stored.rows[0]?.config.contract_terms?.[0]?.valid_to).toBe("2026-02-28");
     expect(stored.rows[0]?.config.contract_terms?.[0]?.demurrage.free_days).toBe(7);
     const catalog = await loadContractCatalog(sql(), customerId);
-    expect(pickContract(catalog, "sample_line", [{ charged_from: "2026-02-10", charged_to: "2026-02-20" }], "USD")).toMatchObject({
+    expect(pickContract(catalog, "sample_line", { from: "2026-02-10", to: "2026-02-20" }, "USD")).toMatchObject({
       status: "priced",
       freeDays: 7,
     });
@@ -167,7 +168,7 @@ describe("contract versions", () => {
     const first = await customer(config);
     const second = await customer(config, "other_home");
     await syncBillers(sql(), first, config);
-    await importCustomerContracts(sql(), first, config);
+    await committed(() => importCustomerContracts(sql(), first, config, "Ada"));
     const catalog = await loadContractCatalog(sql(), second);
     expect(catalog).toEqual([]);
     const foreign = await owner.query<{ id: string }>(`SELECT id FROM "ContractVersion" WHERE customer_id = $1`, [first]);
@@ -179,17 +180,239 @@ describe("contract versions", () => {
          VALUES ($1, $2, 'free_time', 'demurrage', 1, 'calendar', true, 'demurrage.free_days', 'confirmed', 'Ada', now())`,
         [second, foreign.rows[0]?.id],
       ),
-    ).rejects.toMatchObject({ code: "23503" });
+    ).rejects.toThrow("A contract term can only be added when its version is created.");
+  });
+
+  it("refuses a term added to a committed version", async () => {
+    const config = secretConfig();
+    const customerId = await customer(config);
+    await save(customerId, config, null);
+    const version = await owner.query<{ id: string }>(`SELECT id FROM "ContractVersion" WHERE customer_id = $1`, [customerId]);
+    const versionId = version.rows[0]?.id;
+    if (versionId === undefined) throw new Error("missing version");
+    await expect(
+      app.query(
+        `INSERT INTO "ContractTerm"
+           (customer_id, version_id, term_type, charge, free_days, day_basis, counts_weekends_holidays,
+            source_section, status, confirmed_by, confirmed_at)
+         VALUES ($1, $2, 'free_time', 'detention', 1, 'calendar', true, 'detention.free_days', 'confirmed', 'Ada', now())`,
+        [customerId, versionId],
+      ),
+    ).rejects.toThrow("A contract term can only be added when its version is created.");
+  });
+
+  it("refuses a second free-time row and overlapping rate tiers", async () => {
+    const config = secretConfig();
+    const customerId = await customer(config);
+    await save(customerId, config, null);
+    const version = await owner.query<{ contract_id: string }>(
+      `SELECT contract_id FROM "ContractVersion" WHERE customer_id = $1`,
+      [customerId],
+    );
+    const contractId = version.rows[0]?.contract_id;
+    if (contractId === undefined) throw new Error("missing contract");
+    await owner.query("BEGIN");
+    try {
+      const created = await owner.query<{ id: string }>(
+        `INSERT INTO "ContractVersion" (customer_id, contract_id, version_number, effective_from, effective_to, note, created_by)
+         VALUES ($1, $2, 2, '2026-03-01', '2026-03-31', '', 'Ada') RETURNING id`,
+        [customerId, contractId],
+      );
+      const versionId = created.rows[0]?.id;
+      await owner.query(
+        `INSERT INTO "ContractTerm"
+           (customer_id, version_id, term_type, charge, free_days, day_basis, counts_weekends_holidays,
+            source_section, status, confirmed_by, confirmed_at)
+         VALUES ($1, $2, 'free_time', 'demurrage', 5, 'calendar', true, 'demurrage.free_days', 'confirmed', 'Ada', now())`,
+        [customerId, versionId],
+      );
+      await expect(
+        owner.query(
+          `INSERT INTO "ContractTerm"
+             (customer_id, version_id, term_type, charge, free_days, day_basis, counts_weekends_holidays,
+              source_section, status, confirmed_by, confirmed_at)
+           VALUES ($1, $2, 'free_time', 'demurrage', 7, 'calendar', true, 'demurrage.free_days', 'confirmed', 'Ada', now())`,
+          [customerId, versionId],
+        ),
+      ).rejects.toMatchObject({ code: "23505" });
+    } finally {
+      await owner.query("ROLLBACK");
+    }
+    await owner.query("BEGIN");
+    try {
+      const created = await owner.query<{ id: string }>(
+        `INSERT INTO "ContractVersion" (customer_id, contract_id, version_number, effective_from, effective_to, note, created_by)
+         VALUES ($1, $2, 2, '2026-03-01', '2026-03-31', '', 'Ada') RETURNING id`,
+        [customerId, contractId],
+      );
+      const versionId = created.rows[0]?.id;
+      await owner.query(
+        `INSERT INTO "ContractTerm"
+           (customer_id, version_id, term_type, charge, from_day, to_day, per_day, currency, source_section, status, confirmed_by, confirmed_at)
+         VALUES ($1, $2, 'rate', 'demurrage', 1, 4, 10, 'USD', 'rates.0', 'confirmed', 'Ada', now())`,
+        [customerId, versionId],
+      );
+      await expect(
+        owner.query(
+          `INSERT INTO "ContractTerm"
+             (customer_id, version_id, term_type, charge, from_day, to_day, per_day, currency, source_section, status, confirmed_by, confirmed_at)
+           VALUES ($1, $2, 'rate', 'demurrage', 4, 8, 20, 'USD', 'rates.1', 'confirmed', 'Ada', now())`,
+          [customerId, versionId],
+        ),
+      ).rejects.toMatchObject({ code: "23P01" });
+    } finally {
+      await owner.query("ROLLBACK");
+    }
+  });
+
+  it("refuses a stale save and leaves the tables and the config unchanged", async () => {
+    const config = yearConfig("2026-02-01", "2026-02-28", 5);
+    const customerId = await customer(config);
+    await save(customerId, config, null);
+    const versionsBefore = await count(customerId, "ContractVersion");
+    const configBefore = await count(customerId, "CustomerConfigVersion");
+    const changed = yearConfig("2026-03-01", "2026-03-31", 7);
+    const result = await insertSettingsVersion(sql(), {
+      customerId,
+      yaml: stringifyCustomerConfig(changed),
+      actor: "Ada",
+      termChange: "amendment",
+      opened: [{ partyId: "sample_line", reference: "SC-SYNTH-001", versionId: "00000000-0000-4000-8000-000000000099" }],
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.problems.map((problem) => problem.message)).toContain(STALE_TERMS);
+    expect(await count(customerId, "ContractVersion")).toBe(versionsBefore);
+    expect(await count(customerId, "CustomerConfigVersion")).toBe(configBefore);
+  });
+
+  it("rolls a failed correction back to the previous version", async () => {
+    const config = yearConfig("2026-02-01", "2026-02-28", 5);
+    const customerId = await customer(config);
+    await save(customerId, config, null);
+    const opened = await owner.query<{ id: string }>(
+      `SELECT id FROM "ContractVersion" WHERE customer_id = $1 AND superseded_by IS NULL`,
+      [customerId],
+    );
+    const openedId = opened.rows[0]?.id;
+    if (openedId === undefined) throw new Error("missing version");
+    const corrected = yearConfig("2026-02-01", "2026-02-28", 9);
+    await app.query("BEGIN");
+    await recordContractChange(sql(), customerId, corrected, "Ada", "correction", [
+      { partyId: "sample_line", reference: "SC-SYNTH-001", versionId: openedId },
+    ]);
+    await app.query("ROLLBACK");
+    expect(await count(customerId, "ContractVersion")).toBe(1);
+    const live = await owner.query<{ superseded_by: string | null }>(
+      `SELECT superseded_by FROM "ContractVersion" WHERE customer_id = $1`,
+      [customerId],
+    );
+    expect(live.rows[0]?.superseded_by).toBeNull();
+  });
+
+  it("lets only one of two concurrent corrections succeed", async () => {
+    const config = yearConfig("2026-02-01", "2026-02-28", 5);
+    const customerId = await customer(config);
+    await save(customerId, config, null);
+    const opened = await owner.query<{ id: string }>(
+      `SELECT id FROM "ContractVersion" WHERE customer_id = $1 AND superseded_by IS NULL`,
+      [customerId],
+    );
+    const openedId = opened.rows[0]?.id;
+    if (openedId === undefined) throw new Error("missing version");
+    const corrected = yearConfig("2026-02-01", "2026-02-28", 9);
+    const yaml = stringifyCustomerConfig(corrected);
+    const left = new Client({ connectionString: testDatabaseUrl() });
+    const right = new Client({ connectionString: testDatabaseUrl() });
+    await left.connect();
+    await right.connect();
+    try {
+      const run = (client: Client) =>
+        insertSettingsVersion(clientSql(client), {
+          customerId,
+          yaml,
+          actor: "Ada",
+          termChange: "correction",
+          opened: [{ partyId: "sample_line", reference: "SC-SYNTH-001", versionId: openedId }],
+        });
+      const [first, second] = await Promise.all([run(left), run(right)]);
+      const refused = [first, second].filter((result) => !result.ok);
+      expect([first, second].filter((result) => result.ok)).toHaveLength(1);
+      expect(refused).toHaveLength(1);
+      const failure = refused[0];
+      if (failure === undefined || failure.ok) throw new Error("expected a refusal");
+      expect(failure.problems.map((problem) => problem.message)).toContain(STALE_TERMS);
+    } finally {
+      await left.end();
+      await right.end();
+    }
+    expect(await count(customerId, "ContractVersion")).toBe(2);
+    const live = await owner.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM "ContractVersion" WHERE customer_id = $1 AND superseded_by IS NULL`,
+      [customerId],
+    );
+    expect(live.rows[0]?.n).toBe(1);
+  });
+
+  it("names the settings author, skips a party with no biller, and reports drift by customer", async () => {
+    const config = secretConfig();
+    const customerId = await customer(config);
+    const missing = await committed(() => importCustomerContracts(sql(), customerId, config, "Ada"));
+    expect(missing.versions).toBe(0);
+    expect(missing.skippedParties).toEqual(["sample_line"]);
+    await syncBillers(sql(), customerId, config);
+    const imported = await committed(() => importCustomerContracts(sql(), customerId, config, "Ada"));
+    expect(imported.versions).toBe(1);
+    expect(imported.drifted).toBe(false);
+    const author = await owner.query<{ confirmed_by: string; note: string }>(
+      `SELECT t.confirmed_by, v.note
+       FROM "ContractTerm" t
+       JOIN "ContractVersion" v ON v.id = t.version_id
+       WHERE t.customer_id = $1
+       LIMIT 1`,
+      [customerId],
+    );
+    expect(author.rows[0]?.confirmed_by).toBe("Ada");
+    expect(author.rows[0]?.note).toBe(IMPORT_NOTE);
+    const changed = secretConfig();
+    const term = changed.contract_terms?.[0];
+    if (term === undefined) throw new Error("harbor_home has terms");
+    term.demurrage.free_days = 9;
+    const drift = await committed(() => importCustomerContracts(sql(), customerId, changed, "Ada"));
+    expect(drift.versions).toBe(0);
+    expect(drift.drifted).toBe(true);
+    expect(await count(customerId, "ContractVersion")).toBe(1);
   });
 });
 
 function sql(): SettingsSql {
+  return clientSql(app);
+}
+
+async function committed<T>(run: () => Promise<T>): Promise<T> {
+  await app.query("BEGIN");
+  try {
+    const value = await run();
+    await app.query("COMMIT");
+    return value;
+  } catch (error) {
+    await app.query("ROLLBACK");
+    throw error;
+  }
+}
+
+function clientSql(client: Client): SettingsSql {
   return {
     query: async (text, values) => {
-      const result = await app.query(text, values === undefined ? undefined : [...values]);
+      const result = await client.query(text, values === undefined ? undefined : [...values]);
       return { rows: result.rows };
     },
   };
+}
+
+async function count(customerId: string, table: "ContractVersion" | "CustomerConfigVersion"): Promise<number> {
+  const result = await owner.query<{ n: number }>(`SELECT count(*)::int AS n FROM "${table}" WHERE customer_id = $1`, [customerId]);
+  return result.rows[0]?.n ?? 0;
 }
 
 async function customer(config: CustomerConfig, configId = config.id): Promise<string> {

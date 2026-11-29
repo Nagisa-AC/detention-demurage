@@ -12,10 +12,9 @@ export type ContractSourceKind = (typeof CONTRACT_SOURCE_KINDS)[number];
 
 export const CONTRACT_MISSING = {
   noContract: "no contract for this biller",
-  uncovered: "no contract version covers these charge dates",
-  span: "these charge dates span two contract versions",
-  several: "more than one contract covers these charge dates",
-  secondLook: "a contract term needs a second look",
+  uncovered: "no contract version covers this free-time period",
+  span: "this free-time period spans two contract versions",
+  several: "more than one contract covers this free-time period",
 } as const;
 
 export type ContractMissing = (typeof CONTRACT_MISSING)[keyof typeof CONTRACT_MISSING];
@@ -77,9 +76,9 @@ export type ContractPick =
   | { status: "needs_info"; missing: ContractMissing }
   | { status: "not_evaluable" };
 
-type ChargeWindow = { charged_from: string; charged_to: string };
+export type ContractPeriod = { from: string; to: string };
 
-/** Map consented YAML terms into versions. Missing consent yields an empty catalog. */
+/** Map a fixture document into versions. The web app passes the table catalog instead. */
 export function catalogFromConfig(config: Pick<CustomerConfig, "contract_terms" | "store_contract_terms">): ContractCatalog {
   const terms = config.contract_terms ?? [];
   if (terms.length === 0 || config.store_contract_terms !== true) return [];
@@ -113,52 +112,32 @@ export function catalogFromConfig(config: Pick<CustomerConfig, "contract_terms" 
   return versions;
 }
 
+/**
+ * One live version of one contract must cover the whole period, from free-time
+ * start through the last charged date. Two versions are needs-info even when
+ * their terms match. A version whose required terms are not confirmed is not priced.
+ */
 export function pickContract(
   catalog: ContractCatalog,
   partyId: string,
-  lines: readonly ChargeWindow[],
+  period: ContractPeriod,
   currency: string,
 ): ContractPick {
-  if (partyId.trim() === "") return { status: "needs_info", missing: CONTRACT_MISSING.noContract };
+  if (partyId.trim() === "" || period.from > period.to) return { status: "needs_info", missing: CONTRACT_MISSING.noContract };
   const live = catalog.filter((version) => version.supersededBy === null && version.partyId === partyId);
   if (live.length === 0) return { status: "needs_info", missing: CONTRACT_MISSING.noContract };
-  if (lines.length === 0) return { status: "not_evaluable" };
-
-  const used = new Map<string, ContractVersionView>();
-  for (const line of lines) {
-    const touch = live
-      .filter((version) => overlaps(version, line.charged_from, line.charged_to))
-      .sort((left, right) => (left.effectiveFrom < right.effectiveFrom ? -1 : 1));
-    const containers = touch.filter((version) => contains(version, line.charged_from, line.charged_to));
-    if (containers.length > 1) return { status: "needs_info", missing: CONTRACT_MISSING.span };
-    const cover = coverOf(touch, line.charged_from, line.charged_to);
-    if (cover === "gap") return { status: "needs_info", missing: CONTRACT_MISSING.uncovered };
-    if (cover === "span" && new Set(touch.map((version) => priceSignature(version, currency))).size > 1) {
-      return { status: "needs_info", missing: CONTRACT_MISSING.span };
-    }
-    for (const version of touch) used.set(version.id, version);
-  }
-  const versions = [...used.values()];
-  const contracts = new Set(versions.map((version) => version.contractId));
+  const touching = live.filter((version) => overlaps(version, period.from, period.to));
+  const contracts = new Set(touching.map((version) => version.contractId));
   if (contracts.size > 1) return { status: "needs_info", missing: CONTRACT_MISSING.several };
-
-  const signatures = versions.map((version) => priceSignature(version, currency));
-  if (signatures.some((signature) => signature === "second_look")) {
-    return { status: "needs_info", missing: CONTRACT_MISSING.secondLook };
+  if (touching.length === 0) return { status: "needs_info", missing: CONTRACT_MISSING.uncovered };
+  const containers = touching.filter((version) => contains(version, period.from, period.to));
+  if (containers.length !== 1) {
+    return { status: "needs_info", missing: touching.length > 1 ? CONTRACT_MISSING.span : CONTRACT_MISSING.uncovered };
   }
-  const distinct = new Set(signatures);
-  if (distinct.size > 1) return { status: "needs_info", missing: CONTRACT_MISSING.span };
-  const signature = signatures[0];
-  if (signature === undefined || signature === "not_priced") return { status: "not_evaluable" };
-
-  const earliest = [...lines].sort((left, right) => (left.charged_from < right.charged_from ? -1 : 1))[0];
-  const chosen = versions
-    .filter((version) => earliest !== undefined && contains(version, earliest.charged_from, earliest.charged_from))
-    .sort((left, right) => left.version - right.version)[0];
+  const chosen = containers[0];
   if (chosen === undefined) return { status: "needs_info", missing: CONTRACT_MISSING.uncovered };
   const priced = pricedOf(chosen, currency);
-  if (priced === "second_look") return { status: "needs_info", missing: CONTRACT_MISSING.secondLook };
-  if (priced === null) return { status: "not_evaluable" };
+  if (priced === null || priced === "second_look") return { status: "not_evaluable" };
   return { status: "priced", versionId: chosen.id, freeDays: priced.freeDays, rates: priced.rates };
 }
 
@@ -231,32 +210,6 @@ function overlaps(version: ContractVersionView, from: string, to: string): boole
 function contains(version: ContractVersionView, from: string, to: string): boolean {
   const end = version.effectiveTo ?? "9999-12-31";
   return from >= version.effectiveFrom && to <= end;
-}
-
-/** A line inside one version is contained. A line that meets several, with no hole, spans them. */
-function coverOf(versions: readonly ContractVersionView[], from: string, to: string): "contained" | "span" | "gap" {
-  if (versions.length === 0) return "gap";
-  if (versions.length === 1) return contains(versions[0] as ContractVersionView, from, to) ? "contained" : "gap";
-  const first = versions[0];
-  const last = versions[versions.length - 1];
-  if (first === undefined || last === undefined || from < first.effectiveFrom) return "gap";
-  const lastEnd = last.effectiveTo ?? "9999-12-31";
-  if (to > lastEnd) return "gap";
-  for (let index = 1; index < versions.length; index += 1) {
-    const previous = versions[index - 1];
-    const next = versions[index];
-    if (previous === undefined || next === undefined || previous.effectiveTo === null) return "gap";
-    if (addDays(previous.effectiveTo, 1) < next.effectiveFrom) return "gap";
-  }
-  return "span";
-}
-
-function priceSignature(version: ContractVersionView, currency: string): string {
-  const priced = pricedOf(version, currency);
-  if (priced === "second_look") return "second_look";
-  if (priced === null) return "not_priced";
-  const rates = priced.rates.map((rate) => `${rate.from_day}-${rate.to_day ?? ""}:${rate.per_day}`).join("|");
-  return `${priced.freeDays}|${rates}`;
 }
 
 function pricedOf(

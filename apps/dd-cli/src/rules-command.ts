@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { loadReview, reportJson, runRules, type ReviewResult, type RunInvoice } from "dd-core";
+import { catalogFromConfig, loadReview, reportJson, runRules, type ReviewResult, type RunInvoice } from "dd-core";
 import { CliError, fail } from "./cli-error.js";
 import {
   blobPath,
@@ -33,8 +33,9 @@ export async function runRulesCommand(io: RulesIo): Promise<number> {
     const invoices = [...history]
       .sort((left, right) => compare(left.runId, right.runId) || compare(left.invoice.invoice_number, right.invoice.invoice_number) || compare(left.hash, right.hash))
       .map((item) => item.invoice);
-    const day0 = reportJson(runRules(invoices, config, "day0", input.parties, input.reissues));
-    const day1 = reportJson(runRules(invoices, config, "day1", input.parties, input.reissues));
+    const catalog = catalogFromConfig(config);
+    const day0 = reportJson(runRules(invoices, config, "day0", input.parties, input.reissues, catalog));
+    const day1 = reportJson(runRules(invoices, config, "day1", input.parties, input.reissues, catalog));
     publishFiles(
       [
         { path: path.join(runDir, "rules", "day0.json"), contents: day0 },

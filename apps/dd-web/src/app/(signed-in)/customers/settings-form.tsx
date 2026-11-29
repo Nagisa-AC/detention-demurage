@@ -16,6 +16,7 @@ import {
   settingsYaml,
   type CarrierStance,
   type SettingsDraft,
+  type TermDraft,
 } from "../../../settings-draft";
 import { saveSettings, type SettingsFormState } from "./save-settings";
 
@@ -26,15 +27,18 @@ export function SettingsForm({
   configId,
   displayName,
   config,
+  terms = [],
 }: {
   customerId: string;
   configId: string;
   displayName: string;
   config: CustomerConfig | null;
+  terms?: TermDraft[];
 }) {
-  const [draft, setDraft] = useState<SettingsDraft>(() =>
-    config === null ? blankDraft({ configId, name: displayName }) : draftFromConfig(config),
-  );
+  const [draft, setDraft] = useState<SettingsDraft>(() => {
+    const base = config === null ? blankDraft({ configId, name: displayName }) : draftFromConfig(config);
+    return { ...base, terms, contractTermsPresent: terms.length > 0 };
+  });
   const [yaml, setYaml] = useState(false);
   const [state, action, pending] = useActionState(saveSettings, initial);
   const base = useId();

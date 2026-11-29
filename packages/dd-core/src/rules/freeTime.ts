@@ -42,6 +42,13 @@ const isoDate = /^\d{4}-\d{2}-\d{2}$/;
  * Day 0 and day 1 are both judged so one call can say whether they disagree.
  * Detention has no pickup date, so a detention line is not evaluable.
  */
+/** The version R3 would price from. Null when R3 would not price. */
+export function contractVersionUsed(invoice: FreeInvoice, catalog: ContractCatalog, partyId: string): string | null {
+  const facts = readFacts(invoice, catalog, partyId);
+  if (facts === null || "missing" in facts) return null;
+  return facts.versionId;
+}
+
 export function freeTime(
   invoice: FreeInvoice,
   catalog: ContractCatalog,
@@ -135,12 +142,9 @@ function readFacts(invoice: FreeInvoice, catalog: ContractCatalog, billingPartyI
   if (cited === null) return null;
   const lines = readLines(invoice);
   if (lines === null) return null;
-  const picked = pickContract(
-    catalog,
-    billingPartyId,
-    lines.map((line) => ({ charged_from: line.charged_from, charged_to: line.charged_to })),
-    invoice.currency,
-  );
+  const lastTo = [...lines].sort(byStart).at(-1)?.charged_to;
+  if (lastTo === undefined || cited.availability > lastTo) return null;
+  const picked = pickContract(catalog, billingPartyId, { from: cited.availability, to: lastTo }, invoice.currency);
   if (picked.status === "needs_info") return { missing: picked.missing };
   if (picked.status !== "priced") return null;
 

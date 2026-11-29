@@ -2,7 +2,7 @@ import { Client } from "pg";
 import {
   ReviewError,
   customerConfigSchema,
-  pickContract,
+  contractVersionUsed,
   runRules,
   type CustomerConfig,
   type ReportFinding,
@@ -193,16 +193,11 @@ function versionUsed(
   catalog: Awaited<ReturnType<typeof loadContractCatalog>>,
 ): string | null {
   if (finding.rule !== "R3" || invoice === undefined) return null;
-  const picked = pickContract(
-    catalog,
-    partyId,
-    invoice.lines.map((line) => ({ charged_from: line.charged_from, charged_to: line.charged_to })),
-    invoice.currency,
-  );
-  if (picked.status !== "priced" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(picked.versionId)) {
+  const versionId = contractVersionUsed(invoice, catalog, partyId);
+  if (versionId === null || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(versionId)) {
     return null;
   }
-  return picked.versionId;
+  return versionId;
 }
 
 async function writeSuccess(sql: ReviewSql, customerId: string, prepared: Prepared): Promise<void> {

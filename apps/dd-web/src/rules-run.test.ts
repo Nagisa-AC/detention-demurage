@@ -6,6 +6,7 @@ import {
   assignPresence,
   fixtureTruthSchema,
   parseCustomerConfig,
+  catalogFromConfig,
   runRules,
   startReview,
   stitch,
@@ -38,8 +39,9 @@ describe("rules run", () => {
     reviewed.sort((left, right) => left.number.localeCompare(right.number));
     const parties = Object.fromEntries(reviewed.map((invoice) => [invoice.number, "sample_line"]));
     for (const convention of ["day0", "day1"] as const) {
-      const cli = runRules(reviewed.map((invoice) => invoice.cli), config, convention, parties, []);
-      const web = runRules(reviewed.map((invoice) => invoice.web), config, convention, parties, []);
+      const catalog = catalogFromConfig(config);
+      const cli = runRules(reviewed.map((invoice) => invoice.cli), config, convention, parties, [], catalog);
+      const web = runRules(reviewed.map((invoice) => invoice.web), config, convention, parties, [], catalog);
       expect(slice(web), convention).toEqual(slice(cli));
     }
   });

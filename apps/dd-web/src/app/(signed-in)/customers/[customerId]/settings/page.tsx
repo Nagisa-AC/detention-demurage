@@ -1,7 +1,7 @@
 import { notFound } from "next/navigation";
-import { readCustomerSettings } from "../../../../../settings";
+import { readContractTermDrafts, readCustomerSettings } from "../../../../../settings";
 import { requireSession } from "../../../../../session";
-import { settingsCards } from "../../../../../settings-cards";
+import { settingsCards, termCards } from "../../../../../settings-cards";
 import { shellFrame } from "../../../../../shell-frame";
 import { Shell } from "../../../../../shell";
 import { SettingsView } from "../../settings-view";
@@ -17,10 +17,12 @@ export default async function CustomerSettingsPage({ params }: { params: Promise
   const customer = settings.find((item) => item.id === customerId);
   if (customer === undefined) notFound();
   const current = customer.versions[0];
+  const terms = await readContractTermDrafts(customerId);
   return (
     <Shell session={session} active="customers" theme={frame.theme} waiting={frame.waiting}>
       <SettingsView
-        cards={settingsCards(customer)}
+        cards={settingsCards(customer, termCards(terms))}
+        terms={terms}
         configId={customer.configId}
         config={current?.config ?? null}
         editable={current === undefined || current.config !== null}

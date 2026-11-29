@@ -15,9 +15,16 @@ if (url === undefined || url === "") {
         return { rows: result.rows as T[] };
       },
     });
-    process.stdout.write(
-      `Imported ${totals.versions} contract version${totals.versions === 1 ? "" : "s"} for ${totals.customers} customer${totals.customers === 1 ? "" : "s"}. Skipped ${totals.skipped}.\n`,
-    );
+    const lines = [
+      `Imported ${totals.versions} contract version${totals.versions === 1 ? "" : "s"} for ${totals.customers} customer${totals.customers === 1 ? "" : "s"}. Skipped ${totals.skipped}.`,
+    ];
+    for (const missing of totals.missingBillers) {
+      lines.push(`No biller: customer ${missing.customerId} party ${missing.partyId}`);
+    }
+    for (const customerId of totals.drifted) {
+      lines.push(`Settings differ from the imported version: ${customerId}`);
+    }
+    process.stdout.write(`${lines.join("\n")}\n`);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Contract terms could not be saved.";
     process.stderr.write(`${message}\n`);

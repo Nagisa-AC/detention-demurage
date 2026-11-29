@@ -5,6 +5,7 @@ import {
   ELEMENT_KEYS,
   assignPresence,
   fixtureTruthSchema,
+  catalogFromConfig,
   loadCustomerConfig,
   pageExtractionSchema,
   isRuleSetId,
@@ -127,8 +128,9 @@ describe("report export", () => {
     const config = loadCustomerConfig(harborPath);
     const entry = load("free_time_overbill");
     const parties = { [entry.invoice.invoice_number]: "sample_line" };
-    const day1 = runRules([entry.invoice], config, "day1", parties, []);
-    const day0 = runRules([entry.invoice], config, "day0", parties, []);
+    const catalog = catalogFromConfig(config);
+    const day1 = runRules([entry.invoice], config, "day1", parties, [], catalog);
+    const day0 = runRules([entry.invoice], config, "day0", parties, [], catalog);
     const versionId = "00000000-0000-4000-8000-0000000000aa";
     const chosen = convention(day1);
     const model = buildReport({
@@ -175,6 +177,27 @@ describe("report export", () => {
     const latest = JSON.stringify(fallback.cards) + JSON.stringify(fallback.exhibits);
     expect(latest).toContain("150.00");
     expect(latest).not.toContain("400.00");
+
+    const unrecorded = buildReport({
+      firmName: "Tidemark Recovery",
+      cityState: "New Haven, CT",
+      replyTo: "disputes@tidemark.example",
+      signerName: "Ibrahim Kebbeh",
+      signerTitle: "Principal",
+      customerName: "Harbor Home Goods",
+      reportNumber: "TMR-2026-001",
+      runId: "8f3c1a20-6b14-4d55-9c0e-1a2b3c4d5e6f",
+      finishedAt: "2026-11-18T16:00:00.000Z",
+      feeLabel: "25%",
+      rates: [{ partyId: "sample_line", bands: [{ fromDay: 1, perDay: "400.00" }] }],
+      ratesRecorded: false,
+      day0: convention(day0),
+      day1: chosen,
+      invoices: [sourceInvoice(entry.invoice, entry.truth.billing_party)],
+    });
+    const missing = JSON.stringify(unrecorded.cards) + JSON.stringify(unrecorded.exhibits);
+    expect(missing).toContain("The terms used aren't recorded.");
+    expect(missing).not.toContain("400.00");
   });
 });
 
@@ -184,8 +207,9 @@ function harborReport(only?: readonly (typeof ids)[number][]) {
   const loaded = chosen.map((id) => load(id));
   const invoices = loaded.map((entry) => (entry.invoice.invoice_number === "SYN-1002" ? reviewedMissing(entry) : entry.invoice));
   const parties = Object.fromEntries(invoices.map((invoice) => [invoice.invoice_number, "sample_line"]));
-  const day1 = runRules(invoices, config, "day1", parties, []);
-  const day0 = runRules(invoices, config, "day0", parties, []);
+  const catalog = catalogFromConfig(config);
+  const day1 = runRules(invoices, config, "day1", parties, [], catalog);
+  const day0 = runRules(invoices, config, "day0", parties, [], catalog);
   const rates = (config.contract_terms ?? []).map((term) => ({
     partyId: term.billing_party,
     bands: term.rates.filter((rate) => rate.charge === "demurrage").map((rate) => ({

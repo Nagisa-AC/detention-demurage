@@ -1,5 +1,5 @@
 import { billerKind, type CustomerConfig } from "dd-core";
-import { billerKindLabel } from "./settings-draft";
+import { billerKindLabel, type TermDraft } from "./settings-draft";
 import { feePercent, formatSavedAt, type CustomerSettings } from "./settings";
 
 export type Fact = { label: string; value: string };
@@ -21,8 +21,8 @@ export type SettingsCards = {
   history: string[];
 };
 
-/** Readable cards from the current settings version. The settings form stays separate. */
-export function settingsCards(customer: CustomerSettings): SettingsCards {
+/** Readable cards from the current settings version. Contract cards come from the tables. */
+export function settingsCards(customer: CustomerSettings, terms: TermCard[] = []): SettingsCards {
   const current = customer.versions[0];
   const history = customer.versions.map(
     (version) => `Version ${version.version} saved by ${version.createdBy} on ${formatSavedAt(version.createdAt)}`,
@@ -64,7 +64,7 @@ export function settingsCards(customer: CustomerSettings): SettingsCards {
     acceptsReal: current.config.accepts_real_documents,
     canToggleReal: true,
     carriers: carrierCards(current.config),
-    terms: (current.config.contract_terms ?? []).map((term) => termCard(term)),
+    terms,
     history,
   };
 }
@@ -110,21 +110,26 @@ function billedAs(config: CustomerConfig): string {
   return config.nvocc === null ? "NVOCC passthrough" : `NVOCC passthrough · ${config.nvocc}`;
 }
 
-function termCard(term: NonNullable<CustomerConfig["contract_terms"]>[number]): TermCard {
+export function termCards(terms: readonly TermDraft[]): TermCard[] {
+  return terms.map((term) => termCard(term));
+}
+
+function termCard(term: TermDraft): TermCard {
+  const validTo = term.validTo.trim() === "" ? "open" : term.validTo;
   return {
-    title: term.billing_party,
+    title: term.billingParty,
     facts: [
-      { label: "Carrier", value: term.billing_party },
-      { label: "Contract", value: term.service_contract },
-      { label: "Valid", value: `${term.valid_from} to ${term.valid_to}` },
-      { label: "Demurrage free days", value: `${term.demurrage.free_days} · ${term.demurrage.day_basis}` },
-      { label: "Detention free days", value: `${term.detention.free_days} · ${term.detention.day_basis}` },
+      { label: "Carrier", value: term.billingParty },
+      { label: "Contract", value: term.serviceContract },
+      { label: "Valid", value: `${term.validFrom} to ${validTo}` },
+      { label: "Demurrage free days", value: `${term.demurrageDays} · ${term.demurrageBasis}` },
+      { label: "Detention free days", value: `${term.detentionDays} · ${term.detentionBasis}` },
       { label: "Rates", value: term.rates.map(rateText).join(", ") },
     ],
   };
 }
 
-function rateText(rate: { charge: string; from_day: number; to_day?: number | undefined; per_day: string; currency: string }): string {
-  const span = rate.to_day === undefined ? `day ${rate.from_day} on` : `days ${rate.from_day}–${rate.to_day}`;
-  return `${rate.per_day} ${rate.currency}/day ${rate.charge} ${span}`;
+function rateText(rate: TermDraft["rates"][number]): string {
+  const span = rate.toDay.trim() === "" ? `day ${rate.fromDay} on` : `days ${rate.fromDay}–${rate.toDay}`;
+  return `${rate.perDay} ${rate.currency}/day ${rate.charge} ${span}`;
 }

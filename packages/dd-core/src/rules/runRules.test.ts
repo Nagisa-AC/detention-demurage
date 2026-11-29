@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { loadCustomerConfig, UNCONFIGURED_BILLING_PARTY, billerKind, type CustomerConfig } from "../config.js";
 import { ELEMENT_KEYS, type ElementKey } from "../elements.js";
+import { catalogFromConfig } from "../contracts.js";
 import { findingsCsv, reportJson } from "../findings.js";
 import { assignPresence } from "../presence.js";
 import { startReview, type ReviewedElement } from "../review.js";
@@ -37,13 +38,23 @@ const fixtureIds = [
 ] as const;
 const removed = ["free_time_start", "free_time_end", "cert_rules_compliance", "cert_no_contribution"] as const;
 
+function fixtureRules(
+  invoices: Parameters<typeof runRules>[0],
+  config: Parameters<typeof runRules>[1],
+  convention: Parameters<typeof runRules>[2],
+  parties: Parameters<typeof runRules>[3],
+  reissues: Parameters<typeof runRules>[4],
+) {
+  return runRules(invoices, config, convention, parties, reissues, catalogFromConfig(config));
+}
+
 describe("runRules", () => {
   it("matches all eight fixtures under both conventions", () => {
     const loaded = fixtureIds.map((id) => load(id));
     const invoices = loaded.map((entry) => entry.invoice);
     const parties = partyMap(invoices, "sample_line");
-    const day1 = runRules(invoices, harbor(), "day1", parties, []);
-    const day0 = runRules(invoices, harbor(), "day0", parties, []);
+    const day1 = fixtureRules(invoices, harbor(), "day1", parties, []);
+    const day0 = fixtureRules(invoices, harbor(), "day0", parties, []);
 
     expect(amounts(day1, "SYN-1004")).toEqual([{ rule: "R3", ground: "billing_error", disputable_amount: "500.00", currency: "USD" }]);
     expect(amounts(day0, "SYN-1004")).toEqual([{ rule: "R3", ground: "billing_error", disputable_amount: "750.00", currency: "USD" }]);
@@ -80,8 +91,8 @@ describe("runRules", () => {
 
     expect(day1.total_disputable).toEqual([{ currency: "USD", amount: "2700.00" }]);
     expect(day0.total_disputable).toEqual([{ currency: "USD", amount: "2950.00" }]);
-    expect(findingsCsv(day1)).toBe(findingsCsv(runRules([...invoices].reverse(), harbor(), "day1", parties, [])));
-    expect(reportJson(day1)).toBe(reportJson(runRules(invoices, harbor(), "day1", parties, [])));
+    expect(findingsCsv(day1)).toBe(findingsCsv(fixtureRules([...invoices].reverse(), harbor(), "day1", parties, [])));
+    expect(reportJson(day1)).toBe(reportJson(fixtureRules(invoices, harbor(), "day1", parties, [])));
     expect(findingsCsv(day1).endsWith("\n")).toBe(true);
     expect(findingsCsv(day1).includes("\r")).toBe(false);
 
@@ -111,11 +122,11 @@ describe("runRules", () => {
     const invoices = loaded.map((entry) => entry.invoice);
     const parties = partyMap(invoices, "sample_line");
     for (const convention of ["day0", "day1"] as const) {
-      const report = runRules(invoices, harbor(), convention, parties, []);
+      const report = fixtureRules(invoices, harbor(), convention, parties, []);
       expect(invoiceOf(report, "SYN-1005")?.disputable).toBe("500.00");
       expectCounted(report);
       for (const entry of loaded) {
-        expectCounted(runRules([entry.invoice], harbor(), convention, partyMap([entry.invoice], "sample_line"), []));
+        expectCounted(fixtureRules([entry.invoice], harbor(), convention, partyMap([entry.invoice], "sample_line"), []));
       }
     }
   });
@@ -138,7 +149,7 @@ describe("runRules", () => {
     if (expected === undefined) throw new Error("missing_elements records the review");
 
     for (const convention of ["day0", "day1"] as const) {
-      const report = runRules([reviewed], harbor(), convention, { [reviewed.invoice_number]: "sample_line" }, []);
+      const report = fixtureRules([reviewed], harbor(), convention, { [reviewed.invoice_number]: "sample_line" }, []);
       expect(report.findings).toEqual([
         expect.objectContaining({
           rule: "R1",
@@ -148,7 +159,7 @@ describe("runRules", () => {
           currency: expected.currency,
         }),
       ]);
-      expect(amounts(runRules([invoice], harbor(), convention, { [invoice.invoice_number]: "sample_line" }, []), "SYN-1002")).toEqual([]);
+      expect(amounts(fixtureRules([invoice], harbor(), convention, { [invoice.invoice_number]: "sample_line" }, []), "SYN-1002")).toEqual([]);
     }
   });
 
@@ -156,7 +167,7 @@ describe("runRules", () => {
     const later = overbillLine("SYN-9001", "2026-02-25", "2000.00");
     const earlier = earlierOverlap();
     const parties = partyMap([earlier, later], "sample_line");
-    const report = runRules([later, earlier], harbor(), "day1", parties, []);
+    const report = fixtureRules([later, earlier], harbor(), "day1", parties, []);
     expect(amounts(report, "SYN-9001")).toEqual([
       { rule: "R3", ground: "billing_error", disputable_amount: "900.00", currency: "USD" },
       { rule: "R4", ground: "billing_error", disputable_amount: "400.00", currency: "USD" },
@@ -165,17 +176,17 @@ describe("runRules", () => {
     expect(report.total_disputable).toEqual([{ currency: "USD", amount: "1000.00" }]);
     expect(invoiceOf(report, "SYN-9001")?.disputable).toBe("1000.00");
 
-    const alone = runRules([later], harbor(), "day1", partyMap([later], "sample_line"), []);
+    const alone = fixtureRules([later], harbor(), "day1", partyMap([later], "sample_line"), []);
     expect(amounts(alone, "SYN-9001").map((finding) => finding.disputable_amount)).toEqual(["900.00", "400.00"]);
     expect(alone.total_disputable).toEqual([{ currency: "USD", amount: "900.00" }]);
 
     const gap = overbillLine("SYN-9001", "2026-02-25", "2100.00");
-    const withGap = runRules([gap, earlier], harbor(), "day1", partyMap([gap, earlier], "sample_line"), []);
+    const withGap = fixtureRules([gap, earlier], harbor(), "day1", partyMap([gap, earlier], "sample_line"), []);
     expect(amounts(withGap, "SYN-9001").map((finding) => finding.disputable_amount)).toEqual(["900.00", "100.00", "400.00", "600.00"]);
     expect(withGap.total_disputable).toEqual([{ currency: "USD", amount: "1100.00" }]);
 
     const late = overbillLine("SYN-9001", "2026-04-01", "2100.00");
-    const withLate = runRules([late, earlier], harbor(), "day1", partyMap([late, earlier], "sample_line"), []);
+    const withLate = fixtureRules([late, earlier], harbor(), "day1", partyMap([late, earlier], "sample_line"), []);
     expect(amounts(withLate, "SYN-9001").map((finding) => finding.rule)).toEqual(["R2", "R3", "R4", "R4", "R5"]);
     expect(withLate.findings.find((finding) => finding.rule === "R2")?.disputable_amount).toBe("2100.00");
     expect(withLate.total_disputable).toEqual([{ currency: "USD", amount: "2100.00" }]);
@@ -187,7 +198,7 @@ describe("runRules", () => {
     const second = invoice.lines[1];
     if (first === undefined || second === undefined) throw new Error("arithmetic has two lines");
     const under = withLines(withElement(invoice, "total_due", "3150.00", "3150.00"), [first, { ...second, amount: "1400.00" }]);
-    const report = runRules([under], harbor(), "day1", partyMap([under], "sample_line"), []);
+    const report = fixtureRules([under], harbor(), "day1", partyMap([under], "sample_line"), []);
     expect(report.findings.map((finding) => finding.disputable_amount)).toEqual(["250.00"]);
     expect(report.total_disputable).toEqual([{ currency: "USD", amount: "250.00" }]);
   });
@@ -202,12 +213,12 @@ describe("runRules", () => {
     );
     const link = { invoice_number: "SYN-2003", reissue_of: original.invoice_number };
 
-    const quiet = runRules([original, onTime], harbor(), "day1", partyMap([original, onTime], "sample_line"), [link]);
+    const quiet = fixtureRules([original, onTime], harbor(), "day1", partyMap([original, onTime], "sample_line"), [link]);
     expect(quiet.findings.filter((finding) => finding.rule === "R2")).toEqual([]);
 
     const lateOriginal = withElement(original, "invoice_date", "2026-03-10", "2026-03-10");
     const lateReissue = withNumber(withElement(original, "invoice_date", "2026-05-01", "2026-05-01"), "SYN-2004");
-    const oneSide = runRules(
+    const oneSide = fixtureRules(
       [lateOriginal, lateReissue],
       harbor(),
       "day1",
@@ -216,12 +227,12 @@ describe("runRules", () => {
     );
     expect(oneSide.findings.filter((finding) => finding.rule === "R2")).toEqual([]);
 
-    const reported = runRules([original, bothLate], harbor(), "day0", partyMap([original, bothLate], "sample_line"), [link]);
+    const reported = fixtureRules([original, bothLate], harbor(), "day0", partyMap([original, bothLate], "sample_line"), [link]);
     expect(reported.findings.filter((finding) => finding.rule === "R2")).toEqual([
       expect.objectContaining({ invoice_id: "SYN-2003", disputable_amount: "800.00", currency: "USD" }),
     ]);
 
-    const separate = runRules([original, ownClock], harbor(), "day1", partyMap([original, ownClock], "sample_line"), [link]);
+    const separate = fixtureRules([original, ownClock], harbor(), "day1", partyMap([original, ownClock], "sample_line"), [link]);
     expect(separate.findings.filter((finding) => finding.rule === "R2")).toEqual([]);
   });
 
@@ -229,7 +240,7 @@ describe("runRules", () => {
     const earlier = load("duplicate_a").invoice;
     const later = load("duplicate_b").invoice;
     const twin = withNumber(later, "SYN-1099");
-    const report = runRules([twin, earlier, later], harbor(), "day1", partyMap([earlier, later, twin], "sample_line"), []);
+    const report = fixtureRules([twin, earlier, later], harbor(), "day1", partyMap([earlier, later, twin], "sample_line"), []);
     expect(overlapOf(report, "SYN-1007")).toEqual([
       { rule: "R5", ground: "duplicate_charge", overlapping_days: 3, disputable_amount: "600.00", currency: "USD" },
     ]);
@@ -240,15 +251,15 @@ describe("runRules", () => {
   it("uses the resolved party id and never the printed name", () => {
     const earlier = load("duplicate_a").invoice;
     const later = load("duplicate_b").invoice;
-    const split = runRules([earlier, later], harbor(), "day1", { "SYN-1006": "sample_line", "SYN-1007": "cobalt_line" }, []);
+    const split = fixtureRules([earlier, later], harbor(), "day1", { "SYN-1006": "sample_line", "SYN-1007": "cobalt_line" }, []);
     expect(split.findings.filter((finding) => finding.rule === "R5")).toEqual([]);
 
     const named = load("free_time_overbill").invoice;
-    const report = runRules([named], harbor(), "day1", { "SYN-1004": "Sample Line Logistics" }, []);
+    const report = fixtureRules([named], harbor(), "day1", { "SYN-1004": "Sample Line Logistics" }, []);
     expect(report.findings.filter((finding) => finding.rule === "R3")).toEqual([]);
     expect(outcome(report, "SYN-1004", "R3")?.outcome).toBe("not_evaluable");
 
-    const missing = runRules([earlier, later], harbor(), "day1", { "SYN-1006": "sample_line" }, []);
+    const missing = fixtureRules([earlier, later], harbor(), "day1", { "SYN-1006": "sample_line" }, []);
     expect(missing.findings.filter((finding) => finding.rule === "R5")).toEqual([]);
     expect(outcome(missing, "SYN-1007", "R5")?.outcome).toBe("not_evaluable");
     expect(outcome(missing, "SYN-1006", "R5")?.outcome).toBe("none");
@@ -257,12 +268,12 @@ describe("runRules", () => {
   it("lists an NVOCC invoice as needs_info and leaves it out of the total", () => {
     const invoice = load("late_37").invoice;
     const config = { ...harbor(), billing_party_kinds: { sample_line: "nvocc" as const } };
-    const report = runRules([invoice], config, "day1", partyMap([invoice], "sample_line"), []);
+    const report = fixtureRules([invoice], config, "day1", partyMap([invoice], "sample_line"), []);
     expect(report.invoices.find((row) => row.invoice_id === "SYN-1003")?.rule_set).toBe("part541_nvocc");
     expect(report.findings.filter((finding) => finding.rule === "R2")).toEqual([]);
     expect(report.needs_info).toEqual([
       { invoice_id: "SYN-1003", rule: "R2" },
-      { invoice_id: "SYN-1003", missing: "no contract version covers these charge dates", rule: "R3" },
+      { invoice_id: "SYN-1003", missing: "no contract version covers this free-time period", rule: "R3" },
     ]);
     expect(report.total_disputable).toEqual([{ currency: "USD", amount: "0.00" }]);
   });
@@ -270,17 +281,17 @@ describe("runRules", () => {
   it("ignores the deprecated billed-party role when the biller is an ocean carrier", () => {
     const invoice = load("late_37").invoice;
     const config = { ...harbor(), billed_party_role: "nvocc_passthrough" as const, nvocc: "Harbor Forwarding" };
-    const report = runRules([invoice], config, "day1", partyMap([invoice], "sample_line"), []);
+    const report = fixtureRules([invoice], config, "day1", partyMap([invoice], "sample_line"), []);
     expect(report.findings.some((finding) => finding.rule === "R2" && finding.rule_set === "part541")).toBe(true);
     expect(report.needs_info).toEqual([
-      { invoice_id: "SYN-1003", missing: "no contract version covers these charge dates", rule: "R3" },
+      { invoice_id: "SYN-1003", missing: "no contract version covers this free-time period", rule: "R3" },
     ]);
   });
 
   it("marks do-not-pursue findings and leaves them out of the total", () => {
     const late = load("late_37").invoice;
     const arith = load("arithmetic").invoice;
-    const report = runRules(
+    const report = fixtureRules(
       [late, arith],
       harbor(),
       "day1",
@@ -302,7 +313,7 @@ describe("runRules", () => {
   it("counts a reissued overbill once", () => {
     const original = load("free_time_overbill").invoice;
     const reissue = withNumber(original, "SYN-2004");
-    const report = runRules([original, reissue], harbor(), "day1", partyMap([original, reissue], "sample_line"), [
+    const report = fixtureRules([original, reissue], harbor(), "day1", partyMap([original, reissue], "sample_line"), [
       { invoice_number: "SYN-2004", reissue_of: "SYN-1004" },
     ]);
     const originals = report.findings.filter((finding) => finding.invoice_id === "SYN-1004");
@@ -328,7 +339,7 @@ describe("runRules", () => {
       withLines(withElement(original, "total_due", "2950.00", "2950.00"), [{ ...first, amount: "1500.00" }, second]),
       "SYN-2005",
     );
-    const report = runRules([original, reissue], harbor(), "day1", partyMap([original, reissue], "sample_line"), [
+    const report = fixtureRules([original, reissue], harbor(), "day1", partyMap([original, reissue], "sample_line"), [
       { invoice_number: "SYN-2005", reissue_of: original.invoice_number },
     ]);
     expect(report.findings.map((finding) => ({ invoice_id: finding.invoice_id, amount: finding.disputable_amount, superseded_by: finding.superseded_by }))).toEqual([
@@ -372,7 +383,7 @@ describe("findings report", () => {
 
   it("prefixes a citation taken from the invoice", () => {
     const invoice = withElement(load("arithmetic").invoice, "applicable_rule", "=SUM(A1)", "=SUM(A1)");
-    const csv = findingsCsv(runRules([invoice], harbor(), "day1", partyMap([invoice], "sample_line"), []));
+    const csv = findingsCsv(fixtureRules([invoice], harbor(), "day1", partyMap([invoice], "sample_line"), []));
     expect(csv).toContain("'=SUM(A1)");
     expect(csv.includes(",=SUM(A1)")).toBe(false);
   });
@@ -644,7 +655,7 @@ describe("rule set by biller kind and invoice date", () => {
   it("covers every cell of the rule-set table", () => {
     for (const cell of cells) {
       const invoice = onDate(load("clean").invoice, cell.date);
-      const report = runRules([invoice], kindConfig(cell.kind), "day1", { [invoice.invoice_number]: "sample_line" }, []);
+      const report = fixtureRules([invoice], kindConfig(cell.kind), "day1", { [invoice.invoice_number]: "sample_line" }, []);
       const row = report.invoices[0];
       expect(row?.rule_set, `${cell.kind} ${cell.date}`).toBe(cell.id);
       expect(outcome(report, invoice.invoice_number, "R1")?.outcome, `${cell.kind} ${cell.date} R1`).toBe(cell.r1);
@@ -672,12 +683,12 @@ describe("rule set by biller kind and invoice date", () => {
 
   it("does not cite a pre-2024 carrier for invoice_due_date, and does cite a missing free-time start", () => {
     const dueOnly = absentOn(load("clean"), ["invoice_due_date"], "2023-06-01");
-    const dueReport = runRules([dueOnly], harbor(), "day1", { [dueOnly.invoice_number]: "sample_line" }, []);
+    const dueReport = fixtureRules([dueOnly], harbor(), "day1", { [dueOnly.invoice_number]: "sample_line" }, []);
     expect(dueReport.findings.filter((finding) => finding.rule === "R1")).toEqual([]);
     expect(outcome(dueReport, dueOnly.invoice_number, "R1")?.outcome).toBe("none");
 
     const missingStart = absentOn(load("clean"), ["invoice_due_date", "free_time_start"], "2023-06-01");
-    const startReport = runRules([missingStart], harbor(), "day1", { [missingStart.invoice_number]: "sample_line" }, []);
+    const startReport = fixtureRules([missingStart], harbor(), "day1", { [missingStart.invoice_number]: "sample_line" }, []);
     const finding = startReport.findings.find((item) => item.rule === "R1");
     expect(finding?.rule_set).toBe("osra_2022_carrier");
     expect(finding?.rule_version).toBe(2);
@@ -688,7 +699,7 @@ describe("rule set by biller kind and invoice date", () => {
 
   it("does not flag a 2023 invoice issued 40 days after the last charge", () => {
     const invoice = withChargeDates(onDate(load("clean").invoice, "2023-06-01"), "2023-04-20", "2023-04-22");
-    const report = runRules([invoice], harbor(), "day1", { [invoice.invoice_number]: "sample_line" }, []);
+    const report = fixtureRules([invoice], harbor(), "day1", { [invoice.invoice_number]: "sample_line" }, []);
     expect(report.findings.filter((finding) => finding.rule === "R2")).toEqual([]);
     expect(outcome(report, invoice.invoice_number, "R2")?.outcome).toBe("not_applicable");
     expect(report.invoices[0]?.rule_set).toBe("osra_2022_carrier");
@@ -696,7 +707,7 @@ describe("rule set by biller kind and invoice date", () => {
 
   it("marks R1 not applicable on a 2023 terminal invoice", () => {
     const invoice = onDate(load("clean").invoice, "2023-08-01");
-    const report = runRules([invoice], kindConfig("terminal"), "day1", { [invoice.invoice_number]: "sample_line" }, []);
+    const report = fixtureRules([invoice], kindConfig("terminal"), "day1", { [invoice.invoice_number]: "sample_line" }, []);
     expect(outcome(report, invoice.invoice_number, "R1")?.outcome).toBe("not_applicable");
     expect(report.findings.filter((finding) => finding.rule === "R1")).toEqual([]);
     expect(report.invoices[0]?.rule_set).toBe("osra_2022_other");
@@ -704,23 +715,26 @@ describe("rule set by biller kind and invoice date", () => {
 
   it("returns needs_info for a 2025 NVOCC invoice with no upstream invoice date", () => {
     const invoice = onDate(load("clean").invoice, "2025-02-02");
-    const report = runRules([invoice], kindConfig("nvocc"), "day1", { [invoice.invoice_number]: "sample_line" }, []);
+    const report = fixtureRules([invoice], kindConfig("nvocc"), "day1", { [invoice.invoice_number]: "sample_line" }, []);
     expect(outcome(report, invoice.invoice_number, "R2")?.outcome).toBe("needs_info");
-    expect(report.needs_info).toEqual([
-      { invoice_id: invoice.invoice_number, rule: "R2" },
-      { invoice_id: invoice.invoice_number, missing: "no contract version covers these charge dates", rule: "R3" },
-    ]);
+    expect(report.needs_info).toEqual([{ invoice_id: invoice.invoice_number, rule: "R2" }]);
+    expect(outcome(report, invoice.invoice_number, "R3")?.outcome).toBe("not_evaluable");
     expect(report.findings.filter((finding) => finding.rule === "R2")).toEqual([]);
     expect(report.invoices[0]?.rule_set).toBe("part541_nvocc");
   });
 
   it("picks the set from the latest charge when the invoice date is confirmed absent", () => {
     const entry = load("clean");
-    const in2023 = withChargeDates(absentOn(entry, ["invoice_date"], "2023-06-01"), "2023-04-20", "2023-04-22");
+    const in2023 = withElement(
+      withChargeDates(absentOn(entry, ["invoice_date"], "2023-06-01"), "2023-04-20", "2023-04-22"),
+      "container_availability_date",
+      "2023-04-18",
+      "2023-04-18",
+    );
     const term = harbor().contract_terms?.[0];
     if (term === undefined) throw new Error("harbor has a contract");
     const covered = { ...harbor(), contract_terms: [{ ...term, valid_from: "2023-01-01", valid_to: "2023-12-31" }] };
-    const report = runRules([in2023], covered, "day1", { [in2023.invoice_number]: "sample_line" }, []);
+    const report = fixtureRules([in2023], covered, "day1", { [in2023.invoice_number]: "sample_line" }, []);
     expect(report.invoices[0]?.rule_set).toBe("osra_2022_carrier");
     expect(outcome(report, in2023.invoice_number, "R2")?.outcome).toBe("needs_info");
     for (const rule of ["R3", "R4"] as const) {
@@ -732,7 +746,7 @@ describe("rule set by biller kind and invoice date", () => {
     expect(outcome(report, in2023.invoice_number, "R5")?.outcome).toBe("not_evaluable");
 
     const after = withChargeDates(absentOn(entry, ["invoice_date"], "2026-02-02"), "2024-05-28", "2024-06-02");
-    const part541 = runRules([after], harbor(), "day1", { [after.invoice_number]: "sample_line" }, []);
+    const part541 = fixtureRules([after], harbor(), "day1", { [after.invoice_number]: "sample_line" }, []);
     const finding = part541.findings.find((item) => item.rule === "R1");
     expect(part541.invoices[0]?.rule_set).toBe("part541");
     expect(finding?.citations).toContain("46 CFR 541.6(b)(1)");
@@ -740,14 +754,14 @@ describe("rule set by biller kind and invoice date", () => {
     expect(outcome(part541, after.invoice_number, "R2")?.outcome).toBe("needs_info");
 
     const terminal = withChargeDates(absentOn(entry, ["invoice_date"], "2023-06-01"), "2023-04-20", "2023-04-22");
-    const terminalReport = runRules([terminal], kindConfig("terminal"), "day1", { [terminal.invoice_number]: "sample_line" }, []);
+    const terminalReport = fixtureRules([terminal], kindConfig("terminal"), "day1", { [terminal.invoice_number]: "sample_line" }, []);
     expect(terminalReport.invoices[0]?.rule_set).toBe("osra_2022_other");
   });
 
   it("holds every rule when a charged date cannot be read or the invoice date is unresolved", () => {
     const missing = absentOn(load("clean"), ["invoice_date"], "2026-02-02");
     const broken = withChargeDates(missing, "2024-06-01", "not-a-date");
-    const held = runRules([broken], harbor(), "day1", { [broken.invoice_number]: "sample_line" }, []);
+    const held = fixtureRules([broken], harbor(), "day1", { [broken.invoice_number]: "sample_line" }, []);
     expect(held.invoices[0]?.rule_set).toBeNull();
     expect(held.findings).toEqual([]);
     for (const rule of ["R1", "R2", "R3", "R4", "R5"] as const) {
@@ -756,14 +770,14 @@ describe("rule set by biller kind and invoice date", () => {
 
     const unread = load("clean").invoice;
     unread.elements = { ...unread.elements, invoice_date: { state: "unreadable", text: "sometime", page: 1 } };
-    const unreadable = runRules([withChargeDates(unread, "2026-06-01", "2026-06-02")], harbor(), "day1", { [unread.invoice_number]: "sample_line" }, []);
+    const unreadable = fixtureRules([withChargeDates(unread, "2026-06-01", "2026-06-02")], harbor(), "day1", { [unread.invoice_number]: "sample_line" }, []);
     expect(unreadable.invoices[0]?.rule_set).toBeNull();
     expect(unreadable.not_evaluable.map((note) => note.rule)).toEqual(["R1", "R2", "R3", "R4", "R5"]);
   });
 
   it("holds a 2023 invoice from a party that is not in the customer config", () => {
     const invoice = onDate(load("clean").invoice, "2023-06-01");
-    const report = runRules([invoice], harbor(), "day1", { [invoice.invoice_number]: "retired_line" }, []);
+    const report = fixtureRules([invoice], harbor(), "day1", { [invoice.invoice_number]: "retired_line" }, []);
     expect(report.findings).toEqual([]);
     expect(report.invoices[0]?.rule_set).toBeNull();
     for (const rule of ["R1", "R2", "R3", "R4", "R5"] as const) {
@@ -777,8 +791,8 @@ describe("rule set by biller kind and invoice date", () => {
   it("keeps two customers' kinds apart when they name the same party", () => {
     const invoice = onDate(load("clean").invoice, "2023-04-04");
     const parties = { [invoice.invoice_number]: "sample_line" };
-    const carrier = runRules([invoice], kindConfig("ocean_carrier"), "day1", parties, []);
-    const terminal = runRules([invoice], kindConfig("terminal"), "day1", parties, []);
+    const carrier = fixtureRules([invoice], kindConfig("ocean_carrier"), "day1", parties, []);
+    const terminal = fixtureRules([invoice], kindConfig("terminal"), "day1", parties, []);
     expect(carrier.invoices[0]?.rule_set).toBe("osra_2022_carrier");
     expect(terminal.invoices[0]?.rule_set).toBe("osra_2022_other");
     expect(outcome(carrier, invoice.invoice_number, "R1")?.outcome).toBe("none");
@@ -791,7 +805,7 @@ describe("rule set by biller kind and invoice date", () => {
       ...absentOn(entry, ["container_availability_date", "port_of_discharge", "earliest_return_date"], "2023-06-01"),
       movement: "export" as const,
     };
-    const report = runRules([invoice], harbor(), "day1", { [invoice.invoice_number]: "sample_line" }, []);
+    const report = fixtureRules([invoice], harbor(), "day1", { [invoice.invoice_number]: "sample_line" }, []);
     const finding = report.findings.find((item) => item.rule === "R1");
     expect(finding?.citations).toEqual([
       "46 U.S.C. 41104(d)(2)(A)",
@@ -799,20 +813,20 @@ describe("rule set by biller kind and invoice date", () => {
       "46 U.S.C. 41104(d)(2)(D)",
     ]);
     const imported = absentOn(entry, ["earliest_return_date"], "2023-06-01");
-    const importReport = runRules([imported], harbor(), "day1", { [imported.invoice_number]: "sample_line" }, []);
+    const importReport = fixtureRules([imported], harbor(), "day1", { [imported.invoice_number]: "sample_line" }, []);
     expect(importReport.findings.filter((item) => item.rule === "R1")).toEqual([]);
   });
 
   it("keeps the biller kind when the invoice date is inferred from the charges", () => {
     const entry = load("clean");
     const nvocc = withChargeDates(absentOn(entry, ["invoice_date"], "2026-02-02"), "2024-05-28", "2024-05-29");
-    const nvoccReport = runRules([nvocc], kindConfig("nvocc"), "day1", { [nvocc.invoice_number]: "sample_line" }, []);
+    const nvoccReport = fixtureRules([nvocc], kindConfig("nvocc"), "day1", { [nvocc.invoice_number]: "sample_line" }, []);
     expect(nvoccReport.invoices[0]?.rule_set).toBe("part541_nvocc");
     expect(nvoccReport.findings.find((item) => item.rule === "R1")?.citations).toContain("46 CFR 541.6(b)(1)");
     expect(outcome(nvoccReport, nvocc.invoice_number, "R2")?.outcome).toBe("needs_info");
 
     const trucker = withChargeDates(absentOn(entry, ["invoice_date"], "2026-02-02"), "2024-05-28", "2024-05-29");
-    const truckerReport = runRules([trucker], kindConfig("trucker"), "day1", { [trucker.invoice_number]: "sample_line" }, []);
+    const truckerReport = fixtureRules([trucker], kindConfig("trucker"), "day1", { [trucker.invoice_number]: "sample_line" }, []);
     expect(truckerReport.invoices[0]?.rule_set).toBe("contract_only");
     expect(truckerReport.findings.filter((item) => item.rule === "R1")).toEqual([]);
     expect(outcome(truckerReport, trucker.invoice_number, "R2")?.outcome).toBe("not_applicable");
@@ -826,7 +840,7 @@ describe("rule set by biller kind and invoice date", () => {
       container_availability_date: { state: "not_applicable", page: null },
       port_of_discharge: { state: "not_applicable", page: null },
     };
-    const report = runRules([invoice], harbor(), "day1", { [invoice.invoice_number]: "sample_line" }, []);
+    const report = fixtureRules([invoice], harbor(), "day1", { [invoice.invoice_number]: "sample_line" }, []);
     expect(outcome(report, invoice.invoice_number, "R1")?.outcome).toBe("not_evaluable");
     expect(report.findings.filter((item) => item.rule === "R1")).toEqual([]);
   });
@@ -848,7 +862,7 @@ function kindConfig(kind: BillerKind): CustomerConfig {
 }
 
 function runSet(invoice: RunInvoice, kind: BillerKind): RuleSetId | null {
-  const report = runRules([invoice], kindConfig(kind), "day1", { [invoice.invoice_number]: "sample_line" }, []);
+  const report = fixtureRules([invoice], kindConfig(kind), "day1", { [invoice.invoice_number]: "sample_line" }, []);
   return report.invoices[0]?.rule_set ?? null;
 }
 

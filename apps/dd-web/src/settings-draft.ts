@@ -1,4 +1,4 @@
-import type { CustomerConfig } from "dd-core";
+import type { ContractCatalog, ContractVersionView, CustomerConfig } from "dd-core";
 import { stringifyCustomerConfig } from "dd-core/config-write";
 
 export type CarrierStance = "pursue" | "skip" | "covered";
@@ -31,6 +31,8 @@ export type TermDraft = {
   sourceKind: string;
   validFrom: string;
   validTo: string;
+  /** The version this form opened. Empty when the contract has no saved version yet. */
+  openedVersionId: string;
   demurrageDays: string;
   demurrageBasis: string;
   detentionDays: string;
@@ -128,9 +130,50 @@ export function draftFromConfig(config: CustomerConfig): SettingsDraft {
     retentionDays: String(config.retention_days_after_close),
     acceptsRealDocuments: config.accepts_real_documents,
     storeContractTerms: config.store_contract_terms === undefined ? null : config.store_contract_terms,
-    contractTermsPresent: config.contract_terms !== undefined,
+    contractTermsPresent: false,
     termChange: "",
-    terms: (config.contract_terms ?? []).map(termFromConfig),
+    terms: [],
+  };
+}
+
+/** The live version of each contract, the one the form edits. The config copy is not read. */
+export function termDraftsFromCatalog(catalog: ContractCatalog): TermDraft[] {
+  const latest = new Map<string, ContractVersionView>();
+  for (const version of catalog) {
+    if (version.supersededBy !== null) continue;
+    const current = latest.get(version.contractId);
+    if (current === undefined || version.version > current.version) latest.set(version.contractId, version);
+  }
+  return [...latest.values()]
+    .sort((left, right) => left.partyId.localeCompare(right.partyId) || left.reference.localeCompare(right.reference))
+    .map(draftFromVersion);
+}
+
+function draftFromVersion(version: ContractVersionView): TermDraft {
+  const demurrage = version.terms.find((term) => term.kind === "free_time" && term.charge === "demurrage");
+  const detention = version.terms.find((term) => term.kind === "free_time" && term.charge === "detention");
+  return {
+    billingParty: version.partyId,
+    serviceContract: version.reference,
+    sourceKind: version.sourceKind,
+    validFrom: version.effectiveFrom,
+    validTo: version.effectiveTo ?? "",
+    openedVersionId: version.id,
+    demurrageDays: demurrage?.kind === "free_time" ? String(demurrage.freeDays) : "0",
+    demurrageBasis: demurrage?.kind === "free_time" ? demurrage.dayBasis : "calendar",
+    detentionDays: detention?.kind === "free_time" ? String(detention.freeDays) : "0",
+    detentionBasis: detention?.kind === "free_time" ? detention.dayBasis : "calendar",
+    rates: version.terms.flatMap((term) =>
+      term.kind === "rate"
+        ? [{
+            charge: term.charge,
+            fromDay: String(term.fromDay),
+            toDay: term.toDay === null ? "" : String(term.toDay),
+            perDay: term.perDay,
+            currency: term.currency,
+          }]
+        : [],
+    ),
   };
 }
 
@@ -180,6 +223,7 @@ export function addTerm(draft: SettingsDraft): SettingsDraft {
     sourceKind: "service_contract",
     validFrom: "",
     validTo: "",
+    openedVersionId: "",
     demurrageDays: "0",
     demurrageBasis: "calendar",
     detentionDays: "0",
@@ -307,27 +351,6 @@ function canonicalPercent(input: string): string {
   return tail === "" ? head : `${head}.${tail}`;
 }
 
-function termFromConfig(term: NonNullable<CustomerConfig["contract_terms"]>[number]): TermDraft {
-  return {
-    billingParty: term.billing_party,
-    serviceContract: term.service_contract,
-    sourceKind: term.source_kind ?? "service_contract",
-    validFrom: term.valid_from,
-    validTo: term.valid_to ?? "",
-    demurrageDays: String(term.demurrage.free_days),
-    demurrageBasis: term.demurrage.day_basis,
-    detentionDays: String(term.detention.free_days),
-    detentionBasis: term.detention.day_basis,
-    rates: term.rates.map((rate) => ({
-      charge: rate.charge,
-      fromDay: String(rate.from_day),
-      toDay: rate.to_day === undefined ? "" : String(rate.to_day),
-      perDay: rate.per_day,
-      currency: rate.currency,
-    })),
-  };
-}
-
 function termDocument(term: TermDraft): Record<string, unknown> {
   const document: Record<string, unknown> = {
     billing_party: term.billingParty,
@@ -369,6 +392,7 @@ function isTermDraft(value: unknown): value is TermDraft {
     typeof term.sourceKind === "string" &&
     typeof term.validFrom === "string" &&
     typeof term.validTo === "string" &&
+    typeof term.openedVersionId === "string" &&
     typeof term.demurrageDays === "string" &&
     typeof term.demurrageBasis === "string" &&
     typeof term.detentionDays === "string" &&

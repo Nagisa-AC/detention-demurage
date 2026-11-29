@@ -27,6 +27,11 @@ export async function saveSettings(_previous: SettingsFormState, formData: FormD
       yaml: settingsYaml(draft),
       actor: session.name,
       termChange: draft.termChange === "" ? null : draft.termChange,
+      opened: draft.terms.map((term) => ({
+        partyId: term.billingParty,
+        reference: term.serviceContract,
+        versionId: term.openedVersionId,
+      })),
     });
     if (result.ok) {
       revalidatePath("/customers");

@@ -206,6 +206,8 @@ model ContractVersion {
   note          String    @default("")
   createdBy     String    @map("created_by")
   createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  /// The transaction that inserted this version. Terms may be inserted only in that same transaction.
+  creatingTxid  BigInt    @default(dbgenerated("txid_current()")) @map("creating_txid")
   supersededBy  String?   @map("superseded_by") @db.Uuid
 
   customer   Customer        @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
@@ -543,7 +545,7 @@ model ReportExport {
   series           String
   year             Int
   sequence         Int
-  settingsVersion  Int      @map("settings_version")
+  settingsVersion  Int?     @map("settings_version")
   firmVersion      Int      @map("firm_version")
   convention       String
   pdfSha256        String   @map("pdf_sha256") @db.Char(64)

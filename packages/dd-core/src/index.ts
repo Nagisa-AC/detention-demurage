@@ -81,7 +81,7 @@ export type { RequiredElementsResult, RuleInvoice } from "./rules/requiredElemen
 export { lateIssuance } from "./rules/lateIssuance.js";
 export type { LateConfig, LateInvoice, LateResult } from "./rules/lateIssuance.js";
 
-export { freeTime } from "./rules/freeTime.js";
+export { contractVersionUsed, freeTime } from "./rules/freeTime.js";
 export type { FreeInvoice, FreeLine, FreeResult } from "./rules/freeTime.js";
 
 export { arithmetic } from "./rules/arithmetic.js";

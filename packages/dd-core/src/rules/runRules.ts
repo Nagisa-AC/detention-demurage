@@ -1,5 +1,5 @@
 import { Decimal } from "decimal.js";
-import { catalogFromConfig, type ContractCatalog } from "../contracts.js";
+import type { ContractCatalog } from "../contracts.js";
 import { billerKind, billingPartyListed, type CustomerConfig } from "../config.js";
 import { ELEMENT_KEYS, type ElementKey } from "../elements.js";
 import { isUnreadable, parseDate, type DayConvention } from "../normalize/dates.js";
@@ -132,7 +132,7 @@ export function runRules(
   const r5Findings = duplicateResult.outcome === "finding" ? duplicateResult.findings : [];
   const r5Blocked = new Set(duplicateResult.not_evaluable);
 
-  const catalog = contracts ?? catalogFromConfig(config);
+  const catalog = contracts ?? [];
   const judged = invoices.map((invoice) =>
     judgeInvoice(invoice, invoices, config, catalog, convention, parties, reissues, repeated.has(invoice.invoice_number)),
   );
