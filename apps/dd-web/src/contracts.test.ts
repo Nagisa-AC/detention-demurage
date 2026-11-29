@@ -27,7 +27,7 @@ let app: Client;
 describe("contract versions", () => {
 
   beforeAll(async () => {
-    const ownerUrl = testDatabaseUrl();
+    const ownerUrl = contractDatabaseUrl();
     await ensureDatabase(ownerUrl);
     await ensureAppRole(ownerUrl);
     execFileSync("pnpm", ["exec", "prisma", "migrate", "deploy"], {
@@ -322,8 +322,8 @@ describe("contract versions", () => {
     if (openedId === undefined) throw new Error("missing version");
     const corrected = yearConfig("2026-02-01", "2026-02-28", 9);
     const yaml = stringifyCustomerConfig(corrected);
-    const left = new Client({ connectionString: testDatabaseUrl() });
-    const right = new Client({ connectionString: testDatabaseUrl() });
+    const left = new Client({ connectionString: contractDatabaseUrl() });
+    const right = new Client({ connectionString: contractDatabaseUrl() });
     await left.connect();
     await right.connect();
     try {
@@ -384,6 +384,12 @@ describe("contract versions", () => {
     expect(await count(customerId, "ContractVersion")).toBe(1);
   });
 });
+
+function contractDatabaseUrl(): string {
+  const url = new URL(testDatabaseUrl());
+  url.pathname = "/dd_contract_test";
+  return url.toString();
+}
 
 function sql(): SettingsSql {
   return clientSql(app);
