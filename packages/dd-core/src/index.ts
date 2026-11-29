@@ -119,6 +119,36 @@ export {
   unresolvedFragmentSchema,
 } from "./schema.js";
 
+export {
+  DECIDED_FINDING_MISMATCH,
+  FINDING_STATUSES,
+  FindingStatusError,
+  LEDGER_KINDS,
+  QUALIFYING_LEDGER_KINDS,
+  findingIdentity,
+  findingMismatches,
+  isQualifyingKind,
+  netOf,
+  planQualifyingEntry,
+  planReversal,
+  planSendTransition,
+  planStaffTransition,
+  realizedNet,
+  reversalRoom,
+} from "./finding-status.js";
+export type {
+  FindingIdentity,
+  FindingPart,
+  FindingStatusName,
+  LedgerKind,
+  LedgerView,
+  MismatchRun,
+  MismatchStatus,
+  QualifyingLedgerKind,
+  StaffStep,
+  StatusWrite,
+} from "./finding-status.js";
+
 export type {
   ChargeLine,
   ElementConflict,

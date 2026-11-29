@@ -8,6 +8,7 @@ import {
   type RunReport,
 } from "dd-core";
 import { shownPartyId } from "./billing-party";
+import { linkFinding } from "./finding-status";
 import type { ReviewSql } from "./review-data";
 import { buildRunInvoice, RulesInputError, type StoredChargeLine, type StoredRulesInvoice } from "./rules-input";
 import { readDecisions, type StoredElement } from "./review-view";
@@ -215,15 +216,23 @@ async function insertFinding(
   row: Prepared["findings"][number],
 ): Promise<void> {
   const finding = row.finding;
+  const statusId = await linkFinding(sql, {
+    customerId,
+    invoiceId: row.invoiceId,
+    rule: finding.rule,
+    ground: finding.ground,
+    lineIds: finding.line_ids,
+    evidence: finding.evidence,
+  });
   await sql.query(
     `INSERT INTO "Finding" (
        customer_id, invoice_id, processing_run_id, rule, rule_version, ground,
        citations, line_ids, expected, actual, disputable_amount, currency,
-       evidence, explain, convention, rule_set
+       evidence, explain, convention, rule_set, finding_status_id
      ) VALUES (
        $1::uuid, $2::uuid, $3::uuid, $4, $5, $6,
        $7::jsonb, $8::jsonb, $9, $10, $11::numeric, $12,
-       $13::jsonb, $14, $15, $16
+       $13::jsonb, $14, $15, $16, $17::uuid
      )`,
     [
       customerId,
@@ -242,6 +251,7 @@ async function insertFinding(
       finding.explain,
       row.convention,
       finding.rule_set ?? null,
+      statusId,
     ],
   );
 }

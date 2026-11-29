@@ -36,6 +36,7 @@ model Customer {
   shipments      Shipment[]
   trips          ContainerTrip[]
   allocations    ChargeAllocation[]
+  findingStatuses FindingStatus[]
 
   @@map("Customer")
 }
@@ -83,8 +84,9 @@ model Invoice {
   elementValues ElementValue[]
   chargeLines   ChargeLine[]
   runs          ProcessingRun[]
-  findings      Finding[]
-  shipments     Shipment[]
+  findings        Finding[]
+  findingStatuses FindingStatus[]
+  shipments       Shipment[]
 
   @@unique([id, customerId])
   @@index([customerId])
@@ -144,7 +146,8 @@ model ChargeLine {
 
   customer    Customer           @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   invoice     Invoice            @relation(fields: [invoiceId], references: [id], onDelete: Restrict, onUpdate: Restrict)
-  allocation  ChargeAllocation?
+  allocation    ChargeAllocation?
+  ledgerEntries LedgerEntry[]
 
   @@unique([invoiceId, lineId])
   @@unique([id, customerId])
@@ -282,14 +285,54 @@ model Finding {
   convention       String?
   /// Null on a finding stored before rule sets. New findings always set it.
   ruleSet          String? @map("rule_set")
+  /// Null on a finding stored before statuses. A rules run sets it.
+  findingStatusId  String? @map("finding_status_id") @db.Uuid
 
-  customer      Customer      @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
-  invoice       Invoice       @relation(fields: [invoiceId], references: [id], onDelete: Restrict, onUpdate: Restrict)
-  processingRun ProcessingRun @relation(fields: [processingRunId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  customer      Customer       @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  invoice       Invoice        @relation(fields: [invoiceId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  processingRun ProcessingRun  @relation(fields: [processingRunId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  findingStatus FindingStatus? @relation(fields: [findingStatusId, customerId], references: [id, customerId], onDelete: Restrict, onUpdate: Restrict)
 
   @@index([customerId])
   @@index([invoiceId])
+  @@index([findingStatusId])
   @@map("Finding")
+}
+
+/// One money status for a finding identity. Day 0 and day 1 share the row.
+/// The row is created at identified and then updated one step at a time.
+/// A rules run never deletes it. The realized total is not stored here.
+model FindingStatus {
+  id                 String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId         String   @map("customer_id") @db.Uuid
+  invoiceId          String   @map("invoice_id") @db.Uuid
+  rule               String
+  ground             String
+  part               String
+  lineKey            String   @map("line_key")
+  status             String   @default("identified")
+  approvedConvention String?  @map("approved_convention")
+  approvedBy         String?  @map("approved_by")
+  approvalSource     String?  @map("approval_source")
+  instructionNote    String?  @map("instruction_note")
+  submissionId       String?  @map("submission_id") @db.Uuid
+  replyRef           String?  @map("reply_ref")
+  agreedAmount       Decimal? @map("agreed_amount") @db.Decimal(12, 2)
+  agreedCurrency     String?  @map("agreed_currency") @db.VarChar(3)
+  dropReason         String?  @map("drop_reason")
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  customer      Customer      @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  invoice       Invoice       @relation(fields: [invoiceId, customerId], references: [id, customerId], onDelete: Restrict, onUpdate: Restrict)
+  submission    Submission?   @relation(fields: [submissionId, customerId], references: [id, customerId], onDelete: Restrict, onUpdate: Restrict)
+  findings      Finding[]
+  ledgerEntries LedgerEntry[]
+
+  @@unique([id, customerId])
+  @@unique([customerId, invoiceId, rule, ground, part, lineKey])
+  @@index([customerId])
+  @@index([invoiceId])
+  @@map("FindingStatus")
 }
 
 model Case {
@@ -324,24 +367,38 @@ model Submission {
   customerId String   @map("customer_id") @db.Uuid
   createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  customer Customer @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  customer        Customer        @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  findingStatuses FindingStatus[]
 
+  @@unique([id, customerId])
   @@index([customerId])
   @@map("Submission")
 }
 
 /// Append-only for dd_app. Foreign keys are ON DELETE RESTRICT and ON UPDATE RESTRICT.
 model LedgerEntry {
-  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  customerId String   @map("customer_id") @db.Uuid
-  amount     Decimal  @db.Decimal(12, 2)
-  currency   String   @db.VarChar(3)
-  kind       String
-  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId       String   @map("customer_id") @db.Uuid
+  findingStatusId  String?  @map("finding_status_id") @db.Uuid
+  chargeLineId     String?  @map("charge_line_id") @db.Uuid
+  amount           Decimal  @db.Decimal(12, 2)
+  currency         String   @db.VarChar(3)
+  kind             String
+  recordedBy       String   @map("recorded_by")
+  proofRef         String?  @map("proof_ref")
+  reversesEntryId  String?  @map("reverses_entry_id") @db.Uuid
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  customer Customer @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  customer       Customer       @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  findingStatus  FindingStatus? @relation(fields: [findingStatusId, customerId], references: [id, customerId], onDelete: Restrict, onUpdate: Restrict)
+  chargeLine     ChargeLine?    @relation(fields: [chargeLineId, customerId], references: [id, customerId], onDelete: Restrict, onUpdate: Restrict)
+  reversesEntry  LedgerEntry?   @relation("LedgerReversal", fields: [reversesEntryId, customerId], references: [id, customerId], onDelete: Restrict, onUpdate: Restrict)
+  reversals      LedgerEntry[]  @relation("LedgerReversal")
 
+  @@unique([id, customerId])
   @@index([customerId])
+  @@index([findingStatusId])
+  @@index([chargeLineId])
   @@map("LedgerEntry")
 }
 

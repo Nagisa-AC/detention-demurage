@@ -282,6 +282,9 @@ function recording(config: CustomerConfig, invoices: readonly Stored[]): { sql: 
   const sql: ReviewSql = {
     async query<T extends Record<string, unknown>>(text: string, values?: readonly unknown[]) {
       if (text === "BEGIN" || text === "COMMIT" || text === "ROLLBACK") return { rows: [] as T[] };
+      if (text.startsWith('INSERT INTO "FindingStatus"')) {
+        return { rows: [{ id: "00000000-0000-4000-8000-0000000000cc" } as unknown as T] };
+      }
       if (text.startsWith('INSERT INTO "ProcessingRun"')) {
         summary = JSON.parse(String(values?.[1])) as RulesSummary | RulesFailure;
         return { rows: [{ id: runId } as unknown as T] };

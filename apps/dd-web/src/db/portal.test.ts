@@ -52,7 +52,7 @@ describe("portal database", () => {
   beforeEach(async () => {
     await owner.query(`TRUNCATE TABLE
       "ChargeAllocation", "ContainerTrip", "Shipment",
-      "ReportExport", "Finding", "ProcessingRun", "ChargeLine", "ElementValue", "Invoice", "Biller", "Document",
+      "ReportExport", "Finding", "FindingStatus", "ProcessingRun", "ChargeLine", "ElementValue", "Invoice", "Biller", "Document",
       "CaseLine", "Case", "Submission", "LedgerEntry", "FeeInvoice", "AuditEvent", "PortalUser",
       "CustomerConfigVersion", "FirmProfileVersion", "Customer"`);
   });
@@ -668,7 +668,9 @@ async function createRole(client: Client, sql: string): Promise<void> {
   try {
     await client.query(sql);
   } catch (error) {
-    if (typeof error === "object" && error !== null && "code" in error && error.code === "42710") return;
+    if (typeof error === "object" && error !== null && "code" in error && (error.code === "42710" || error.code === "23505")) {
+      return;
+    }
     throw error;
   }
 }

@@ -7,13 +7,17 @@ import { Client } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   CustomerConfigError,
+  DECIDED_FINDING_MISMATCH,
   ELEMENT_KEYS,
   carryDecisions,
   isConfirmedAbsent,
   parseCustomerConfig,
+  realizedNet,
   savedDecisionSchema,
   type ElementRecord,
 } from "dd-core";
+import { disputeFromSendGate, linkFinding, recordLedgerEntry, transitionFinding } from "../finding-status";
+import { readQueue } from "../review-data";
 import type { PrismaClient } from "@prisma/client";
 import { appDatabaseUrl, testDatabaseUrl } from "./guard";
 import { allocateCustomer, matchingQueue } from "../allocate";
@@ -38,6 +42,7 @@ const customerTables = [
   "ElementValue",
   "FeeInvoice",
   "Finding",
+  "FindingStatus",
   "Invoice",
   "LedgerEntry",
   "PortalUser",
@@ -99,7 +104,7 @@ describe("database", () => {
   beforeEach(async () => {
     await owner.query(`TRUNCATE TABLE
       "ChargeAllocation", "ContainerTrip", "Shipment",
-      "ReportExport", "Finding", "ProcessingRun", "ChargeLine", "ElementValue", "Invoice", "Biller", "Document",
+      "ReportExport", "Finding", "FindingStatus", "ProcessingRun", "ChargeLine", "ElementValue", "Invoice", "Biller", "Document",
       "CaseLine", "Case", "Submission", "LedgerEntry", "FeeInvoice", "AuditEvent", "PortalUser",
       "CustomerConfigVersion", "FirmProfileVersion", "Customer"`);
   });
@@ -136,10 +141,11 @@ describe("database", () => {
       `INSERT INTO "Submission" (customer_id) VALUES ($1)`,
       [customerId],
     );
+    const chargeLineId = await insertPlainChargeLine(customerId);
     await app.query(
-      `INSERT INTO "LedgerEntry" (customer_id, amount, currency, kind)
-       VALUES ($1, numeric '0.00', 'USD', 'sample')`,
-      [customerId],
+      `INSERT INTO "LedgerEntry" (customer_id, charge_line_id, amount, currency, kind, recorded_by)
+       VALUES ($1, $2, numeric '1.00', 'USD', 'claimed', 'Reviewer')`,
+      [customerId, chargeLineId],
     );
     const kept = await app.query<{ actor: string }>(`SELECT actor FROM "AuditEvent" WHERE customer_id = $1`, [
       customerId,
@@ -738,6 +744,370 @@ describe("database", () => {
     );
     expect(midTrip.rows[0]?.n).toBe(1);
   });
+
+  it("keeps one status across both conventions and a later run", async () => {
+    const seeded = await seedStatusFinding("300.00", "400.00");
+    const again = await linkFinding(appSql(), {
+      customerId: seeded.customerId,
+      invoiceId: seeded.invoiceId,
+      rule: "R3",
+      ground: "billing_error",
+      lineIds: ["ln_1"],
+      evidence: [],
+    });
+    expect(again).toBe(seeded.statusId);
+    const rows = await appQuery<{ n: number }>(
+      `SELECT count(*)::int AS n FROM "FindingStatus" WHERE customer_id = $1`,
+      [seeded.customerId],
+    );
+    expect(rows.rows[0]?.n).toBe(1);
+    await transitionFinding(appSql(), {
+      customerId: seeded.customerId,
+      findingStatusId: seeded.statusId,
+      step: { to: "validated", actor: "Ada" },
+    });
+    await transitionFinding(appSql(), {
+      customerId: seeded.customerId,
+      findingStatusId: seeded.statusId,
+      step: { to: "approved", actor: "Harbor", source: "customer", convention: "day0" },
+    });
+    const rerun = await appQuery<{ id: string }>(
+      `INSERT INTO "ProcessingRun" (customer_id, kind, finished_at, page_records)
+       VALUES ($1, 'rules', now(), $2::jsonb) RETURNING id`,
+      [seeded.customerId, JSON.stringify({ failed: false, invoice_ids: [seeded.invoiceId] })],
+    );
+    const runId = requiredId(rerun.rows[0]?.id, "rerun");
+    await insertLinkedFinding(seeded, runId, "day0", "250.00");
+    const status = await appQuery<{ status: string; agreed_amount: string | null; approved_convention: string }>(
+      `SELECT status, agreed_amount::text AS agreed_amount, approved_convention
+       FROM "FindingStatus" WHERE id = $1`,
+      [seeded.statusId],
+    );
+    expect(status.rows[0]).toEqual({ status: "approved", agreed_amount: null, approved_convention: "day0" });
+  });
+
+  it("walks the allowed steps, refuses the jumps, and keeps the reason out of the audit", async () => {
+    const seeded = await seedStatusFinding("300.00", "400.00");
+    const sql = appSql();
+    await transitionFinding(sql, {
+      customerId: seeded.customerId,
+      findingStatusId: seeded.statusId,
+      step: { to: "validated", actor: "Ada" },
+    });
+    await expect(
+      transitionFinding(sql, { customerId: seeded.customerId, findingStatusId: seeded.statusId, step: { to: "disputed" } }),
+    ).rejects.toThrow("Only the send gate can mark a finding disputed.");
+    await expect(
+      recordLedgerEntry(sql, {
+        customerId: seeded.customerId,
+        findingStatusId: seeded.statusId,
+        amount: "300.00",
+        currency: "USD",
+        kind: "credit_issued",
+        recordedBy: "Ada",
+        proofRef: "credit-1",
+      }),
+    ).rejects.toThrow("A finding cannot go from validated to realized.");
+    await transitionFinding(sql, {
+      customerId: seeded.customerId,
+      findingStatusId: seeded.statusId,
+      step: { to: "dropped", actor: "Ada", reason: "Not worth sending" },
+    });
+    const audit = await appQuery<{ payload: { from: string; to: string; reason?: string } }>(
+      `SELECT payload FROM "AuditEvent" WHERE customer_id = $1 AND action = 'finding_status' ORDER BY at, id`,
+      [seeded.customerId],
+    );
+    expect(audit.rows.map((row) => `${row.payload.from}>${row.payload.to}`)).toEqual(["identified>validated", "validated>dropped"]);
+    expect(JSON.stringify(audit.rows)).not.toContain("Not worth sending");
+
+    const second = await seedStatusFinding("300.00", "400.00");
+    await transitionFinding(sql, {
+      customerId: second.customerId,
+      findingStatusId: second.statusId,
+      step: { to: "validated", actor: "Ada" },
+    });
+    await transitionFinding(sql, {
+      customerId: second.customerId,
+      findingStatusId: second.statusId,
+      step: { to: "approved", actor: "Ada", source: "staff", convention: "day0", instructionNote: "Email on May 2" },
+    });
+    const submission = await appQuery<{ id: string }>(
+      `INSERT INTO "Submission" (customer_id) VALUES ($1) RETURNING id`,
+      [second.customerId],
+    );
+    const submissionId = requiredId(submission.rows[0]?.id, "submission");
+    await disputeFromSendGate(sql, {
+      customerId: second.customerId,
+      findingStatusId: second.statusId,
+      actor: "Send gate",
+      submissionId,
+    });
+    await expect(
+      transitionFinding(sql, {
+        customerId: second.customerId,
+        findingStatusId: second.statusId,
+        step: { to: "accepted", actor: "Ada", replyRef: "reply-1", agreedAmount: "350.00" },
+      }),
+    ).rejects.toThrow("The agreed amount cannot exceed the disputable amount.");
+    await transitionFinding(sql, {
+      customerId: second.customerId,
+      findingStatusId: second.statusId,
+      step: { to: "rejected", actor: "Ada", replyRef: "reply-2" },
+    });
+    await disputeFromSendGate(sql, {
+      customerId: second.customerId,
+      findingStatusId: second.statusId,
+      actor: "Send gate",
+      submissionId,
+    });
+    await transitionFinding(sql, {
+      customerId: second.customerId,
+      findingStatusId: second.statusId,
+      step: { to: "accepted", actor: "Ada", replyRef: "reply-3", agreedAmount: "300.00" },
+    });
+    await transitionFinding(sql, {
+      customerId: second.customerId,
+      findingStatusId: second.statusId,
+      step: { to: "dropped", actor: "Ada", reason: "Customer walked away" },
+    });
+    const staffNote = await appQuery<{ instruction_note: string; payload: unknown }>(
+      `SELECT s.instruction_note, a.payload
+       FROM "FindingStatus" s
+       JOIN "AuditEvent" a ON a.customer_id = s.customer_id AND a.action = 'finding_status'
+       WHERE s.id = $1 AND a.payload->>'to' = 'approved'`,
+      [second.statusId],
+    );
+    expect(staffNote.rows[0]?.instruction_note).toBe("Email on May 2");
+    expect(JSON.stringify(staffNote.rows[0]?.payload)).not.toContain("Email on May 2");
+  });
+
+  it("realizes from the ledger, allows a split up to the agreement, and nets a reversal to zero", async () => {
+    const seeded = await seedStatusFinding("500.00", "500.00");
+    const sql = appSql();
+    await reachAccepted(seeded, "500.00");
+    await recordLedgerEntry(sql, {
+      customerId: seeded.customerId,
+      findingStatusId: seeded.statusId,
+      amount: "450.00",
+      currency: "USD",
+      kind: "credit_issued",
+      recordedBy: "Ada",
+      proofRef: "credit-450",
+    });
+    const partial = await ledgerOf(seeded);
+    expect(partial.status).toBe("realized");
+    expect(partial.agreed).toBe("500.00");
+    expect(realizedNet(partial.entries)).toBe("450.00");
+
+    const split = await seedStatusFinding("500.00", "500.00");
+    await reachAccepted(split, "500.00");
+    await recordLedgerEntry(sql, {
+      customerId: split.customerId,
+      findingStatusId: split.statusId,
+      amount: "300.00",
+      currency: "USD",
+      kind: "refund_confirmed",
+      recordedBy: "Ada",
+      proofRef: "stmt-300",
+    });
+    await recordLedgerEntry(sql, {
+      customerId: split.customerId,
+      findingStatusId: split.statusId,
+      amount: "200.00",
+      currency: "USD",
+      kind: "prepayment_reduction_confirmed",
+      recordedBy: "Ada",
+      proofRef: "pay-200",
+    });
+    await expect(
+      recordLedgerEntry(sql, {
+        customerId: split.customerId,
+        findingStatusId: split.statusId,
+        amount: "1.00",
+        currency: "USD",
+        kind: "credit_issued",
+        recordedBy: "Ada",
+        proofRef: "credit-extra",
+      }),
+    ).rejects.toThrow("Recorded entries would pass the agreed amount.");
+    const filled = await ledgerOf(split);
+    expect(filled.status).toBe("realized");
+    expect(realizedNet(filled.entries)).toBe("500.00");
+    expect(filled.entries).toHaveLength(2);
+
+    const reversed = await seedStatusFinding("500.00", "500.00");
+    await reachAccepted(reversed, "500.00");
+    const creditId = await recordLedgerEntry(sql, {
+      customerId: reversed.customerId,
+      findingStatusId: reversed.statusId,
+      amount: "500.00",
+      currency: "USD",
+      kind: "credit_issued",
+      recordedBy: "Ada",
+      proofRef: "credit-500",
+    });
+    await recordLedgerEntry(sql, {
+      customerId: reversed.customerId,
+      findingStatusId: reversed.statusId,
+      amount: "500.00",
+      currency: "USD",
+      kind: "reversed",
+      recordedBy: "Ada",
+      reversesEntryId: creditId,
+    });
+    const net = await ledgerOf(reversed);
+    expect(net.status).toBe("realized");
+    expect(realizedNet(net.entries)).toBe("0.00");
+
+    const replaced = await seedStatusFinding("500.00", "500.00");
+    await reachAccepted(replaced, "500.00");
+    const replacedCredit = await recordLedgerEntry(sql, {
+      customerId: replaced.customerId,
+      findingStatusId: replaced.statusId,
+      amount: "500.00",
+      currency: "USD",
+      kind: "credit_issued",
+      recordedBy: "Ada",
+      proofRef: "credit-replaced",
+    });
+    await recordLedgerEntry(sql, {
+      customerId: replaced.customerId,
+      findingStatusId: replaced.statusId,
+      amount: "500.00",
+      currency: "USD",
+      kind: "reversed",
+      recordedBy: "Ada",
+      reversesEntryId: replacedCredit,
+    });
+    await recordLedgerEntry(sql, {
+      customerId: replaced.customerId,
+      findingStatusId: replaced.statusId,
+      amount: "500.00",
+      currency: "USD",
+      kind: "credit_issued",
+      recordedBy: "Ada",
+      proofRef: "credit-replaced-again",
+    });
+    expect(realizedNet((await ledgerOf(replaced)).entries)).toBe("500.00");
+
+    const topped = await seedStatusFinding("500.00", "500.00");
+    await reachAccepted(topped, "500.00");
+    const toppedCredit = await recordLedgerEntry(sql, {
+      customerId: topped.customerId,
+      findingStatusId: topped.statusId,
+      amount: "500.00",
+      currency: "USD",
+      kind: "credit_issued",
+      recordedBy: "Ada",
+      proofRef: "credit-topped",
+    });
+    await recordLedgerEntry(sql, {
+      customerId: topped.customerId,
+      findingStatusId: topped.statusId,
+      amount: "200.00",
+      currency: "USD",
+      kind: "reversed",
+      recordedBy: "Ada",
+      reversesEntryId: toppedCredit,
+    });
+    await recordLedgerEntry(sql, {
+      customerId: topped.customerId,
+      findingStatusId: topped.statusId,
+      amount: "200.00",
+      currency: "USD",
+      kind: "credit_issued",
+      recordedBy: "Ada",
+      proofRef: "credit-topped-again",
+    });
+    expect(realizedNet((await ledgerOf(topped)).entries)).toBe("500.00");
+
+    const over = await seedStatusFinding("500.00", "500.00");
+    await reachAccepted(over, "500.00");
+    const overCredit = await recordLedgerEntry(sql, {
+      customerId: over.customerId,
+      findingStatusId: over.statusId,
+      amount: "500.00",
+      currency: "USD",
+      kind: "credit_issued",
+      recordedBy: "Ada",
+      proofRef: "credit-over",
+    });
+    await recordLedgerEntry(sql, {
+      customerId: over.customerId,
+      findingStatusId: over.statusId,
+      amount: "200.00",
+      currency: "USD",
+      kind: "reversed",
+      recordedBy: "Ada",
+      reversesEntryId: overCredit,
+    });
+    await expect(
+      recordLedgerEntry(sql, {
+        customerId: over.customerId,
+        findingStatusId: over.statusId,
+        amount: "300.00",
+        currency: "USD",
+        kind: "credit_issued",
+        recordedBy: "Ada",
+        proofRef: "credit-over-again",
+      }),
+    ).rejects.toThrow("Recorded entries would pass the agreed amount.");
+    expect(realizedNet((await ledgerOf(over)).entries)).toBe("300.00");
+    await expectSqlState(
+      appQuery(`UPDATE "LedgerEntry" SET amount = amount WHERE finding_status_id = $1`, [reversed.statusId]),
+      "42501",
+    );
+    await expectSqlState(appQuery(`DELETE FROM "LedgerEntry" WHERE finding_status_id = $1`, [reversed.statusId]), "42501");
+  });
+
+  it("flags an invoice when a later run no longer produces a decided finding", async () => {
+    const seeded = await seedStatusFinding("300.00", "400.00");
+    await transitionFinding(appSql(), {
+      customerId: seeded.customerId,
+      findingStatusId: seeded.statusId,
+      step: { to: "validated", actor: "Ada" },
+    });
+    await appQuery(
+      `INSERT INTO "ProcessingRun" (customer_id, kind, finished_at, page_records)
+       VALUES ($1, 'rules', clock_timestamp() + interval '1 minute', $2::jsonb)`,
+      [seeded.customerId, JSON.stringify({ failed: false, invoice_ids: [seeded.invoiceId] })],
+    );
+    const flagged = await readQueue(appSql());
+    expect(flagged.mismatches).toEqual([
+      { customerId: seeded.customerId, invoiceId: seeded.invoiceId, message: DECIDED_FINDING_MISMATCH },
+    ]);
+
+    const quiet = await seedStatusFinding("300.00", "300.00");
+    await appQuery(
+      `INSERT INTO "ProcessingRun" (customer_id, kind, finished_at, page_records)
+       VALUES ($1, 'rules', clock_timestamp() + interval '1 minute', $2::jsonb)`,
+      [quiet.customerId, JSON.stringify({ failed: false, invoice_ids: [quiet.invoiceId] })],
+    );
+    const identified = await readQueue(appSql());
+    expect(identified.mismatches.find((row) => row.invoiceId === quiet.invoiceId)).toBeUndefined();
+  });
+
+  it("refuses a status or a ledger row that points at another customer", async () => {
+    const left = await seedStatusFinding("300.00", "300.00");
+    const right = await seedStatusFinding("300.00", "300.00");
+    await expectSqlState(
+      appQuery(
+        `INSERT INTO "Finding" (
+           customer_id, invoice_id, processing_run_id, rule, rule_version, ground,
+           citations, line_ids, expected, actual, disputable_amount, currency, evidence, explain, convention, finding_status_id
+         ) VALUES (
+           $1, $2, $3, 'R3', 1, 'billing_error',
+           '[]'::jsonb, '["ln_9"]'::jsonb, '1', '2', numeric '1.00', 'USD', '[]'::jsonb, 'cross', 'day0', $4
+         )`,
+        [right.customerId, right.invoiceId, right.runId, left.statusId],
+      ),
+      "23503",
+    );
+    const portal = await owner.query<{ allowed: boolean }>(
+      `SELECT has_table_privilege('dd_portal', '"FindingStatus"', 'SELECT') AS allowed`,
+    );
+    expect(portal.rows[0]?.allowed).toBe(false);
+  });
 });
 
 function settingsSql(): SettingsSql {
@@ -781,6 +1151,161 @@ async function insertHarbor(): Promise<string> {
   const id = inserted.rows[0]?.id;
   if (id === undefined) throw new Error("missing customer id");
   return id;
+}
+
+let findingSeq = 0;
+
+async function seedStatusFinding(day0Amount: string, day1Amount: string): Promise<{
+  customerId: string;
+  invoiceId: string;
+  statusId: string;
+  runId: string;
+}> {
+  findingSeq += 1;
+  const customer = await appQuery<{ id: string }>(
+    `INSERT INTO "Customer" (config_id, display_name) VALUES ($1, $2) RETURNING id`,
+    [`status_${findingSeq}`, `Status ${findingSeq}`],
+  );
+  const customerId = requiredId(customer.rows[0]?.id, "customer");
+  const document = await appQuery<{ id: string }>(
+    `INSERT INTO "Document" (customer_id, sha256, byte_size) VALUES ($1, $2, 64) RETURNING id`,
+    [customerId, createHash("sha256").update(`status-${findingSeq}`).digest("hex")],
+  );
+  const documentId = requiredId(document.rows[0]?.id, "document");
+  const invoice = await appQuery<{ id: string }>(
+    `INSERT INTO "Invoice" (
+       customer_id, document_id, invoice_number, billing_party, billed_party, currency, page_count
+     ) VALUES ($1, $2, $3, 'Sample', 'Buyer', 'USD', 1) RETURNING id`,
+    [customerId, documentId, `SYN-${findingSeq}`],
+  );
+  const invoiceId = requiredId(invoice.rows[0]?.id, "invoice");
+  const run = await appQuery<{ id: string }>(
+    `INSERT INTO "ProcessingRun" (customer_id, kind, finished_at, page_records)
+     VALUES ($1, 'rules', clock_timestamp(), $2::jsonb) RETURNING id`,
+    [customerId, JSON.stringify({ failed: false, invoice_ids: [invoiceId] })],
+  );
+  const runId = requiredId(run.rows[0]?.id, "run");
+  const seeded = { customerId, invoiceId, statusId: "", runId };
+  seeded.statusId = await linkFinding(appSql(), {
+    customerId,
+    invoiceId,
+    rule: "R3",
+    ground: "billing_error",
+    lineIds: ["ln_1"],
+    evidence: [],
+  });
+  await insertLinkedFinding(seeded, runId, "day0", day0Amount);
+  await insertLinkedFinding(seeded, runId, "day1", day1Amount);
+  return seeded;
+}
+
+async function insertLinkedFinding(
+  seeded: { customerId: string; invoiceId: string; statusId: string },
+  runId: string,
+  convention: "day0" | "day1",
+  amount: string,
+): Promise<void> {
+  await appQuery(
+    `INSERT INTO "Finding" (
+       customer_id, invoice_id, processing_run_id, rule, rule_version, ground,
+       citations, line_ids, expected, actual, disputable_amount, currency, evidence, explain, convention, finding_status_id
+     ) VALUES (
+       $1, $2, $3, 'R3', 1, 'billing_error',
+       '["46 CFR 541.7"]'::jsonb, '["ln_1"]'::jsonb, 'free', 'billed', $4::numeric, 'USD', '[]'::jsonb, $5, $6, $7
+     )`,
+    [seeded.customerId, seeded.invoiceId, runId, amount, convention, convention, seeded.statusId],
+  );
+}
+
+async function reachAccepted(
+  seeded: { customerId: string; statusId: string },
+  agreed: string,
+): Promise<void> {
+  const sql = appSql();
+  await transitionFinding(sql, {
+    customerId: seeded.customerId,
+    findingStatusId: seeded.statusId,
+    step: { to: "validated", actor: "Ada" },
+  });
+  await transitionFinding(sql, {
+    customerId: seeded.customerId,
+    findingStatusId: seeded.statusId,
+    step: { to: "approved", actor: "Harbor", source: "customer", convention: "day0" },
+  });
+  const submission = await appQuery<{ id: string }>(
+    `INSERT INTO "Submission" (customer_id) VALUES ($1) RETURNING id`,
+    [seeded.customerId],
+  );
+  await disputeFromSendGate(sql, {
+    customerId: seeded.customerId,
+    findingStatusId: seeded.statusId,
+    actor: "Send gate",
+    submissionId: requiredId(submission.rows[0]?.id, "submission"),
+  });
+  await transitionFinding(sql, {
+    customerId: seeded.customerId,
+    findingStatusId: seeded.statusId,
+    step: { to: "accepted", actor: "Ada", replyRef: "reply", agreedAmount: agreed },
+  });
+}
+
+async function ledgerOf(seeded: { customerId: string; statusId: string }): Promise<{
+  status: string;
+  agreed: string;
+  entries: { id: string; kind: string; amount: string; reversesId: string | null }[];
+}> {
+  const status = await appQuery<{ status: string; agreed_amount: string }>(
+    `SELECT status, agreed_amount::text AS agreed_amount FROM "FindingStatus" WHERE id = $1`,
+    [seeded.statusId],
+  );
+  const entries = await appQuery<{ id: string; kind: string; amount: string; reverses_entry_id: string | null }>(
+    `SELECT id, kind, amount::text AS amount, reverses_entry_id
+     FROM "LedgerEntry" WHERE finding_status_id = $1 ORDER BY created_at, id`,
+    [seeded.statusId],
+  );
+  return {
+    status: status.rows[0]?.status ?? "",
+    agreed: status.rows[0]?.agreed_amount ?? "",
+    entries: entries.rows.map((row) => ({
+      id: row.id,
+      kind: row.kind,
+      amount: row.amount,
+      reversesId: row.reverses_entry_id,
+    })),
+  };
+}
+
+function appSql() {
+  return {
+    async query<T extends Record<string, unknown>>(text: string, values?: readonly unknown[]) {
+      const result = await appQuery<T>(text, values === undefined ? undefined : [...values]);
+      return { rows: result.rows };
+    },
+  };
+}
+
+async function insertPlainChargeLine(customerId: string): Promise<string> {
+  const document = await appQuery<{ id: string }>(
+    `INSERT INTO "Document" (customer_id, sha256, byte_size) VALUES ($1, $2, 64) RETURNING id`,
+    [customerId, "b".repeat(64)],
+  );
+  const documentId = requiredId(document.rows[0]?.id, "document");
+  const invoice = await appQuery<{ id: string }>(
+    `INSERT INTO "Invoice" (
+       customer_id, document_id, invoice_number, billing_party, billed_party, currency, page_count
+     ) VALUES ($1, $2, 'SYN-LEDGER', 'Sample', 'Buyer', 'USD', 1) RETURNING id`,
+    [customerId, documentId],
+  );
+  const invoiceId = requiredId(invoice.rows[0]?.id, "invoice");
+  const charge = await appQuery<{ id: string }>(
+    `INSERT INTO "ChargeLine" (
+       customer_id, invoice_id, line_id, container, charge, charged_from, charged_to, days, rate, amount, currency
+     ) VALUES (
+       $1, $2, 'ln', 'SLLU0000027', 'demurrage', DATE '2026-01-01', DATE '2026-01-02', 2, 10, 20, 'USD'
+     ) RETURNING id`,
+    [customerId, invoiceId],
+  );
+  return requiredId(charge.rows[0]?.id, "charge line");
 }
 
 async function insertCustomer(): Promise<string> {
@@ -999,7 +1524,9 @@ async function createRole(client: Client, sql: string): Promise<void> {
   try {
     await client.query(sql);
   } catch (error) {
-    if (typeof error === "object" && error !== null && "code" in error && error.code === "42710") return;
+    if (typeof error === "object" && error !== null && "code" in error && (error.code === "42710" || error.code === "23505")) {
+      return;
+    }
     throw error;
   }
 }
