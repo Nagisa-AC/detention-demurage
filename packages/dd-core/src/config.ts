@@ -235,6 +235,21 @@ export function billerKind(config: CustomerConfig, partyId: string): BillerKind 
   return config.billing_party_kinds?.[partyId] ?? "ocean_carrier";
 }
 
+/** One row per party named in the config. A listed party with no kind is an ocean carrier. */
+export function listedBillingParties(config: CustomerConfig): { id: string; kind: BillerKind }[] {
+  const ids = [
+    ...config.authorization.covers,
+    ...config.billing_parties.pursue,
+    ...config.billing_parties.do_not_pursue,
+  ];
+  const parties: { id: string; kind: BillerKind }[] = [];
+  for (const id of [...new Set(ids)].sort()) {
+    const kind = billerKind(config, id);
+    if (kind !== null) parties.push({ id, kind });
+  }
+  return parties;
+}
+
 export type ConfigProblem = {
   path: string;
   message: string;

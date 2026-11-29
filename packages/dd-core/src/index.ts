@@ -5,6 +5,7 @@ export {
   UNCONFIGURED_BILLING_PARTY,
   billerKind,
   billingPartyListed,
+  listedBillingParties,
   customerConfigSchema,
   loadCustomerConfig,
   parseCustomerConfig,
@@ -81,6 +82,18 @@ export type {
 } from "./rules/runRules.js";
 
 export { findingsCsv, reportJson } from "./findings.js";
+
+export { blKey, blText, containerKey, planAllocations } from "./trips.js";
+export type {
+  AllocatedSpan,
+  AllocationPlan,
+  PendingLine,
+  PlannedAllocation,
+  PlannedShipment,
+  PlannedTrip,
+  ShipmentRow,
+  TripRow,
+} from "./trips.js";
 
 export { carryDecisions, isConfirmedAbsent, loadReview, startReview, ReviewError, ReviewSession, savedDecisionSchema } from "./review.js";
 export type { ConfirmedAbsent, ReviewResult, ReviewedElement, SavedDecision } from "./review.js";

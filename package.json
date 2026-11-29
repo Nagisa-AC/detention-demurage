@@ -15,6 +15,7 @@
     "extract:fixture": "tsx packages/extract/src/live-check.ts",
     "worker:bundle": "node apps/dd-worker/bundle.mjs",
     "dd": "tsx apps/dd-cli/src/main.ts",
+    "allocate": "tsx apps/dd-web/src/allocate-command.ts",
     "evals": "tsx evals/harness.ts",
     "evals:capture": "tsx evals/capture.ts"
   },

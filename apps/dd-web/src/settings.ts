@@ -1,5 +1,6 @@
 import { CustomerConfigError, customerConfigSchema, parseCustomerConfig, type CustomerConfig } from "dd-core";
 import { Client } from "pg";
+import { syncBillers } from "./billers";
 
 export type SettingsProblem = { path: string; message: string };
 
@@ -221,6 +222,7 @@ async function commitConfig(
      VALUES ($1::uuid, $2, 'settings_saved', $3::jsonb)`,
     [customerId, actor, JSON.stringify({ version })],
   );
+  await syncBillers(sql, customerId, config);
   await sql.query("COMMIT");
   return { ok: true, version };
 }
