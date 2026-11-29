@@ -9,7 +9,6 @@ import {
   planReversal,
   planSendTransition,
   planStaffTransition,
-  qualifyingSum,
   reversalRoom,
   type FindingStatusName,
   type LedgerKind,
@@ -226,7 +225,7 @@ async function insertQualifying(
     throw new FindingStatusError("The entry currency does not match the agreement.");
   }
   const entries = await ledgerViews(sql, input.customerId, row.id);
-  const next = planQualifyingEntry(asStatus(row.status), row.agreed_amount, qualifyingSum(entries), input.amount);
+  const next = planQualifyingEntry(asStatus(row.status), row.agreed_amount, entries, input.amount);
   const id = await insertEntry(sql, { ...input, kind, recordedBy, proofRef, findingStatusId: row.id });
   if (row.status !== next) {
     await sql.query(`UPDATE "FindingStatus" SET status = 'realized' WHERE id = $1::uuid`, [row.id]);

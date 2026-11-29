@@ -184,23 +184,23 @@ export function netOf(entries: readonly LedgerView[], kinds: readonly string[]):
   return net.toFixed(2);
 }
 
-export function qualifyingSum(entries: readonly LedgerView[]): string {
-  let sum = new Decimal(0);
-  for (const entry of entries) {
-    if ((QUALIFYING_LEDGER_KINDS as readonly string[]).includes(entry.kind)) sum = sum.plus(money(entry.amount));
-  }
-  return sum.toFixed(2);
-}
-
-/** The first qualifying entry moves accepted to realized. A later one stays realized. */
-export function planQualifyingEntry(status: FindingStatusName, agreed: string, recordedSum: string, amount: string): FindingStatusName {
+/**
+ * The first qualifying entry moves accepted to realized. A later one stays realized.
+ * Room under the agreement is the agreed amount minus the net realized total.
+ */
+export function planQualifyingEntry(
+  status: FindingStatusName,
+  agreed: string,
+  entries: readonly LedgerView[],
+  amount: string,
+): FindingStatusName {
   if (status !== "accepted" && status !== "realized") {
     throw new FindingStatusError(`A finding cannot go from ${status} to realized.`);
   }
   const next = money(amount);
   const cap = money(agreed);
   if (next.greaterThan(cap)) throw new FindingStatusError("A qualifying entry cannot exceed the agreed amount.");
-  if (nonNegative(recordedSum).plus(next).greaterThan(cap)) {
+  if (nonNegative(realizedNet(entries)).plus(next).greaterThan(cap)) {
     throw new FindingStatusError("Recorded entries would pass the agreed amount.");
   }
   return "realized";

@@ -958,6 +958,101 @@ describe("database", () => {
     const net = await ledgerOf(reversed);
     expect(net.status).toBe("realized");
     expect(realizedNet(net.entries)).toBe("0.00");
+
+    const replaced = await seedStatusFinding("500.00", "500.00");
+    await reachAccepted(replaced, "500.00");
+    const replacedCredit = await recordLedgerEntry(sql, {
+      customerId: replaced.customerId,
+      findingStatusId: replaced.statusId,
+      amount: "500.00",
+      currency: "USD",
+      kind: "credit_issued",
+      recordedBy: "Ada",
+      proofRef: "credit-replaced",
+    });
+    await recordLedgerEntry(sql, {
+      customerId: replaced.customerId,
+      findingStatusId: replaced.statusId,
+      amount: "500.00",
+      currency: "USD",
+      kind: "reversed",
+      recordedBy: "Ada",
+      reversesEntryId: replacedCredit,
+    });
+    await recordLedgerEntry(sql, {
+      customerId: replaced.customerId,
+      findingStatusId: replaced.statusId,
+      amount: "500.00",
+      currency: "USD",
+      kind: "credit_issued",
+      recordedBy: "Ada",
+      proofRef: "credit-replaced-again",
+    });
+    expect(realizedNet((await ledgerOf(replaced)).entries)).toBe("500.00");
+
+    const topped = await seedStatusFinding("500.00", "500.00");
+    await reachAccepted(topped, "500.00");
+    const toppedCredit = await recordLedgerEntry(sql, {
+      customerId: topped.customerId,
+      findingStatusId: topped.statusId,
+      amount: "500.00",
+      currency: "USD",
+      kind: "credit_issued",
+      recordedBy: "Ada",
+      proofRef: "credit-topped",
+    });
+    await recordLedgerEntry(sql, {
+      customerId: topped.customerId,
+      findingStatusId: topped.statusId,
+      amount: "200.00",
+      currency: "USD",
+      kind: "reversed",
+      recordedBy: "Ada",
+      reversesEntryId: toppedCredit,
+    });
+    await recordLedgerEntry(sql, {
+      customerId: topped.customerId,
+      findingStatusId: topped.statusId,
+      amount: "200.00",
+      currency: "USD",
+      kind: "credit_issued",
+      recordedBy: "Ada",
+      proofRef: "credit-topped-again",
+    });
+    expect(realizedNet((await ledgerOf(topped)).entries)).toBe("500.00");
+
+    const over = await seedStatusFinding("500.00", "500.00");
+    await reachAccepted(over, "500.00");
+    const overCredit = await recordLedgerEntry(sql, {
+      customerId: over.customerId,
+      findingStatusId: over.statusId,
+      amount: "500.00",
+      currency: "USD",
+      kind: "credit_issued",
+      recordedBy: "Ada",
+      proofRef: "credit-over",
+    });
+    await recordLedgerEntry(sql, {
+      customerId: over.customerId,
+      findingStatusId: over.statusId,
+      amount: "200.00",
+      currency: "USD",
+      kind: "reversed",
+      recordedBy: "Ada",
+      reversesEntryId: overCredit,
+    });
+    await expect(
+      recordLedgerEntry(sql, {
+        customerId: over.customerId,
+        findingStatusId: over.statusId,
+        amount: "300.00",
+        currency: "USD",
+        kind: "credit_issued",
+        recordedBy: "Ada",
+        proofRef: "credit-over-again",
+      }),
+    ).rejects.toThrow("Recorded entries would pass the agreed amount.");
+    expect(realizedNet((await ledgerOf(over)).entries)).toBe("300.00");
     await expectSqlState(
       appQuery(`UPDATE "LedgerEntry" SET amount = amount WHERE finding_status_id = $1`, [reversed.statusId]),
       "42501",

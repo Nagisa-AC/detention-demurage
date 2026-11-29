@@ -133,7 +133,6 @@ export {
   planReversal,
   planSendTransition,
   planStaffTransition,
-  qualifyingSum,
   realizedNet,
   reversalRoom,
 } from "./finding-status.js";

@@ -146,16 +146,33 @@ describe("send gate", () => {
 
 describe("qualifying ledger entries", () => {
   it("realizes 450 of a 500 agreement and then fills it to 500", () => {
-    expect(planQualifyingEntry("accepted", "500.00", "0.00", "450.00")).toBe("realized");
-    expect(planQualifyingEntry("realized", "500.00", "300.00", "200.00")).toBe("realized");
+    expect(planQualifyingEntry("accepted", "500.00", [], "450.00")).toBe("realized");
+    expect(planQualifyingEntry("realized", "500.00", [credit("paid", "300.00")], "200.00")).toBe("realized");
   });
 
   it("refuses an entry that would pass the agreed amount, and a jump to realized", () => {
-    expect(() => planQualifyingEntry("realized", "500.00", "500.00", "1.00")).toThrow(
+    expect(() => planQualifyingEntry("realized", "500.00", [credit("paid", "500.00")], "1.00")).toThrow(
       "Recorded entries would pass the agreed amount.",
     );
-    expect(() => planQualifyingEntry("identified", "500.00", "0.00", "500.00")).toThrow(
+    expect(() => planQualifyingEntry("identified", "500.00", [], "500.00")).toThrow(
       "A finding cannot go from identified to realized.",
+    );
+  });
+
+  it("frees room from the net, so a reversed credit can be recorded again on a 500 agreement", () => {
+    const paid = [credit("credit", "500.00"), reversal("undo", "500.00", "credit")];
+    expect(realizedNet(paid)).toBe("0.00");
+    expect(planQualifyingEntry("realized", "500.00", paid, "500.00")).toBe("realized");
+    expect(realizedNet([...paid, credit("again", "500.00")])).toBe("500.00");
+  });
+
+  it("lets a 200 reversal on a 500 credit make room for another 200, and refuses 300", () => {
+    const paid = [credit("credit", "500.00"), reversal("undo", "200.00", "credit")];
+    expect(realizedNet(paid)).toBe("300.00");
+    expect(planQualifyingEntry("realized", "500.00", paid, "200.00")).toBe("realized");
+    expect(realizedNet([...paid, credit("rest", "200.00")])).toBe("500.00");
+    expect(() => planQualifyingEntry("realized", "500.00", paid, "300.00")).toThrow(
+      "Recorded entries would pass the agreed amount.",
     );
   });
 
@@ -183,6 +200,14 @@ describe("decided findings the latest run does not produce", () => {
     expect(flagged).toEqual([{ customerId: "c", invoiceId: "inv", message: DECIDED_FINDING_MISMATCH }]);
   });
 });
+
+function credit(id: string, amount: string) {
+  return { id, kind: "credit_issued", amount, reversesId: null };
+}
+
+function reversal(id: string, amount: string, reversesId: string) {
+  return { id, kind: "reversed", amount, reversesId };
+}
 
 function stepFor(to: FindingStatusName): StaffStep | null {
   if (to === "validated") return { to, actor: "Ada" };
