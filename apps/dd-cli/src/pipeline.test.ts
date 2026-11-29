@@ -219,6 +219,7 @@ describe("dd commands", () => {
       expect(sample === undefined ? [] : Object.keys(sample)).toEqual([
         "invoice_id",
         "run_id",
+        "rule_set",
         "elements",
         "outcomes",
         "disputable",

@@ -1,9 +1,10 @@
-import type { CustomerConfig } from "dd-core";
+import { billerKind, type CustomerConfig } from "dd-core";
+import { billerKindLabel } from "./settings-draft";
 import { feePercent, formatSavedAt, type CustomerSettings } from "./settings";
 
 export type Fact = { label: string; value: string };
 
-export type CarrierCard = { id: string; pursue: boolean };
+export type CarrierCard = { id: string; pursue: boolean; kind: string; mark: string };
 
 export type TermCard = { title: string; facts: Fact[] };
 
@@ -62,10 +63,7 @@ export function settingsCards(customer: CustomerSettings): SettingsCards {
     unreadable: null,
     acceptsReal: current.config.accepts_real_documents,
     canToggleReal: true,
-    carriers: [
-      ...current.config.billing_parties.pursue.map((id) => ({ id, pursue: true })),
-      ...current.config.billing_parties.do_not_pursue.map((id) => ({ id, pursue: false })),
-    ],
+    carriers: carrierCards(current.config),
     terms: (current.config.contract_terms ?? []).map((term) => termCard(term)),
     history,
   };
@@ -75,7 +73,7 @@ function engagementOf(config: CustomerConfig): Fact[] {
   const covers = config.authorization.covers.length === 0 ? "none" : config.authorization.covers.join(", ");
   return [
     { label: "Fee", value: feePercent(config.fee_pct) },
-    { label: "Billed as", value: billedAs(config) },
+    { label: "Billed as (deprecated)", value: `${billedAs(config)}. Scheduled for removal.` },
     {
       label: "Authorization",
       value: `Signed ${config.authorization.signed_on} · valid to ${config.authorization.valid_until} · covers ${covers}`,
@@ -84,6 +82,27 @@ function engagementOf(config: CustomerConfig): Fact[] {
     { label: "Retention", value: `Documents kept ${config.retention_days_after_close} days after the case closes` },
     { label: "Real documents", value: config.accepts_real_documents ? "On" : "Off" },
   ];
+}
+
+function carrierCards(config: CustomerConfig): CarrierCard[] {
+  const seen = new Set<string>();
+  const cards: CarrierCard[] = [];
+  const add = (id: string) => {
+    if (seen.has(id)) return;
+    seen.add(id);
+    const pursue = config.billing_parties.pursue.includes(id);
+    const skip = config.billing_parties.do_not_pursue.includes(id);
+    cards.push({
+      id,
+      pursue,
+      kind: billerKindLabel(billerKind(config, id) ?? "ocean_carrier"),
+      mark: pursue ? "Pursue" : skip ? "Do not pursue" : "Covered",
+    });
+  };
+  for (const id of config.authorization.covers) add(id);
+  for (const id of config.billing_parties.pursue) add(id);
+  for (const id of config.billing_parties.do_not_pursue) add(id);
+  return cards;
 }
 
 function billedAs(config: CustomerConfig): string {

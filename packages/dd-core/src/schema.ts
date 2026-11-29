@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { RULE_SET_IDS } from "./rules/ruleSet.js";
 import { ELEMENT_KEYS, type ElementKey } from "./elements.js";
 
 export { ELEMENT_KEYS, type ElementKey };
@@ -145,6 +146,8 @@ const evidenceFieldSchema = z.union([
 export const findingSchema = z.strictObject({
   rule: z.enum(["R1", "R2", "R3", "R4", "R5", "manual"]),
   rule_version: z.int().positive(),
+  /** Set when the finding is stored. Absent on a finding that has not been stamped with its set. */
+  rule_set: z.enum(RULE_SET_IDS).exactOptional(),
   ground: z.enum([
     "missing_information",
     "late_invoice",

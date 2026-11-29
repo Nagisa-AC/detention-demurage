@@ -21,6 +21,7 @@ export function DecisionBar({
   partyOptions,
   chosenPartyId,
   canBackfill,
+  partyNote,
 }: {
   invoiceId: string;
   selected: ScreenElement | null;
@@ -35,6 +36,7 @@ export function DecisionBar({
   partyOptions: readonly PartyChoice[];
   chosenPartyId: string | null;
   canBackfill: boolean;
+  partyNote: string | null;
 }) {
   const [busy, setBusy] = useState(false);
   const ready = !approved && openCount === 0 && covers(viewed, pageCount);
@@ -65,6 +67,7 @@ export function DecisionBar({
             chosenPartyId={chosenPartyId}
             approved={approved}
             canBackfill={canBackfill}
+            partyNote={partyNote}
             onMessage={onMessage}
           />
           {approved ? null : (
@@ -188,6 +191,7 @@ function BillingParty({
   chosenPartyId,
   approved,
   canBackfill,
+  partyNote,
   onMessage,
 }: {
   invoiceId: string;
@@ -196,14 +200,17 @@ function BillingParty({
   chosenPartyId: string | null;
   approved: boolean;
   canBackfill: boolean;
+  partyNote: string | null;
   onMessage: (message: string) => void;
 }) {
   const printed = <span>Printed on the invoice: {printedName}</span>;
+  const missing = partyNote === null ? null : <span>{partyNote}</span>;
   const known = partyOptions.find((option) => option.id === chosenPartyId);
   if (approved && !canBackfill) {
     return (
       <div className="billing-party">
         <span>Carrier: {known?.label ?? chosenPartyId ?? "not set"}</span>
+        {missing}
         {printed}
       </div>
     );
@@ -212,6 +219,7 @@ function BillingParty({
     return (
       <div className="billing-party">
         <span>Carrier: not set</span>
+        {missing}
         {printed}
         {partyOptions.length === 0 ? (
           <span>No settings yet.</span>
@@ -236,6 +244,7 @@ function BillingParty({
           />
         )}
       </label>
+      {missing}
       {printed}
     </div>
   );

@@ -68,6 +68,8 @@ export type ReportLine = {
 
 export type ReportFindingInput = {
   rule: string;
+  /** Display label for the rule set. Absent on a finding stored before rule sets. */
+  ruleSet?: string;
   citations: readonly string[];
   lineIds: readonly string[];
   expected: string;
@@ -338,12 +340,20 @@ export function cardCopy(
 ): CardCopy {
   const lead = largestFinding(findings);
   const rule = lead?.rule ?? "manual";
-  if (rule === "R1") return r1Card(findings, mark);
-  if (rule === "R2") return r2Card(findings, mark);
-  if (rule === "R3") return r3Card(findings, lines, bands, mark);
-  if (rule === "R4") return r4Card(findings, lines, mark);
-  if (rule === "R5") return r5Card(findings, lines, mark);
-  return manualCard(findings, mark);
+  const copy = rule === "R1"
+    ? r1Card(findings, mark)
+    : rule === "R2"
+      ? r2Card(findings, mark)
+      : rule === "R3"
+        ? r3Card(findings, lines, bands, mark)
+        : rule === "R4"
+          ? r4Card(findings, lines, mark)
+          : rule === "R5"
+            ? r5Card(findings, lines, mark)
+            : manualCard(findings, mark);
+  const label = lead?.ruleSet?.trim() ?? "";
+  if (label === "") return copy;
+  return { ...copy, body: `${label}. ${copy.body}` };
 }
 
 export function r1SearchNeedles(expected: string): string[] {

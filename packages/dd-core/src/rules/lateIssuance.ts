@@ -12,30 +12,29 @@ export type LateInvoice = {
 };
 
 export type LateConfig = {
-  billed_party_role: "direct" | "nvocc_passthrough";
+  /** Thirty days from the last charge. An NVOCC's upstream clock is chosen before this runs. */
+  clock: "last_charge";
 };
 
 export type LateResult =
   | { outcome: "finding"; finding: Finding; convention_sensitive: boolean }
   | { outcome: "none"; convention_sensitive: boolean }
-  | { outcome: "not_evaluable" }
-  | { outcome: "needs_info" };
+  | { outcome: "not_evaluable" };
 
 const notEvaluable = { outcome: "not_evaluable" } as const;
 const moneyText = /^\d+\.\d{2}$/;
 const isoDate = /^\d{4}-\d{2}-\d{2}$/;
 
 /**
- * R2. The invoice is late when its date is after the 30-day deadline.
+ * R2. The invoice is late when its date is after the 30-day deadline measured from the last charge.
  * Day 0 and day 1 are both reported. The day-count question stays open.
- * An NVOCC clock needs the carrier invoice date, which has no source yet.
+ * The caller decides whether this clock applies. An NVOCC measured from an upstream invoice does not reach here.
  */
 export function lateIssuance(invoice: LateInvoice, config: LateConfig, convention: DayConvention): LateResult {
   if (convention !== "day0" && convention !== "day1") throw new TypeError("convention must be day0 or day1");
+  if (config.clock !== "last_charge") throw new TypeError("clock must be last_charge");
   const facts = readFacts(invoice);
   if (facts === null) return notEvaluable;
-  if (config.billed_party_role === "nvocc_passthrough") return { outcome: "needs_info" };
-  if (config.billed_party_role !== "direct") return notEvaluable;
 
   const judged = judge(facts.start, facts.invoiceDate, convention);
   const other = judge(facts.start, facts.invoiceDate, convention === "day0" ? "day1" : "day0");
@@ -50,7 +49,7 @@ export function lateIssuance(invoice: LateInvoice, config: LateConfig, conventio
     convention_sensitive: conventionSensitive,
     finding: findingSchema.parse({
       rule: "R2",
-      rule_version: 1,
+      rule_version: 2,
       ground: "late_invoice",
       citations: ["46 CFR 541.7(a)"],
       invoice_id: invoice.invoice_number,

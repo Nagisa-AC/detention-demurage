@@ -41,7 +41,7 @@ describe("freeTime", () => {
       findings: [
         {
           rule: "R3",
-          rule_version: 1,
+          rule_version: 2,
           ground: "billing_error",
           citations: [citation],
           invoice_id: "SYN-1004",
@@ -72,7 +72,7 @@ describe("freeTime", () => {
       findings: [
         {
           rule: "R3",
-          rule_version: 1,
+          rule_version: 2,
           ground: "billing_error",
           citations: [citation],
           invoice_id: "SYN-1004",

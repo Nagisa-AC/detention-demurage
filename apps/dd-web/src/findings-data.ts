@@ -1,4 +1,13 @@
-import { customerConfigSchema, dayCount, ELEMENTS, type ElementKey } from "dd-core";
+import {
+  customerConfigSchema,
+  dayCount,
+  ELEMENTS,
+  isRuleSetId,
+  ruleSetLabel,
+  UNCONFIGURED_BILLING_PARTY,
+  type CustomerConfig,
+  type ElementKey,
+} from "dd-core";
 import { initials } from "./initials";
 import { withReviewDb, type ReviewSql } from "./review-data";
 import { readDecisions } from "./review-view";
@@ -39,6 +48,8 @@ export type FindingsTableRow = {
   invoiceDate: string | null;
   days: number | null;
   refused: boolean;
+  /** Set when the invoice's billing party is not in the customer's config. */
+  partyNote: string | null;
   day0: ConventionSlice;
   day1: ConventionSlice;
 };
@@ -71,6 +82,8 @@ export type FindingDetail = {
   title: string;
   rule: string;
   ruleVersion: number;
+  /** Null when the finding was stored before rule sets. */
+  ruleSetLabel: string | null;
   citations: string[];
   explain: string;
   expected: string;
@@ -104,6 +117,7 @@ export async function readFindingsBoard(customerId: string): Promise<FindingsBoa
     const run = await latestRun(sql, customerId);
     const invoices = await loadInvoices(sql, customerId);
     const refused = await refusedParties(sql, customerId, run?.settingsVersion ?? null);
+    const listed = await listedParties(sql, customerId);
     const approved = invoices.filter((invoice) => invoice.approved);
     const findings = run === null || run.failed ? [] : await loadFindings(sql, run.id);
     return {
@@ -113,7 +127,7 @@ export async function readFindingsBoard(customerId: string): Promise<FindingsBoa
       day1Total: run?.day1Total ?? null,
       approved: approved.length,
       waiting: invoices.length - approved.length,
-      rows: approved.map((invoice) => toRow(invoice, findings, run, refused)),
+      rows: approved.map((invoice) => toRow(invoice, findings, run, refused, listed)),
     };
   });
 }
@@ -129,6 +143,7 @@ export async function readFindingDetail(customerId: string, findingId: string): 
       sha256: string;
       rule: string;
       rule_version: number;
+      rule_set: string | null;
       citations: unknown;
       line_ids: unknown;
       expected: string;
@@ -143,7 +158,7 @@ export async function readFindingDetail(customerId: string, findingId: string): 
       page_records: unknown;
     }>(
       `SELECT f.id, c.display_name AS customer_name, f.invoice_id, i.invoice_number, i.page_count, d.sha256,
-              f.rule, f.rule_version, f.citations, f.line_ids, f.expected, f.actual,
+              f.rule, f.rule_version, f.rule_set, f.citations, f.line_ids, f.expected, f.actual,
               f.disputable_amount::text AS amount, f.currency, f.explain, f.convention, f.evidence,
               f.processing_run_id, r.finished_at, r.page_records
        FROM "Finding" f
@@ -224,6 +239,7 @@ export async function readFindingDetail(customerId: string, findingId: string): 
       title: checkCells([finding])[0]?.label.split(" · ")[0] ?? finding.rule,
       rule: finding.rule,
       ruleVersion: finding.ruleVersion,
+      ruleSetLabel: ruleSetText(row.rule_set),
       citations: finding.citations,
       explain: finding.explain,
       expected: finding.expected,
@@ -397,7 +413,31 @@ async function refusedParties(sql: ReviewSql, customerId: string, version: numbe
   return new Set(parsed.data.billing_parties.do_not_pursue);
 }
 
-function toRow(invoice: InvoiceFacts, findings: readonly StoredFindingView[], run: RunFacts | null, refused: Set<string>): FindingsTableRow {
+async function listedParties(sql: ReviewSql, customerId: string): Promise<Set<string> | null> {
+  const result = await sql.query<{ config: unknown }>(
+    `SELECT config FROM "CustomerConfigVersion" WHERE customer_id = $1 ORDER BY version DESC LIMIT 1`,
+    [customerId],
+  );
+  const parsed = customerConfigSchema.safeParse(result.rows[0]?.config);
+  if (!parsed.success) return null;
+  return listedPartyIds(parsed.data);
+}
+
+function listedPartyIds(config: CustomerConfig): Set<string> {
+  const ids = new Set<string>();
+  for (const id of config.authorization.covers) ids.add(id);
+  for (const id of config.billing_parties.pursue) ids.add(id);
+  for (const id of config.billing_parties.do_not_pursue) ids.add(id);
+  return ids;
+}
+
+function toRow(
+  invoice: InvoiceFacts,
+  findings: readonly StoredFindingView[],
+  run: RunFacts | null,
+  refused: Set<string>,
+  listed: Set<string> | null,
+): FindingsTableRow {
   const own = findings.filter((finding) => finding.invoiceId === invoice.id);
   const day0 = own.filter((finding) => finding.convention === "day0");
   const day1 = own.filter((finding) => finding.convention !== "day0");
@@ -424,9 +464,16 @@ function toRow(invoice: InvoiceFacts, findings: readonly StoredFindingView[], ru
     invoiceDate: date,
     days,
     refused: invoice.partyId !== null && refused.has(invoice.partyId),
+    partyNote: partyNote(invoice.partyId, listed),
     day0: sliceOf(day0, run?.needsDay0.has(invoice.number) ?? false, run?.day0Invoices?.get(invoice.id) ?? null),
     day1: sliceOf(day1, run?.needsDay1.has(invoice.number) ?? false, run?.day1Invoices?.get(invoice.id) ?? null),
   };
+}
+
+function partyNote(partyId: string | null, listed: Set<string> | null): string | null {
+  if (partyId === null || partyId === "") return null;
+  if (listed !== null && listed.has(partyId)) return null;
+  return UNCONFIGURED_BILLING_PARTY;
 }
 
 function sliceOf(findings: readonly StoredFindingView[], needsInfo: boolean, stored: StoredInvoiceAmount | null): ConventionSlice {
@@ -443,6 +490,11 @@ function sliceOf(findings: readonly StoredFindingView[], needsInfo: boolean, sto
     manual: findings.some((finding) => finding.rule === "manual"),
     needsInfo,
   };
+}
+
+function ruleSetText(value: string | null): string | null {
+  if (value === null || value.trim() === "") return null;
+  return isRuleSetId(value) ? ruleSetLabel(value) : value;
 }
 
 function toFinding(row: {

@@ -1,5 +1,13 @@
 import { Client } from "pg";
-import { customerConfigSchema, ReviewError, savedDecisionSchema, type CustomerConfig, type SavedDecision } from "dd-core";
+import {
+  UNCONFIGURED_BILLING_PARTY,
+  billingPartyListed,
+  customerConfigSchema,
+  ReviewError,
+  savedDecisionSchema,
+  type CustomerConfig,
+  type SavedDecision,
+} from "dd-core";
 import {
   latestParty,
   partyInConfig,
@@ -83,6 +91,8 @@ export type BillingChoice = {
   options: PartyOption[];
   chosenPartyId: string | null;
   canBackfill: boolean;
+  /** The chosen party is not named in the current settings. Null when it is, or when none is chosen. */
+  partyNote: string | null;
 };
 
 export async function withReviewDb<T>(run: (sql: ReviewSql) => Promise<T>): Promise<T | null> {
@@ -314,6 +324,10 @@ export async function readBillingChoice(sql: ReviewSql, invoice: LoadedInvoice):
     options: settings === null ? [] : partyOptions(settings.config),
     chosenPartyId,
     canBackfill: invoice.approved && chosenPartyId === null,
+    partyNote:
+      chosenPartyId !== null && (settings === null || !billingPartyListed(settings.config, chosenPartyId))
+        ? UNCONFIGURED_BILLING_PARTY
+        : null,
   };
 }
 

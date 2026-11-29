@@ -7,6 +7,8 @@ import {
   fixtureTruthSchema,
   loadCustomerConfig,
   pageExtractionSchema,
+  isRuleSetId,
+  ruleSetLabel,
   runRules,
   startReview,
   stitch,
@@ -98,6 +100,7 @@ describe("report export", () => {
     expect(text).toContain("3,250.00");
     expect(text).toContain("TMR-2026-001");
     expect(text).toContain("Ibrahim Kebbeh");
+    expect(text).toContain("20-item rules, invoice dated on or after May 28, 2024");
     expect(text).toContain("Invoice issued after the 30-day limit");
     expect(text).toContain("Billed 7,450.00 → correct 4,450.00");
     expect(text).toContain("46 CFR 541.6(b)(4), (b)(5), (e)(1), (e)(2)");
@@ -168,6 +171,7 @@ function convention(report: RunReport): ConventionSource {
     findings: report.findings.map((finding) => ({
       invoiceNumber: finding.invoice_id,
       rule: finding.rule,
+      ...(finding.rule_set !== undefined && isRuleSetId(finding.rule_set) ? { ruleSet: ruleSetLabel(finding.rule_set) } : {}),
       citations: [...finding.citations],
       lineIds: [...finding.line_ids],
       expected: finding.expected,

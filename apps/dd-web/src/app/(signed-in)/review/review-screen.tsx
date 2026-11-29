@@ -60,6 +60,7 @@ export function ReviewScreen({
   partyOptions,
   chosenPartyId,
   canBackfill,
+  partyNote,
 }: {
   invoiceId: string;
   customerId: string;
@@ -78,6 +79,7 @@ export function ReviewScreen({
   partyOptions: readonly PartyChoice[];
   chosenPartyId: string | null;
   canBackfill: boolean;
+  partyNote: string | null;
 }) {
   const [page, setPage] = useState(1);
   const [viewed, setViewed] = useState<ReadonlySet<number>>(() => new Set());
@@ -201,6 +203,7 @@ export function ReviewScreen({
         partyOptions={partyOptions}
         chosenPartyId={chosenPartyId}
         canBackfill={canBackfill}
+        partyNote={partyNote}
       />
     </div>
   );

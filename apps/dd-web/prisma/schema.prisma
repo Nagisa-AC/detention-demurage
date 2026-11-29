@@ -187,6 +187,8 @@ model Finding {
   evidence         Json    @db.JsonB
   explain          String
   convention       String?
+  /// Null on a finding stored before rule sets. New findings always set it.
+  ruleSet          String? @map("rule_set")
 
   customer      Customer      @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   invoice       Invoice       @relation(fields: [invoiceId], references: [id], onDelete: Restrict, onUpdate: Restrict)
