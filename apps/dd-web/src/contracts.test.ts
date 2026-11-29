@@ -63,6 +63,54 @@ describe("contract versions", () => {
     expect(sql).toContain("CREATE EXTENSION IF NOT EXISTS btree_gist");
   });
 
+  it("stores the inserting transaction id when dd_app supplies a fake creating_txid", async () => {
+    const customerId = await customer(secretConfig(), "txid_harbor");
+    const biller = await app.query<{ id: string }>(
+      `INSERT INTO "Biller" (customer_id, party_id, kind) VALUES ($1, 'sample_line', 'ocean_carrier') RETURNING id`,
+      [customerId],
+    );
+    const billerId = biller.rows[0]?.id;
+    if (billerId === undefined) throw new Error("no biller");
+    const contract = await app.query<{ id: string }>(
+      `INSERT INTO "Contract" (customer_id, biller_id, reference, source_kind)
+       VALUES ($1, $2, 'SC-TXID', 'service_contract') RETURNING id`,
+      [customerId, billerId],
+    );
+    const contractId = contract.rows[0]?.id;
+    if (contractId === undefined) throw new Error("no contract");
+    await app.query("BEGIN");
+    const inserted = await app.query<{ id: string; creating_txid: string }>(
+      `INSERT INTO "ContractVersion" (
+         customer_id, contract_id, version_number, effective_from, created_by, creating_txid
+       ) VALUES ($1, $2, 1, DATE '2026-01-01', 'Ada', 1)
+       RETURNING id, creating_txid::text`,
+      [customerId, contractId],
+    );
+    const current = await app.query<{ tx: string }>(`SELECT txid_current()::text AS tx`);
+    const versionId = inserted.rows[0]?.id;
+    const storedTx = inserted.rows[0]?.creating_txid;
+    if (versionId === undefined || storedTx === undefined) throw new Error("no version");
+    expect(storedTx).toBe(current.rows[0]?.tx);
+    expect(storedTx).not.toBe("1");
+    await app.query(
+      `INSERT INTO "ContractTerm" (
+         customer_id, version_id, term_type, charge, free_days, day_basis, counts_weekends_holidays,
+         source_section, status, confirmed_by, confirmed_at
+       ) VALUES ($1, $2, 'free_time', 'demurrage', 4, 'calendar', true, 'demurrage.free_days', 'confirmed', 'Ada', now())`,
+      [customerId, versionId],
+    );
+    await app.query("COMMIT");
+    await expect(
+      app.query(
+        `INSERT INTO "ContractTerm" (
+           customer_id, version_id, term_type, charge, free_days, day_basis, counts_weekends_holidays,
+           source_section, status, confirmed_by, confirmed_at
+         ) VALUES ($1, $2, 'free_time', 'detention', 2, 'calendar', true, 'detention.free_days', 'confirmed', 'Ada', now())`,
+        [customerId, versionId],
+      ),
+    ).rejects.toThrow(/A contract term can only be added when its version is created/);
+  });
+
   it("imports once and adds nothing the second time, with no term values in the audit", async () => {
     const config = secretConfig();
     const customerId = await customer(config);
