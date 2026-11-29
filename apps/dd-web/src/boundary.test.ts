@@ -42,6 +42,7 @@ describe("dd-web boundary", () => {
       "(signed-in)/customers/[customerId]/findings/[findingId]/page.tsx",
       "(signed-in)/customers/[customerId]/page.tsx",
       "(signed-in)/customers/[customerId]/settings/page.tsx",
+      "(signed-in)/customers/[customerId]/trips/[tripId]/page.tsx",
       "(signed-in)/customers/page.tsx",
       "(signed-in)/firm/page.tsx",
       "(signed-in)/page.tsx",
@@ -56,6 +57,9 @@ describe("dd-web boundary", () => {
 
     const routes = files.filter((file) => file.endsWith("route.ts"));
     expect(routes.map(rel).sort()).toEqual([
+      "api/evidence/[customerId]/[evidenceId]/route.ts",
+      "api/evidence/confirm/route.ts",
+      "api/evidence/route.ts",
       "api/pdf-worker/route.ts",
       "api/reports/[customerId]/[exportId]/route.ts",
       "api/review/[customerId]/invoices/[invoiceId]/pdf/route.ts",
@@ -78,6 +82,7 @@ describe("dd-web boundary", () => {
       "(signed-in)/customers/rerun-checks.ts",
       "(signed-in)/customers/save-real-documents.ts",
       "(signed-in)/customers/save-settings.ts",
+      "(signed-in)/customers/trip-actions.ts",
       "(signed-in)/firm/save-firm.ts",
       "(signed-in)/review/actions.ts",
       "(signed-in)/sign-out.ts",
