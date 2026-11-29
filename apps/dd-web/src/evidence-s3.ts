@@ -43,6 +43,7 @@ export function s3EvidenceStore(client: S3Client, bucket: string): EvidenceObjec
             CopySource: copySource(bucket, sourceKey),
             CopySourceIfMatch: sourceEtag,
             IfNoneMatch: "*",
+            ChecksumAlgorithm: "SHA256",
           }),
         );
         return "copied";

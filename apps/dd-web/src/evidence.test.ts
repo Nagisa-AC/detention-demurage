@@ -156,6 +156,7 @@ describe("evidence files", () => {
     const copy = sent.find((item) => item.name === "CopyObjectCommand");
     const read = sent.find((item) => item.name === "GetObjectCommand");
     expect(copy?.input.IfNoneMatch).toBe("*");
+    expect(copy?.input.ChecksumAlgorithm).toBe("SHA256");
     expect(copy?.input.CopySourceIfMatch).toBe('"etag"');
     expect(read?.input.IfMatch).toBe('"etag"');
     expect(read?.input.Range).toBe("bytes=0-7");
