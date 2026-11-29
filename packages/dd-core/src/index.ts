@@ -25,6 +25,26 @@ export {
 export type { PdfRead, RealPdfLimits, RealPdfReason } from "./real-pdf.js";
 export type { ConfigProblem, CustomerConfig } from "./config.js";
 
+export {
+  CONTRACT_MISSING,
+  CONTRACT_SOURCE_KINDS,
+  ContractPlanError,
+  catalogFromConfig,
+  pickContract,
+  planAmendment,
+  planCorrection,
+  sameTerms,
+  termsFromWindow,
+} from "./contracts.js";
+export type {
+  ContractCatalog,
+  ContractMissing,
+  ContractPick,
+  ContractSourceKind,
+  ContractTermView,
+  ContractVersionView,
+} from "./contracts.js";
+
 export { addDays, dayCount, isUnreadable, parseDate, unreadable } from "./normalize/dates.js";
 export type { DayConvention, FormatHint, Unreadable } from "./normalize/dates.js";
 
@@ -62,7 +82,7 @@ export { lateIssuance } from "./rules/lateIssuance.js";
 export type { LateConfig, LateInvoice, LateResult } from "./rules/lateIssuance.js";
 
 export { freeTime } from "./rules/freeTime.js";
-export type { FreeConfig, FreeInvoice, FreeLine, FreeResult } from "./rules/freeTime.js";
+export type { FreeInvoice, FreeLine, FreeResult } from "./rules/freeTime.js";
 
 export { arithmetic } from "./rules/arithmetic.js";
 export type { ArithmeticInvoice, ArithmeticLine, ArithmeticResult } from "./rules/arithmetic.js";

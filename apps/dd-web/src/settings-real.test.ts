@@ -65,6 +65,10 @@ function fakeSql(current: CustomerConfig | null): SettingsSql & { inserts: unkno
     async query<T extends Record<string, unknown>>(text: string, values?: readonly unknown[]): Promise<{ rows: T[] }> {
       const row = (value: unknown): T => value as unknown as T;
       if (text.includes('FROM "Customer"')) return { rows: [row({ config_id: "harbor_home" })] };
+      if (text.includes('FROM "Biller"')) {
+        return { rows: [row({ id: "00000000-0000-4000-8000-0000000000b1", party_id: "sample_line", kind: "ocean_carrier" })] };
+      }
+      if (text.includes("RETURNING")) return { rows: [row({ id: "00000000-0000-4000-8000-0000000000c1" })] };
       if (text.includes("SELECT version, config")) {
         return { rows: current === null ? [] : [row({ version: 1, config: current })] };
       }

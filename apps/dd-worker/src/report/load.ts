@@ -54,6 +54,7 @@ export type PreparedReport = {
     finishedAt: string;
     feeLabel: string;
     rates: { partyId: string; bands: RateBand[] }[];
+    versionRates: { versionId: string; bands: RateBand[] }[];
     day0: Convention;
     day1: Convention;
     invoices: SourceInvoice[];
@@ -138,6 +139,7 @@ export async function prepareReport(
       finishedAt: run.finishedAt.toISOString(),
       feeLabel: feePercent(settings.config.fee_pct),
       rates: ratesOf(settings.config),
+      versionRates: await versionRatesOf(sql, findings),
       day0: conventionOf(run, "day0", findings, byId),
       day1: conventionOf(run, "day1", findings, byId),
       invoices: sources,
@@ -309,8 +311,9 @@ async function loadFindings(sql: Sql, runId: string, invoices: readonly LoadedIn
     explain: string;
     convention: string | null;
     evidence: unknown;
+    contract_version_id: string | null;
   }>(
-    `SELECT invoice_id, rule, rule_set, citations, line_ids, expected, actual, disputable_amount::text AS amount, explain, convention, evidence
+    `SELECT invoice_id, rule, rule_set, citations, line_ids, expected, actual, disputable_amount::text AS amount, explain, convention, evidence, contract_version_id
      FROM "Finding"
      WHERE processing_run_id = $1::uuid
      ORDER BY invoice_id, rule, id`,
@@ -330,6 +333,7 @@ async function loadFindings(sql: Sql, runId: string, invoices: readonly LoadedIn
       explain: row.explain,
       evidence: evidenceList(row.evidence),
       convention: row.convention,
+      contractVersionId: row.contract_version_id,
     };
     const label = ruleSetOf(row.rule_set);
     if (label !== undefined) finding.ruleSet = label;
@@ -380,6 +384,29 @@ function conventionOf(
       return chosen === convention ? [rest] : [];
     }),
   };
+}
+
+async function versionRatesOf(
+  sql: Sql,
+  findings: readonly { contractVersionId?: string | null }[],
+): Promise<{ versionId: string; bands: RateBand[] }[]> {
+  const ids = [...new Set(findings.flatMap((finding) => (typeof finding.contractVersionId === "string" ? [finding.contractVersionId] : [])))];
+  if (ids.length === 0) return [];
+  const rows = await sql.query<{ version_id: string; from_day: number; to_day: number | null; per_day: string }>(
+    `SELECT version_id, from_day, to_day, per_day::text AS per_day
+     FROM "ContractTerm"
+     WHERE version_id = ANY($1::uuid[]) AND term_type = 'rate' AND charge = 'demurrage'
+     ORDER BY version_id, from_day`,
+    [ids],
+  );
+  const byVersion = new Map<string, RateBand[]>();
+  for (const id of ids) byVersion.set(id, []);
+  for (const row of rows.rows) {
+    const band: RateBand = { fromDay: row.from_day, perDay: row.per_day };
+    if (row.to_day !== null) band.toDay = row.to_day;
+    byVersion.get(row.version_id)?.push(band);
+  }
+  return [...byVersion.entries()].map(([versionId, bands]) => ({ versionId, bands }));
 }
 
 function ratesOf(config: CustomerConfig): { partyId: string; bands: RateBand[] }[] {

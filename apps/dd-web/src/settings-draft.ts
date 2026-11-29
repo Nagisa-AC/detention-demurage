@@ -28,6 +28,7 @@ export type RateDraft = {
 export type TermDraft = {
   billingParty: string;
   serviceContract: string;
+  sourceKind: string;
   validFrom: string;
   validTo: string;
   demurrageDays: string;
@@ -54,6 +55,8 @@ export type SettingsDraft = {
   acceptsRealDocuments: boolean;
   storeContractTerms: boolean | null;
   contractTermsPresent: boolean;
+  /** Empty until staff choose an amendment or a correction. */
+  termChange: "" | "amendment" | "correction";
   terms: TermDraft[];
 };
 
@@ -126,6 +129,7 @@ export function draftFromConfig(config: CustomerConfig): SettingsDraft {
     acceptsRealDocuments: config.accepts_real_documents,
     storeContractTerms: config.store_contract_terms === undefined ? null : config.store_contract_terms,
     contractTermsPresent: config.contract_terms !== undefined,
+    termChange: "",
     terms: (config.contract_terms ?? []).map(termFromConfig),
   };
 }
@@ -147,6 +151,7 @@ export function blankDraft(input: { configId: string; name: string }): SettingsD
     acceptsRealDocuments: false,
     storeContractTerms: null,
     contractTermsPresent: false,
+    termChange: "",
     terms: [],
   };
 }
@@ -172,6 +177,7 @@ export function addTerm(draft: SettingsDraft): SettingsDraft {
   const term: TermDraft = {
     billingParty: draft.carriers[0]?.id ?? "",
     serviceContract: "",
+    sourceKind: "service_contract",
     validFrom: "",
     validTo: "",
     demurrageDays: "0",
@@ -271,6 +277,7 @@ export function isSettingsDraft(value: unknown): value is SettingsDraft {
     typeof draft.acceptsRealDocuments === "boolean" &&
     (draft.storeContractTerms === null || typeof draft.storeContractTerms === "boolean") &&
     typeof draft.contractTermsPresent === "boolean" &&
+    (draft.termChange === "" || draft.termChange === "amendment" || draft.termChange === "correction") &&
     Array.isArray(draft.carriers) &&
     draft.carriers.every(
       (carrier) =>
@@ -304,8 +311,9 @@ function termFromConfig(term: NonNullable<CustomerConfig["contract_terms"]>[numb
   return {
     billingParty: term.billing_party,
     serviceContract: term.service_contract,
+    sourceKind: term.source_kind ?? "service_contract",
     validFrom: term.valid_from,
-    validTo: term.valid_to,
+    validTo: term.valid_to ?? "",
     demurrageDays: String(term.demurrage.free_days),
     demurrageBasis: term.demurrage.day_basis,
     detentionDays: String(term.detention.free_days),
@@ -321,11 +329,10 @@ function termFromConfig(term: NonNullable<CustomerConfig["contract_terms"]>[numb
 }
 
 function termDocument(term: TermDraft): Record<string, unknown> {
-  return {
+  const document: Record<string, unknown> = {
     billing_party: term.billingParty,
     service_contract: term.serviceContract,
     valid_from: term.validFrom,
-    valid_to: term.validTo,
     demurrage: { free_days: integerField(term.demurrageDays), day_basis: term.demurrageBasis },
     detention: { free_days: integerField(term.detentionDays), day_basis: term.detentionBasis },
     rates: term.rates.map((rate) => {
@@ -339,6 +346,9 @@ function termDocument(term: TermDraft): Record<string, unknown> {
       return row;
     }),
   };
+  if (term.validTo.trim() !== "") document.valid_to = term.validTo;
+  if (term.sourceKind !== "" && term.sourceKind !== "service_contract") document.source_kind = term.sourceKind;
+  return document;
 }
 
 function integerField(value: string): number | string {
@@ -356,6 +366,7 @@ function isTermDraft(value: unknown): value is TermDraft {
   return (
     typeof term.billingParty === "string" &&
     typeof term.serviceContract === "string" &&
+    typeof term.sourceKind === "string" &&
     typeof term.validFrom === "string" &&
     typeof term.validTo === "string" &&
     typeof term.demurrageDays === "string" &&

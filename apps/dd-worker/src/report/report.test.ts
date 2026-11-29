@@ -122,6 +122,60 @@ describe("report export", () => {
     expect(text).toContain("Billed 1,400.00 → correct 0.00");
     expect(text).not.toContain("day 0 gives");
   }, 60_000);
+
+  it("shows the February rates on a February finding after a later version", () => {
+    const config = loadCustomerConfig(harborPath);
+    const entry = load("free_time_overbill");
+    const parties = { [entry.invoice.invoice_number]: "sample_line" };
+    const day1 = runRules([entry.invoice], config, "day1", parties, []);
+    const day0 = runRules([entry.invoice], config, "day0", parties, []);
+    const versionId = "00000000-0000-4000-8000-0000000000aa";
+    const chosen = convention(day1);
+    const model = buildReport({
+      firmName: "Tidemark Recovery",
+      cityState: "New Haven, CT",
+      replyTo: "disputes@tidemark.example",
+      signerName: "Ibrahim Kebbeh",
+      signerTitle: "Principal",
+      customerName: "Harbor Home Goods",
+      reportNumber: "TMR-2026-001",
+      runId: "8f3c1a20-6b14-4d55-9c0e-1a2b3c4d5e6f",
+      finishedAt: "2026-11-18T16:00:00.000Z",
+      feeLabel: "25%",
+      rates: [{ partyId: "sample_line", bands: [{ fromDay: 1, perDay: "400.00" }] }],
+      versionRates: [{ versionId, bands: [{ fromDay: 1, toDay: 4, perDay: "150.00" }, { fromDay: 5, perDay: "250.00" }] }],
+      day0: convention(day0),
+      day1: {
+        ...chosen,
+        findings: chosen.findings.map((finding) => (finding.rule === "R3" ? { ...finding, contractVersionId: versionId } : finding)),
+      },
+      invoices: [sourceInvoice(entry.invoice, entry.truth.billing_party)],
+    });
+    const shown = JSON.stringify(model.cards) + JSON.stringify(model.exhibits);
+    expect(shown).toContain("150.00");
+    expect(shown).not.toContain("400.00");
+
+    const fallback = buildReport({
+      firmName: "Tidemark Recovery",
+      cityState: "New Haven, CT",
+      replyTo: "disputes@tidemark.example",
+      signerName: "Ibrahim Kebbeh",
+      signerTitle: "Principal",
+      customerName: "Harbor Home Goods",
+      reportNumber: "TMR-2026-001",
+      runId: "8f3c1a20-6b14-4d55-9c0e-1a2b3c4d5e6f",
+      finishedAt: "2026-11-18T16:00:00.000Z",
+      feeLabel: "25%",
+      rates: [{ partyId: "sample_line", bands: [{ fromDay: 1, toDay: 4, perDay: "150.00" }, { fromDay: 5, perDay: "250.00" }] }],
+      versionRates: [{ versionId, bands: [{ fromDay: 1, perDay: "400.00" }] }],
+      day0: convention(day0),
+      day1: chosen,
+      invoices: [sourceInvoice(entry.invoice, entry.truth.billing_party)],
+    });
+    const latest = JSON.stringify(fallback.cards) + JSON.stringify(fallback.exhibits);
+    expect(latest).toContain("150.00");
+    expect(latest).not.toContain("400.00");
+  });
 });
 
 function harborReport(only?: readonly (typeof ids)[number][]) {

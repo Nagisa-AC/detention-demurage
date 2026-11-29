@@ -100,7 +100,8 @@ describe("runRules", () => {
       "superseded_by",
     ]);
     expect(day1.findings.every((finding) => finding.rule_set === "part541")).toBe(true);
-    expect(day1.findings.filter((finding) => finding.rule === "R1" || finding.rule === "R2" || finding.rule === "R3").every((finding) => finding.rule_version === 2)).toBe(true);
+    expect(day1.findings.filter((finding) => finding.rule === "R1" || finding.rule === "R2").every((finding) => finding.rule_version === 2)).toBe(true);
+    expect(day1.findings.filter((finding) => finding.rule === "R3").every((finding) => finding.rule_version === 3)).toBe(true);
     expect(day1.findings.filter((finding) => finding.rule === "R4" || finding.rule === "R5").every((finding) => finding.rule_version === 1)).toBe(true);
     expect(Object.keys(clean?.elements ?? {})).toEqual([...ELEMENT_KEYS]);
   });
@@ -259,7 +260,10 @@ describe("runRules", () => {
     const report = runRules([invoice], config, "day1", partyMap([invoice], "sample_line"), []);
     expect(report.invoices.find((row) => row.invoice_id === "SYN-1003")?.rule_set).toBe("part541_nvocc");
     expect(report.findings.filter((finding) => finding.rule === "R2")).toEqual([]);
-    expect(report.needs_info).toEqual([{ invoice_id: "SYN-1003", rule: "R2" }]);
+    expect(report.needs_info).toEqual([
+      { invoice_id: "SYN-1003", rule: "R2" },
+      { invoice_id: "SYN-1003", missing: "no contract version covers these charge dates", rule: "R3" },
+    ]);
     expect(report.total_disputable).toEqual([{ currency: "USD", amount: "0.00" }]);
   });
 
@@ -268,7 +272,9 @@ describe("runRules", () => {
     const config = { ...harbor(), billed_party_role: "nvocc_passthrough" as const, nvocc: "Harbor Forwarding" };
     const report = runRules([invoice], config, "day1", partyMap([invoice], "sample_line"), []);
     expect(report.findings.some((finding) => finding.rule === "R2" && finding.rule_set === "part541")).toBe(true);
-    expect(report.needs_info).toEqual([]);
+    expect(report.needs_info).toEqual([
+      { invoice_id: "SYN-1003", missing: "no contract version covers these charge dates", rule: "R3" },
+    ]);
   });
 
   it("marks do-not-pursue findings and leaves them out of the total", () => {
@@ -700,7 +706,10 @@ describe("rule set by biller kind and invoice date", () => {
     const invoice = onDate(load("clean").invoice, "2025-02-02");
     const report = runRules([invoice], kindConfig("nvocc"), "day1", { [invoice.invoice_number]: "sample_line" }, []);
     expect(outcome(report, invoice.invoice_number, "R2")?.outcome).toBe("needs_info");
-    expect(report.needs_info).toEqual([{ invoice_id: invoice.invoice_number, rule: "R2" }]);
+    expect(report.needs_info).toEqual([
+      { invoice_id: invoice.invoice_number, rule: "R2" },
+      { invoice_id: invoice.invoice_number, missing: "no contract version covers these charge dates", rule: "R3" },
+    ]);
     expect(report.findings.filter((finding) => finding.rule === "R2")).toEqual([]);
     expect(report.invoices[0]?.rule_set).toBe("part541_nvocc");
   });

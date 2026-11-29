@@ -56,7 +56,11 @@ export type ReportInvoiceAmount = {
   supersededBy: string;
 };
 
-export type ReportFindingSource = ReportFindingInput & { invoiceNumber: string };
+export type ReportFindingSource = ReportFindingInput & {
+  invoiceNumber: string;
+  /** Set when R3 priced from a stored contract version. */
+  contractVersionId?: string | null;
+};
 
 export type ConventionSource = {
   total: readonly Money[];
@@ -154,6 +158,8 @@ export function buildReport(input: {
   finishedAt: string;
   feeLabel: string;
   rates: readonly { partyId: string; bands: readonly RateBand[] }[];
+  /** Rate bands of the contract version named on a finding. Used instead of `rates` when the finding has one. */
+  versionRates?: readonly { versionId: string; bands: readonly RateBand[] }[];
   day0: ConventionSource;
   day1: ConventionSource;
   invoices: readonly SourceInvoice[];
@@ -189,7 +195,7 @@ export function buildReport(input: {
     const source = invoices.get(amount.number);
     const findings = findingsByInvoice.get(amount.number) ?? [];
     if (source === undefined || findings.length === 0) continue;
-    const bands = input.rates.find((rate) => rate.partyId === source.partyId)?.bands ?? [];
+    const bands = bandsFor(input, source.partyId, findings);
     const copy = cardCopy(findings, source.lines, bands, mark);
     const correct = minusAmount(source.billed, amount.disputable) ?? source.billed;
     const amber = (otherAmount.get(amount.number)?.disputable ?? amount.disputable) !== amount.disputable;
@@ -216,7 +222,7 @@ export function buildReport(input: {
     const amount = chosenAmount.get(card.invoice);
     const source = invoices.get(card.invoice);
     const findings = findingsByInvoice.get(card.invoice) ?? [];
-    const bands = input.rates.find((rate) => rate.partyId === source?.partyId)?.bands ?? [];
+    const bands = bandsFor(input, source?.partyId, findings);
     const copy = source === undefined ? null : cardCopy(findings, source.lines, bands, () => "");
     return {
       invoice: card.invoice,
@@ -266,7 +272,7 @@ export function buildReport(input: {
     .map((amount) => {
     const source = invoices.get(amount.number);
     const findings = findingsByInvoice.get(amount.number) ?? [];
-    const bands = input.rates.find((rate) => rate.partyId === source?.partyId)?.bands ?? [];
+    const bands = bandsFor(input, source?.partyId, findings);
     const copy = source === undefined ? null : cardCopy(findings, source.lines, bands, () => "");
     const letter = letterByInvoice.get(amount.number) ?? "";
     const extras = copy?.extraInvoices ?? [];
@@ -571,6 +577,22 @@ function cents(amount: string): number {
   if (match?.[2] === undefined || match[3] === undefined) return 0;
   const sign = match[1] === "-" ? -1 : 1;
   return sign * (Number(match[2]) * 100 + Number(match[3]));
+}
+
+function bandsFor(
+  input: {
+    rates: readonly { partyId: string; bands: readonly RateBand[] }[];
+    versionRates?: readonly { versionId: string; bands: readonly RateBand[] }[];
+  },
+  partyId: string | null | undefined,
+  findings: readonly ReportFindingSource[],
+): readonly RateBand[] {
+  const versionId = findings.find((finding) => finding.rule === "R3")?.contractVersionId;
+  if (typeof versionId === "string" && versionId !== "") {
+    return input.versionRates?.find((rate) => rate.versionId === versionId)?.bands ?? [];
+  }
+  if (partyId === undefined || partyId === null) return [];
+  return input.rates.find((rate) => rate.partyId === partyId)?.bands ?? [];
 }
 
 function csvCell(value: string): string {

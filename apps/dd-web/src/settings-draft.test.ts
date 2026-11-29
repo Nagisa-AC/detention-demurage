@@ -167,6 +167,8 @@ describe("settings form", () => {
     expect(html).toContain("Ocean carrier");
     expect(html).toContain(">Kind</label>");
     expect(html).toContain("Add contract term");
+    expect(html).toContain("The terms changed on a date");
+    expect(html).toContain("Fix a mistake in these terms");
     expect(html).toContain("Add rate tier");
     expect(html).toContain("Accepts real documents");
     expect(html).toContain('value="harbor_home"');
@@ -221,6 +223,10 @@ function fakeSql(current: CustomerConfig): SettingsSql & { inserts: unknown[][] 
     async query<T extends Record<string, unknown>>(text: string, values?: readonly unknown[]): Promise<{ rows: T[] }> {
       const row = (value: unknown): T => value as unknown as T;
       if (text.includes('FROM "Customer"')) return { rows: [row({ config_id: "harbor_home" })] };
+      if (text.includes('FROM "Biller"')) {
+        return { rows: [row({ id: "00000000-0000-4000-8000-0000000000b1", party_id: "sample_line", kind: "ocean_carrier" })] };
+      }
+      if (text.includes("RETURNING")) return { rows: [row({ id: "00000000-0000-4000-8000-0000000000c1" })] };
       if (text.includes("SELECT version, config")) return { rows: [row({ version: 1, config: current })] };
       if (text.includes("MAX(version)")) return { rows: [row({ version: 1 })] };
       if (text.includes('INSERT INTO "CustomerConfigVersion"')) {

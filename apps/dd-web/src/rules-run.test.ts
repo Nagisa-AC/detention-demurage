@@ -341,6 +341,7 @@ function recording(config: CustomerConfig, invoices: readonly Stored[]): { sql: 
         return { rows: invoices.flatMap((invoice) => invoice.decisions.map((decision) => ({ payload: decision }))) as unknown as T[] };
       }
       if (text.includes("billing_party_set")) return { rows: [] as T[] };
+      if (text.includes('FROM "ContractVersion"') || text.includes('FROM "ContractTerm"')) return { rows: [] as T[] };
       if (text.includes('FROM "Invoice"')) {
         return {
           rows: invoices.map((invoice) => ({
