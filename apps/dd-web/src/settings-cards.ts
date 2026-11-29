@@ -95,7 +95,7 @@ function carrierCards(config: CustomerConfig): CarrierCard[] {
     cards.push({
       id,
       pursue,
-      kind: billerKindLabel(billerKind(config, id)),
+      kind: billerKindLabel(billerKind(config, id) ?? "ocean_carrier"),
       mark: pursue ? "Pursue" : skip ? "Do not pursue" : "Covered",
     });
   };

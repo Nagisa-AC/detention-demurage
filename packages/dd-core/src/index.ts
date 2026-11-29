@@ -1,6 +1,14 @@
 export const packageId = "dd-core";
 
-export { CustomerConfigError, billerKind, customerConfigSchema, loadCustomerConfig, parseCustomerConfig } from "./config.js";
+export {
+  CustomerConfigError,
+  UNCONFIGURED_BILLING_PARTY,
+  billerKind,
+  billingPartyListed,
+  customerConfigSchema,
+  loadCustomerConfig,
+  parseCustomerConfig,
+} from "./config.js";
 export { stringifyCustomerConfig } from "./config-write.js";
 export {
   REAL_PDF_MAX_BYTES,
@@ -39,7 +47,6 @@ export {
   PART_541_START,
   RULE_SET_IDS,
   RULE_SET_TRIGGER,
-  chargesOnOrAfterPart541,
   isBillerKind,
   isRuleSetId,
   ruleSetFor,

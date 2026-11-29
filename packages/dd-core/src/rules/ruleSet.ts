@@ -1,4 +1,4 @@
-import { addDays, isUnreadable, parseDate } from "../normalize/dates.js";
+import { addDays } from "../normalize/dates.js";
 import { OSRA_2022_START, PART_541_START, RULE_SET_TRIGGER } from "./cutoffs.js";
 
 export { OSRA_2022_START, PART_541_START, RULE_SET_TRIGGER };
@@ -85,19 +85,6 @@ export function ruleSetLabel(id: RuleSetId): string {
   if (id === "part541") return `20-item rules, invoice dated on or after ${part541}`;
   if (id === "part541_nvocc") return `20-item rules, NVOCC invoice dated on or after ${part541}`;
   return "Contract rules only";
-}
-
-/**
- * True when every date parses and falls on or after the Part 541 cutoff.
- * An empty list cannot support the inference.
- */
-export function chargesOnOrAfterPart541(dates: readonly string[]): boolean {
-  if (dates.length === 0) return false;
-  for (const date of dates) {
-    const parsed = parseDate(date);
-    if (isUnreadable(parsed) || parsed < PART_541_START) return false;
-  }
-  return true;
 }
 
 function spoken(iso: string): string {

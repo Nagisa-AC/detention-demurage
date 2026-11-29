@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { loadCustomerConfig, type CustomerConfig } from "../config.js";
+import { loadCustomerConfig, UNCONFIGURED_BILLING_PARTY, billerKind, type CustomerConfig } from "../config.js";
 import { ELEMENT_KEYS, type ElementKey } from "../elements.js";
 import { findingsCsv, reportJson } from "../findings.js";
 import { assignPresence } from "../presence.js";
@@ -705,27 +705,44 @@ describe("rule set by biller kind and invoice date", () => {
     expect(report.invoices[0]?.rule_set).toBe("part541_nvocc");
   });
 
-  it("uses part541 when the invoice date is confirmed absent and every charge is on or after the cutoff", () => {
+  it("picks the set from the latest charge when the invoice date is confirmed absent", () => {
     const entry = load("clean");
-    const invoice = withChargeDates(absentOn(entry, ["invoice_date"], "2026-02-02"), "2024-05-28", "2024-05-29");
-    const report = runRules([invoice], harbor(), "day1", { [invoice.invoice_number]: "sample_line" }, []);
-    const finding = report.findings.find((item) => item.rule === "R1");
-    expect(report.invoices[0]?.rule_set).toBe("part541");
+    const in2023 = withChargeDates(absentOn(entry, ["invoice_date"], "2023-06-01"), "2023-04-20", "2023-04-22");
+    const term = harbor().contract_terms?.[0];
+    if (term === undefined) throw new Error("harbor has a contract");
+    const covered = { ...harbor(), contract_terms: [{ ...term, valid_from: "2023-01-01", valid_to: "2023-12-31" }] };
+    const report = runRules([in2023], covered, "day1", { [in2023.invoice_number]: "sample_line" }, []);
+    expect(report.invoices[0]?.rule_set).toBe("osra_2022_carrier");
+    expect(outcome(report, in2023.invoice_number, "R2")?.outcome).toBe("needs_info");
+    for (const rule of ["R3", "R4"] as const) {
+      const result = outcome(report, in2023.invoice_number, rule)?.outcome;
+      expect(result, rule).not.toBe("not_evaluable");
+      expect(result, rule).not.toBe("not_applicable");
+    }
+    // R5 ran. It cannot order a duplicate without an invoice date, so it is not_evaluable rather than skipped.
+    expect(outcome(report, in2023.invoice_number, "R5")?.outcome).toBe("not_evaluable");
+
+    const after = withChargeDates(absentOn(entry, ["invoice_date"], "2026-02-02"), "2024-05-28", "2024-06-02");
+    const part541 = runRules([after], harbor(), "day1", { [after.invoice_number]: "sample_line" }, []);
+    const finding = part541.findings.find((item) => item.rule === "R1");
+    expect(part541.invoices[0]?.rule_set).toBe("part541");
     expect(finding?.citations).toContain("46 CFR 541.6(b)(1)");
     expect(finding?.explain).toContain("Invoice date");
-    expect(outcome(report, invoice.invoice_number, "R2")?.outcome).toBe("needs_info");
-    expect(report.needs_info).toEqual([{ invoice_id: invoice.invoice_number, rule: "R2" }]);
-    expect(report.findings.some((item) => item.rule === "R1")).toBe(true);
+    expect(outcome(part541, after.invoice_number, "R2")?.outcome).toBe("needs_info");
+
+    const terminal = withChargeDates(absentOn(entry, ["invoice_date"], "2023-06-01"), "2023-04-20", "2023-04-22");
+    const terminalReport = runRules([terminal], kindConfig("terminal"), "day1", { [terminal.invoice_number]: "sample_line" }, []);
+    expect(terminalReport.invoices[0]?.rule_set).toBe("osra_2022_other");
   });
 
-  it("holds every rule when the invoice date is unresolved and the charges do not place it", () => {
+  it("holds every rule when a charged date cannot be read or the invoice date is unresolved", () => {
     const missing = absentOn(load("clean"), ["invoice_date"], "2026-02-02");
-    const before = withChargeDates(missing, "2024-05-27", "2024-05-27");
-    const held = runRules([before], harbor(), "day1", { [before.invoice_number]: "sample_line" }, []);
+    const broken = withChargeDates(missing, "2024-06-01", "not-a-date");
+    const held = runRules([broken], harbor(), "day1", { [broken.invoice_number]: "sample_line" }, []);
     expect(held.invoices[0]?.rule_set).toBeNull();
     expect(held.findings).toEqual([]);
     for (const rule of ["R1", "R2", "R3", "R4", "R5"] as const) {
-      expect(outcome(held, before.invoice_number, rule)?.outcome).toBe("not_evaluable");
+      expect(outcome(held, broken.invoice_number, rule)?.outcome).toBe("not_evaluable");
     }
 
     const unread = load("clean").invoice;
@@ -733,6 +750,19 @@ describe("rule set by biller kind and invoice date", () => {
     const unreadable = runRules([withChargeDates(unread, "2026-06-01", "2026-06-02")], harbor(), "day1", { [unread.invoice_number]: "sample_line" }, []);
     expect(unreadable.invoices[0]?.rule_set).toBeNull();
     expect(unreadable.not_evaluable.map((note) => note.rule)).toEqual(["R1", "R2", "R3", "R4", "R5"]);
+  });
+
+  it("holds a 2023 invoice from a party that is not in the customer config", () => {
+    const invoice = onDate(load("clean").invoice, "2023-06-01");
+    const report = runRules([invoice], harbor(), "day1", { [invoice.invoice_number]: "retired_line" }, []);
+    expect(report.findings).toEqual([]);
+    expect(report.invoices[0]?.rule_set).toBeNull();
+    for (const rule of ["R1", "R2", "R3", "R4", "R5"] as const) {
+      expect(outcome(report, invoice.invoice_number, rule)?.outcome).toBe("not_evaluable");
+    }
+    expect(billerKind(harbor(), "retired_line")).toBeNull();
+    expect(billerKind(harbor(), "sample_line")).toBe("ocean_carrier");
+    expect(UNCONFIGURED_BILLING_PARTY).toBe("Billing party not set up for this customer");
   });
 
   it("keeps two customers' kinds apart when they name the same party", () => {

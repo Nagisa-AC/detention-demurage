@@ -1,7 +1,7 @@
 import { Decimal } from "decimal.js";
-import { billerKind, type CustomerConfig } from "../config.js";
+import { billerKind, billingPartyListed, type CustomerConfig } from "../config.js";
 import { ELEMENT_KEYS, type ElementKey } from "../elements.js";
-import type { DayConvention } from "../normalize/dates.js";
+import { isUnreadable, parseDate, type DayConvention } from "../normalize/dates.js";
 import { parseMoney } from "../normalize/money.js";
 import { forRules, type Movement } from "../presence.js";
 import { isConfirmedAbsent, type ConfirmedAbsent } from "../review.js";
@@ -12,13 +12,7 @@ import { OSRA_2022_ELEMENTS, part541Elements, type ListedElement } from "./eleme
 import { freeTime, type FreeInvoice } from "./freeTime.js";
 import { lateIssuance, type LateInvoice, type LateResult } from "./lateIssuance.js";
 import { requiredElements, type RuleInvoice } from "./requiredElements.js";
-import {
-  PART_541_START,
-  chargesOnOrAfterPart541,
-  ruleSetFor,
-  type RuleSetId,
-  type RuleSetPlan,
-} from "./ruleSet.js";
+import { ruleSetFor, type RuleSetId, type RuleSetPlan } from "./ruleSet.js";
 
 export type RunLine = {
   id: string;
@@ -299,11 +293,15 @@ function selectionFor(
   config: CustomerConfig,
   parties: Readonly<Record<string, string>>,
 ): Selection {
-  const kind = billerKind(config, parties[invoice.invoice_number] ?? "");
+  const partyId = parties[invoice.invoice_number] ?? "";
+  if (!billingPartyListed(config, partyId)) return { held: true };
+  const kind = billerKind(config, partyId);
+  if (kind === null) return { held: true };
   const date = readInvoiceDate(invoice);
   if (date.kind === "dated") return { held: false, plan: ruleSetFor(kind, date.date), inferred: false };
-  if (date.kind === "absent" && chargesOnOrAfterPart541(chargedDates(invoice))) {
-    return { held: false, plan: ruleSetFor(kind, PART_541_START), inferred: true };
+  if (date.kind === "absent") {
+    const latest = latestChargedTo(invoice);
+    if (latest !== null) return { held: false, plan: ruleSetFor(kind, latest), inferred: true };
   }
   return { held: true };
 }
@@ -318,12 +316,22 @@ function readInvoiceDate(invoice: RunInvoice): { kind: "dated"; date: string } |
   return { kind: "unresolved" };
 }
 
-function chargedDates(invoice: RunInvoice): string[] {
-  const dates: string[] = [];
+/**
+ * The latest charged-to date when every charged date parses.
+ * An invoice cannot be dated before its last charge, and later rule sets are stricter,
+ * so this date picks the least demanding set the invoice could fall under.
+ * An empty invoice, or any unparseable charged date, cannot support that.
+ */
+function latestChargedTo(invoice: RunInvoice): string | null {
+  if (invoice.lines.length === 0) return null;
+  let latest: string | null = null;
   for (const line of invoice.lines) {
-    dates.push(line.charged_from, line.charged_to);
+    const from = parseDate(line.charged_from);
+    const to = parseDate(line.charged_to);
+    if (isUnreadable(from) || isUnreadable(to)) return null;
+    if (latest === null || to > latest) latest = to;
   }
-  return dates;
+  return latest;
 }
 
 function elementList(plan: RuleSetPlan): readonly ListedElement[] {
@@ -339,8 +347,9 @@ function r2ForPlan(
   convention: DayConvention,
   reissues: readonly ReissueLink[],
 ): { outcome: RuleOutcome; finding?: Finding } {
+  if (plan.id === "contract_only") return { outcome: { rule: "R2", outcome: "not_applicable", convention_sensitive: false } };
+  if (inferred || plan.r2 === "upstream") return { outcome: { rule: "R2", outcome: "needs_info", convention_sensitive: false } };
   if (plan.r2 === "no") return { outcome: { rule: "R2", outcome: "not_applicable", convention_sensitive: false } };
-  if (plan.r2 === "upstream" || inferred) return { outcome: { rule: "R2", outcome: "needs_info", convention_sensitive: false } };
   return r2Outcome(invoice, invoices, convention, reissues);
 }
 

@@ -213,7 +213,8 @@ function FindingRow({ customerId, row, convention }: { customerId: string; row: 
         </a>
       </td>
       <td>
-        {view.checks.length === 0 ? <span className="check none">No findings</span> : null}
+        {row.partyNote !== null ? <span className="check none">{row.partyNote}</span> : null}
+        {view.checks.length === 0 && row.partyNote === null ? <span className="check none">No findings</span> : null}
         {view.checks.map((item) => (
           <div key={item.label} className="check">
             {item.label}
@@ -319,6 +320,7 @@ function largestFinding(rows: readonly FindingsTableRow[], convention: "day0" | 
 }
 
 function statusOf(row: FindingsTableRow, view: ReturnType<typeof slice>, warn: boolean): string {
+  if (row.partyNote !== null) return row.partyNote;
   if (view.recorded ? view.doNotPursue : row.refused) return "Do not pursue";
   if (view.supersededBy !== "") return `Superseded by ${view.supersededBy}`;
   if (view.manual) return "Needs manual entry";

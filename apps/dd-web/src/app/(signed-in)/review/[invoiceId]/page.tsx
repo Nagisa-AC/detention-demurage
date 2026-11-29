@@ -79,6 +79,7 @@ export default async function InvoiceReviewPage({ params }: { params: Promise<{ 
         partyOptions={billing.options}
         chosenPartyId={billing.chosenPartyId}
         canBackfill={billing.canBackfill}
+        partyNote={billing.partyNote}
       />
     </Shell>
   );

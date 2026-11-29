@@ -96,8 +96,9 @@ export const customerConfigSchema = z
       do_not_pursue: z.array(partyIdSchema),
     }),
     /**
-     * Kind of each billing party. A party with no entry is an ocean carrier,
-     * so a config saved before this field still loads.
+     * Kind of each billing party. A party already listed in the config, with no
+     * kind stored, is an ocean carrier, so a config saved before this field still loads.
+     * A party that is not listed has no kind.
      */
     billing_party_kinds: z.record(z.string().min(1), z.enum(BILLER_KINDS, "must be a biller kind")).exactOptional(),
     store_contract_terms: z.boolean().exactOptional(),
@@ -213,8 +214,24 @@ export const customerConfigSchema = z
 
 export type CustomerConfig = z.infer<typeof customerConfigSchema>;
 
-/** A party already in a saved config is an ocean carrier until staff set a kind. */
-export function billerKind(config: CustomerConfig, partyId: string): BillerKind {
+export const UNCONFIGURED_BILLING_PARTY = "Billing party not set up for this customer";
+
+/** True when the party id is named anywhere in this customer's config. */
+export function billingPartyListed(config: CustomerConfig, partyId: string): boolean {
+  if (partyId === "") return false;
+  return (
+    config.authorization.covers.includes(partyId) ||
+    config.billing_parties.pursue.includes(partyId) ||
+    config.billing_parties.do_not_pursue.includes(partyId)
+  );
+}
+
+/**
+ * A party already listed in the config is an ocean carrier until staff set a kind.
+ * A party with no entry returns null. Callers must not treat that as an ocean carrier.
+ */
+export function billerKind(config: CustomerConfig, partyId: string): BillerKind | null {
+  if (!billingPartyListed(config, partyId)) return null;
   return config.billing_party_kinds?.[partyId] ?? "ocean_carrier";
 }
 
