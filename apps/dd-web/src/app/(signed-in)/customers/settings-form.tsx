@@ -4,6 +4,7 @@ import { useActionState, useId, useState, type ReactNode } from "react";
 import type { CustomerConfig } from "dd-core";
 import type { SettingsProblem } from "../../../settings";
 import {
+  BILLER_KIND_OPTIONS,
   addCarrier,
   addRate,
   addTerm,
@@ -106,7 +107,12 @@ export function SettingsForm({
               </Field>
             </div>
             <div className="field-row">
-              <Field id={`${base}-billed`} label="Billed as" error={take("billed_party_role")}>
+              <Field
+                id={`${base}-billed`}
+                label="Billed as (deprecated)"
+                error={take("billed_party_role")}
+                help="Deprecated. This no longer affects the rules and will be removed."
+              >
                 <select
                   id={`${base}-billed`}
                   value={draft.billedAs}
@@ -249,6 +255,32 @@ export function SettingsForm({
                       <option value="pursue">Pursue</option>
                       <option value="skip">Do not pursue</option>
                       <option value="covered">Covered only</option>
+                    </select>
+                  </Field>
+                  <Field
+                    id={`${base}-kind-${index}`}
+                    label="Kind"
+                    error={take(`billing_party_kinds.${index}`)}
+                  >
+                    <select
+                      id={`${base}-kind-${index}`}
+                      value={carrier.kind}
+                      aria-invalid={take(`billing_party_kinds.${index}`) !== ""}
+                      onChange={(event) =>
+                        setDraft({
+                          ...draft,
+                          carriers: draft.carriers.map((row, at) =>
+                            at === index ? { ...row, kind: event.target.value } : row,
+                          ),
+                        })
+                      }
+                    >
+                      {carrier.kind === "" ? <option value="">Choose a kind</option> : null}
+                      {BILLER_KIND_OPTIONS.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
                     </select>
                   </Field>
                 </div>
@@ -496,7 +528,7 @@ export function SettingsForm({
       {saved ? <p className="ok">{state.message}</p> : null}
       {!saved && state.message !== "" ? <p className="err">{state.message}</p> : null}
       <Unmapped problems={problems} shown={shown} />
-      <button type="submit" className="btn primary" disabled={pending}>
+      <button type="submit" className="btn primary" disabled={pending || draft.carriers.some((carrier) => carrier.kind === "")}>
         Save settings
       </button>
     </form>

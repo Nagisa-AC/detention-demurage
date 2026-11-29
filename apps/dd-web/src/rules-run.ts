@@ -219,11 +219,11 @@ async function insertFinding(
     `INSERT INTO "Finding" (
        customer_id, invoice_id, processing_run_id, rule, rule_version, ground,
        citations, line_ids, expected, actual, disputable_amount, currency,
-       evidence, explain, convention
+       evidence, explain, convention, rule_set
      ) VALUES (
        $1::uuid, $2::uuid, $3::uuid, $4, $5, $6,
        $7::jsonb, $8::jsonb, $9, $10, $11::numeric, $12,
-       $13::jsonb, $14, $15
+       $13::jsonb, $14, $15, $16
      )`,
     [
       customerId,
@@ -241,6 +241,7 @@ async function insertFinding(
       JSON.stringify(finding.evidence),
       finding.explain,
       row.convention,
+      finding.rule_set ?? null,
     ],
   );
 }

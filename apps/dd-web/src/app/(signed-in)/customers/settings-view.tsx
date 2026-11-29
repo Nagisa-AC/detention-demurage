@@ -77,8 +77,11 @@ export function SettingsView({
             {cards.carriers.length === 0 ? <p className="empty">No carriers yet.</p> : null}
             {cards.carriers.map((carrier) => (
               <div key={`${carrier.pursue ? "pursue" : "skip"}-${carrier.id}`} className="row">
-                <div className="l mono2">{carrier.id}</div>
-                <span className={carrier.pursue ? "st good" : "st out"}>{carrier.pursue ? "Pursue" : "Do not pursue"}</span>
+                <div className="l">
+                  <span className="mono2">{carrier.id}</span>
+                  <span className="s">{carrier.kind}</span>
+                </div>
+                <span className={carrier.pursue ? "st good" : "st out"}>{carrier.mark}</span>
               </div>
             ))}
           </section>

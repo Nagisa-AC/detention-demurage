@@ -73,7 +73,7 @@ export function freeTime(
     findings: [
       findingSchema.parse({
         rule: "R3",
-        rule_version: 1,
+        rule_version: 2,
         ground: "billing_error",
         citations: [facts.citation],
         invoice_id: invoice.invoice_number,

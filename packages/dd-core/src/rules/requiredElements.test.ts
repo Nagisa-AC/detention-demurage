@@ -47,7 +47,7 @@ describe("requiredElements", () => {
       outcome: "finding",
       finding: expect.objectContaining({
         rule: "R1",
-        rule_version: 1,
+        rule_version: 2,
         ground: "missing_information",
         citations: [
           "46 CFR 541.6(b)(4)",

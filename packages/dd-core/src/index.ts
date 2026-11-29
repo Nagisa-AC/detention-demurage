@@ -1,6 +1,6 @@
 export const packageId = "dd-core";
 
-export { CustomerConfigError, customerConfigSchema, loadCustomerConfig, parseCustomerConfig } from "./config.js";
+export { CustomerConfigError, billerKind, customerConfigSchema, loadCustomerConfig, parseCustomerConfig } from "./config.js";
 export { stringifyCustomerConfig } from "./config-write.js";
 export {
   REAL_PDF_MAX_BYTES,
@@ -29,6 +29,23 @@ export type { Applicability, ElementEntry, ElementKey } from "./elements.js";
 
 export { assignPresence, forRules } from "./presence.js";
 export type { Movement, RuleElement } from "./presence.js";
+
+export { OSRA_2022_ELEMENTS, part541Elements } from "./rules/elementLists.js";
+export type { ListedElement } from "./rules/elementLists.js";
+
+export {
+  BILLER_KINDS,
+  OSRA_2022_START,
+  PART_541_START,
+  RULE_SET_IDS,
+  RULE_SET_TRIGGER,
+  chargesOnOrAfterPart541,
+  isBillerKind,
+  isRuleSetId,
+  ruleSetFor,
+  ruleSetLabel,
+} from "./rules/ruleSet.js";
+export type { BillerKind, ElementListId, LateClock, RuleSetId, RuleSetPlan } from "./rules/ruleSet.js";
 
 export { requiredElements } from "./rules/requiredElements.js";
 export type { RequiredElementsResult, RuleInvoice } from "./rules/requiredElements.js";

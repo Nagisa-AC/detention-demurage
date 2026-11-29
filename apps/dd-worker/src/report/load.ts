@@ -1,4 +1,4 @@
-import { customerConfigSchema, savedDecisionSchema, type CustomerConfig } from "dd-core";
+import { customerConfigSchema, isRuleSetId, ruleSetLabel, savedDecisionSchema, type CustomerConfig } from "dd-core";
 import type { ReportFindingSource, SourceInvoice } from "./model.js";
 import { ReportJobError } from "./reasons.js";
 import { REPORT_SERIES, type RateBand } from "./wording.js";
@@ -300,6 +300,7 @@ async function loadFindings(sql: Sql, runId: string, invoices: readonly LoadedIn
   const result = await sql.query<{
     invoice_id: string;
     rule: string;
+    rule_set: string | null;
     citations: unknown;
     line_ids: unknown;
     expected: string;
@@ -309,7 +310,7 @@ async function loadFindings(sql: Sql, runId: string, invoices: readonly LoadedIn
     convention: string | null;
     evidence: unknown;
   }>(
-    `SELECT invoice_id, rule, citations, line_ids, expected, actual, disputable_amount::text AS amount, explain, convention, evidence
+    `SELECT invoice_id, rule, rule_set, citations, line_ids, expected, actual, disputable_amount::text AS amount, explain, convention, evidence
      FROM "Finding"
      WHERE processing_run_id = $1::uuid
      ORDER BY invoice_id, rule, id`,
@@ -318,7 +319,7 @@ async function loadFindings(sql: Sql, runId: string, invoices: readonly LoadedIn
   return result.rows.flatMap((row) => {
     const invoiceNumber = byId.get(row.invoice_id);
     if (invoiceNumber === undefined) return [];
-    return [{
+    const finding: ReportFindingSource & { convention: string | null } = {
       invoiceNumber,
       rule: row.rule,
       citations: stringList(row.citations),
@@ -329,8 +330,16 @@ async function loadFindings(sql: Sql, runId: string, invoices: readonly LoadedIn
       explain: row.explain,
       evidence: evidenceList(row.evidence),
       convention: row.convention,
-    }];
+    };
+    const label = ruleSetOf(row.rule_set);
+    if (label !== undefined) finding.ruleSet = label;
+    return [finding];
   });
+}
+
+function ruleSetOf(value: string | null): string | undefined {
+  if (value === null || value.trim() === "") return undefined;
+  return isRuleSetId(value) ? ruleSetLabel(value) : value;
 }
 
 function toSource(invoice: LoadedInvoice): SourceInvoice {

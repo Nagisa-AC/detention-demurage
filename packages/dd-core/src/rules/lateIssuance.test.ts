@@ -18,7 +18,7 @@ import {
 import { stitch } from "../stitch.js";
 
 const fixtureDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../fixtures/synthetic");
-const direct = { billed_party_role: "direct" } as const;
+const direct = { clock: "last_charge" } as const;
 const explain = "Charges were last incurred on 2026-03-02. The invoice is dated 2026-04-08, 37 days later.";
 
 describe("lateIssuance", () => {
@@ -34,7 +34,7 @@ describe("lateIssuance", () => {
       convention_sensitive: false,
       finding: {
         rule: "R2",
-        rule_version: 1,
+        rule_version: 2,
         ground: "late_invoice",
         citations: ["46 CFR 541.7(a)"],
         invoice_id: "SYN-1003",
@@ -114,12 +114,6 @@ describe("lateIssuance", () => {
     const result = lateIssuance(invoice, direct, "day0");
     expect(result).toEqual({ outcome: "not_evaluable" });
     expect(JSON.stringify(result)).not.toContain("SECRET-UNREADABLE");
-  });
-
-  it("returns needs_info for an NVOCC until the carrier invoice date has a source", () => {
-    const invoice = lateInvoice();
-    expect(lateIssuance(invoice, { billed_party_role: "nvocc_passthrough" }, "day0")).toEqual({ outcome: "needs_info" });
-    expect(lateIssuance(invoice, { billed_party_role: "nvocc_passthrough" }, "day1")).toEqual({ outcome: "needs_info" });
   });
 
   it("is not evaluable without a charge line or a parseable charged_to", () => {

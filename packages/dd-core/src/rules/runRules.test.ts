@@ -18,7 +18,9 @@ import {
   type StitchedInvoice,
 } from "../schema.js";
 import { stitch } from "../stitch.js";
+import { OSRA_2022_ELEMENTS } from "./elementLists.js";
 import { runRules, type ReportFinding, type RunInvoice, type RunLine, type RunReport } from "./runRules.js";
+import { ruleSetFor, ruleSetLabel, type BillerKind, type RuleSetId } from "./ruleSet.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 const fixtureDir = path.join(repoRoot, "fixtures/synthetic");
@@ -87,7 +89,19 @@ describe("runRules", () => {
     expect(Object.keys(parsed)).toEqual(["convention", "total_disputable", "findings", "not_evaluable", "needs_info", "invoices"]);
     const clean = parsed.invoices.find((invoice) => invoice.invoice_id === "SYN-1001");
     expect(clean).toBeDefined();
-    expect(Object.keys(clean ?? {})).toEqual(["invoice_id", "elements", "outcomes", "disputable", "currency", "do_not_pursue", "superseded_by"]);
+    expect(Object.keys(clean ?? {})).toEqual([
+      "invoice_id",
+      "rule_set",
+      "elements",
+      "outcomes",
+      "disputable",
+      "currency",
+      "do_not_pursue",
+      "superseded_by",
+    ]);
+    expect(day1.findings.every((finding) => finding.rule_set === "part541")).toBe(true);
+    expect(day1.findings.filter((finding) => finding.rule === "R1" || finding.rule === "R2" || finding.rule === "R3").every((finding) => finding.rule_version === 2)).toBe(true);
+    expect(day1.findings.filter((finding) => finding.rule === "R4" || finding.rule === "R5").every((finding) => finding.rule_version === 1)).toBe(true);
     expect(Object.keys(clean?.elements ?? {})).toEqual([...ELEMENT_KEYS]);
   });
 
@@ -241,11 +255,20 @@ describe("runRules", () => {
 
   it("lists an NVOCC invoice as needs_info and leaves it out of the total", () => {
     const invoice = load("late_37").invoice;
-    const config = { ...harbor(), billed_party_role: "nvocc_passthrough" as const };
+    const config = { ...harbor(), billing_party_kinds: { sample_line: "nvocc" as const } };
     const report = runRules([invoice], config, "day1", partyMap([invoice], "sample_line"), []);
+    expect(report.invoices.find((row) => row.invoice_id === "SYN-1003")?.rule_set).toBe("part541_nvocc");
     expect(report.findings.filter((finding) => finding.rule === "R2")).toEqual([]);
     expect(report.needs_info).toEqual([{ invoice_id: "SYN-1003", rule: "R2" }]);
     expect(report.total_disputable).toEqual([{ currency: "USD", amount: "0.00" }]);
+  });
+
+  it("ignores the deprecated billed-party role when the biller is an ocean carrier", () => {
+    const invoice = load("late_37").invoice;
+    const config = { ...harbor(), billed_party_role: "nvocc_passthrough" as const, nvocc: "Harbor Forwarding" };
+    const report = runRules([invoice], config, "day1", partyMap([invoice], "sample_line"), []);
+    expect(report.findings.some((finding) => finding.rule === "R2" && finding.rule_set === "part541")).toBe(true);
+    expect(report.needs_info).toEqual([]);
   });
 
   it("marks do-not-pursue findings and leaves them out of the total", () => {
@@ -321,7 +344,7 @@ describe("findings report", () => {
       fake("3.00", "smallest"),
     ]);
     const rows = findingsCsv(report).trim().split("\n").slice(1);
-    expect(rows.map((row) => row.split(",")[5])).toEqual(["3.00", "20.00", "1000.00"]);
+    expect(rows.map((row) => row.split(",")[6])).toEqual(["3.00", "20.00", "1000.00"]);
     const parsed = JSON.parse(reportJson(report)) as { findings: { disputable_amount: string }[] };
     expect(parsed.findings.map((finding) => finding.disputable_amount)).toEqual(["3.00", "20.00", "1000.00"]);
   });
@@ -338,7 +361,7 @@ describe("findings report", () => {
     expect(csv).toContain("\"'\rnote\"");
     expect(csv).toContain("\"'=a,b\"");
     expect(csv).toContain(",10.00,");
-    expect(csv.startsWith("invoice_id,rule,rule_version,ground,line_ids,disputable_amount,currency,do_not_pursue,superseded_by,convention,citations,expected,actual,explain,evidence\n")).toBe(true);
+    expect(csv.startsWith("invoice_id,rule,rule_version,rule_set,ground,line_ids,disputable_amount,currency,do_not_pursue,superseded_by,convention,citations,expected,actual,explain,evidence\n")).toBe(true);
   });
 
   it("prefixes a citation taken from the invoice", () => {
@@ -591,4 +614,235 @@ function pagesFromTruth(truth: FixtureTruth): PageExtraction[] {
       }
       return pageExtractionSchema.parse(value);
     });
+}
+
+describe("rule set by biller kind and invoice date", () => {
+  const cells: { kind: BillerKind; date: string; id: RuleSetId; r1: string; r2: string }[] = [
+    { kind: "ocean_carrier", date: "2022-06-15", id: "pre_osra", r1: "not_applicable", r2: "not_applicable" },
+    { kind: "nvocc", date: "2022-06-15", id: "pre_osra", r1: "not_applicable", r2: "not_applicable" },
+    { kind: "terminal", date: "2022-06-15", id: "pre_osra", r1: "not_applicable", r2: "not_applicable" },
+    { kind: "trucker", date: "2022-06-15", id: "contract_only", r1: "not_applicable", r2: "not_applicable" },
+    { kind: "chassis_provider", date: "2022-06-15", id: "contract_only", r1: "not_applicable", r2: "not_applicable" },
+    { kind: "ocean_carrier", date: "2022-06-16", id: "osra_2022_carrier", r1: "none", r2: "not_applicable" },
+    { kind: "nvocc", date: "2023-03-01", id: "osra_2022_carrier", r1: "none", r2: "not_applicable" },
+    { kind: "terminal", date: "2024-05-27", id: "osra_2022_other", r1: "not_applicable", r2: "not_applicable" },
+    { kind: "trucker", date: "2023-03-01", id: "contract_only", r1: "not_applicable", r2: "not_applicable" },
+    { kind: "chassis_provider", date: "2024-05-27", id: "contract_only", r1: "not_applicable", r2: "not_applicable" },
+    { kind: "ocean_carrier", date: "2024-05-28", id: "part541", r1: "none", r2: "none" },
+    { kind: "terminal", date: "2025-01-15", id: "part541", r1: "none", r2: "none" },
+    { kind: "nvocc", date: "2025-01-15", id: "part541_nvocc", r1: "none", r2: "needs_info" },
+    { kind: "trucker", date: "2025-01-15", id: "contract_only", r1: "not_applicable", r2: "not_applicable" },
+    { kind: "chassis_provider", date: "2026-02-01", id: "contract_only", r1: "not_applicable", r2: "not_applicable" },
+  ];
+
+  it("covers every cell of the rule-set table", () => {
+    for (const cell of cells) {
+      const invoice = onDate(load("clean").invoice, cell.date);
+      const report = runRules([invoice], kindConfig(cell.kind), "day1", { [invoice.invoice_number]: "sample_line" }, []);
+      const row = report.invoices[0];
+      expect(row?.rule_set, `${cell.kind} ${cell.date}`).toBe(cell.id);
+      expect(outcome(report, invoice.invoice_number, "R1")?.outcome, `${cell.kind} ${cell.date} R1`).toBe(cell.r1);
+      expect(outcome(report, invoice.invoice_number, "R2")?.outcome, `${cell.kind} ${cell.date} R2`).toBe(cell.r2);
+      const r3 = outcome(report, invoice.invoice_number, "R3")?.outcome;
+      if (cell.id === "contract_only") expect(r3, `${cell.kind} ${cell.date} R3`).toBe("not_applicable");
+      else expect(r3, `${cell.kind} ${cell.date} R3`).not.toBe("not_applicable");
+      expect(outcome(report, invoice.invoice_number, "R4")?.outcome).not.toBe("not_applicable");
+      expect(outcome(report, invoice.invoice_number, "R5")?.outcome).not.toBe("not_applicable");
+      expect(ruleSetFor(cell.kind, cell.date).id).toBe(cell.id);
+    }
+  });
+
+  it("puts the boundary days on the later side", () => {
+    const invoice = load("clean").invoice;
+    expect(runSet(onDate(invoice, "2022-06-15"), "ocean_carrier")).toBe("pre_osra");
+    expect(runSet(onDate(invoice, "2022-06-16"), "ocean_carrier")).toBe("osra_2022_carrier");
+    expect(runSet(onDate(invoice, "2024-05-27"), "ocean_carrier")).toBe("osra_2022_carrier");
+    expect(runSet(onDate(invoice, "2024-05-28"), "ocean_carrier")).toBe("part541");
+    expect(runSet(onDate(invoice, "2024-05-27"), "terminal")).toBe("osra_2022_other");
+    expect(runSet(onDate(invoice, "2024-05-28"), "terminal")).toBe("part541");
+    expect(runSet(onDate(invoice, "2024-05-27"), "nvocc")).toBe("osra_2022_carrier");
+    expect(runSet(onDate(invoice, "2024-05-28"), "nvocc")).toBe("part541_nvocc");
+  });
+
+  it("does not cite a pre-2024 carrier for invoice_due_date, and does cite a missing free-time start", () => {
+    const dueOnly = absentOn(load("clean"), ["invoice_due_date"], "2023-06-01");
+    const dueReport = runRules([dueOnly], harbor(), "day1", { [dueOnly.invoice_number]: "sample_line" }, []);
+    expect(dueReport.findings.filter((finding) => finding.rule === "R1")).toEqual([]);
+    expect(outcome(dueReport, dueOnly.invoice_number, "R1")?.outcome).toBe("none");
+
+    const missingStart = absentOn(load("clean"), ["invoice_due_date", "free_time_start"], "2023-06-01");
+    const startReport = runRules([missingStart], harbor(), "day1", { [missingStart.invoice_number]: "sample_line" }, []);
+    const finding = startReport.findings.find((item) => item.rule === "R1");
+    expect(finding?.rule_set).toBe("osra_2022_carrier");
+    expect(finding?.rule_version).toBe(2);
+    expect(finding?.citations).toEqual(["46 U.S.C. 41104(d)(2)(F)"]);
+    expect(finding?.citations.join(" ")).not.toContain("541.6");
+    expect(OSRA_2022_ELEMENTS.map((item) => item.key)).toHaveLength(13);
+  });
+
+  it("does not flag a 2023 invoice issued 40 days after the last charge", () => {
+    const invoice = withChargeDates(onDate(load("clean").invoice, "2023-06-01"), "2023-04-20", "2023-04-22");
+    const report = runRules([invoice], harbor(), "day1", { [invoice.invoice_number]: "sample_line" }, []);
+    expect(report.findings.filter((finding) => finding.rule === "R2")).toEqual([]);
+    expect(outcome(report, invoice.invoice_number, "R2")?.outcome).toBe("not_applicable");
+    expect(report.invoices[0]?.rule_set).toBe("osra_2022_carrier");
+  });
+
+  it("marks R1 not applicable on a 2023 terminal invoice", () => {
+    const invoice = onDate(load("clean").invoice, "2023-08-01");
+    const report = runRules([invoice], kindConfig("terminal"), "day1", { [invoice.invoice_number]: "sample_line" }, []);
+    expect(outcome(report, invoice.invoice_number, "R1")?.outcome).toBe("not_applicable");
+    expect(report.findings.filter((finding) => finding.rule === "R1")).toEqual([]);
+    expect(report.invoices[0]?.rule_set).toBe("osra_2022_other");
+  });
+
+  it("returns needs_info for a 2025 NVOCC invoice with no upstream invoice date", () => {
+    const invoice = onDate(load("clean").invoice, "2025-02-02");
+    const report = runRules([invoice], kindConfig("nvocc"), "day1", { [invoice.invoice_number]: "sample_line" }, []);
+    expect(outcome(report, invoice.invoice_number, "R2")?.outcome).toBe("needs_info");
+    expect(report.needs_info).toEqual([{ invoice_id: invoice.invoice_number, rule: "R2" }]);
+    expect(report.findings.filter((finding) => finding.rule === "R2")).toEqual([]);
+    expect(report.invoices[0]?.rule_set).toBe("part541_nvocc");
+  });
+
+  it("uses part541 when the invoice date is confirmed absent and every charge is on or after the cutoff", () => {
+    const entry = load("clean");
+    const invoice = withChargeDates(absentOn(entry, ["invoice_date"], "2026-02-02"), "2024-05-28", "2024-05-29");
+    const report = runRules([invoice], harbor(), "day1", { [invoice.invoice_number]: "sample_line" }, []);
+    const finding = report.findings.find((item) => item.rule === "R1");
+    expect(report.invoices[0]?.rule_set).toBe("part541");
+    expect(finding?.citations).toContain("46 CFR 541.6(b)(1)");
+    expect(finding?.explain).toContain("Invoice date");
+    expect(outcome(report, invoice.invoice_number, "R2")?.outcome).toBe("needs_info");
+    expect(report.needs_info).toEqual([{ invoice_id: invoice.invoice_number, rule: "R2" }]);
+    expect(report.findings.some((item) => item.rule === "R1")).toBe(true);
+  });
+
+  it("holds every rule when the invoice date is unresolved and the charges do not place it", () => {
+    const missing = absentOn(load("clean"), ["invoice_date"], "2026-02-02");
+    const before = withChargeDates(missing, "2024-05-27", "2024-05-27");
+    const held = runRules([before], harbor(), "day1", { [before.invoice_number]: "sample_line" }, []);
+    expect(held.invoices[0]?.rule_set).toBeNull();
+    expect(held.findings).toEqual([]);
+    for (const rule of ["R1", "R2", "R3", "R4", "R5"] as const) {
+      expect(outcome(held, before.invoice_number, rule)?.outcome).toBe("not_evaluable");
+    }
+
+    const unread = load("clean").invoice;
+    unread.elements = { ...unread.elements, invoice_date: { state: "unreadable", text: "sometime", page: 1 } };
+    const unreadable = runRules([withChargeDates(unread, "2026-06-01", "2026-06-02")], harbor(), "day1", { [unread.invoice_number]: "sample_line" }, []);
+    expect(unreadable.invoices[0]?.rule_set).toBeNull();
+    expect(unreadable.not_evaluable.map((note) => note.rule)).toEqual(["R1", "R2", "R3", "R4", "R5"]);
+  });
+
+  it("keeps two customers' kinds apart when they name the same party", () => {
+    const invoice = onDate(load("clean").invoice, "2023-04-04");
+    const parties = { [invoice.invoice_number]: "sample_line" };
+    const carrier = runRules([invoice], kindConfig("ocean_carrier"), "day1", parties, []);
+    const terminal = runRules([invoice], kindConfig("terminal"), "day1", parties, []);
+    expect(carrier.invoices[0]?.rule_set).toBe("osra_2022_carrier");
+    expect(terminal.invoices[0]?.rule_set).toBe("osra_2022_other");
+    expect(outcome(carrier, invoice.invoice_number, "R1")?.outcome).toBe("none");
+    expect(outcome(terminal, invoice.invoice_number, "R1")?.outcome).toBe("not_applicable");
+  });
+
+  it("requires container availability and port of discharge on an export under the 13-item list", () => {
+    const entry = load("clean");
+    const invoice = {
+      ...absentOn(entry, ["container_availability_date", "port_of_discharge", "earliest_return_date"], "2023-06-01"),
+      movement: "export" as const,
+    };
+    const report = runRules([invoice], harbor(), "day1", { [invoice.invoice_number]: "sample_line" }, []);
+    const finding = report.findings.find((item) => item.rule === "R1");
+    expect(finding?.citations).toEqual([
+      "46 U.S.C. 41104(d)(2)(A)",
+      "46 U.S.C. 41104(d)(2)(B)",
+      "46 U.S.C. 41104(d)(2)(D)",
+    ]);
+    const imported = absentOn(entry, ["earliest_return_date"], "2023-06-01");
+    const importReport = runRules([imported], harbor(), "day1", { [imported.invoice_number]: "sample_line" }, []);
+    expect(importReport.findings.filter((item) => item.rule === "R1")).toEqual([]);
+  });
+
+  it("keeps the biller kind when the invoice date is inferred from the charges", () => {
+    const entry = load("clean");
+    const nvocc = withChargeDates(absentOn(entry, ["invoice_date"], "2026-02-02"), "2024-05-28", "2024-05-29");
+    const nvoccReport = runRules([nvocc], kindConfig("nvocc"), "day1", { [nvocc.invoice_number]: "sample_line" }, []);
+    expect(nvoccReport.invoices[0]?.rule_set).toBe("part541_nvocc");
+    expect(nvoccReport.findings.find((item) => item.rule === "R1")?.citations).toContain("46 CFR 541.6(b)(1)");
+    expect(outcome(nvoccReport, nvocc.invoice_number, "R2")?.outcome).toBe("needs_info");
+
+    const trucker = withChargeDates(absentOn(entry, ["invoice_date"], "2026-02-02"), "2024-05-28", "2024-05-29");
+    const truckerReport = runRules([trucker], kindConfig("trucker"), "day1", { [trucker.invoice_number]: "sample_line" }, []);
+    expect(truckerReport.invoices[0]?.rule_set).toBe("contract_only");
+    expect(truckerReport.findings.filter((item) => item.rule === "R1")).toEqual([]);
+    expect(outcome(truckerReport, trucker.invoice_number, "R2")?.outcome).toBe("not_applicable");
+  });
+
+  it("does not treat a Part 541 not-applicable mark as a reading of a 13-item element", () => {
+    const invoice = onDate(load("clean").invoice, "2023-06-01");
+    invoice.movement = "export";
+    invoice.elements = {
+      ...invoice.elements,
+      container_availability_date: { state: "not_applicable", page: null },
+      port_of_discharge: { state: "not_applicable", page: null },
+    };
+    const report = runRules([invoice], harbor(), "day1", { [invoice.invoice_number]: "sample_line" }, []);
+    expect(outcome(report, invoice.invoice_number, "R1")?.outcome).toBe("not_evaluable");
+    expect(report.findings.filter((item) => item.rule === "R1")).toEqual([]);
+  });
+
+  it("speaks the cutoff dates from the cutoff module", () => {
+    expect(ruleSetLabel("part541")).toBe("20-item rules, invoice dated on or after May 28, 2024");
+    expect(ruleSetLabel("part541_nvocc")).toBe("20-item rules, NVOCC invoice dated on or after May 28, 2024");
+    expect(ruleSetLabel("osra_2022_carrier")).toBe("13-item rules, invoice dated June 16, 2022 through May 27, 2024");
+    expect(ruleSetLabel("pre_osra")).toBe("No required-element list, invoice dated before June 16, 2022");
+    expect(ruleSetLabel("contract_only")).toBe("Contract rules only");
+    expect(ruleSetLabel("osra_2022_other")).toBe(
+      "No required-element list, terminal invoice dated June 16, 2022 through May 27, 2024",
+    );
+  });
+});
+
+function kindConfig(kind: BillerKind): CustomerConfig {
+  return { ...harbor(), billing_party_kinds: { sample_line: kind } };
+}
+
+function runSet(invoice: RunInvoice, kind: BillerKind): RuleSetId | null {
+  const report = runRules([invoice], kindConfig(kind), "day1", { [invoice.invoice_number]: "sample_line" }, []);
+  return report.invoices[0]?.rule_set ?? null;
+}
+
+function onDate(invoice: RunInvoice, date: string): RunInvoice {
+  return withChargeDates(withElement(invoice, "invoice_date", date, date), date, date);
+}
+
+function withChargeDates(invoice: RunInvoice, from: string, to: string): RunInvoice {
+  return {
+    ...invoice,
+    lines: invoice.lines.map((line) => ({ ...line, charged_from: from, charged_to: to })),
+  };
+}
+
+function absentOn(entry: ReturnType<typeof load>, keys: readonly ElementKey[], date: string): RunInvoice {
+  const elements: ElementRecord = { ...entry.elements };
+  for (const key of keys) elements[key] = { state: "suggested_absent", page: null };
+  if (!keys.includes("invoice_date")) {
+    const current = elements.invoice_date;
+    if (current.state === "present") elements.invoice_date = { ...current, text: date, value: date };
+  }
+  const session = startReview({
+    documentHash: "hash-rule-set",
+    invoice: entry.stitched,
+    elements,
+    pages: entry.truth.pages,
+    name: "Reviewer",
+    at: "2026-11-09T21:13:00Z",
+  });
+  for (let page = 1; page <= entry.truth.pages; page += 1) session.acknowledge(page);
+  for (const key of keys) session.confirmAbsent(key);
+  session.approveLines();
+  const invoice = toRun(entry.stitched, session.finish().elements);
+  if (keys.includes("invoice_date")) return withChargeDates(invoice, date, date);
+  return withChargeDates(invoice, date, date);
 }

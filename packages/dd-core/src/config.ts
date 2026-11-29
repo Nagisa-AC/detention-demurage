@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { parse } from "yaml";
 import { z } from "zod";
+import { BILLER_KINDS, type BillerKind } from "./rules/ruleSet.js";
 
 const partyIdSchema = z.string().min(1, "must be a non-empty string");
 const isoDateSchema = z.iso.date("must be a YYYY-MM-DD date");
@@ -81,6 +82,7 @@ export const customerConfigSchema = z
     id: z.string().min(1, "must be a non-empty string"),
     name: z.string().min(1, "must be a non-empty string"),
     fee_pct: feePctSchema,
+    /** Deprecated. Saved configs still parse it. Rules read billing_party_kinds instead. Scheduled for removal. */
     billed_party_role: z.enum(["direct", "nvocc_passthrough"], "must be direct or nvocc_passthrough"),
     nvocc: z.string().min(1, "must be a non-empty string").nullable(),
     authorization: z.strictObject({
@@ -93,6 +95,11 @@ export const customerConfigSchema = z
       pursue: z.array(partyIdSchema),
       do_not_pursue: z.array(partyIdSchema),
     }),
+    /**
+     * Kind of each billing party. A party with no entry is an ocean carrier,
+     * so a config saved before this field still loads.
+     */
+    billing_party_kinds: z.record(z.string().min(1), z.enum(BILLER_KINDS, "must be a biller kind")).exactOptional(),
     store_contract_terms: z.boolean().exactOptional(),
     contract_terms: z.array(contractTermSchema).exactOptional(),
     lookback_from: isoDateSchema,
@@ -175,6 +182,17 @@ export const customerConfigSchema = z
         message: "contract terms require store_contract_terms: true",
       });
     }
+    const kinds = config.billing_party_kinds ?? {};
+    for (const id of Object.keys(kinds)) {
+      if (!covers.has(id)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["billing_party_kinds", id],
+          message: `${id} is not in authorization.covers`,
+        });
+      }
+    }
+
     terms.forEach((term, index) => {
       if (!covers.has(term.billing_party)) {
         ctx.addIssue({
@@ -194,6 +212,11 @@ export const customerConfigSchema = z
   });
 
 export type CustomerConfig = z.infer<typeof customerConfigSchema>;
+
+/** A party already in a saved config is an ocean carrier until staff set a kind. */
+export function billerKind(config: CustomerConfig, partyId: string): BillerKind {
+  return config.billing_party_kinds?.[partyId] ?? "ocean_carrier";
+}
 
 export type ConfigProblem = {
   path: string;

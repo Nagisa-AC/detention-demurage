@@ -3,13 +3,15 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { customerConfigSchema, parseCustomerConfig, type ConfigProblem, type CustomerConfig } from "dd-core";
+import { billerKind, customerConfigSchema, parseCustomerConfig, type ConfigProblem, type CustomerConfig } from "dd-core";
 import { describe, expect, it } from "vitest";
 import { SettingsForm } from "./app/(signed-in)/customers/settings-form";
 import { insertSettingsVersion, type SettingsSql } from "./settings";
 import {
+  addCarrier,
   addRate,
   addTerm,
+  carrierKindProblems,
   documentFromDraft,
   draftFromConfig,
   removeRate,
@@ -67,8 +69,8 @@ describe("settings form draft", () => {
       problems({
         ...draft,
         carriers: [
-          { id: "sample_line", stance: "pursue" },
-          { id: "sample_line", stance: "pursue" },
+          { id: "sample_line", stance: "pursue", kind: "ocean_carrier" },
+          { id: "sample_line", stance: "pursue", kind: "ocean_carrier" },
         ],
       }),
     ).toEqual([{ path: "billing_parties.pursue", message: "sample_line is repeated" }]);
@@ -124,6 +126,28 @@ describe("settings form draft", () => {
   });
 });
 
+describe("biller kind", () => {
+  it("requires a kind for a new party and defaults a saved party to ocean carrier", () => {
+    const loaded = parseCustomerConfig(fs.readFileSync(harborPath, "utf8"), "settings");
+    const draft = addCarrier(draftFromConfig(loaded));
+    const index = draft.carriers.length - 1;
+    expect(carrierKindProblems(draft)).toEqual([
+      { path: `billing_party_kinds.${index}`, message: "Choose a kind before saving" },
+    ]);
+    const chosen = {
+      ...draft,
+      carriers: draft.carriers.map((carrier, at) =>
+        at === index ? { ...carrier, id: "new_line", kind: "terminal" } : carrier,
+      ),
+    };
+    const saved = parseCustomerConfig(settingsYaml(chosen), "settings");
+    expect(saved.billing_party_kinds?.new_line).toBe("terminal");
+    expect(saved.billing_party_kinds?.sample_line).toBeUndefined();
+    expect(billerKind(saved, "sample_line")).toBe("ocean_carrier");
+    expect(billerKind(saved, "new_line")).toBe("terminal");
+  });
+});
+
 describe("settings form", () => {
   it("shows the drawer fields, a read-only id, and a read-only YAML view", () => {
     const config = parseCustomerConfig(fs.readFileSync(harborPath, "utf8"), "settings");
@@ -138,6 +162,10 @@ describe("settings form", () => {
     expect(html).toContain("View as YAML");
     expect(html).toContain("Fee %");
     expect(html).toContain("Through a forwarder");
+    expect(html).toContain("Billed as (deprecated)");
+    expect(html).toContain("will be removed");
+    expect(html).toContain("Ocean carrier");
+    expect(html).toContain(">Kind</label>");
     expect(html).toContain("Add contract term");
     expect(html).toContain("Add rate tier");
     expect(html).toContain("Accepts real documents");

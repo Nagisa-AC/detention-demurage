@@ -1,4 +1,4 @@
-import { customerConfigSchema, dayCount, ELEMENTS, type ElementKey } from "dd-core";
+import { customerConfigSchema, dayCount, ELEMENTS, isRuleSetId, ruleSetLabel, type ElementKey } from "dd-core";
 import { initials } from "./initials";
 import { withReviewDb, type ReviewSql } from "./review-data";
 import { readDecisions } from "./review-view";
@@ -71,6 +71,8 @@ export type FindingDetail = {
   title: string;
   rule: string;
   ruleVersion: number;
+  /** Null when the finding was stored before rule sets. */
+  ruleSetLabel: string | null;
   citations: string[];
   explain: string;
   expected: string;
@@ -129,6 +131,7 @@ export async function readFindingDetail(customerId: string, findingId: string): 
       sha256: string;
       rule: string;
       rule_version: number;
+      rule_set: string | null;
       citations: unknown;
       line_ids: unknown;
       expected: string;
@@ -143,7 +146,7 @@ export async function readFindingDetail(customerId: string, findingId: string): 
       page_records: unknown;
     }>(
       `SELECT f.id, c.display_name AS customer_name, f.invoice_id, i.invoice_number, i.page_count, d.sha256,
-              f.rule, f.rule_version, f.citations, f.line_ids, f.expected, f.actual,
+              f.rule, f.rule_version, f.rule_set, f.citations, f.line_ids, f.expected, f.actual,
               f.disputable_amount::text AS amount, f.currency, f.explain, f.convention, f.evidence,
               f.processing_run_id, r.finished_at, r.page_records
        FROM "Finding" f
@@ -224,6 +227,7 @@ export async function readFindingDetail(customerId: string, findingId: string): 
       title: checkCells([finding])[0]?.label.split(" · ")[0] ?? finding.rule,
       rule: finding.rule,
       ruleVersion: finding.ruleVersion,
+      ruleSetLabel: ruleSetText(row.rule_set),
       citations: finding.citations,
       explain: finding.explain,
       expected: finding.expected,
@@ -443,6 +447,11 @@ function sliceOf(findings: readonly StoredFindingView[], needsInfo: boolean, sto
     manual: findings.some((finding) => finding.rule === "manual"),
     needsInfo,
   };
+}
+
+function ruleSetText(value: string | null): string | null {
+  if (value === null || value.trim() === "") return null;
+  return isRuleSetId(value) ? ruleSetLabel(value) : value;
 }
 
 function toFinding(row: {

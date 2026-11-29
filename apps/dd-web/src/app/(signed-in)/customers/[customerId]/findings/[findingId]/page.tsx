@@ -96,6 +96,12 @@ export default async function FindingDetailPage({ params }: { params: Promise<{ 
               <div>
                 {finding.rule} v{finding.ruleVersion}
               </div>
+              {finding.ruleSetLabel === null ? null : (
+                <>
+                  <div className="k">Rule set</div>
+                  <div>{finding.ruleSetLabel}</div>
+                </>
+              )}
               <div className="k">Checks run</div>
               <div>
                 {formatSavedAt(finding.ranAt)}

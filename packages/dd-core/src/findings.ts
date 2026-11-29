@@ -4,6 +4,7 @@ const COLUMNS = [
   "invoice_id",
   "rule",
   "rule_version",
+  "rule_set",
   "ground",
   "line_ids",
   "disputable_amount",
@@ -38,6 +39,7 @@ function columnValue(finding: ReportFinding, column: (typeof COLUMNS)[number]): 
   if (column === "invoice_id") return finding.invoice_id;
   if (column === "rule") return finding.rule;
   if (column === "rule_version") return String(finding.rule_version);
+  if (column === "rule_set") return finding.rule_set ?? "";
   if (column === "ground") return finding.ground;
   if (column === "line_ids") return finding.line_ids.join("|");
   if (column === "disputable_amount") return finding.disputable_amount;
