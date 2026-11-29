@@ -11,6 +11,7 @@ import {
 import { loadContractCatalog } from "./contracts";
 import { shownPartyId } from "./billing-party";
 import { linkFinding } from "./finding-status";
+import { loadLiveLinks, orderLinks, sharesNumberOutsideChain } from "./reissue";
 import type { ReviewSql } from "./review-data";
 import { buildRunInvoice, RulesInputError, type StoredChargeLine, type StoredRulesInvoice } from "./rules-input";
 import { readDecisions, type StoredElement } from "./review-view";
@@ -30,6 +31,7 @@ export type RulesSummary = {
   needs_info: { day0: RunReport["needs_info"]; day1: RunReport["needs_info"] };
   total_disputable: { day0: RunReport["total_disputable"]; day1: RunReport["total_disputable"] };
   invoices: { day0: RulesInvoiceAmount[]; day1: RulesInvoiceAmount[] };
+  reissue_link_ids: string[];
 };
 
 export type RulesFailure = {
@@ -121,21 +123,23 @@ async function prepareChecks(sql: ReviewSql, customerId: string): Promise<Prepar
   if (settings === null) throw new RulesInputError(NO_SETTINGS);
   const invoices = await approvedInvoices(sql, customerId);
   if (invoices.length === 0) throw new RulesInputError(NO_INVOICES);
-  const numbers = new Set<string>();
-  for (const invoice of invoices) {
-    if (numbers.has(invoice.invoiceNumber)) throw new RulesInputError(SHARED_NUMBER);
-    numbers.add(invoice.invoiceNumber);
-  }
+  const links = orderLinks(await loadLiveLinks(sql, customerId));
+  if (sharesNumberOutsideChain(invoices, links)) throw new RulesInputError(SHARED_NUMBER);
   const parties: Record<string, string> = {};
   const built = invoices.map((invoice) => {
     if (invoice.partyId === null) throw new RulesInputError(NO_PARTY);
-    parties[invoice.invoiceNumber] = invoice.partyId;
-    return { id: invoice.id, run: buildRunInvoice(invoice.stored) };
+    parties[invoice.id] = invoice.partyId;
+    const run = buildRunInvoice(invoice.stored);
+    return { id: invoice.id, number: invoice.invoiceNumber, run: { ...run, invoice_number: invoice.id } };
   });
+  const printed = new Map(built.map((invoice) => [invoice.id, invoice.number]));
+  const reissues = links.map((link) => ({ invoice_number: link.reissueInvoiceId, reissue_of: link.originalInvoiceId }));
   const catalog = await loadContractCatalog(sql, customerId);
   const runs = built.map((invoice) => invoice.run);
-  const day0 = runRules(runs, settings.config, "day0", parties, [], catalog);
-  const day1 = runRules(runs, settings.config, "day1", parties, [], catalog);
+  const day0 = runRules(runs, settings.config, "day0", parties, reissues, catalog);
+  const day1 = runRules(runs, settings.config, "day1", parties, reissues, catalog);
+  rewriteReport(day0, printed);
+  rewriteReport(day1, printed);
   const byNumber = new Map(built.map((invoice) => [invoice.run.invoice_number, invoice.id]));
   const byRun = new Map(built.map((invoice) => [invoice.run.invoice_number, invoice.run]));
   return {
@@ -147,9 +151,34 @@ async function prepareChecks(sql: ReviewSql, customerId: string): Promise<Prepar
       needs_info: { day0: day0.needs_info, day1: day1.needs_info },
       total_disputable: { day0: day0.total_disputable, day1: day1.total_disputable },
       invoices: { day0: invoiceAmounts(day0, byNumber), day1: invoiceAmounts(day1, byNumber) },
+      reissue_link_ids: links.map((link) => link.id),
     },
     findings: [...rowsOf(day0, byNumber, byRun, parties, catalog), ...rowsOf(day1, byNumber, byRun, parties, catalog)],
   };
+}
+
+function rewriteReport(report: RunReport, printed: ReadonlyMap<string, string>): void {
+  for (const finding of report.findings) {
+    finding.expected = rewriteExact(finding.expected, printed);
+    finding.actual = rewriteExact(finding.actual, printed);
+    finding.explain = rewriteExact(finding.explain, printed);
+    finding.superseded_by = rewriteExact(finding.superseded_by, printed);
+  }
+  for (const invoice of report.invoices) {
+    invoice.superseded_by = rewriteExact(invoice.superseded_by, printed);
+  }
+  for (const item of report.not_evaluable) item.invoice_id = rewriteExact(item.invoice_id, printed);
+  for (const item of report.needs_info) item.invoice_id = rewriteExact(item.invoice_id, printed);
+}
+
+function rewriteExact(text: string, printed: ReadonlyMap<string, string>): string {
+  const exact = printed.get(text);
+  if (exact !== undefined) return exact;
+  let next = text;
+  for (const [id, number] of printed) {
+    if (id !== "" && next.includes(id)) next = next.split(id).join(number);
+  }
+  return next;
 }
 
 function invoiceAmounts(report: RunReport, byNumber: ReadonlyMap<string, string>): RulesInvoiceAmount[] {
@@ -287,6 +316,7 @@ async function insertFinding(
 type Approved = {
   id: string;
   invoiceNumber: string;
+  billerId: string | null;
   partyId: string | null;
   stored: StoredRulesInvoice;
 };
@@ -301,9 +331,10 @@ async function approvedInvoices(sql: ReviewSql, customerId: string): Promise<App
     page_count: number;
     unresolved: unknown;
     sha256: string;
+    biller_id: string | null;
   }>(
     `SELECT i.id, i.invoice_number, i.billing_party, i.billed_party, i.currency,
-            i.page_count, i.unresolved, d.sha256
+            i.page_count, i.unresolved, d.sha256, i.biller_id
      FROM "Invoice" i
      JOIN "Document" d ON d.id = i.document_id
      WHERE i.customer_id = $1
@@ -351,6 +382,7 @@ async function approvedInvoices(sql: ReviewSql, customerId: string): Promise<App
     approved.push({
       id: header.id,
       invoiceNumber: header.invoice_number,
+      billerId: header.biller_id,
       partyId: shownPartyId(header.id, saved, parties.rows),
       stored: {
         invoiceNumber: header.invoice_number,

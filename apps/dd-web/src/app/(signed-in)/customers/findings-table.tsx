@@ -197,7 +197,15 @@ function FindingRow({ customerId, row, convention }: { customerId: string; row: 
   const shown = disputeOf(view);
   const correct = shown !== null && row.billed !== null ? minusAmount(row.billed, shown) : null;
   const href = view.findingId === null ? `/review/${row.invoiceId}` : `/customers/${customerId}/findings/${view.findingId}`;
-  const sub = [row.carrier, row.container, row.pages > 1 ? `${row.pages} pages` : null].filter((part) => part !== null && part !== "").join(" · ");
+  const sub = [
+    row.carrier,
+    row.container,
+    row.pages > 1 ? `${row.pages} pages` : null,
+    row.replacedByNumber === null ? null : `Replaced by ${row.replacedByNumber}`,
+    row.replacesNumber === null ? null : `Replaces ${row.replacesNumber}`,
+  ]
+    .filter((part) => part !== null && part !== "")
+    .join(" · ");
   return (
     <tr>
       <td>

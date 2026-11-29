@@ -117,6 +117,8 @@ function board(): FindingsBoard {
         days: null,
         refused: false,
         partyNote: UNCONFIGURED_BILLING_PARTY,
+        replacesNumber: null,
+        replacedByNumber: null,
         day0: slice,
         day1: slice,
       },

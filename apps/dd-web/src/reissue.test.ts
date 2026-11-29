@@ -1,0 +1,692 @@
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { Client } from "pg";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  assignPresence,
+  fixtureTruthSchema,
+  parseCustomerConfig,
+  startReview,
+  stitch,
+  type ElementKey,
+  type FixtureTruth,
+  type SavedDecision,
+} from "dd-core";
+import { buildReport } from "../../dd-worker/src/report/model";
+import { prepareReport } from "../../dd-worker/src/report/load";
+import { assembleRead } from "../../dd-worker/src/read";
+import { pagesFromFixture, textOf } from "../../dd-worker/src/synthetic-pages";
+import { appDatabaseUrl, testDatabaseUrl } from "./db/guard";
+import { readFindingMismatches, transitionFinding } from "./finding-status";
+import { saveReissueChoice } from "./reissue";
+import type { ReviewSql } from "./review-data";
+import { runCustomerChecks, type RulesSummary } from "./rules-run";
+
+const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const repoRoot = path.resolve(webRoot, "../..");
+const fixtureIds = ["duplicate_a", "duplicate_b", "late_37"] as const;
+type FixtureId = (typeof fixtureIds)[number];
+const reviewedAt = "2026-11-10T16:00:00Z";
+const RUN_KEY = /[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/i;
+
+let ownerUrl = "";
+let owner: Client;
+let app: Client;
+
+describe("reissue links", () => {
+  beforeAll(async () => {
+    ownerUrl = reissueDatabaseUrl();
+    await ensureDatabase(ownerUrl);
+    await ensureAppRole(ownerUrl);
+    await ensurePortalRoles(ownerUrl);
+    execFileSync("pnpm", ["exec", "prisma", "migrate", "deploy"], {
+      cwd: webRoot,
+      env: { ...process.env, DATABASE_URL: ownerUrl },
+      stdio: "inherit",
+    });
+    owner = new Client({ connectionString: ownerUrl });
+    await owner.connect();
+    await owner.query("ALTER ROLE dd_app WITH LOGIN PASSWORD 'dd_app_test'");
+    app = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
+    await app.connect();
+  }, 120_000);
+
+  afterAll(async () => {
+    await app?.end();
+    await owner?.end();
+  });
+
+  beforeEach(async () => {
+    const mine = await app.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+    await owner.query(
+      `SELECT pg_terminate_backend(pid)
+       FROM pg_stat_activity
+       WHERE datname = current_database() AND usename = 'dd_app' AND pid <> $1`,
+      [mine.rows[0]?.pid],
+    );
+    await owner.query(`TRUNCATE TABLE
+      "InvoiceReissue", "ContainerEvent", "EvidenceTrip", "Evidence",
+      "ChargeAllocation", "ContainerTrip", "Shipment",
+      "ReportExport", "Finding", "FindingStatus", "ProcessingRun", "ChargeLine", "ElementValue", "Invoice",
+      "ContractTerm", "ContractVersion", "Contract", "Biller", "Document",
+      "CaseLine", "Case", "Submission", "LedgerEntry", "FeeInvoice", "AuditEvent", "PortalUser",
+      "CustomerConfigVersion", "FirmProfileVersion", "Customer"`);
+  });
+
+  it("lets dd_app lock Customer at read committed", async () => {
+    const privilege = await owner.query<{ ok: boolean }>(
+      `SELECT has_table_privilege('dd_app', '"Customer"', 'UPDATE') AS ok`,
+    );
+    expect(privilege.rows[0]?.ok).toBe(true);
+    const isolation = await app.query<{ transaction_isolation: string }>("SHOW transaction_isolation");
+    expect(isolation.rows[0]?.transaction_isolation).toBe("read committed");
+  });
+
+  it("refuses a self-link, a cross-customer link, a biller mismatch, an unapproved invoice, a second successor, and a cycle", async () => {
+    const left = await seedCustomer("left");
+    const right = await seedCustomer("right");
+    const original = await plainInvoice(left, "A", true);
+    const reissue = await plainInvoice(left, "B", true);
+    const third = await plainInvoice(left, "C", true);
+    const otherBiller = await plainInvoice(left, "D", true, "cobalt_line");
+    const unapproved = await plainInvoice(left, "E", false);
+    const foreign = await plainInvoice(right, "F", true);
+
+    await expect(insertLink(left.customerId, original, original, "same invoice")).rejects.toThrow(/cannot replace itself/);
+    await expect(insertLink(left.customerId, original, foreign, "other customer")).rejects.toThrow(/belong to this customer/);
+    await expect(insertLink(left.customerId, original, otherBiller, "other biller")).rejects.toThrow(/same chosen billing party/);
+    await expect(insertLink(left.customerId, original, unapproved, "not approved")).rejects.toThrow(/must be approved/);
+    await expect(app.query(
+      `INSERT INTO "InvoiceReissue" (customer_id, original_invoice_id, reissue_invoice_id, note, created_by)
+       VALUES ($1, $2, $3, '   ', 'Ada')`,
+      [left.customerId, original, reissue],
+    )).rejects.toThrow(/InvoiceReissue_note_check/);
+
+    const first = await insertLink(left.customerId, original, reissue, "B replaces A");
+    await expect(insertLink(left.customerId, original, third, "C also replaces A")).rejects.toThrow(/already replaced/);
+    await expect(insertLink(left.customerId, third, reissue, "B already replaces A")).rejects.toThrow(/already replaces another/);
+    await expect(insertLink(left.customerId, reissue, original, "back to A")).rejects.toThrow(/would cycle/);
+
+    const chain = await insertLink(left.customerId, reissue, third, "C replaces B");
+    expect(chain).toMatch(RUN_KEY);
+    await expect(insertLink(left.customerId, third, original, "back through the chain")).rejects.toThrow(/would cycle/);
+
+    const audits = await app.query<{ payload: { note?: string } }>(
+      `SELECT payload FROM "AuditEvent" WHERE customer_id = $1 AND action = 'invoice_reissue'`,
+      [left.customerId],
+    );
+    expect(audits.rows).toHaveLength(2);
+    expect(JSON.stringify(audits.rows)).not.toContain("B replaces A");
+    expect(audits.rows[0]?.payload.note).toBeUndefined();
+
+    await expect(owner.query(`UPDATE "InvoiceReissue" SET note = note WHERE id = $1`, [first])).rejects.toThrow(/cannot be edited/);
+    await expect(owner.query(`DELETE FROM "InvoiceReissue" WHERE id = $1`, [first])).rejects.toThrow(/cannot be edited/);
+    await expect(app.query(`UPDATE "InvoiceReissue" SET note = note WHERE id = $1`, [chain])).rejects.toThrow(/42501|permission denied/i);
+  });
+
+  it("writes exactly one audit event for a direct insert and for the app", async () => {
+    const world = await seedCustomer("audit");
+    const original = await plainInvoice(world, "A", true);
+    const reissue = await plainInvoice(world, "B", true);
+    const direct = await insertLink(world.customerId, original, reissue, "clerk note stays off the audit");
+    const events = await app.query<{ actor: string; payload: Record<string, string | null> }>(
+      `SELECT actor, payload FROM "AuditEvent" WHERE customer_id = $1 AND action = 'invoice_reissue'`,
+      [world.customerId],
+    );
+    expect(events.rows).toEqual([
+      {
+        actor: "Ada",
+        payload: {
+          id: direct,
+          original_invoice_id: original,
+          reissue_invoice_id: reissue,
+          supersedes_id: null,
+        },
+      },
+    ]);
+
+    const next = await plainInvoice(world, "C", true);
+    const saved = await saveReissueChoice(sqlOf(app), {
+      reissueInvoiceId: next,
+      originalInvoiceId: reissue,
+      note: "C replaces B",
+      actor: "Bea",
+    });
+    expect(saved).toEqual({ ok: true });
+    const count = await app.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM "AuditEvent" WHERE customer_id = $1 AND action = 'invoice_reissue'`,
+      [world.customerId],
+    );
+    expect(count.rows[0]?.n).toBe(2);
+    const notes = await app.query<{ note: string }>(`SELECT note FROM "InvoiceReissue" WHERE customer_id = $1`, [world.customerId]);
+    expect(notes.rows.map((row) => row.note).sort()).toEqual(["C replaces B", "clerk note stays off the audit"]);
+  });
+
+  it("sees the committed row after waiting on the customer lock", async () => {
+    const world = await seedCustomer("race");
+    const invoices = {
+      a: await plainInvoice(world, "A", true),
+      b: await plainInvoice(world, "B", true),
+      c: await plainInvoice(world, "C", true),
+      d: await plainInvoice(world, "D", true),
+      e: await plainInvoice(world, "E", true),
+    };
+    const replaced = await loserAfterLock(
+      linkText(),
+      [world.customerId, invoices.a, invoices.b, "B replaces A"],
+      linkText(),
+      [world.customerId, invoices.a, invoices.c, "C replaces A"],
+    );
+    expect(replaced).toContain("already replaced");
+    const live = await app.query<{ reissue_invoice_id: string }>(
+      `SELECT reissue_invoice_id FROM "InvoiceReissue" WHERE customer_id = $1 AND supersedes_id IS NULL`,
+      [world.customerId],
+    );
+    expect(live.rows).toEqual([{ reissue_invoice_id: invoices.b }]);
+
+    const cycle = await loserAfterLock(
+      linkText(),
+      [world.customerId, invoices.d, invoices.e, "E replaces D"],
+      linkText(),
+      [world.customerId, invoices.e, invoices.d, "D replaces E"],
+    );
+    expect(cycle).toContain("would cycle");
+
+    const link = await app.query<{ id: string }>(
+      `SELECT id FROM "InvoiceReissue" WHERE customer_id = $1 AND original_invoice_id = $2 AND supersedes_id IS NULL`,
+      [world.customerId, invoices.a],
+    );
+    const linkId = link.rows[0]?.id;
+    if (linkId === undefined) throw new Error("missing link");
+    const undone = await loserAfterLock(
+      undoText(),
+      [world.customerId, invoices.a, invoices.b, "first undo", linkId],
+      undoText(),
+      [world.customerId, invoices.a, invoices.b, "second undo", linkId],
+    );
+    expect(undone).toContain("already withdrawn");
+    const successors = await app.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM "InvoiceReissue" WHERE supersedes_id = $1`,
+      [linkId],
+    );
+    expect(successors.rows[0]?.n).toBe(1);
+  }, 20_000);
+
+  it("keeps a decided finding on the same status, then flags it when a link removes it", async () => {
+    const world = await seedCustomer("rules");
+    await seedSettings(world.customerId);
+    await seedFirm();
+    const quiet = await fixtureInvoice(world, "late_37");
+    await runCustomerChecks(sqlOf(app), world.customerId);
+    const firstStatus = await app.query<{ id: string }>(
+      `SELECT finding_status_id AS id FROM "Finding" WHERE invoice_id = $1 AND convention = 'day1' ORDER BY rule LIMIT 1`,
+      [quiet.invoiceId],
+    );
+    const statusId = firstStatus.rows[0]?.id;
+    if (statusId === undefined) throw new Error("late_37 produced no finding");
+    await transitionFinding(sqlOf(app), { customerId: world.customerId, findingStatusId: statusId, step: { to: "validated", actor: "Ada" } });
+    await runCustomerChecks(sqlOf(app), world.customerId);
+    const again = await app.query<{ id: string }>(
+      `SELECT f.finding_status_id AS id
+       FROM "Finding" f
+       JOIN "ProcessingRun" r ON r.id = f.processing_run_id
+       WHERE f.invoice_id = $1 AND f.convention = 'day1' AND r.finished_at IS NOT NULL
+       ORDER BY r.finished_at DESC, f.rule
+       LIMIT 1`,
+      [quiet.invoiceId],
+    );
+    expect(again.rows[0]?.id).toBe(statusId);
+
+    const original = await fixtureInvoice(world, "duplicate_a");
+    const reissue = await fixtureInvoice(world, "duplicate_b");
+    await runCustomerChecks(sqlOf(app), world.customerId);
+    const before = await latestSummary(world.customerId);
+    const runId = before.id;
+    const exported = await reportFingerprint(world.customerId, runId);
+    const r5 = await app.query<{ id: string; invoice_id: string }>(
+      `SELECT f.finding_status_id AS id, f.invoice_id
+       FROM "Finding" f
+       WHERE f.processing_run_id = $1 AND f.rule = 'R5' AND f.convention = 'day1'
+       LIMIT 1`,
+      [runId],
+    );
+    const r5Status = r5.rows[0]?.id;
+    const r5Invoice = r5.rows[0]?.invoice_id;
+    if (r5Status === undefined || r5Invoice === undefined) throw new Error("the pair produced no R5 finding");
+    await transitionFinding(sqlOf(app), { customerId: world.customerId, findingStatusId: r5Status, step: { to: "validated", actor: "Ada" } });
+
+    const linked = await saveReissueChoice(sqlOf(app), {
+      reissueInvoiceId: reissue.invoiceId,
+      originalInvoiceId: original.invoiceId,
+      note: "the biller reissued this invoice",
+      actor: "Ada",
+    });
+    expect(linked).toEqual({ ok: true });
+    await runCustomerChecks(sqlOf(app), world.customerId);
+    const after = await latestSummary(world.customerId);
+    expect(after.summary.reissue_link_ids).toHaveLength(1);
+    expect(after.summary.invoices.day0.map((row) => row.superseded_by)).toEqual(after.summary.invoices.day1.map((row) => row.superseded_by));
+    const superseded = after.summary.invoices.day1.find((row) => row.invoice_id === original.invoiceId);
+    expect(superseded?.superseded_by).toBe(reissue.number);
+    expect(after.findings.some((finding) => finding.rule === "R5")).toBe(false);
+    const kept = await app.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM "Finding"
+       WHERE processing_run_id = $1 AND invoice_id = $2 AND rule <> 'R5'`,
+      [after.id, original.invoiceId],
+    );
+    const keptBefore = await app.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM "Finding"
+       WHERE processing_run_id = $1 AND invoice_id = $2 AND rule <> 'R5'`,
+      [runId, original.invoiceId],
+    );
+    expect(kept.rows[0]?.n).toBe(keptBefore.rows[0]?.n);
+    expectNoRunKeys(await shownText(after.id), [original.invoiceId, reissue.invoiceId, quiet.invoiceId]);
+    const linkedReport = await prepareReport(sqlOf(app), world.customerId, { rulesRunId: after.id, firmVersion: 1, actor: "Ada" }, async () => new Uint8Array());
+    const linkedBuild = buildReport({ ...linkedReport.build, reportNumber: "DD-2026-0002" });
+    expectNoRunKeys(
+      [linkedBuild.csv, JSON.stringify(linkedReport.build.day0.findings), JSON.stringify(linkedReport.build.day1.findings), JSON.stringify(linkedReport.build.day0.invoices), JSON.stringify(linkedReport.build.day1.invoices)].join("\n"),
+      [original.invoiceId, reissue.invoiceId, quiet.invoiceId],
+    );
+
+    const flagged = await readFindingMismatches(sqlOf(app));
+    expect(flagged).toContainEqual({ customerId: world.customerId, invoiceId: r5Invoice, message: "a decided finding no longer matches; review it" });
+
+    const sameExport = await reportFingerprint(world.customerId, runId);
+    expect(sameExport).toEqual(exported);
+
+    await app.query(
+      `INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
+       VALUES ($1, 'Ada', 'results_published', jsonb_build_object('processing_run_id', $2::text))`,
+      [world.customerId, after.id],
+    );
+    const portal = await portalRows(world.customerId);
+    expectNoRunKeys(portal, [original.invoiceId, reissue.invoiceId, quiet.invoiceId]);
+    expect(portal).toContain(original.number);
+    expect(portal).toContain(reissue.number);
+    const published = JSON.parse(portal) as { invoices: { invoice_number: string; disputable: string | null }[] };
+    expect(published.invoices.find((row) => row.invoice_number === original.number)?.disputable).toBeNull();
+
+    const withdrawn = await saveReissueChoice(sqlOf(app), {
+      reissueInvoiceId: reissue.invoiceId,
+      originalInvoiceId: "",
+      note: "that link was a mistake",
+      actor: "Ada",
+    });
+    expect(withdrawn).toEqual({ ok: true });
+    await runCustomerChecks(sqlOf(app), world.customerId);
+    const restored = await latestSummary(world.customerId);
+    expect(restored.findings.some((finding) => finding.rule === "R5")).toBe(true);
+    expect(await reportFingerprint(world.customerId, runId)).toEqual(exported);
+  }, 60_000);
+});
+
+function expectNoRunKeys(text: string, ids: readonly string[]): void {
+  for (const id of ids) expect(text).not.toContain(id);
+}
+
+async function shownText(runId: string): Promise<string> {
+  const findings = await app.query<{ explain: string; expected: string; actual: string }>(
+    `SELECT explain, expected, actual FROM "Finding" WHERE processing_run_id = $1`,
+    [runId],
+  );
+  const summary = await app.query<{ page_records: { invoices?: { day0?: { superseded_by: string }[]; day1?: { superseded_by: string }[] }; not_evaluable?: unknown; needs_info?: unknown } }>(
+    `SELECT page_records FROM "ProcessingRun" WHERE id = $1`,
+    [runId],
+  );
+  const records = summary.rows[0]?.page_records;
+  return JSON.stringify({
+    findings: findings.rows,
+    superseded: [
+      ...(records?.invoices?.day0 ?? []).map((row) => row.superseded_by),
+      ...(records?.invoices?.day1 ?? []).map((row) => row.superseded_by),
+    ],
+    not_evaluable: records?.not_evaluable,
+    needs_info: records?.needs_info,
+  });
+}
+
+async function reportFingerprint(customerId: string, runId: string): Promise<string> {
+  const prepared = await prepareReport(sqlOf(app), customerId, { rulesRunId: runId, firmVersion: 1, actor: "Ada" }, async () => new Uint8Array());
+  const built = buildReport({ ...prepared.build, reportNumber: "DD-2026-0001" });
+  return JSON.stringify({
+    csv: built.csv,
+    day0: prepared.build.day0,
+    day1: prepared.build.day1,
+  });
+}
+
+async function latestSummary(customerId: string): Promise<{ id: string; summary: RulesSummary; findings: { rule: string }[] }> {
+  const run = await app.query<{ id: string; page_records: RulesSummary }>(
+    `SELECT id, page_records FROM "ProcessingRun"
+     WHERE customer_id = $1 AND kind = 'rules' AND finished_at IS NOT NULL
+     ORDER BY finished_at DESC, id DESC LIMIT 1`,
+    [customerId],
+  );
+  const row = run.rows[0];
+  if (row === undefined) throw new Error("no rules run");
+  const findings = await app.query<{ rule: string }>(
+    `SELECT rule FROM "Finding" WHERE processing_run_id = $1`,
+    [row.id],
+  );
+  return { id: row.id, summary: row.page_records, findings: findings.rows };
+}
+
+async function portalRows(customerId: string): Promise<string> {
+  await owner.query("BEGIN");
+  try {
+    await owner.query("SELECT set_config('app.customer_id', $1, true)", [customerId]);
+    const invoices = await owner.query(`SELECT invoice_number, status, disputable::text AS disputable FROM portal_invoice_rows()`);
+    const findings = await owner.query(`SELECT invoice_number, title, plain_text FROM portal_finding_rows()`);
+    return JSON.stringify({ invoices: invoices.rows, findings: findings.rows });
+  } finally {
+    await owner.query("ROLLBACK");
+  }
+}
+
+async function loserAfterLock(winnerSql: string, winnerValues: readonly unknown[], loserSql: string, loserValues: readonly unknown[]): Promise<string> {
+  const left = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
+  const right = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
+  await left.connect();
+  await right.connect();
+  try {
+    const pid = await right.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+    const waiter = pid.rows[0]?.pid;
+    if (waiter === undefined) throw new Error("missing backend pid");
+    await left.query("BEGIN");
+    await right.query("BEGIN");
+    await left.query(winnerSql, [...winnerValues]);
+    const pending = right.query(loserSql, [...loserValues]);
+    await waitForCustomerLock(waiter);
+    await left.query("COMMIT");
+    try {
+      await pending;
+      throw new Error("the second insert succeeded");
+    } catch (error) {
+      await right.query("ROLLBACK").catch(() => undefined);
+      if (error instanceof Error && error.message === "the second insert succeeded") throw error;
+      return error instanceof Error ? error.message : String(error);
+    }
+  } finally {
+    await left.end().catch(() => undefined);
+    await right.end().catch(() => undefined);
+  }
+}
+
+async function waitForCustomerLock(pid: number): Promise<void> {
+  const started = Date.now();
+  while (Date.now() - started < 5000) {
+    const waiting = await owner.query<{ n: number }>(
+      `SELECT count(*)::int AS n
+       FROM pg_locks waiting
+       JOIN pg_locks held
+         ON held.transactionid = waiting.transactionid
+        AND held.granted
+        AND NOT waiting.granted
+       JOIN pg_locks customer_lock ON customer_lock.pid = held.pid AND customer_lock.granted
+       JOIN pg_class class ON class.oid = customer_lock.relation AND class.relname = 'Customer'
+       WHERE waiting.pid = $1`,
+      [pid],
+    );
+    if ((waiting.rows[0]?.n ?? 0) > 0) return;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error("the second insert did not wait for the customer lock");
+}
+
+function linkText(): string {
+  return `INSERT INTO "InvoiceReissue" (customer_id, original_invoice_id, reissue_invoice_id, note, created_by)
+          VALUES ($1, $2, $3, $4, 'Ada')`;
+}
+
+function undoText(): string {
+  return `INSERT INTO "InvoiceReissue" (customer_id, original_invoice_id, reissue_invoice_id, note, created_by, supersedes_id)
+          VALUES ($1, $2, $3, $4, 'Ada', $5)`;
+}
+
+async function insertLink(customerId: string, original: string, reissue: string, note: string): Promise<string> {
+  const inserted = await app.query<{ id: string }>(`${linkText()} RETURNING id`, [customerId, original, reissue, note]);
+  const id = inserted.rows[0]?.id;
+  if (id === undefined) throw new Error("missing link");
+  return id;
+}
+
+type World = { customerId: string; billerId: string; billers: Map<string, string> };
+
+async function seedCustomer(name: string): Promise<World> {
+  const customer = await app.query<{ id: string }>(
+    `INSERT INTO "Customer" (config_id, display_name) VALUES ($1, $2) RETURNING id`,
+    [`cfg-${name}`, name],
+  );
+  const customerId = required(customer.rows[0]?.id);
+  const billers = new Map<string, string>();
+  for (const party of ["sample_line", "cobalt_line"]) {
+    const biller = await app.query<{ id: string }>(
+      `INSERT INTO "Biller" (customer_id, party_id, kind) VALUES ($1, $2, 'ocean_carrier') RETURNING id`,
+      [customerId, party],
+    );
+    billers.set(party, required(biller.rows[0]?.id));
+  }
+  return { customerId, billerId: required(billers.get("sample_line")), billers };
+}
+
+async function plainInvoice(world: World, number: string, approved: boolean, party = "sample_line"): Promise<string> {
+  const hash = createHash("sha256").update(`${world.customerId}:${number}`).digest("hex");
+  const document = await app.query<{ id: string }>(
+    `INSERT INTO "Document" (customer_id, sha256, byte_size) VALUES ($1, $2, 128) RETURNING id`,
+    [world.customerId, hash],
+  );
+  const invoice = await app.query<{ id: string }>(
+    `INSERT INTO "Invoice" (
+       customer_id, document_id, invoice_number, billing_party, billed_party, currency, page_count, biller_id, unresolved
+     ) VALUES ($1, $2, $3, 'Sample', 'Buyer', 'USD', 1, $4, '[]'::jsonb)
+     RETURNING id`,
+    [world.customerId, required(document.rows[0]?.id), number, world.billers.get(party)],
+  );
+  const invoiceId = required(invoice.rows[0]?.id);
+  if (approved) {
+    await app.query(
+      `INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
+       VALUES ($1, 'Ada', 'review_decision', $2::jsonb)`,
+      [world.customerId, JSON.stringify({
+        document_hash: hash,
+        element_key: "charge_lines",
+        extracted_text: null,
+        outcome: "approved",
+        page: null,
+        decided_by: "Ada",
+        decided_at: reviewedAt,
+        party_id: party,
+        settings_version: 1,
+      })],
+    );
+  }
+  return invoiceId;
+}
+
+async function fixtureInvoice(world: World, id: FixtureId): Promise<{ invoiceId: string; number: string }> {
+  const hash = createHash("sha256").update(`${world.customerId}:${id}:${Date.now()}:${Math.random()}`).digest("hex");
+  const truth = truthOf(id);
+  const pages = pagesFromFixture(id);
+  const read = assembleRead(pages, pages.map((page) => textOf(page)));
+  const document = await app.query<{ id: string }>(
+    `INSERT INTO "Document" (customer_id, sha256, byte_size) VALUES ($1, $2, 128) RETURNING id`,
+    [world.customerId, hash],
+  );
+  const invoice = await app.query<{ id: string }>(
+    `INSERT INTO "Invoice" (
+       customer_id, document_id, invoice_number, billing_party, billed_party, currency, page_count, biller_id, unresolved
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
+     RETURNING id`,
+    [
+      world.customerId,
+      required(document.rows[0]?.id),
+      truth.invoice_number,
+      read.billingParty,
+      read.billedParty,
+      read.currency,
+      read.pageCount,
+      world.billerId,
+      JSON.stringify(read.unresolved),
+    ],
+  );
+  const invoiceId = required(invoice.rows[0]?.id);
+  for (const element of read.elements) {
+    await app.query(
+      `INSERT INTO "ElementValue" (customer_id, invoice_id, element_key, state, text, value, page, grounded)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      [world.customerId, invoiceId, element.key, element.state, element.text, element.value, element.page, element.grounded],
+    );
+  }
+  for (const line of read.lines) {
+    await app.query(
+      `INSERT INTO "ChargeLine" (
+         customer_id, invoice_id, line_id, container, charge, charged_from, charged_to, days, rate, amount, currency,
+         container_page, from_page, to_page, days_page, rate_page, amount_page
+       ) VALUES (
+         $1, $2, $3, $4, $5, $6::date, $7::date, $8, $9::numeric, $10::numeric, $11,
+         $12, $13, $14, $15, $16, $17
+       )`,
+      [
+        world.customerId,
+        invoiceId,
+        line.lineId,
+        line.container,
+        line.charge,
+        line.chargedFrom,
+        line.chargedTo,
+        line.days,
+        line.rate,
+        line.amount,
+        read.currency,
+        line.containerPage,
+        line.fromPage,
+        line.toPage,
+        line.daysPage,
+        line.ratePage,
+        line.amountPage,
+      ],
+    );
+  }
+  for (const decision of decisionsFor(id, hash)) {
+    await app.query(
+      `INSERT INTO "AuditEvent" (customer_id, actor, action, payload) VALUES ($1, 'Ada', 'review_decision', $2::jsonb)`,
+      [world.customerId, JSON.stringify(decision)],
+    );
+  }
+  return { invoiceId, number: truth.invoice_number };
+}
+
+async function seedSettings(customerId: string): Promise<void> {
+  const config = parseCustomerConfig(fs.readFileSync(path.join(repoRoot, "fixtures/config/harbor_home.yaml"), "utf8"), "harbor_home.yaml");
+  await app.query(
+    `INSERT INTO "CustomerConfigVersion" (customer_id, version, config, created_by) VALUES ($1, 1, $2::jsonb, 'Ada')`,
+    [customerId, JSON.stringify(config)],
+  );
+}
+
+async function seedFirm(): Promise<void> {
+  const existing = await app.query<{ n: number }>(`SELECT count(*)::int AS n FROM "FirmProfileVersion"`);
+  if ((existing.rows[0]?.n ?? 0) > 0) return;
+  await app.query(
+    `INSERT INTO "FirmProfileVersion" (version, firm_name, city_state, reply_to, signer_name, signer_title, created_by)
+     VALUES (1, 'North Bay', 'Cleveland, OH', 'reply@example.com', 'Ada', 'Counsel', 'Ada')`,
+  );
+}
+
+function decisionsFor(id: FixtureId, hash: string): SavedDecision[] {
+  const truth = truthOf(id);
+  const pages = pagesFromFixture(id);
+  const stitched = stitch([...pages]);
+  const presence = assignPresence(stitched, "import");
+  const session = startReview({
+    documentHash: hash,
+    invoice: stitched,
+    elements: presence,
+    pages: truth.pages,
+    name: "Reviewer",
+    at: reviewedAt,
+  });
+  for (let page = 1; page <= truth.pages; page += 1) session.acknowledge(page);
+  for (const key of truth.review_cases?.after_review.confirmed_absent ?? []) {
+    if (presence[key as ElementKey]?.state === "suggested_absent") session.confirmAbsent(key as ElementKey);
+  }
+  session.approveLines();
+  return session.finish().decisions.map((decision) =>
+    decision.outcome === "approved" ? { ...decision, party_id: "sample_line", settings_version: 1 } : decision,
+  );
+}
+
+function truthOf(id: FixtureId): FixtureTruth {
+  return fixtureTruthSchema.parse(JSON.parse(fs.readFileSync(path.join(repoRoot, "fixtures/synthetic", `${id}.json`), "utf8")));
+}
+
+function sqlOf(client: Client): ReviewSql {
+  return {
+    async query<T extends Record<string, unknown>>(text: string, values?: readonly unknown[]) {
+      const result = await client.query(text, values === undefined ? undefined : [...values]);
+      return { rows: result.rows as T[] };
+    },
+  };
+}
+
+function required(id: string | undefined): string {
+  if (id === undefined) throw new Error("missing id");
+  return id;
+}
+
+function reissueDatabaseUrl(): string {
+  const url = new URL(testDatabaseUrl());
+  url.pathname = "/dd_reissue_test";
+  return url.toString();
+}
+
+async function ensurePortalRoles(url: string): Promise<void> {
+  const client = new Client({ connectionString: url });
+  await client.connect();
+  try {
+    const existing = await client.query<{ rolname: string }>(
+      `SELECT rolname FROM pg_roles WHERE rolname IN ('dd_portal', 'dd_portal_reader', 'dd_portal_lookup')`,
+    );
+    const names = new Set(existing.rows.map((row) => row.rolname));
+    if (!names.has("dd_portal")) await client.query(`CREATE ROLE dd_portal LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT`);
+    if (!names.has("dd_portal_reader")) {
+      await client.query(`CREATE ROLE dd_portal_reader NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT`);
+    }
+    if (!names.has("dd_portal_lookup")) {
+      await client.query(`CREATE ROLE dd_portal_lookup NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT`);
+    }
+    await client.query(`GRANT dd_portal_reader TO CURRENT_USER`);
+    await client.query(`GRANT dd_portal_lookup TO CURRENT_USER`);
+  } finally {
+    await client.end();
+  }
+}
+
+async function ensureAppRole(url: string): Promise<void> {
+  const client = new Client({ connectionString: url });
+  await client.connect();
+  try {
+    const existing = await client.query("SELECT 1 FROM pg_roles WHERE rolname = 'dd_app'");
+    if ((existing.rowCount ?? 0) > 0) return;
+    await client.query(fs.readFileSync(path.join(webRoot, "prisma/create-app-role.sql"), "utf8"));
+  } finally {
+    await client.end();
+  }
+}
+
+async function ensureDatabase(url: string): Promise<void> {
+  const name = new URL(url).pathname.replace(/^\//, "");
+  const admin = new URL(url);
+  admin.pathname = "/postgres";
+  const client = new Client({ connectionString: admin.toString() });
+  await client.connect();
+  try {
+    const existing = await client.query("SELECT 1 FROM pg_database WHERE datname = $1", [name]);
+    if ((existing.rowCount ?? 0) === 0) await client.query(`CREATE DATABASE "${name}"`);
+  } finally {
+    await client.end();
+  }
+}

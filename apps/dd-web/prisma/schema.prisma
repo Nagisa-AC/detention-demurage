@@ -43,6 +43,7 @@ model Customer {
   evidence        Evidence[]
   evidenceTrips   EvidenceTrip[]
   containerEvents ContainerEvent[]
+  invoiceReissues InvoiceReissue[]
 
   @@map("Customer")
 }
@@ -95,6 +96,8 @@ model Invoice {
   findings        Finding[]
   findingStatuses FindingStatus[]
   shipments       Shipment[]
+  reissuesAsOriginal    InvoiceReissue[] @relation("ReissueOriginal")
+  reissuesAsReplacement InvoiceReissue[] @relation("ReissueReplacement")
 
   @@unique([id, customerId])
   @@index([customerId])
@@ -642,6 +645,31 @@ model ReportExport {
   @@unique([series, year, sequence])
   @@index([customerId])
   @@map("ReportExport")
+}
+
+/// Append-only. A row with no successor is a live link. An undo is a new row.
+/// Foreign keys are ON DELETE RESTRICT and ON UPDATE RESTRICT.
+model InvoiceReissue {
+  id                String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId        String   @map("customer_id") @db.Uuid
+  originalInvoiceId String   @map("original_invoice_id") @db.Uuid
+  reissueInvoiceId  String   @map("reissue_invoice_id") @db.Uuid
+  note              String
+  createdBy         String   @map("created_by")
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  supersedesId      String?  @map("supersedes_id") @db.Uuid
+
+  customer        Customer         @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  originalInvoice Invoice          @relation("ReissueOriginal", fields: [originalInvoiceId, customerId], references: [id, customerId], onDelete: Restrict, onUpdate: Restrict)
+  reissueInvoice  Invoice          @relation("ReissueReplacement", fields: [reissueInvoiceId, customerId], references: [id, customerId], onDelete: Restrict, onUpdate: Restrict)
+  supersedes      InvoiceReissue?  @relation("ReissueUndo", fields: [supersedesId, customerId], references: [id, customerId], onDelete: Restrict, onUpdate: Restrict)
+  undoneBy        InvoiceReissue[] @relation("ReissueUndo")
+
+  @@unique([id, customerId])
+  @@index([customerId])
+  @@index([originalInvoiceId])
+  @@index([reissueInvoiceId])
+  @@map("InvoiceReissue")
 }
 
 /// Append-only for dd_app. Review decisions are rows here.

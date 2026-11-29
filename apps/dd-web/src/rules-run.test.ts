@@ -29,6 +29,7 @@ const fixtureIds = ["clean", "missing_elements", "late_37", "free_time_overbill"
 const reviewedAt = "2026-11-10T16:00:00Z";
 const customerId = "00000000-0000-4000-8000-0000000000aa";
 const runId = "00000000-0000-4000-8000-0000000000bb";
+const BILLER = "00000000-0000-4000-8000-0000000000b1";
 
 type FixtureId = (typeof fixtureIds)[number];
 
@@ -68,6 +69,7 @@ describe("rules run", () => {
     ];
     expect(success.summary.invoices.day0).toEqual(counted);
     expect(success.summary.invoices.day1).toEqual(counted);
+    expect(success.summary.reissue_link_ids).toEqual([]);
 
     const blank = storedInvoice("clean", clean.id);
     blank.unresolved = null;
@@ -88,6 +90,74 @@ describe("rules run", () => {
       findings: [],
       summary: { failed: true, message: "Charge line pages were not saved. Requeue the invoice." },
     });
+  });
+
+  it("allows one printed number per live chain and per biller", async () => {
+    const originalId = "00000000-0000-4000-8000-000000000011";
+    const reissueId = "00000000-0000-4000-8000-000000000012";
+    const otherId = "00000000-0000-4000-8000-000000000013";
+    const otherBiller = "00000000-0000-4000-8000-0000000000b2";
+    const linkId = "00000000-0000-4000-8000-0000000000d1";
+    const original = storedInvoice("duplicate_a", originalId);
+    const reissue = storedInvoice("duplicate_b", reissueId);
+    original.billerId = BILLER;
+    reissue.billerId = BILLER;
+    reissue.number = original.number;
+    const linked = recording(harbor(), [original, reissue], [
+      { id: linkId, original_invoice_id: originalId, reissue_invoice_id: reissueId },
+    ]);
+    await runCustomerChecks(linked.sql, customerId);
+    const success = linked.read();
+    expect(success.summary.failed).toBe(false);
+    if (success.summary.failed) return;
+    expect(success.summary.reissue_link_ids).toEqual([linkId]);
+    expect(success.findings.some((finding) => finding.rule === "R5")).toBe(false);
+    const originalAmount = success.summary.invoices.day1.find((invoice) => invoice.invoice_id === originalId);
+    const reissueAmount = success.summary.invoices.day1.find((invoice) => invoice.invoice_id === reissueId);
+    expect(originalAmount?.superseded_by).toBe(original.number);
+    expect(reissueAmount?.superseded_by).toBe("");
+    expect(success.summary.invoices.day0.find((invoice) => invoice.invoice_id === originalId)?.superseded_by).toBe(original.number);
+    const shown = [
+      ...success.findings.flatMap((finding) => [finding.explain, finding.expected, finding.actual]),
+      ...success.summary.invoices.day0.map((invoice) => invoice.superseded_by),
+      ...success.summary.invoices.day1.map((invoice) => invoice.superseded_by),
+      JSON.stringify(success.summary.not_evaluable),
+      JSON.stringify(success.summary.needs_info),
+    ].join("\n");
+    expect(shown).not.toContain(originalId);
+    expect(shown).not.toContain(reissueId);
+
+    const again = storedInvoice("clean", otherId);
+    again.number = original.number;
+    again.billerId = BILLER;
+    const blocked = recording(harbor(), [original, again]);
+    await runCustomerChecks(blocked.sql, customerId);
+    expect(blocked.read().summary).toEqual({ failed: true, message: "Two approved invoices share a number." });
+
+    again.billerId = otherBiller;
+    const separate = recording(harbor(), [original, again]);
+    await runCustomerChecks(separate.sql, customerId);
+    expect(separate.read().summary.failed).toBe(false);
+  });
+
+  it("passes a chain in order and leaves every replaced invoice out of R5", async () => {
+    const first = "00000000-0000-4000-8000-000000000021";
+    const second = "00000000-0000-4000-8000-000000000022";
+    const third = "00000000-0000-4000-8000-000000000023";
+    const linkFirst = "00000000-0000-4000-8000-0000000000e1";
+    const linkSecond = "00000000-0000-4000-8000-0000000000e2";
+    const invoices = [storedInvoice("duplicate_a", first), storedInvoice("duplicate_b", second), storedInvoice("duplicate_b", third)];
+    for (const invoice of invoices) invoice.billerId = BILLER;
+    const saved = recording(harbor(), invoices, [
+      { id: linkSecond, original_invoice_id: second, reissue_invoice_id: third },
+      { id: linkFirst, original_invoice_id: first, reissue_invoice_id: second },
+    ]);
+    await runCustomerChecks(saved.sql, customerId);
+    const success = saved.read();
+    expect(success.summary.failed).toBe(false);
+    if (success.summary.failed) return;
+    expect(success.summary.reissue_link_ids).toEqual([linkFirst, linkSecond]);
+    expect(success.findings.some((finding) => finding.rule === "R5")).toBe(false);
   });
 
   it("formats the two disputable totals", () => {
@@ -232,7 +302,10 @@ type Stored = {
   elements: ReturnType<typeof assembleRead>["elements"];
   lines: StoredLine[];
   decisions: SavedDecision[];
+  billerId?: string;
 };
+
+type RecordedLink = { id: string; original_invoice_id: string; reissue_invoice_id: string };
 
 function storedInvoice(id: FixtureId, invoiceId: string): Stored {
   const truth = truthOf(id);
@@ -276,9 +349,21 @@ function approvedDecisions(id: FixtureId): SavedDecision[] {
   );
 }
 
-type RecordedFinding = { convention: string; rule: string; amount: string; invoiceId: string };
+type RecordedFinding = {
+  convention: string;
+  rule: string;
+  amount: string;
+  invoiceId: string;
+  explain: string;
+  expected: string;
+  actual: string;
+};
 
-function recording(config: CustomerConfig, invoices: readonly Stored[]): { sql: ReviewSql; read: () => { summary: RulesSummary | RulesFailure; findings: RecordedFinding[] } } {
+function recording(
+  config: CustomerConfig,
+  invoices: readonly Stored[],
+  links: readonly RecordedLink[] = [],
+): { sql: ReviewSql; read: () => { summary: RulesSummary | RulesFailure; findings: RecordedFinding[] } } {
   let summary: RulesSummary | RulesFailure | null = null;
   const findings: RecordedFinding[] = [];
   const sql: ReviewSql = {
@@ -297,6 +382,9 @@ function recording(config: CustomerConfig, invoices: readonly Stored[]): { sql: 
           rule: String(values?.[3]),
           amount: String(values?.[10]),
           convention: String(values?.[14]),
+          expected: String(values?.[8]),
+          actual: String(values?.[9]),
+          explain: String(values?.[13]),
         });
         return { rows: [] as T[] };
       }
@@ -344,6 +432,7 @@ function recording(config: CustomerConfig, invoices: readonly Stored[]): { sql: 
       }
       if (text.includes("billing_party_set")) return { rows: [] as T[] };
       if (text.includes('FROM "ContractVersion"') || text.includes('FROM "ContractTerm"')) return { rows: [] as T[] };
+      if (text.includes('"InvoiceReissue"')) return { rows: links.map((link) => ({ ...link })) as unknown as T[] };
       if (text.includes('FROM "Invoice"')) {
         return {
           rows: invoices.map((invoice) => ({
@@ -355,6 +444,7 @@ function recording(config: CustomerConfig, invoices: readonly Stored[]): { sql: 
             page_count: invoice.pageCount,
             unresolved: invoice.unresolved,
             sha256: invoice.hash,
+            biller_id: invoice.billerId ?? BILLER,
           })) as unknown as T[],
         };
       }

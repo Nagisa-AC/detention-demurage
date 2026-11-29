@@ -9,6 +9,7 @@ import {
   type ElementKey,
 } from "dd-core";
 import { initials } from "./initials";
+import { loadLiveLinks } from "./reissue";
 import { withReviewDb, type ReviewSql } from "./review-data";
 import { readDecisions } from "./review-view";
 import {
@@ -50,6 +51,8 @@ export type FindingsTableRow = {
   refused: boolean;
   /** Set when the invoice's billing party is not in the customer's config. */
   partyNote: string | null;
+  replacesNumber: string | null;
+  replacedByNumber: string | null;
   day0: ConventionSlice;
   day1: ConventionSlice;
 };
@@ -120,6 +123,10 @@ export async function readFindingsBoard(customerId: string): Promise<FindingsBoa
     const listed = await listedParties(sql, customerId);
     const approved = invoices.filter((invoice) => invoice.approved);
     const findings = run === null || run.failed ? [] : await loadFindings(sql, run.id);
+    const links = await loadLiveLinks(sql, customerId);
+    const numbers = new Map(invoices.map((invoice) => [invoice.id, invoice.number]));
+    const replaces = new Map(links.map((link) => [link.reissueInvoiceId, numbers.get(link.originalInvoiceId) ?? null]));
+    const replacedBy = new Map(links.map((link) => [link.originalInvoiceId, numbers.get(link.reissueInvoiceId) ?? null]));
     return {
       ranAt: run?.ranAt ?? "",
       settingsVersion: run?.settingsVersion ?? null,
@@ -127,7 +134,9 @@ export async function readFindingsBoard(customerId: string): Promise<FindingsBoa
       day1Total: run?.day1Total ?? null,
       approved: approved.length,
       waiting: invoices.length - approved.length,
-      rows: approved.map((invoice) => toRow(invoice, findings, run, refused, listed)),
+      rows: approved.map((invoice) =>
+        toRow(invoice, findings, run, refused, listed, replaces.get(invoice.id) ?? null, replacedBy.get(invoice.id) ?? null),
+      ),
     };
   });
 }
@@ -437,6 +446,8 @@ function toRow(
   run: RunFacts | null,
   refused: Set<string>,
   listed: Set<string> | null,
+  replacesNumber: string | null,
+  replacedByNumber: string | null,
 ): FindingsTableRow {
   const own = findings.filter((finding) => finding.invoiceId === invoice.id);
   const day0 = own.filter((finding) => finding.convention === "day0");
@@ -465,6 +476,8 @@ function toRow(
     days,
     refused: invoice.partyId !== null && refused.has(invoice.partyId),
     partyNote: partyNote(invoice.partyId, listed),
+    replacesNumber,
+    replacedByNumber,
     day0: sliceOf(day0, run?.needsDay0.has(invoice.number) ?? false, run?.day0Invoices?.get(invoice.id) ?? null),
     day1: sliceOf(day1, run?.needsDay1.has(invoice.number) ?? false, run?.day1Invoices?.get(invoice.id) ?? null),
   };

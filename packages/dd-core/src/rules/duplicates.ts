@@ -45,15 +45,18 @@ const isoDate = /^\d{4}-\d{2}-\d{2}$/;
 /**
  * R5. Two invoices, same billing party, currency, container, and charge, with overlapping dates.
  * The finding is on the later invoice. Days are counted once per later line.
- * Reissue pairs come from the caller. A duplicate inside one invoice is an open item.
+ * Reissue pairs come from the caller. An invoice named as reissue_of has a live successor
+ * and is left out of R5, on either side of a comparison. A duplicate inside one invoice is an open item.
  * R2 on a reissue belongs to runRules.
  */
 export function duplicates(invoices: readonly DuplicateInvoice[], reissues: readonly ReissueLink[]): DuplicateResult {
   const blocked: string[] = [];
   const ready: ReadyInvoice[] = [];
   const repeated = repeatedNumbers(invoices);
+  const replaced = replacedInvoices(reissues);
 
   for (const invoice of invoices) {
+    if (replaced.has(invoice.invoice_number)) continue;
     if (repeated.has(invoice.invoice_number) || readInvoice(invoice, ready) === false) {
       blocked.push(invoice.invoice_number);
     }
@@ -339,6 +342,15 @@ function byEarlier(left: EarlierNote, right: EarlierNote): number {
   if (left.date !== right.date) return left.date < right.date ? -1 : 1;
   if (left.number === right.number) return 0;
   return left.number < right.number ? -1 : 1;
+}
+
+function replacedInvoices(reissues: readonly ReissueLink[]): Set<string> {
+  const replaced = new Set<string>();
+  for (const link of reissues) {
+    if (link.invoice_number.trim() === "" || link.reissue_of.trim() === "" || link.invoice_number === link.reissue_of) continue;
+    replaced.add(link.reissue_of);
+  }
+  return replaced;
 }
 
 function repeatedNumbers(invoices: readonly DuplicateInvoice[]): Set<string> {
