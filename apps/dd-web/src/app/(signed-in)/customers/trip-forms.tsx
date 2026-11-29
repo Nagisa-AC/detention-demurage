@@ -11,7 +11,7 @@ import {
   VERIFIED_HELP,
   type TripChoice,
   type TripEventView,
-} from "../../../events";
+} from "../../../events-model";
 import { addEvent, addUrlEvidence, type TripFormState } from "./trip-actions";
 
 const initial: TripFormState = { message: "" };

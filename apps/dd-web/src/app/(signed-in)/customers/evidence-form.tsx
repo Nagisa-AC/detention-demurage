@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
-import { EVIDENCE_SOURCE_LABELS, EVIDENCE_SOURCES } from "../../../events";
+import { EVIDENCE_SOURCE_LABELS, EVIDENCE_SOURCES } from "../../../events-model";
 
 const MAX_BYTES = 20 * 1024 * 1024;
 const EXPIRES = "This upload was not accepted. The incoming object expires within a day.";
