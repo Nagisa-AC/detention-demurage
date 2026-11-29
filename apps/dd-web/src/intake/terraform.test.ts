@@ -144,17 +144,24 @@ describe("terraform plan", () => {
       "s3:GetObject",
       "s3:GetObject",
       "s3:GetObject",
+      "s3:GetObject",
       "s3:PutObject",
     ]);
     expect(actions(web, "s3:GetObject").sort()).toEqual([
       "arn:aws:s3:::dd-recovery-plan-test/documents/*",
+      "arn:aws:s3:::dd-recovery-plan-test/evidence/*",
       "arn:aws:s3:::dd-recovery-plan-test/incoming/*",
       "arn:aws:s3:::dd-recovery-plan-test/reports/*",
     ]);
     expect(actions(web, "s3:PutObject").sort()).toEqual([
       "arn:aws:s3:::dd-recovery-plan-test/documents/*",
+      "arn:aws:s3:::dd-recovery-plan-test/evidence/*",
       "arn:aws:s3:::dd-recovery-plan-test/incoming/*",
     ]);
+    const policy = String(resource("aws_s3_bucket_policy", "documents").policy);
+    expect(policy).toContain("s3:if-none-match");
+    expect(policy).toContain("arn:aws:s3:::dd-recovery-plan-test/evidence/*");
+    expect(policy).toContain("DenyEvidencePutWithoutIfNoneMatch");
   });
 
   it("gives the worker a public address, no inbound rule, and no secret in user data", () => {

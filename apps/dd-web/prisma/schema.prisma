@@ -40,6 +40,9 @@ model Customer {
   contracts       Contract[]
   contractVersions ContractVersion[]
   contractTerms   ContractTerm[]
+  evidence        Evidence[]
+  evidenceTrips   EvidenceTrip[]
+  containerEvents ContainerEvent[]
 
   @@map("Customer")
 }
@@ -58,9 +61,11 @@ model Document {
   duplicates  Document[]       @relation("DocumentDuplicate")
   invoices    Invoice[]
   runs        ProcessingRun[]
+  events      ContainerEvent[]
 
   @@index([customerId])
   @@unique([customerId, sha256])
+  @@unique([id, customerId])
   @@map("Document")
 }
 
@@ -287,11 +292,86 @@ model ContainerTrip {
   customer    Customer           @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   shipment    Shipment           @relation(fields: [shipmentId, customerId], references: [id, customerId], onDelete: Restrict, onUpdate: Restrict)
   allocations ChargeAllocation[]
+  events      ContainerEvent[]
+  evidenceLinks EvidenceTrip[]
 
   @@unique([id, customerId])
   @@unique([shipmentId, container])
   @@index([customerId])
   @@map("ContainerTrip")
+}
+
+/// A file or a link that proves a container event. Rows are insert-only.
+/// A file's key is evidence/{customerId}/{sha256}.{ext}. A link has a URL and no file.
+model Evidence {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId  String    @map("customer_id") @db.Uuid
+  sha256      String?   @db.VarChar(64)
+  byteSize    Int?      @map("byte_size")
+  storageKey  String?   @map("storage_key")
+  contentType String?   @map("content_type")
+  url         String?
+  capturedAt  DateTime  @map("captured_at") @db.Date
+  source      String
+  enteredBy   String    @map("entered_by")
+  enteredAt   DateTime  @default(now()) @map("entered_at") @db.Timestamptz(6)
+
+  customer Customer       @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  trips    EvidenceTrip[]
+
+  @@unique([id, customerId])
+  @@unique([customerId, sha256])
+  @@index([customerId])
+  @@map("Evidence")
+}
+
+/// One evidence item can be linked to many trips of the same customer.
+model EvidenceTrip {
+  id         String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId String @map("customer_id") @db.Uuid
+  evidenceId String @map("evidence_id") @db.Uuid
+  tripId     String @map("trip_id") @db.Uuid
+
+  customer Customer        @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  evidence Evidence        @relation(fields: [evidenceId, customerId], references: [id, customerId], onDelete: Restrict, onUpdate: Restrict)
+  trip     ContainerTrip   @relation(fields: [tripId, customerId], references: [id, customerId], onDelete: Restrict, onUpdate: Restrict)
+  events   ContainerEvent[]
+
+  @@unique([evidenceId, tripId, customerId])
+  @@index([customerId])
+  @@map("EvidenceTrip")
+}
+
+/// One recorded fact about a trip. A correction is a new row. The old row is not updated.
+/// Changing an event that was entered under the wrong type is out of scope.
+model ContainerEvent {
+  id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId   String    @map("customer_id") @db.Uuid
+  tripId       String    @map("trip_id") @db.Uuid
+  eventType    String    @map("event_type")
+  occurredOn   DateTime  @map("occurred_on") @db.Date
+  occurredTime DateTime? @map("occurred_time") @db.Time(6)
+  sourceKind   String    @map("source_kind")
+  documentId   String?   @map("document_id") @db.Uuid
+  page         Int?
+  evidenceId   String?   @map("evidence_id") @db.Uuid
+  valueType    String    @map("value_type")
+  enteredBy    String    @map("entered_by")
+  enteredAt    DateTime  @default(now()) @map("entered_at") @db.Timestamptz(6)
+  note         String    @default("")
+  supersedesId String?   @map("supersedes_id") @db.Uuid
+
+  customer     Customer        @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  trip         ContainerTrip   @relation(fields: [tripId, customerId], references: [id, customerId], onDelete: Restrict, onUpdate: Restrict)
+  document     Document?       @relation(fields: [documentId, customerId], references: [id, customerId], onDelete: Restrict, onUpdate: Restrict)
+  evidenceLink EvidenceTrip?   @relation(fields: [evidenceId, tripId, customerId], references: [evidenceId, tripId, customerId], onDelete: Restrict, onUpdate: Restrict)
+  predecessor  ContainerEvent? @relation("EventSupersedes", fields: [supersedesId, customerId], references: [id, customerId], onDelete: Restrict, onUpdate: Restrict)
+  successors   ContainerEvent[] @relation("EventSupersedes")
+
+  @@unique([id, customerId])
+  @@index([customerId])
+  @@index([tripId])
+  @@map("ContainerEvent")
 }
 
 /// One charge line, one trip. suggested until a person confirms it. This table never confirms a link.

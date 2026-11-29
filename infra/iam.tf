@@ -4,8 +4,8 @@ locals {
   bucket_arn              = "arn:aws:s3:::${var.bucket_name}"
 }
 
-# Presign PutObject, HeadObject the incoming copy source, and CopyObject onto documents/.
-# GetObject on documents/ lets the review screen stream a stored PDF. No other read.
+# Presign PutObject, HeadObject the incoming copy source, and CopyObject onto documents/ and evidence/.
+# GetObject on documents/ and evidence/ lets staff stream a stored file. No other read.
 # No s3:DeleteObject. A rejected upload expires by lifecycle.
 data "aws_iam_policy_document" "web" {
   statement {
@@ -16,6 +16,7 @@ data "aws_iam_policy_document" "web" {
     resources = [
       "${local.bucket_arn}/incoming/*",
       "${local.bucket_arn}/documents/*",
+      "${local.bucket_arn}/evidence/*",
     ]
   }
 
@@ -31,6 +32,13 @@ data "aws_iam_policy_document" "web" {
     effect    = "Allow"
     actions   = ["s3:GetObject"]
     resources = ["${local.bucket_arn}/documents/*"]
+  }
+
+  statement {
+    sid       = "ReadStoredEvidence"
+    effect    = "Allow"
+    actions   = ["s3:GetObject"]
+    resources = ["${local.bucket_arn}/evidence/*"]
   }
 
   # The worker writes reports. The web app only streams a stored file. No DeleteObject.

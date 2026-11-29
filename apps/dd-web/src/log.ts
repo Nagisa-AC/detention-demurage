@@ -24,6 +24,11 @@ export function logAllocateFailure(invoiceId: string, customerId: string | null,
   write(`allocate invoice ${idOrUnknown(invoiceId)} customer ${idOrUnknown(customerId)} error ${errorClass(error)}`);
 }
 
+/** An evidence object already at the key has a different checksum. Ids only. */
+export function logEvidenceChecksum(customerId: string, uploadId: string): void {
+  write(`evidence customer ${idOrUnknown(customerId)} upload ${idOrUnknown(uploadId)} checksum mismatch`);
+}
+
 function idOrUnknown(value: string | null): string {
   return value !== null && ID.test(value) ? value : "unknown";
 }

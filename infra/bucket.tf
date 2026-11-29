@@ -85,6 +85,26 @@ data "aws_iam_policy_document" "documents_tls" {
       values   = ["false"]
     }
   }
+
+  # CopyObject sends If-None-Match. A plain PUT onto evidence/ does not, and is denied.
+  statement {
+    sid     = "DenyEvidencePutWithoutIfNoneMatch"
+    effect  = "Deny"
+    actions = ["s3:PutObject"]
+
+    resources = ["${local.bucket_arn}/evidence/*"]
+
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+
+    condition {
+      test     = "Null"
+      variable = "s3:if-none-match"
+      values   = ["true"]
+    }
+  }
 }
 
 # The browser PUT sends content-length, content-type, and x-amz-checksum-sha256.
