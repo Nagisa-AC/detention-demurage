@@ -477,6 +477,8 @@ tr:last-child td { border-bottom: 0; }
   overflow: hidden;
 }
 
+.trips-panel { margin: 0 32px 40px; }
+
 .ph {
   display: flex;
   align-items: center;
@@ -1026,6 +1028,7 @@ html[data-theme="dark"] .paper { border-color: transparent; }
   header { height: auto; min-height: 60px; flex-wrap: wrap; padding: 12px 20px; }
   .title, .crumb, .filters, .latest-checks, .banner { padding-left: 20px; padding-right: 20px; }
   .card { margin-left: 20px; margin-right: 20px; }
+  .trips-panel { margin-left: 20px; margin-right: 20px; }
   .grid2 { padding-left: 20px; padding-right: 20px; }
   .settings-editor { margin-left: 20px; margin-right: 20px; }
   .field-row { grid-template-columns: 1fr; }

@@ -9,6 +9,7 @@ import {
   VALUE_TYPES,
   type EventType,
   type EvidenceSource,
+  type EvidenceFileType,
   type TripEventView,
   type TripPage,
   type TripSummary,
@@ -28,6 +29,7 @@ export {
 export type {
   EventType,
   EvidenceSource,
+  EvidenceFileType,
   TripChoice,
   TripEventView,
   TripEvidenceView,
@@ -216,12 +218,13 @@ export async function readTripPage(sql: Sql, customerId: string, tripId: string)
   const evidence = await sql.query<{
     id: string;
     source: string;
+    content_type: string | null;
     captured_at: string;
     url: string | null;
     storage_key: string | null;
     entered_by: string;
   }>(
-    `SELECT ev.id, ev.source, ev.captured_at::text AS captured_at, ev.url, ev.storage_key, ev.entered_by
+    `SELECT ev.id, ev.source, ev.content_type, ev.captured_at::text AS captured_at, ev.url, ev.storage_key, ev.entered_by
      FROM "EvidenceTrip" link
      JOIN "Evidence" ev ON ev.id = link.evidence_id AND ev.customer_id = link.customer_id
      WHERE link.trip_id = $1 AND link.customer_id = $2
@@ -262,14 +265,18 @@ export async function readTripPage(sql: Sql, customerId: string, tripId: string)
     })),
     live: viewed.filter((event) => events.rows.find((row) => row.id === event.id)?.superseded !== true),
     history: viewed.filter((event) => events.rows.find((row) => row.id === event.id)?.superseded === true),
-    evidence: evidence.rows.map((item) => ({
-      id: item.id,
-      sourceLabel: EVIDENCE_SOURCE_LABELS[item.source as EvidenceSource] ?? item.source,
-      capturedOn: item.captured_at,
-      href: evidenceHref(customerId, item.id, item.url, item.storage_key),
-      external: item.url !== null && item.storage_key === null,
-      enteredBy: item.entered_by,
-    })),
+    evidence: evidence.rows.map((item) => {
+      const external = item.url !== null && item.storage_key === null;
+      return {
+        id: item.id,
+        sourceLabel: EVIDENCE_SOURCE_LABELS[item.source as EvidenceSource] ?? item.source,
+        fileType: evidenceFileType(item.content_type),
+        capturedOn: item.captured_at,
+        href: evidenceHref(customerId, item.id, item.url, item.storage_key),
+        external,
+        enteredBy: item.entered_by,
+      };
+    }),
     documents: documents.rows.map((document) => ({
       id: document.id,
       label: `${document.invoice_number} · ${document.page_count} pages`,
@@ -567,6 +574,13 @@ function toEventView(row: EventRow, customerId: string, flagged: Set<string>): T
     note: row.note,
     datesDiffer: flagged.has(row.event_type) && !row.superseded,
   };
+}
+
+function evidenceFileType(contentType: string | null): EvidenceFileType {
+  if (contentType === "application/pdf") return "PDF";
+  if (contentType === "image/png") return "PNG";
+  if (contentType === "image/jpeg") return "JPEG";
+  return "Link";
 }
 
 function evidenceHref(customerId: string, evidenceId: string, url: string | null, storageKey: string | null): string | null {

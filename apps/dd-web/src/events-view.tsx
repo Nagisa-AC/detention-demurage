@@ -160,15 +160,15 @@ function SourceLink({ event }: { event: TripEventView }) {
 }
 
 function EvidenceLink({ item }: { item: TripEvidenceView }) {
-  if (item.href === null) return item.sourceLabel;
+  if (item.href === null) return item.fileType;
   if (item.external) {
     return (
       <a href={item.href} rel="noopener noreferrer" target="_blank">
-        {item.sourceLabel}
+        {item.fileType}
       </a>
     );
   }
-  return <a href={item.href}>{item.sourceLabel}</a>;
+  return <a href={item.href}>{item.fileType}</a>;
 }
 
 function allocationLabel(line: TripLine): string {

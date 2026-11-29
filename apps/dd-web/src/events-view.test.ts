@@ -56,9 +56,37 @@ const page: TripPage = {
     {
       id: "evidence-1",
       sourceLabel: "Email",
+      fileType: "Link",
       capturedOn: "2020-03-01",
       href: "https://terminal.example/notice",
       external: true,
+      enteredBy: "Ada",
+    },
+    {
+      id: "evidence-2",
+      sourceLabel: "Gate receipt",
+      fileType: "PDF",
+      capturedOn: "2020-03-02",
+      href: "/api/evidence/customer-1/evidence-2",
+      external: false,
+      enteredBy: "Bea",
+    },
+    {
+      id: "evidence-3",
+      sourceLabel: "Photo",
+      fileType: "PNG",
+      capturedOn: "2020-03-03",
+      href: "/api/evidence/customer-1/evidence-3",
+      external: false,
+      enteredBy: "Ada",
+    },
+    {
+      id: "evidence-4",
+      sourceLabel: "Photo",
+      fileType: "JPEG",
+      capturedOn: "2020-03-04",
+      href: "/api/evidence/customer-1/evidence-4",
+      external: false,
       enteredBy: "Ada",
     },
   ],
@@ -88,9 +116,10 @@ describe("trip screens", () => {
     expect(detail).toContain("Suggested");
     expect(detail).toContain("Confirmed");
     expect(detail).toContain("Dates differ: review");
-    expect(detail).toContain('rel="noopener noreferrer"');
-    expect(detail).toContain('target="_blank"');
-    expect(detail).toContain("https://terminal.example/notice");
+    expect(detail).toContain('<a href="https://terminal.example/notice" rel="noopener noreferrer" target="_blank">Link</a>');
+    expect(detail).toContain('<a href="/api/evidence/customer-1/evidence-2">PDF</a>');
+    expect(detail).toContain('<a href="/api/evidence/customer-1/evidence-3">PNG</a>');
+    expect(detail).toContain('<a href="/api/evidence/customer-1/evidence-4">JPEG</a>');
   });
 
   it("says what verified means", () => {

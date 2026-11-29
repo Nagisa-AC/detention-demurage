@@ -103,9 +103,12 @@ export type TripEventView = {
   datesDiffer: boolean;
 };
 
+export type EvidenceFileType = "PDF" | "PNG" | "JPEG" | "Link";
+
 export type TripEvidenceView = {
   id: string;
   sourceLabel: string;
+  fileType: EvidenceFileType;
   capturedOn: string;
   href: string | null;
   external: boolean;
