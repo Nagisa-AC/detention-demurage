@@ -13,7 +13,16 @@ import { OSRA_2022_ELEMENTS, part541Elements, type ListedElement } from "./eleme
 import { freeTime, type FreeInvoice, type FreeResult } from "./freeTime.js";
 import { lateIssuance, type LateInvoice, type LateResult } from "./lateIssuance.js";
 import { requiredElements, type RuleInvoice } from "./requiredElements.js";
-import { ruleSetFor, type RuleSetId, type RuleSetPlan } from "./ruleSet.js";
+import { ruleSetFor, type BillerKind, type RuleSetId, type RuleSetPlan } from "./ruleSet.js";
+import {
+  classifyWindow,
+  newYorkDate,
+  recordedPartyKind,
+  selectChargeDays,
+  type TimeLimit,
+  type TimeLimitStamp,
+  type UnknownReason,
+} from "./timeLimits.js";
 
 export type RunLine = {
   id: string;
@@ -51,6 +60,15 @@ export type ReportFinding = Finding & {
   do_not_pursue: boolean;
   /** Reissue invoice number when this finding's invoice was superseded. Empty otherwise. */
   superseded_by: string;
+  /** Null only when a caller builds a finding outside runRules. A rules run always sets it. */
+  time_limit: TimeLimit;
+  /** Estimated file-by for an open terminal finding. Empty for every other result. */
+  file_by: string | null;
+  /** True when the invoice is marked still unpaid and the time limit is expired. The time limit stays expired. */
+  defense_only: boolean;
+  unknown_reason: UnknownReason | null;
+  /** The kind stored in settings. Null when none was stored. */
+  party_kind: BillerKind | null;
 };
 
 export type RuleOutcome = {
@@ -78,6 +96,8 @@ export type ReportInvoice = {
   outcomes: RuleOutcome[];
   /** `counted()` for this invoice, two decimals. Kept even when the total leaves it out. */
   disputable: string;
+  /** `counted()` of the defense-only findings. Kept even when the defense total leaves it out. */
+  defense: string;
   currency: string;
   do_not_pursue: boolean;
   /** Reissue invoice number when this invoice was superseded. Empty otherwise. */
@@ -95,10 +115,19 @@ export type NotEvaluable = {
 export type RunReport = {
   convention: DayConvention;
   total_disputable: { currency: string; amount: string }[];
+  /** Defense-only findings, with the same overlap rules as the disputable total. Not savings. */
+  total_defense: { currency: string; amount: string }[];
   findings: ReportFinding[];
   not_evaluable: NotEvaluable[];
   needs_info: NotEvaluable[];
   invoices: ReportInvoice[];
+};
+
+export type RulesRunOptions = {
+  /** America/New_York calendar day. Both conventions of one run must pass the same date. */
+  asOf?: string;
+  /** Invoice numbers marked still unpaid. Their expired findings stay expired and become defense-only. */
+  defenseInvoiceIds?: readonly string[];
 };
 
 const RULES: readonly Finding["rule"][] = ["R1", "R2", "R3", "R4", "R5", "manual"];
@@ -116,8 +145,11 @@ export function runRules(
   parties: Readonly<Record<string, string>>,
   reissues: readonly ReissueLink[],
   contracts?: ContractCatalog,
+  options?: RulesRunOptions,
 ): RunReport {
   if (convention !== "day0" && convention !== "day1") throw new TypeError("convention must be day0 or day1");
+  const asOf = options?.asOf ?? newYorkDate();
+  const defenseIds = new Set(options?.defenseInvoiceIds ?? []);
 
   const refused = new Set(config.billing_parties.do_not_pursue);
   const superseded = supersededBy(reissues);
@@ -147,19 +179,37 @@ export function runRules(
     findings.push(stamp(finding, set));
   }
 
+  const byInvoice = new Map(invoices.map((invoice) => [invoice.invoice_number, invoice]));
+  const stamps = new Map<Finding, TimeLimitStamp & { defense_only: boolean }>();
+  for (const finding of findings) {
+    const stamp = limitOf(finding, byInvoice.get(finding.invoice_id), config, parties[finding.invoice_id] ?? "", asOf);
+    stamps.set(finding, {
+      ...stamp,
+      defense_only: stamp.time_limit === "expired" && defenseIds.has(finding.invoice_id),
+    });
+  }
+
   const totals = new Map<string, Decimal>();
-  for (const invoice of invoices) totals.set(invoice.currency, totals.get(invoice.currency) ?? zero);
+  const defenseTotals = new Map<string, Decimal>();
+  for (const invoice of invoices) {
+    totals.set(invoice.currency, totals.get(invoice.currency) ?? zero);
+    defenseTotals.set(invoice.currency, defenseTotals.get(invoice.currency) ?? zero);
+  }
   const countedRows = invoices.map((invoice) => {
     const own = findings.filter((finding) => finding.invoice_id === invoice.invoice_number);
-    const amount = counted(invoice, own);
+    const amount = counted(invoice, own.filter((finding) => countsInDisputable(stamps.get(finding))));
+    const defenseAmount = counted(invoice, own.filter((finding) => stamps.get(finding)?.defense_only === true));
     const doNotPursue = isRefused(invoice.invoice_number, parties, refused);
     const supersededByInvoice = superseded.get(invoice.invoice_number) ?? "";
     if (!doNotPursue && supersededByInvoice === "") {
       const current = totals.get(invoice.currency) ?? zero;
       totals.set(invoice.currency, current.plus(amount));
+      const defenseCurrent = defenseTotals.get(invoice.currency) ?? zero;
+      defenseTotals.set(invoice.currency, defenseCurrent.plus(defenseAmount));
     }
     return {
       disputable: amount.toFixed(2),
+      defense: defenseAmount.toFixed(2),
       currency: invoice.currency,
       do_not_pursue: doNotPursue,
       superseded_by: supersededByInvoice,
@@ -191,8 +241,14 @@ export function runRules(
   return present({
     convention,
     total_disputable: [...totals.entries()].map(([currency, amount]) => ({ currency, amount: amount.toFixed(2) })),
+    total_defense: [...defenseTotals.entries()].map(([currency, amount]) => ({ currency, amount: amount.toFixed(2) })),
     findings: findings.map((finding) =>
-      toReportFinding(finding, isRefused(finding.invoice_id, parties, refused), superseded.get(finding.invoice_id) ?? ""),
+      toReportFinding(
+        finding,
+        isRefused(finding.invoice_id, parties, refused),
+        superseded.get(finding.invoice_id) ?? "",
+        stamps.get(finding),
+      ),
     ),
     not_evaluable: notEvaluable,
     needs_info: needsInfo,
@@ -205,6 +261,7 @@ export function present(report: RunReport): RunReport {
   return {
     convention: report.convention,
     total_disputable: [...report.total_disputable].sort((left, right) => cmp(left.currency, right.currency)),
+    total_defense: [...report.total_defense].sort((left, right) => cmp(left.currency, right.currency)),
     findings: [...report.findings].sort(compareFindings),
     not_evaluable: [...report.not_evaluable].sort(compareNotes),
     needs_info: [...report.needs_info].sort(compareNotes),
@@ -582,7 +639,19 @@ function supersededBy(reissues: readonly ReissueLink[]): Map<string, string> {
   return map;
 }
 
-function toReportFinding(finding: Finding, doNotPursue: boolean, supersededByInvoice: string): ReportFinding {
+function toReportFinding(
+  finding: Finding,
+  doNotPursue: boolean,
+  supersededByInvoice: string,
+  stamp: (TimeLimitStamp & { defense_only: boolean }) | undefined,
+): ReportFinding {
+  const limit = stamp ?? {
+    time_limit: "unknown" as const,
+    file_by: null,
+    unknown_reason: "no_lines" as const,
+    party_kind: null,
+    defense_only: false,
+  };
   const report: ReportFinding = {
     rule: finding.rule,
     rule_version: finding.rule_version,
@@ -597,6 +666,11 @@ function toReportFinding(finding: Finding, doNotPursue: boolean, supersededByInv
     currency: finding.currency,
     do_not_pursue: doNotPursue,
     superseded_by: supersededByInvoice,
+    time_limit: limit.time_limit,
+    file_by: limit.file_by,
+    defense_only: limit.defense_only,
+    unknown_reason: limit.unknown_reason,
+    party_kind: limit.party_kind,
     evidence: finding.evidence,
     explain: finding.explain,
   };
@@ -604,10 +678,25 @@ function toReportFinding(finding: Finding, doNotPursue: boolean, supersededByInv
   return report;
 }
 
+function limitOf(
+  finding: Finding,
+  invoice: RunInvoice | undefined,
+  config: CustomerConfig,
+  partyId: string,
+  asOf: string,
+): TimeLimitStamp {
+  const window = selectChargeDays(invoice?.lines ?? [], finding.line_ids);
+  return classifyWindow({ kind: recordedPartyKind(config, partyId), window, asOf });
+}
+
+function countsInDisputable(stamp: (TimeLimitStamp & { defense_only: boolean }) | undefined): boolean {
+  return stamp?.time_limit === "open" || stamp?.time_limit === "contract";
+}
+
 function toReportInvoice(
   invoice: RunInvoice,
   outcomes: RuleOutcome[],
-  countedAmount: { disputable: string; currency: string; do_not_pursue: boolean; superseded_by: string },
+  countedAmount: { disputable: string; defense: string; currency: string; do_not_pursue: boolean; superseded_by: string },
   ruleSet: RuleSetId | null,
 ): ReportInvoice {
   const shared = {
@@ -615,6 +704,7 @@ function toReportInvoice(
     elements: reportElements(invoice),
     outcomes,
     disputable: countedAmount.disputable,
+    defense: countedAmount.defense,
     currency: countedAmount.currency,
     do_not_pursue: countedAmount.do_not_pursue,
     superseded_by: countedAmount.superseded_by,

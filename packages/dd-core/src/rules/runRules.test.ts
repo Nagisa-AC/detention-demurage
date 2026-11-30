@@ -44,8 +44,9 @@ function fixtureRules(
   convention: Parameters<typeof runRules>[2],
   parties: Parameters<typeof runRules>[3],
   reissues: Parameters<typeof runRules>[4],
+  options?: Parameters<typeof runRules>[6],
 ) {
-  return runRules(invoices, config, convention, parties, reissues, catalogFromConfig(config));
+  return runRules(invoices, config, convention, parties, reissues, catalogFromConfig(config), options);
 }
 
 describe("runRules", () => {
@@ -97,7 +98,15 @@ describe("runRules", () => {
     expect(findingsCsv(day1).includes("\r")).toBe(false);
 
     const parsed = JSON.parse(reportJson(day1)) as { invoices: { invoice_id: string; elements: Record<string, unknown> }[] };
-    expect(Object.keys(parsed)).toEqual(["convention", "total_disputable", "findings", "not_evaluable", "needs_info", "invoices"]);
+    expect(Object.keys(parsed)).toEqual([
+      "convention",
+      "total_disputable",
+      "total_defense",
+      "findings",
+      "not_evaluable",
+      "needs_info",
+      "invoices",
+    ]);
     const clean = parsed.invoices.find((invoice) => invoice.invoice_id === "SYN-1001");
     expect(clean).toBeDefined();
     expect(Object.keys(clean ?? {})).toEqual([
@@ -106,6 +115,7 @@ describe("runRules", () => {
       "elements",
       "outcomes",
       "disputable",
+      "defense",
       "currency",
       "do_not_pursue",
       "superseded_by",
@@ -456,7 +466,21 @@ function outcome(report: RunReport, invoiceId: string, rule: string): RunReport[
 }
 
 function harbor(): CustomerConfig {
-  return structuredClone(loadCustomerConfig(harborPath));
+  return recordOceanCarriers(structuredClone(loadCustomerConfig(harborPath)));
+}
+
+/** The saved harbor file stores no kinds. Money tests record ocean carrier explicitly. */
+function recordOceanCarriers(config: CustomerConfig): CustomerConfig {
+  const ids = [
+    ...config.authorization.covers,
+    ...config.billing_parties.pursue,
+    ...config.billing_parties.do_not_pursue,
+  ];
+  const kinds = { ...(config.billing_party_kinds ?? {}) };
+  for (const id of ids) {
+    if (kinds[id] === undefined) kinds[id] = "ocean_carrier";
+  }
+  return { ...config, billing_party_kinds: kinds };
 }
 
 function partyMap(invoices: readonly RunInvoice[], partyId: string): Record<string, string> {
@@ -525,7 +549,7 @@ function withChargedTo(invoice: RunInvoice, chargedTo: string): RunInvoice {
 }
 
 function bare(findings: ReportFinding[]): RunReport {
-  return { convention: "day1", total_disputable: [], findings, not_evaluable: [], needs_info: [], invoices: [] };
+  return { convention: "day1", total_disputable: [], total_defense: [], findings, not_evaluable: [], needs_info: [], invoices: [] };
 }
 
 function fake(amount: string, explain: string, extra?: Partial<Finding>): ReportFinding {
@@ -542,6 +566,11 @@ function fake(amount: string, explain: string, extra?: Partial<Finding>): Report
     currency: "USD",
     do_not_pursue: false,
     superseded_by: "",
+    time_limit: "open",
+    file_by: null,
+    defense_only: false,
+    unknown_reason: null,
+    party_kind: "ocean_carrier",
     evidence: [{ page: 1, field: "amount" }],
     explain,
     ...extra,
@@ -898,4 +927,204 @@ function absentOn(entry: ReturnType<typeof load>, keys: readonly ElementKey[], d
   const invoice = toRun(entry.stitched, session.finish().elements);
   if (keys.includes("invoice_date")) return withChargeDates(invoice, date, date);
   return withChargeDates(invoice, date, date);
+}
+
+describe("time limits", () => {
+  const asOf = "2026-11-30";
+
+  it("leaves a party with no stored kind unknown and out of the total", () => {
+    const config = structuredClone(loadCustomerConfig(harborPath));
+    delete config.billing_party_kinds;
+    expect(billerKind(config, "sample_line")).toBe("ocean_carrier");
+    const invoice = withChargeDates(overbillLine("SYN-1", "2026-02-25", "2000.00"), "2026-02-13", "2026-02-20");
+    const report = fixtureRules([invoice], config, "day1", { "SYN-1": "sample_line" }, [], { asOf });
+    expect(report.findings.length).toBeGreaterThan(0);
+    expect(report.findings.every((finding) => finding.time_limit === "unknown" && finding.unknown_reason === "no_kind")).toBe(true);
+    expect(report.total_disputable).toEqual([{ currency: "USD", amount: "0.00" }]);
+  });
+
+  it("marks missing, invalid, and reversed dates, and a finding with no lines, unknown", () => {
+    const missing = withLines(reviewedR1(), [line({ charged_from: "", charged_to: "2026-02-20" })]);
+    const invalid = withLines(reviewedR1(), [line({ charged_from: "not-a-date", charged_to: "2026-02-20" })]);
+    const reversed = withLines(reviewedR1(), [line({ charged_from: "2026-02-20", charged_to: "2026-02-13" })]);
+    const empty = withLines(reviewedR1(), []);
+    expect(new Set(limitsOf(missing))).toEqual(new Set(["unknown:missing_date"]));
+    expect(new Set(limitsOf(invalid))).toEqual(new Set(["unknown:unparseable_date"]));
+    expect(new Set(limitsOf(reversed))).toEqual(new Set(["unknown:reversed_dates"]));
+    expect(new Set(limitsOf(empty))).toEqual(new Set(["unknown:no_lines"]));
+    for (const invoice of [missing, invalid, reversed, empty]) {
+      const report = fixtureRules([invoice], harbor(), "day1", { [invoice.invoice_number]: "sample_line" }, [], { asOf });
+      expect(report.total_disputable).toEqual([{ currency: "USD", amount: "0.00" }]);
+    }
+  });
+
+  it("marks lines on both sides of June 16, 2022 as straddles", () => {
+    const invoice = withLines(reviewedR1(), [
+      line({ charged_from: "2022-06-01", charged_to: "2022-06-15" }),
+      line({ id: "ln_2", charged_from: "2022-06-16", charged_to: "2022-06-20", amount: "100.00" }),
+    ]);
+    const report = fixtureRules([invoice], harbor(), "day1", { [invoice.invoice_number]: "sample_line" }, [], { asOf });
+    expect(report.findings.length).toBeGreaterThan(0);
+    expect(report.findings.every((finding) => finding.time_limit === "straddles")).toBe(true);
+    expect(report.total_disputable).toEqual([{ currency: "USD", amount: "0.00" }]);
+  });
+
+  it("treats February 29 plus three years as February 28, and the deadline day as open", () => {
+    const open = withLines(reviewedR1(), [line({ charged_from: "2024-02-29", charged_to: "2024-02-29" })]);
+    const onDay = fixtureRules([open], kindConfig("terminal"), "day1", partyMap([open], "sample_line"), [], { asOf: "2027-02-28" });
+    expect(onDay.findings.length).toBeGreaterThan(0);
+    expect(onDay.findings.every((finding) => finding.time_limit === "open" && finding.file_by === "2027-02-28")).toBe(true);
+    const next = fixtureRules([open], kindConfig("terminal"), "day1", partyMap([open], "sample_line"), [], { asOf: "2027-03-01" });
+    expect(next.findings.every((finding) => finding.time_limit === "expired")).toBe(true);
+  });
+
+  it("classifies a carrier or NVOCC on each side of June 16, 2022", () => {
+    const before = datedOverbill("2022-06-01", "2022-06-15");
+    const on = datedOverbill("2022-06-16", "2022-06-20");
+    for (const kind of ["ocean_carrier", "nvocc"] as const) {
+      const early = fixtureRules([before], kindConfig(kind), "day1", partyMap([before], "sample_line"), [], { asOf });
+      const later = fixtureRules([on], kindConfig(kind), "day1", partyMap([on], "sample_line"), [], { asOf });
+      expect(early.findings.every((finding) => finding.time_limit === "expired")).toBe(true);
+      expect(later.findings.every((finding) => finding.time_limit === "open" && finding.file_by === null)).toBe(true);
+      expect(early.total_disputable).toEqual([{ currency: "USD", amount: "0.00" }]);
+      expect(later.total_disputable).not.toEqual([{ currency: "USD", amount: "0.00" }]);
+    }
+  });
+
+  it("classifies a terminal on the three-year boundary and a day either side", () => {
+    const on = datedOverbill("2023-11-30", "2023-11-30");
+    const before = datedOverbill("2023-11-29", "2023-11-29");
+    const after = datedOverbill("2023-12-01", "2023-12-01");
+    const crossing = datedOverbill("2023-11-01", "2023-12-15");
+    const parties = { [on.invoice_number]: "sample_line" };
+    expect(new Set(limitNames(on, "2026-11-30"))).toEqual(new Set(["open:2026-11-30"]));
+    expect(new Set(limitNames(before, "2026-11-30"))).toEqual(new Set(["expired"]));
+    expect(new Set(limitNames(after, "2026-11-30"))).toEqual(new Set(["open:2026-12-01"]));
+    expect(new Set(limitNames(crossing, "2026-11-30"))).toEqual(new Set(["straddles"]));
+    void parties;
+  });
+
+  it("counts a trucker or chassis provider the same as before the time limit", () => {
+    const invoice = datedOverbill("2020-01-01", "2020-01-08");
+    for (const kind of ["trucker", "chassis_provider"] as const) {
+      const report = fixtureRules([invoice], kindConfig(kind), "day1", partyMap([invoice], "sample_line"), [], { asOf });
+      expect(report.findings.every((finding) => finding.time_limit === "contract")).toBe(true);
+      expect(report.total_disputable).toEqual(
+        fixtureRules([invoice], kindConfig(kind), "day1", partyMap([invoice], "sample_line"), []).total_disputable,
+      );
+    }
+  });
+
+  it("uses every line for a whole-invoice finding, and both day counts agree", () => {
+    const invoice = withLines(reviewedR1(), [
+      line({ charged_from: "2022-06-01", charged_to: "2022-06-10" }),
+      line({ id: "ln_2", charged_from: "2022-06-20", charged_to: "2022-06-21", amount: "50.00" }),
+    ]);
+    const day0 = fixtureRules([invoice], harbor(), "day0", partyMap([invoice], "sample_line"), [], { asOf });
+    const day1 = fixtureRules([invoice], harbor(), "day1", partyMap([invoice], "sample_line"), [], { asOf });
+    expect(day0.findings.filter((finding) => finding.rule === "R1").map((finding) => finding.time_limit)).toEqual(["straddles"]);
+    expect(day1.findings.map((finding) => finding.time_limit)).toEqual(day0.findings.map((finding) => finding.time_limit));
+  });
+
+  it("keeps do-not-pursue and superseded invoices out of the defense total", () => {
+    const pursued = datedOverbill("2020-01-01", "2020-01-08");
+    const skipped = { ...datedOverbill("2020-01-01", "2020-01-08"), invoice_number: "SYN-SKIP" };
+    const config = {
+      ...kindConfig("terminal"),
+      billing_party_kinds: { sample_line: "terminal" as const, northbay_line: "terminal" as const },
+    };
+    const kept = fixtureRules(
+      [pursued, skipped],
+      config,
+      "day1",
+      { [pursued.invoice_number]: "sample_line", "SYN-SKIP": "northbay_line" },
+      [],
+      { asOf: "2030-01-01", defenseInvoiceIds: [pursued.invoice_number, "SYN-SKIP"] },
+    );
+    const pursuedOnly = fixtureRules([pursued], config, "day1", partyMap([pursued], "sample_line"), [], {
+      asOf: "2030-01-01",
+      defenseInvoiceIds: [pursued.invoice_number],
+    });
+    expect(kept.findings.every((finding) => finding.time_limit === "expired")).toBe(true);
+    expect(kept.findings.filter((finding) => finding.invoice_id === "SYN-SKIP").every((finding) => finding.defense_only)).toBe(true);
+    expect(kept.total_defense).toEqual(pursuedOnly.total_defense);
+    expect(kept.total_disputable).toEqual([{ currency: "USD", amount: "0.00" }]);
+
+    const successor = { ...datedOverbill("2020-01-01", "2020-01-08"), invoice_number: "SYN-NEW" };
+    const linked = fixtureRules(
+      [pursued, successor],
+      kindConfig("terminal"),
+      "day1",
+      { [pursued.invoice_number]: "sample_line", "SYN-NEW": "sample_line" },
+      [{ invoice_number: "SYN-NEW", reissue_of: pursued.invoice_number }],
+      { asOf: "2030-01-01", defenseInvoiceIds: [pursued.invoice_number] },
+    );
+    expect(linked.invoices.find((invoice) => invoice.invoice_id === pursued.invoice_number)?.superseded_by).toBe("SYN-NEW");
+    expect(linked.total_defense).toEqual([{ currency: "USD", amount: "0.00" }]);
+    expect(pursuedOnly.total_defense).not.toEqual([{ currency: "USD", amount: "0.00" }]);
+  });
+
+  it("does not add overlapping defense findings twice, and counts only the open amount on a mixed invoice", () => {
+    const later = overbillLine("SYN-9001", "2026-02-25", "2000.00");
+    const defense = fixtureRules([later], kindConfig("terminal"), "day1", partyMap([later], "sample_line"), [], {
+      asOf: "2030-01-01",
+      defenseInvoiceIds: ["SYN-9001"],
+    });
+    const summed = defense.findings.reduce((total, finding) => total + Number(finding.disputable_amount), 0);
+    expect(defense.findings.length).toBeGreaterThan(1);
+    expect(defense.findings.every((finding) => finding.defense_only && finding.time_limit === "expired")).toBe(true);
+    expect(Number(defense.total_defense[0]?.amount)).toBeLessThan(summed);
+    expect(defense.total_defense).toEqual([{ currency: "USD", amount: "900.00" }]);
+
+    const mixed = withLines(overbillLine("SYN-9001", "2026-02-25", "2600.00"), [
+      line({ charged_from: "2026-02-13", charged_to: "2026-02-20", amount: "2000.00" }),
+      line({
+        id: "ln_2",
+        charged_from: "2022-01-01",
+        charged_to: "2022-01-03",
+        days: "3",
+        rate: "100.00",
+        amount: "900.00",
+      }),
+    ]);
+    const report = fixtureRules([mixed], harbor(), "day1", partyMap([mixed], "sample_line"), [], { asOf });
+    const open = report.findings.filter((finding) => finding.time_limit === "open");
+    const expired = report.findings.filter((finding) => finding.time_limit === "expired");
+    expect(open.length).toBeGreaterThan(0);
+    expect(expired.length).toBeGreaterThan(0);
+    expect(report.total_disputable).toEqual([{ currency: "USD", amount: report.invoices[0]?.disputable }]);
+    const openSum = open.reduce((total, finding) => total + Number(finding.disputable_amount), 0);
+    expect(Number(report.total_disputable[0]?.amount)).toBeLessThanOrEqual(openSum);
+    expect(Number(report.total_disputable[0]?.amount)).toBeGreaterThan(0);
+  });
+});
+
+function limitsOf(invoice: RunInvoice): string[] {
+  const report = fixtureRules([invoice], harbor(), "day1", { [invoice.invoice_number]: "sample_line" }, [], { asOf: "2026-11-30" });
+  return report.findings.map((finding) => `${finding.time_limit}:${finding.unknown_reason ?? ""}`);
+}
+
+function limitNames(invoice: RunInvoice, asOf: string): string[] {
+  const report = fixtureRules([invoice], kindConfig("terminal"), "day1", partyMap([invoice], "sample_line"), [], { asOf });
+  return report.findings.map((finding) => (finding.file_by === null ? finding.time_limit : `${finding.time_limit}:${finding.file_by}`));
+}
+
+function datedOverbill(from: string, to: string): RunInvoice {
+  return withChargeDates(overbillLine("SYN-1", "2026-02-25", "2000.00"), from, to);
+}
+
+function reviewedR1(): RunInvoice {
+  const entry = load("missing_elements");
+  const session = startReview({
+    documentHash: "hash-missing",
+    invoice: entry.stitched,
+    elements: entry.elements,
+    pages: entry.truth.pages,
+    name: "Reviewer",
+    at: "2026-11-09T21:13:00Z",
+  });
+  for (let page = 1; page <= entry.truth.pages; page += 1) session.acknowledge(page);
+  for (const key of removed) session.confirmAbsent(key);
+  session.approveLines();
+  return toRun(entry.stitched, session.finish().elements);
 }

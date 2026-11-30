@@ -73,6 +73,29 @@ export {
   ruleSetFor,
   ruleSetLabel,
 } from "./rules/ruleSet.js";
+
+export {
+  CONTRACT_REVIEW_LABEL,
+  DATE_BASIS,
+  DEFENSE_ONLY_LABEL,
+  ESTIMATED_DEADLINE_PASSED,
+  NOT_CHECKED_LABEL,
+  REPARATIONS_YEARS,
+  TIME_LIMIT_POLICY,
+  TIME_LIMITS,
+  UNKNOWN_REASONS,
+  addCalendarYears,
+  classifyWindow,
+  deadlineSoonText,
+  deadlineState,
+  estimatedFileByText,
+  findingGroup,
+  newYorkDate,
+  recordedPartyKind,
+  selectChargeDays,
+  unknownReasonText,
+} from "./rules/timeLimits.js";
+export type { ChargeWindow, DatedLine, DeadlineState, FindingGroup, TimeLimit, TimeLimitStamp, UnknownReason } from "./rules/timeLimits.js";
 export type { BillerKind, ElementListId, LateClock, RuleSetId, RuleSetPlan } from "./rules/ruleSet.js";
 
 export { requiredElements } from "./rules/requiredElements.js";

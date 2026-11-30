@@ -8,6 +8,7 @@ import { Client, Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runReport } from "./run.js";
 import { REPORT_FAILURES } from "./reasons.js";
+import { allowDdAppLogin, queryIgnoringDuplicateRole } from "../../../dd-web/src/db/test-role.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 const webRoot = path.join(repoRoot, "apps/dd-web");
@@ -27,7 +28,7 @@ beforeAll(async () => {
   });
   owner = new Client({ connectionString: ownerUrl });
   await owner.connect();
-  await owner.query("ALTER ROLE dd_app WITH LOGIN PASSWORD 'dd_app_test'");
+  await allowDdAppLogin(owner);
   pool = new Pool({ connectionString: appUrl, max: 4 });
 }, 60_000);
 
@@ -259,7 +260,9 @@ async function ensureAppRole(url: string): Promise<void> {
       `SELECT rolname FROM pg_roles WHERE rolname IN ('dd_app', 'dd_portal', 'dd_portal_reader', 'dd_portal_lookup')`,
     );
     const names = new Set(existing.rows.map((row) => row.rolname));
-    if (!names.has("dd_app")) await client.query(fs.readFileSync(path.join(webRoot, "prisma/create-app-role.sql"), "utf8"));
+    if (!names.has("dd_app")) {
+      await queryIgnoringDuplicateRole(client, fs.readFileSync(path.join(webRoot, "prisma/create-app-role.sql"), "utf8"));
+    }
     if (!names.has("dd_portal")) await createRole(client, `CREATE ROLE dd_portal LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT`);
     if (!names.has("dd_portal_reader")) {
       await createRole(client, `CREATE ROLE dd_portal_reader NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT`);

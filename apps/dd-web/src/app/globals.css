@@ -201,6 +201,10 @@ nav a[aria-current="page"] .count { background: var(--countOn); }
 
 .title .meta { color: var(--mute); font-size: 13px; padding-bottom: 5px; }
 
+.title .meta a { text-decoration: underline; text-underline-offset: 2px; }
+
+.title .meta a:hover { color: var(--ink); }
+
 .title .actions { margin-left: auto; display: flex; gap: 10px; flex-wrap: wrap; }
 
 .btn {

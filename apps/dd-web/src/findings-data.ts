@@ -10,12 +10,15 @@ import {
 } from "dd-core";
 import { initials } from "./initials";
 import { loadLiveLinks } from "./reissue";
+import { loadLiveUnpaid } from "./unpaid";
 import { withReviewDb, type ReviewSql } from "./review-data";
 import { readDecisions } from "./review-view";
 import {
   checkCells,
   leadFinding,
+  limitView,
   type CheckCell,
+  type FindingLimitView,
   type StoredFindingView,
 } from "./findings-view";
 
@@ -34,6 +37,7 @@ export type ConventionSlice = {
   daysWarn: boolean;
   manual: boolean;
   needsInfo: boolean;
+  limits?: FindingLimitView[];
 };
 
 export type FindingsTableRow = {
@@ -53,6 +57,8 @@ export type FindingsTableRow = {
   partyNote: string | null;
   replacesNumber: string | null;
   replacedByNumber: string | null;
+  /** True when this invoice has a live unpaid mark. */
+  unpaid?: boolean;
   day0: ConventionSlice;
   day1: ConventionSlice;
 };
@@ -62,6 +68,8 @@ export type FindingsBoard = {
   settingsVersion: number | null;
   day0Total: MoneyTotal | null;
   day1Total: MoneyTotal | null;
+  day0Defense?: MoneyTotal | null;
+  day1Defense?: MoneyTotal | null;
   approved: number;
   waiting: number;
   rows: FindingsTableRow[];
@@ -99,6 +107,11 @@ export type FindingDetail = {
   ranAt: string;
   settingsVersion: number | null;
   inputs: FindingInput[];
+  timeLimit: string | null;
+  fileBy: string | null;
+  defenseOnly: boolean;
+  unknownReason: string | null;
+  partyKind: string | null;
 };
 
 const ISO = /^\d{4}-\d{2}-\d{2}$/;
@@ -124,6 +137,7 @@ export async function readFindingsBoard(customerId: string): Promise<FindingsBoa
     const approved = invoices.filter((invoice) => invoice.approved);
     const findings = run === null || run.failed ? [] : await loadFindings(sql, run.id);
     const links = await loadLiveLinks(sql, customerId);
+    const unpaid = new Set((await loadLiveUnpaid(sql, customerId)).map((mark) => mark.invoiceId));
     const numbers = new Map(invoices.map((invoice) => [invoice.id, invoice.number]));
     const replaces = new Map(links.map((link) => [link.reissueInvoiceId, numbers.get(link.originalInvoiceId) ?? null]));
     const replacedBy = new Map(links.map((link) => [link.originalInvoiceId, numbers.get(link.reissueInvoiceId) ?? null]));
@@ -132,10 +146,21 @@ export async function readFindingsBoard(customerId: string): Promise<FindingsBoa
       settingsVersion: run?.settingsVersion ?? null,
       day0Total: run?.day0Total ?? null,
       day1Total: run?.day1Total ?? null,
+      day0Defense: run?.day0Defense ?? null,
+      day1Defense: run?.day1Defense ?? null,
       approved: approved.length,
       waiting: invoices.length - approved.length,
       rows: approved.map((invoice) =>
-        toRow(invoice, findings, run, refused, listed, replaces.get(invoice.id) ?? null, replacedBy.get(invoice.id) ?? null),
+        toRow(
+          invoice,
+          findings,
+          run,
+          refused,
+          listed,
+          replaces.get(invoice.id) ?? null,
+          replacedBy.get(invoice.id) ?? null,
+          unpaid.has(invoice.id),
+        ),
       ),
     };
   });
@@ -162,6 +187,11 @@ export async function readFindingDetail(customerId: string, findingId: string): 
       explain: string;
       convention: string | null;
       evidence: unknown;
+      time_limit: string | null;
+      file_by: string | null;
+      defense_only: boolean | null;
+      unknown_reason: string | null;
+      party_kind: string | null;
       processing_run_id: string;
       finished_at: Date;
       page_records: unknown;
@@ -169,6 +199,7 @@ export async function readFindingDetail(customerId: string, findingId: string): 
       `SELECT f.id, c.display_name AS customer_name, f.invoice_id, i.invoice_number, i.page_count, d.sha256,
               f.rule, f.rule_version, f.rule_set, f.citations, f.line_ids, f.expected, f.actual,
               f.disputable_amount::text AS amount, f.currency, f.explain, f.convention, f.evidence,
+              f.time_limit, f.file_by::text AS file_by, f.defense_only, f.unknown_reason, f.party_kind,
               f.processing_run_id, r.finished_at, r.page_records
        FROM "Finding" f
        JOIN "Invoice" i ON i.id = f.invoice_id
@@ -261,6 +292,11 @@ export async function readFindingDetail(customerId: string, findingId: string): 
       ranAt: row.finished_at.toISOString(),
       settingsVersion: run.settingsVersion,
       inputs,
+      timeLimit: finding.timeLimit ?? null,
+      fileBy: finding.fileBy ?? null,
+      defenseOnly: finding.defenseOnly === true,
+      unknownReason: finding.unknownReason ?? null,
+      partyKind: finding.partyKind ?? null,
     };
   });
 }
@@ -294,6 +330,8 @@ type RunFacts = {
   settingsVersion: number | null;
   day0Total: MoneyTotal | null;
   day1Total: MoneyTotal | null;
+  day0Defense: MoneyTotal | null;
+  day1Defense: MoneyTotal | null;
   needsDay0: unknown;
   needsDay1: unknown;
   day0Invoices: Map<string, StoredInvoiceAmount> | null;
@@ -330,9 +368,15 @@ async function loadFindings(sql: ReviewSql, runId: string): Promise<StoredFindin
     explain: string;
     convention: string | null;
     evidence: unknown;
+    time_limit: string | null;
+    file_by: string | null;
+    defense_only: boolean | null;
+    unknown_reason: string | null;
+    party_kind: string | null;
   }>(
     `SELECT id, invoice_id, rule, rule_version, citations, line_ids, expected, actual,
-            disputable_amount::text AS amount, currency, explain, convention, evidence
+            disputable_amount::text AS amount, currency, explain, convention, evidence,
+            time_limit, file_by::text AS file_by, defense_only, unknown_reason, party_kind
      FROM "Finding"
      WHERE processing_run_id = $1
      ORDER BY invoice_id, rule, id`,
@@ -448,6 +492,7 @@ function toRow(
   listed: Set<string> | null,
   replacesNumber: string | null,
   replacedByNumber: string | null,
+  unpaid: boolean,
 ): FindingsTableRow {
   const own = findings.filter((finding) => finding.invoiceId === invoice.id);
   const day0 = own.filter((finding) => finding.convention === "day0");
@@ -478,6 +523,7 @@ function toRow(
     partyNote: partyNote(invoice.partyId, listed),
     replacesNumber,
     replacedByNumber,
+    unpaid,
     day0: sliceOf(day0, invoiceNeedsInfo(run?.needsDay0, invoice), run?.day0Invoices?.get(invoice.id) ?? null),
     day1: sliceOf(day1, invoiceNeedsInfo(run?.needsDay1, invoice), run?.day1Invoices?.get(invoice.id) ?? null),
   };
@@ -502,6 +548,7 @@ function sliceOf(findings: readonly StoredFindingView[], needsInfo: boolean, sto
     daysWarn: findings.some((finding) => finding.rule === "R2"),
     manual: findings.some((finding) => finding.rule === "manual"),
     needsInfo,
+    limits: findings.map(limitView),
   };
 }
 
@@ -524,6 +571,11 @@ function toFinding(row: {
   explain: string;
   convention: string | null;
   evidence: unknown;
+  time_limit?: string | null;
+  file_by?: string | null;
+  defense_only?: boolean | null;
+  unknown_reason?: string | null;
+  party_kind?: string | null;
 }): StoredFindingView {
   return {
     id: row.id,
@@ -539,12 +591,18 @@ function toFinding(row: {
     explain: row.explain,
     convention: row.convention === "day0" ? "day0" : "day1",
     evidence: evidenceList(row.evidence),
+    timeLimit: row.time_limit ?? null,
+    fileBy: row.file_by ?? null,
+    defenseOnly: row.defense_only === true,
+    unknownReason: row.unknown_reason ?? null,
+    partyKind: row.party_kind ?? null,
   };
 }
 
 function parseRun(payload: unknown): Omit<RunFacts, "id" | "ranAt"> {
   const record = isRecord(payload) ? payload : {};
   const totals = isRecord(record.total_disputable) ? record.total_disputable : {};
+  const defense = isRecord(record.total_defense) ? record.total_defense : {};
   const needs = isRecord(record.needs_info) ? record.needs_info : {};
   const invoices = isRecord(record.invoices) ? record.invoices : null;
   return {
@@ -552,6 +610,8 @@ function parseRun(payload: unknown): Omit<RunFacts, "id" | "ranAt"> {
     settingsVersion: typeof record.settings_version === "number" ? record.settings_version : null,
     day0Total: moneyTotal(totals.day0),
     day1Total: moneyTotal(totals.day1),
+    day0Defense: moneyTotal(defense.day0),
+    day1Defense: moneyTotal(defense.day1),
     needsDay0: needs.day0,
     needsDay1: needs.day1,
     day0Invoices: invoices === null ? null : invoiceAmounts(invoices.day0),

@@ -20,13 +20,14 @@ import { disputeFromSendGate, linkFinding, recordLedgerEntry, transitionFinding 
 import { readQueue } from "../review-data";
 import type { PrismaClient } from "@prisma/client";
 import { appDatabaseUrl, testDatabaseUrl } from "./guard";
+import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./test-role";
 import { allocateCustomer, matchingQueue } from "../allocate";
 import { replayReview } from "../review-store";
 import { insertSettingsVersion, type SettingsSql } from "../settings";
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const documentHash = createHash("sha256").update("synthetic-db-fixture").digest("hex");
-const appendOnly = ["Submission", "LedgerEntry", "AuditEvent", "CustomerConfigVersion", "FirmProfileVersion", "ReportExport", "PortalUser", "Contract", "ContractTerm", "ContainerEvent", "Evidence", "EvidenceTrip", "InvoiceReissue"] as const;
+const appendOnly = ["Submission", "LedgerEntry", "AuditEvent", "CustomerConfigVersion", "FirmProfileVersion", "ReportExport", "PortalUser", "Contract", "ContractTerm", "ContainerEvent", "Evidence", "EvidenceTrip", "InvoiceReissue", "InvoiceUnpaid"] as const;
 const laterTables = ["Case", "CaseLine", "Submission", "LedgerEntry", "FeeInvoice", "ReportExport"] as const;
 const customerTables = [
   "AuditEvent",
@@ -51,6 +52,7 @@ const customerTables = [
   "FindingStatus",
   "Invoice",
   "InvoiceReissue",
+  "InvoiceUnpaid",
   "LedgerEntry",
   "PortalUser",
   "ProcessingRun",
@@ -82,7 +84,7 @@ describe("database", () => {
     });
     owner = new Client({ connectionString: ownerUrl });
     await owner.connect();
-    await owner.query("ALTER ROLE dd_app WITH LOGIN PASSWORD 'dd_app_test'");
+    await allowDdAppLogin(owner);
     app = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
     sharedApp = app;
     await app.connect();
@@ -110,7 +112,7 @@ describe("database", () => {
 
   beforeEach(async () => {
     await owner.query(`TRUNCATE TABLE
-      "InvoiceReissue", "ContainerEvent", "EvidenceTrip", "Evidence",
+      "InvoiceUnpaid", "InvoiceReissue", "ContainerEvent", "EvidenceTrip", "Evidence",
       "ChargeAllocation", "ContainerTrip", "Shipment",
       "ReportExport", "Finding", "FindingStatus", "ProcessingRun", "ChargeLine", "ElementValue", "Invoice",
       "ContractTerm", "ContractVersion", "Contract", "Biller", "Document",
@@ -1117,6 +1119,203 @@ describe("database", () => {
     );
     expect(portal.rows[0]?.allowed).toBe(false);
   });
+
+  it("refuses a send unless the latest checks still leave the finding open", async () => {
+    const seeded = await seedStatusFinding("300.00", "300.00");
+    await reachApproved(seeded);
+    await setLimit(seeded, "expired", false, null, null);
+    await expect(send(seeded)).rejects.toThrow("outside the time limit");
+    await setLimit(seeded, "straddles", false, null, null);
+    await expect(send(seeded)).rejects.toThrow("both sides of a boundary");
+    await setLimit(seeded, "unknown", false, null, null);
+    await expect(send(seeded)).rejects.toThrow("could not be checked");
+    await setLimit(seeded, "contract", false, null, null);
+    await expect(send(seeded)).rejects.toThrow("FMC eligibility not assessed");
+    await setLimit(seeded, "expired", true, null, null);
+    await expect(send(seeded)).rejects.toThrow("Defense only — for review.");
+    await setLimit(seeded, null, false, null, null);
+    await expect(send(seeded)).rejects.toThrow("Not checked.");
+    await setLimit(seeded, "open", false, "terminal", null);
+    await expect(send(seeded, "2026-11-30")).rejects.toThrow("Estimated file-by is missing.");
+    await setLimit(seeded, "open", false, "terminal", "2026-11-29");
+    await expect(send(seeded, "2026-11-30")).rejects.toThrow("Estimated deadline passed.");
+
+    const failed = await seedStatusFinding("300.00", "300.00");
+    await reachApproved(failed);
+    await appQuery(
+      `INSERT INTO "ProcessingRun" (customer_id, kind, finished_at, page_records)
+       VALUES ($1, 'rules', clock_timestamp(), '{"failed":true}'::jsonb)`,
+      [failed.customerId],
+    );
+    await expect(send(failed)).rejects.toThrow("Run the checks again first");
+
+    const approvedLater = await seedStatusFinding("300.00", "300.00");
+    await reachApproved(approvedLater);
+    await appQuery(
+      `UPDATE "ProcessingRun" SET page_records = jsonb_set(page_records, '{inputs_loaded_at}', '"2000-01-01T00:00:00.000Z"')
+       WHERE id = $1`,
+      [approvedLater.runId],
+    );
+    await appQuery(
+      `INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
+       VALUES ($1, 'Ada', 'review_decision', '{"outcome":"approved","document_hash":"abc"}'::jsonb)`,
+      [approvedLater.customerId],
+    );
+    await expect(send(approvedLater)).rejects.toThrow("Run the checks again first");
+
+    const missing = await seedStatusFinding("300.00", "300.00");
+    await reachApproved(missing);
+    await appQuery(
+      `INSERT INTO "ProcessingRun" (customer_id, kind, finished_at, page_records)
+       VALUES ($1, 'rules', clock_timestamp(), $2::jsonb)`,
+      [missing.customerId, JSON.stringify({ failed: false, inputs_loaded_at: new Date().toISOString(), eligibility_revision: "0" })],
+    );
+    await expect(send(missing)).rejects.toThrow("not in the latest checks");
+
+    const replaced = await seedStatusFinding("300.00", "300.00");
+    await reachApproved(replaced);
+    await setInvoiceAmounts(replaced, { superseded_by: "SYN-9", do_not_pursue: false });
+    await expect(send(replaced)).rejects.toThrow("That invoice was replaced.");
+
+    const refusedParty = await seedStatusFinding("300.00", "300.00");
+    await reachApproved(refusedParty);
+    await setInvoiceAmounts(refusedParty, { superseded_by: "", do_not_pursue: true });
+    await expect(send(refusedParty)).rejects.toThrow("That invoice is do not pursue.");
+
+    const onTime = await seedStatusFinding("300.00", "300.00");
+    await reachApproved(onTime);
+    await setLimit(onTime, "open", false, "terminal", "2026-11-30");
+    await send(onTime, "2026-11-30");
+    const status = await appQuery<{ status: string }>(`SELECT status FROM "FindingStatus" WHERE id = $1`, [onTime.statusId]);
+    expect(status.rows[0]?.status).toBe("disputed");
+  });
+
+  it("keeps an unpaid mark append-only, id-only in the audit, and one withdrawal", async () => {
+    const seeded = await seedStatusFinding("300.00", "300.00");
+    const hash = await appQuery<{ sha256: string }>(
+      `SELECT d.sha256 FROM "Invoice" i JOIN "Document" d ON d.id = i.document_id WHERE i.id = $1`,
+      [seeded.invoiceId],
+    );
+    await appQuery(
+      `INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
+       VALUES ($1, 'Ada', 'review_decision', $2::jsonb)`,
+      [seeded.customerId, JSON.stringify({ document_hash: hash.rows[0]?.sha256, outcome: "approved" })],
+    );
+    const other = await seedStatusFinding("300.00", "300.00");
+    await expect(
+      appQuery(
+        `INSERT INTO "InvoiceUnpaid" (customer_id, invoice_id, note, created_by) VALUES ($1, $2, 'Ada said the portal still shows it open', 'Ada')`,
+        [other.customerId, seeded.invoiceId],
+      ),
+    ).rejects.toThrow(/must be approved|foreign key|InvoiceUnpaid_invoice_id/i);
+    const crossed = await owner.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM "InvoiceUnpaid" WHERE customer_id = $1`,
+      [other.customerId],
+    );
+    expect(crossed.rows[0]?.n).toBe(0);
+
+    const marked = await appQuery<{ id: string }>(
+      `INSERT INTO "InvoiceUnpaid" (customer_id, invoice_id, note, created_by)
+       VALUES ($1, $2, 'Ada said the portal still shows it open', 'Ada') RETURNING id`,
+      [seeded.customerId, seeded.invoiceId],
+    );
+    const markId = requiredId(marked.rows[0]?.id, "mark");
+    const otherHash = await appQuery<{ sha256: string }>(
+      `SELECT d.sha256 FROM "Invoice" i JOIN "Document" d ON d.id = i.document_id WHERE i.id = $1`,
+      [other.invoiceId],
+    );
+    await appQuery(
+      `INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
+       VALUES ($1, 'Ada', 'review_decision', $2::jsonb)`,
+      [other.customerId, JSON.stringify({ document_hash: otherHash.rows[0]?.sha256, outcome: "approved" })],
+    );
+    await expect(
+      appQuery(
+        `INSERT INTO "InvoiceUnpaid" (customer_id, invoice_id, note, created_by, supersedes_id)
+         VALUES ($1, $2, 'Bea said it was paid', 'Bea', $3)`,
+        [other.customerId, other.invoiceId, markId],
+      ),
+    ).rejects.toThrow(/not for this customer|foreign key|InvoiceUnpaid_supersedes/i);
+    const audit = await appQuery<{ payload: Record<string, unknown> }>(
+      `SELECT payload FROM "AuditEvent" WHERE customer_id = $1 AND action = 'invoice_unpaid'`,
+      [seeded.customerId],
+    );
+    expect(Object.keys(audit.rows[0]?.payload ?? {}).sort()).toEqual(["id", "invoice_id", "supersedes_id"]);
+    expect(JSON.stringify(audit.rows)).not.toContain("portal");
+
+    await owner.query(`
+      CREATE OR REPLACE FUNCTION fail_unpaid_audit() RETURNS trigger
+      LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW.action = 'invoice_unpaid' THEN
+          RAISE EXCEPTION 'audit failed';
+        END IF;
+        RETURN NEW;
+      END;
+      $$`);
+    await owner.query(`CREATE TRIGGER fail_unpaid_audit BEFORE INSERT ON "AuditEvent" FOR EACH ROW EXECUTE FUNCTION fail_unpaid_audit()`);
+    try {
+      await expect(
+        appQuery(
+          `INSERT INTO "InvoiceUnpaid" (customer_id, invoice_id, note, created_by, supersedes_id)
+           VALUES ($1, $2, 'Ada withdrew it after checking the portal', 'Ada', $3)`,
+          [seeded.customerId, seeded.invoiceId, markId],
+        ),
+      ).rejects.toThrow(/audit failed/);
+      const left = await owner.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM "InvoiceUnpaid" WHERE supersedes_id = $1`,
+        [markId],
+      );
+      expect(left.rows[0]?.n).toBe(0);
+    } finally {
+      await owner.query(`DROP TRIGGER IF EXISTS fail_unpaid_audit ON "AuditEvent"`);
+      await owner.query(`DROP FUNCTION IF EXISTS fail_unpaid_audit()`);
+    }
+
+    const right = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
+    await right.connect();
+    try {
+      await app.query("BEGIN");
+      await right.query("BEGIN");
+      await app.query(
+        `INSERT INTO "InvoiceUnpaid" (customer_id, invoice_id, note, created_by, supersedes_id)
+         VALUES ($1, $2, 'Ada withdrew it after checking the portal', 'Ada', $3)`,
+        [seeded.customerId, seeded.invoiceId, markId],
+      );
+      const pending = right.query(
+        `INSERT INTO "InvoiceUnpaid" (customer_id, invoice_id, note, created_by, supersedes_id)
+         VALUES ($1, $2, 'Bea withdrew it after checking the portal', 'Bea', $3)`,
+        [seeded.customerId, seeded.invoiceId, markId],
+      ).then(
+        () => ({ failed: false as const }),
+        (error: unknown) => ({ failed: true as const, error }),
+      );
+      await app.query("COMMIT");
+      const result = await pending;
+      await right.query("ROLLBACK").catch(() => undefined);
+      expect(result.failed).toBe(true);
+    } finally {
+      await right.end();
+    }
+    const winners = await owner.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM "InvoiceUnpaid" WHERE supersedes_id = $1`,
+      [markId],
+    );
+    expect(winners.rows[0]?.n).toBe(1);
+  }, 20_000);
+
+  it("keeps a FindingStatus identity on the customer, invoice, rule, ground, part, and line", async () => {
+    const index = await owner.query<{ indexdef: string }>(
+      `SELECT indexdef FROM pg_indexes WHERE tablename = 'FindingStatus' AND indexdef ILIKE '%UNIQUE%'`,
+    );
+    const identity = index.rows.map((row) => row.indexdef).find((text) => text.includes("line_key"));
+    expect(identity).toContain("customer_id");
+    expect(identity).toContain("invoice_id");
+    expect(identity).toContain("rule");
+    expect(identity).toContain("ground");
+    expect(identity).toContain("part");
+    expect(identity).toContain("line_key");
+  });
 });
 
 function settingsSql(): SettingsSql {
@@ -1191,7 +1390,15 @@ async function seedStatusFinding(day0Amount: string, day1Amount: string): Promis
   const run = await appQuery<{ id: string }>(
     `INSERT INTO "ProcessingRun" (customer_id, kind, finished_at, page_records)
      VALUES ($1, 'rules', clock_timestamp(), $2::jsonb) RETURNING id`,
-    [customerId, JSON.stringify({ failed: false, invoice_ids: [invoiceId] })],
+    [
+      customerId,
+      JSON.stringify({
+        failed: false,
+        invoice_ids: [invoiceId],
+        inputs_loaded_at: new Date().toISOString(),
+        eligibility_revision: "0",
+      }),
+    ],
   );
   const runId = requiredId(run.rows[0]?.id, "run");
   const seeded = { customerId, invoiceId, statusId: "", runId };
@@ -1217,12 +1424,67 @@ async function insertLinkedFinding(
   await appQuery(
     `INSERT INTO "Finding" (
        customer_id, invoice_id, processing_run_id, rule, rule_version, ground,
-       citations, line_ids, expected, actual, disputable_amount, currency, evidence, explain, convention, finding_status_id
+       citations, line_ids, expected, actual, disputable_amount, currency, evidence, explain, convention, finding_status_id,
+       time_limit, defense_only, party_kind
      ) VALUES (
        $1, $2, $3, 'R3', 1, 'billing_error',
-       '["46 CFR 541.7"]'::jsonb, '["ln_1"]'::jsonb, 'free', 'billed', $4::numeric, 'USD', '[]'::jsonb, $5, $6, $7
+       '["46 CFR 541.7"]'::jsonb, '["ln_1"]'::jsonb, 'free', 'billed', $4::numeric, 'USD', '[]'::jsonb, $5, $6, $7,
+       'open', false, 'ocean_carrier'
      )`,
     [seeded.customerId, seeded.invoiceId, runId, amount, convention, convention, seeded.statusId],
+  );
+}
+
+async function reachApproved(seeded: { customerId: string; statusId: string }): Promise<void> {
+  const sql = appSql();
+  await transitionFinding(sql, {
+    customerId: seeded.customerId,
+    findingStatusId: seeded.statusId,
+    step: { to: "validated", actor: "Ada" },
+  });
+  await transitionFinding(sql, {
+    customerId: seeded.customerId,
+    findingStatusId: seeded.statusId,
+    step: { to: "approved", actor: "Harbor", source: "customer", convention: "day0" },
+  });
+}
+
+async function send(seeded: { customerId: string; statusId: string }, today?: string): Promise<void> {
+  const submission = await appQuery<{ id: string }>(
+    `INSERT INTO "Submission" (customer_id) VALUES ($1) RETURNING id`,
+    [seeded.customerId],
+  );
+  await disputeFromSendGate(appSql(), {
+    customerId: seeded.customerId,
+    findingStatusId: seeded.statusId,
+    actor: "Send gate",
+    submissionId: requiredId(submission.rows[0]?.id, "submission"),
+    ...(today === undefined ? {} : { today }),
+  });
+}
+
+async function setInvoiceAmounts(
+  seeded: { runId: string; invoiceId: string },
+  amount: { superseded_by: string; do_not_pursue: boolean },
+): Promise<void> {
+  const row = { invoice_id: seeded.invoiceId, disputable: "300.00", ...amount };
+  await appQuery(
+    `UPDATE "ProcessingRun" SET page_records = page_records || $2::jsonb WHERE id = $1`,
+    [seeded.runId, JSON.stringify({ invoices: { day0: [row], day1: [row] } })],
+  );
+}
+
+async function setLimit(
+  seeded: { customerId: string; statusId: string },
+  timeLimit: string | null,
+  defenseOnly: boolean,
+  partyKind: string | null,
+  fileBy: string | null,
+): Promise<void> {
+  await appQuery(
+    `UPDATE "Finding" SET time_limit = $2, defense_only = $3, party_kind = $4, file_by = $5::date
+     WHERE customer_id = $1 AND finding_status_id = $6`,
+    [seeded.customerId, timeLimit, defenseOnly, partyKind, fileBy, seeded.statusId],
   );
 }
 
@@ -1546,8 +1808,7 @@ async function ensureAppRole(url: string): Promise<void> {
   try {
     const existing = await client.query("SELECT 1 FROM pg_roles WHERE rolname = 'dd_app'");
     if ((existing.rowCount ?? 0) > 0) return;
-    const sql = fs.readFileSync(path.join(webRoot, "prisma/create-app-role.sql"), "utf8");
-    await client.query(sql);
+    await queryIgnoringDuplicateRole(client, fs.readFileSync(path.join(webRoot, "prisma/create-app-role.sql"), "utf8"));
   } finally {
     await client.end();
   }

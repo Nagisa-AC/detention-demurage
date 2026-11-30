@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { Client } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { appDatabaseUrl, testDatabaseUrl } from "./guard";
+import { allowDdAppLogin } from "./test-role";
 import { lookupPortalCustomer, resolvePortalCustomer, withPortalQuery } from "portal";
 import { loadHome, loadInvoice } from "../../../dd-portal/src/model";
 import { HomeView, InvoiceDetailView, MissingInvoice } from "../../../dd-portal/src/views";
@@ -34,7 +35,7 @@ describe("portal database", () => {
     });
     owner = new Client({ connectionString: ownerUrl });
     await owner.connect();
-    await owner.query("ALTER ROLE dd_app WITH LOGIN PASSWORD 'dd_app_test'");
+    await allowDdAppLogin(owner);
     await owner.query("ALTER ROLE dd_portal WITH LOGIN PASSWORD 'dd_portal_test'");
     app = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
     portal = new Client({ connectionString: portalDatabaseUrl(ownerUrl) });
@@ -51,7 +52,7 @@ describe("portal database", () => {
 
   beforeEach(async () => {
     await owner.query(`TRUNCATE TABLE
-      "InvoiceReissue", "ContainerEvent", "EvidenceTrip", "Evidence",
+      "InvoiceUnpaid", "InvoiceReissue", "ContainerEvent", "EvidenceTrip", "Evidence",
       "ChargeAllocation", "ContainerTrip", "Shipment",
       "ReportExport", "Finding", "FindingStatus", "ProcessingRun", "ChargeLine", "ElementValue", "Invoice",
       "ContractTerm", "ContractVersion", "Contract", "Biller", "Document",
@@ -169,6 +170,57 @@ describe("portal database", () => {
     const skipped = await asCustomer(world.a, `SELECT plain_text FROM portal_finding`);
     expect(skipped.map((row) => row.plain_text)).not.toContain("Do not show this.");
     expect(skipped.map((row) => row.plain_text)).not.toContain("Day zero only.");
+  });
+
+  it("shows only open and contract findings when the published run recorded a policy", async () => {
+    const world = await seed();
+    await recordPublication(appSql(), world.a, "Reviewer");
+    const run = await owner.query<{ id: string }>(
+      `SELECT id FROM "ProcessingRun" WHERE customer_id = $1 AND kind = 'rules' AND finished_at IS NOT NULL ORDER BY finished_at DESC LIMIT 1`,
+      [world.a],
+    );
+    const runId = run.rows[0]?.id;
+    if (runId === undefined) throw new Error("missing run");
+    await owner.query(
+      `UPDATE "ProcessingRun" SET page_records = page_records || '{"time_limit_policy":"time-limits-v1"}'::jsonb WHERE id = $1`,
+      [runId],
+    );
+    const hidden = await asCustomer(world.a, `SELECT plain_text FROM portal_finding`);
+    expect(hidden).toEqual([]);
+    await owner.query(
+      `UPDATE "Finding" SET time_limit = 'open' WHERE processing_run_id = $1 AND explain = 'Checked against R1.'`,
+      [runId],
+    );
+    await owner.query(
+      `UPDATE "Finding" SET time_limit = 'expired' WHERE processing_run_id = $1 AND explain = 'Day zero only.'`,
+      [runId],
+    );
+    const invoice = await owner.query<{ id: string }>(
+      `SELECT id FROM "Invoice" WHERE customer_id = $1 AND invoice_number = 'A-CHECKED'`,
+      [world.a],
+    );
+    await owner.query(
+      `INSERT INTO "Finding" (
+         customer_id, invoice_id, processing_run_id, rule, rule_version, ground,
+         citations, line_ids, expected, actual, disputable_amount, currency, evidence, explain, convention, time_limit
+       ) VALUES (
+         $1, $2, $3, 'R3', 1, 'billing_error',
+         '[]'::jsonb, '[]'::jsonb, 'contract', 'billed', numeric '1.00', 'USD', '[]'::jsonb, 'Contract terms.', 'day1', 'contract'
+       )`,
+      [world.a, invoice.rows[0]?.id, runId],
+    );
+    await owner.query(
+      `INSERT INTO "Finding" (
+         customer_id, invoice_id, processing_run_id, rule, rule_version, ground,
+         citations, line_ids, expected, actual, disputable_amount, currency, evidence, explain, convention, time_limit
+       ) VALUES (
+         $1, $2, $3, 'R4', 1, 'billing_error',
+         '[]'::jsonb, '[]'::jsonb, 'math', 'billed', numeric '1.00', 'USD', '[]'::jsonb, 'Outside the limit.', 'day1', 'expired'
+       )`,
+      [world.a, invoice.rows[0]?.id, runId],
+    );
+    const shown = await asCustomer(world.a, `SELECT plain_text FROM portal_finding ORDER BY plain_text`);
+    expect(shown.map((row) => row.plain_text)).toEqual(["Checked against .", "Contract terms."]);
   });
 
   it("keeps dd_app able to read every customer", async () => {
