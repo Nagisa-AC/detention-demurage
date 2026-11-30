@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { Client } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { appDatabaseUrl, testDatabaseUrl } from "./guard";
+import { allowDdAppLogin } from "./test-role";
 import { lookupPortalCustomer, resolvePortalCustomer, withPortalQuery } from "portal";
 import { loadHome, loadInvoice } from "../../../dd-portal/src/model";
 import { HomeView, InvoiceDetailView, MissingInvoice } from "../../../dd-portal/src/views";
@@ -34,7 +35,7 @@ describe("portal database", () => {
     });
     owner = new Client({ connectionString: ownerUrl });
     await owner.connect();
-    await owner.query("ALTER ROLE dd_app WITH LOGIN PASSWORD 'dd_app_test'");
+    await allowDdAppLogin(owner);
     await owner.query("ALTER ROLE dd_portal WITH LOGIN PASSWORD 'dd_portal_test'");
     app = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
     portal = new Client({ connectionString: portalDatabaseUrl(ownerUrl) });

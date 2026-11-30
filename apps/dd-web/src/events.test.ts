@@ -7,6 +7,7 @@ import { Client } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { confirmEvidence, pgEvidenceDb, type EvidenceObjects } from "./evidence";
 import { appDatabaseUrl, testDatabaseUrl } from "./db/guard";
+import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./db/test-role";
 import {
   datesDiffer,
   readCustomerTrips,
@@ -36,7 +37,7 @@ describe("container events", () => {
     });
     owner = new Client({ connectionString: ownerUrl });
     await owner.connect();
-    await owner.query("ALTER ROLE dd_app WITH LOGIN PASSWORD 'dd_app_test'");
+    await allowDdAppLogin(owner);
     app = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
     await app.connect();
   }, 120_000);
@@ -640,7 +641,7 @@ async function ensureAppRole(url: string): Promise<void> {
   try {
     const existing = await client.query("SELECT 1 FROM pg_roles WHERE rolname = 'dd_app'");
     if ((existing.rowCount ?? 0) > 0) return;
-    await client.query(fs.readFileSync(path.join(webRoot, "prisma/create-app-role.sql"), "utf8"));
+    await queryIgnoringDuplicateRole(client, fs.readFileSync(path.join(webRoot, "prisma/create-app-role.sql"), "utf8"));
   } finally {
     await client.end();
   }

@@ -223,6 +223,7 @@ describe("dd commands", () => {
         "elements",
         "outcomes",
         "disputable",
+        "defense",
         "currency",
         "do_not_pursue",
         "superseded_by",
@@ -349,7 +350,11 @@ async function reportRun(dir: string, publish?: PublishHooks): Promise<{ code: n
 function customerEnv(dir: string): NodeJS.ProcessEnv {
   const root = path.join(dir, "harbor_home");
   fs.mkdirSync(root, { recursive: true });
-  fs.copyFileSync(harborPath, path.join(root, "config.yaml"));
+  const saved = fs.readFileSync(harborPath, "utf8");
+  const withKinds = saved.includes("billing_party_kinds:")
+    ? saved
+    : `${saved.trimEnd()}\n# Recorded only in this test copy. The fixture yaml stores no billing party kinds.\nbilling_party_kinds:\n  sample_line: ocean_carrier\n  cobalt_line: ocean_carrier\n  northbay_line: ocean_carrier\n`;
+  fs.writeFileSync(path.join(root, "config.yaml"), withKinds.endsWith("\n") ? withKinds : `${withKinds}\n`);
   return { DD_DATA_DIR: dir };
 }
 

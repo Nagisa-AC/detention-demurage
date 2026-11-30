@@ -13,6 +13,7 @@ import {
 import { syncBillers } from "./billers";
 import { contractWriteProblem, IMPORT_NOTE, importCustomerContracts, loadContractCatalog, recordContractChange, STALE_TERMS } from "./contracts";
 import { appDatabaseUrl, testDatabaseUrl } from "./db/guard";
+import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./db/test-role";
 import { insertSettingsVersion, type SettingsSql } from "./settings";
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -37,7 +38,7 @@ describe("contract versions", () => {
     });
     owner = new Client({ connectionString: ownerUrl });
     await owner.connect();
-    await owner.query("ALTER ROLE dd_app WITH LOGIN PASSWORD 'dd_app_test'");
+    await allowDdAppLogin(owner);
     app = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
     await app.connect();
   }, 60_000);
@@ -547,7 +548,7 @@ async function ensureAppRole(url: string): Promise<void> {
   try {
     const existing = await client.query("SELECT 1 FROM pg_roles WHERE rolname = 'dd_app'");
     if ((existing.rowCount ?? 0) > 0) return;
-    await client.query(fs.readFileSync(path.join(webRoot, "prisma/create-app-role.sql"), "utf8"));
+    await queryIgnoringDuplicateRole(client, fs.readFileSync(path.join(webRoot, "prisma/create-app-role.sql"), "utf8"));
   } finally {
     await client.end();
   }

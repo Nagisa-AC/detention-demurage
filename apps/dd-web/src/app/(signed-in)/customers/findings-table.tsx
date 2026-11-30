@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { deadlineState, newYorkDate } from "dd-core";
+import { deadlineState, newYorkDate } from "dd-core/time-limits";
 import { amountsDiffer, groupOf, limitLines } from "../../../findings-view";
 import { formatAmount, minusAmount } from "../../../review-format";
 import type { FindingsBoard, FindingsTableRow } from "../../../findings-data";

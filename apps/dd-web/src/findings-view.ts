@@ -11,7 +11,7 @@ import {
   type FindingGroup,
   type TimeLimit,
   type UnknownReason,
-} from "dd-core";
+} from "dd-core/time-limits";
 
 /** Display of stored finding fields. No rule is run again here. */
 
