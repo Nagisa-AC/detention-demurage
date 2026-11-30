@@ -24,6 +24,7 @@ import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./test-role";
 import { allocateCustomer, matchingQueue } from "../allocate";
 import { replayReview } from "../review-store";
 import { insertSettingsVersion, type SettingsSql } from "../settings";
+import { runCustomerChecks } from "../rules-run";
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -1247,6 +1248,59 @@ describe("database", () => {
     expect(restored.rows[0]?.status).toBe("disputed");
   });
 
+  it("sends and accepts a new rules run and leaves the stored pre-H1 run unchanged", async () => {
+    const customerId = await insertHarbor();
+    const yaml = withRecordedKinds(fs.readFileSync(path.resolve(webRoot, "../../fixtures/config/harbor_home.yaml"), "utf8"));
+    const saved = await insertSettingsVersion(settingsSql(), { customerId, yaml, actor: "Ada" });
+    expect(saved.ok).toBe(true);
+    await seedSendableInvoice(customerId);
+    const old = await appQuery<{ id: string }>(
+      `INSERT INTO "ProcessingRun" (customer_id, kind, started_at, finished_at, page_records)
+       VALUES ($1, 'rules', clock_timestamp() - interval '2 hours', clock_timestamp() - interval '1 hour', '{"failed":false,"eligibility_revision":"0"}'::jsonb)
+       RETURNING id`,
+      [customerId],
+    );
+    const oldId = requiredId(old.rows[0]?.id, "old run");
+    const before = await appQuery(`SELECT id, kind, page_records, finished_at FROM "ProcessingRun" WHERE id = $1`, [oldId]);
+    await runCustomerChecks(appSql(), customerId);
+    const afterChecks = await appQuery(`SELECT id, kind, page_records, finished_at FROM "ProcessingRun" WHERE id = $1`, [oldId]);
+    expect(afterChecks.rows).toEqual(before.rows);
+
+    const runs = await appQuery<{ id: string; money_policy: string | null; failed: string | null; message: string | null }>(
+      `SELECT id, page_records->>'money_policy' AS money_policy, page_records->>'failed' AS failed, page_records->>'message' AS message
+       FROM "ProcessingRun" WHERE customer_id = $1 AND kind = 'rules' ORDER BY finished_at, id`,
+      [customerId],
+    );
+    const created = runs.rows.find((row) => row.id !== oldId);
+    expect(created?.failed, created?.message ?? "").toBe("false");
+    expect(created?.money_policy).toBe("money-v1");
+    const status = await appQuery<{ id: string; amount: string }>(
+      `SELECT s.id, min(f.disputable_amount)::text AS amount
+       FROM "FindingStatus" s
+       JOIN "Finding" f ON f.finding_status_id = s.id AND f.processing_run_id = $2
+       WHERE s.customer_id = $1
+       GROUP BY s.id
+       ORDER BY min(f.disputable_amount)
+       LIMIT 1`,
+      [customerId, created?.id],
+    );
+    const statusId = requiredId(status.rows[0]?.id, "status");
+    expect(Number(status.rows[0]?.amount)).toBeGreaterThan(0);
+    const seeded = { customerId, statusId };
+    await reachApproved(seeded);
+    await send(seeded);
+    await transitionFinding(appSql(), {
+      customerId,
+      findingStatusId: statusId,
+      step: { to: "accepted", actor: "Ada", replyRef: "reply-new", agreedAmount: "1.00" },
+    });
+    const accepted = await appQuery<{ status: string }>(`SELECT status FROM "FindingStatus" WHERE id = $1`, [statusId]);
+    expect(accepted.rows[0]?.status).toBe("accepted");
+    const after = await appQuery(`SELECT id, kind, page_records, finished_at FROM "ProcessingRun" WHERE id = $1`, [oldId]);
+    expect(after.rows).toEqual(before.rows);
+    expect(JSON.stringify(after.rows[0]?.page_records)).not.toContain("money-v1");
+  });
+
   it("keeps an unpaid mark append-only, id-only in the audit, and one withdrawal", async () => {
     const seeded = await seedStatusFinding("300.00", "300.00");
     const hash = await appQuery<{ sha256: string }>(
@@ -1735,6 +1789,66 @@ async function seedLinkedCustomer(configId: string, name: string): Promise<{
     [customerId, chargeLineId, tripId],
   );
   return { customerId, invoiceId, billerId, chargeLineId, tripId };
+}
+
+async function seedSendableInvoice(customerId: string): Promise<string> {
+  const hash = "9".repeat(64);
+  const document = await appQuery<{ id: string }>(
+    `INSERT INTO "Document" (customer_id, sha256, byte_size) VALUES ($1, $2, 128) RETURNING id`,
+    [customerId, hash],
+  );
+  const documentId = requiredId(document.rows[0]?.id, "document");
+  const invoice = await appQuery<{ id: string }>(
+    `INSERT INTO "Invoice" (
+       customer_id, document_id, invoice_number, billing_party, billed_party, currency, page_count, unresolved
+     ) VALUES ($1, $2, 'SYN-SEND', 'Sample Line Logistics', 'Harbor Home Goods', 'USD', 1, '[]'::jsonb)
+     RETURNING id`,
+    [customerId, documentId],
+  );
+  const invoiceId = requiredId(invoice.rows[0]?.id, "invoice");
+  const values: Record<string, string> = {
+    invoice_date: "2026-02-25",
+    total_due: "500.00",
+    container_availability_date: "2026-02-10",
+    applicable_rule: "Sample schedule",
+  };
+  for (const key of ELEMENT_KEYS) {
+    const value = values[key] ?? "shown";
+    await appQuery(
+      `INSERT INTO "ElementValue" (customer_id, invoice_id, element_key, state, text, value, page, grounded)
+       VALUES ($1, $2, $3, 'present', $4, $4, 1, true)`,
+      [customerId, invoiceId, key, value],
+    );
+  }
+  await appQuery(
+    `INSERT INTO "ChargeLine" (
+       customer_id, invoice_id, line_id, container, charge, charged_from, charged_to, days, rate, amount, currency,
+       container_page, from_page, to_page, days_page, rate_page, amount_page
+     ) VALUES (
+       $1, $2, 'ln_1', 'SLLU0000048', 'demurrage', DATE '2026-02-13', DATE '2026-02-17', 5, 10, 80, 'USD',
+       1, 1, 1, 1, 1, 1
+     )`,
+    [customerId, invoiceId],
+  );
+  await appQuery(
+    `INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
+     VALUES ($1, 'Ada', 'review_decision', $2::jsonb)`,
+    [
+      customerId,
+      JSON.stringify({
+        document_hash: hash,
+        element_key: "charge_lines",
+        extracted_text: null,
+        outcome: "approved",
+        page: null,
+        decided_by: "Ada",
+        decided_at: "2026-11-29T12:00:00.000Z",
+        party_id: "sample_line",
+        settings_version: 1,
+      }),
+    ],
+  );
+  return invoiceId;
 }
 
 async function seedReviewedInvoice(

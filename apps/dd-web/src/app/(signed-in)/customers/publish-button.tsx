@@ -7,9 +7,11 @@ import { publishResults } from "./publish-results";
 export function PublishButton({
   customerId,
   state,
+  reason,
 }: {
   customerId: string;
-  state: "none" | "ready" | "published";
+  state: "none" | "ready" | "published" | "blocked";
+  reason: string | null;
 }) {
   const [confirming, setConfirming] = useState(false);
   if (state === "published") {
@@ -17,6 +19,20 @@ export function PublishButton({
       <button id="publish-to-customer" type="button" className="btn" disabled>
         Published
       </button>
+    );
+  }
+  if (state === "blocked") {
+    return (
+      <div className="export">
+        <button id="publish-to-customer" type="button" className="btn" disabled>
+          Publish to customer
+        </button>
+        {reason === null || reason === "" ? null : (
+          <p className="export-reason" role="status">
+            {reason}
+          </p>
+        )}
+      </div>
     );
   }
   if (!confirming) {

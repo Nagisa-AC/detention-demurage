@@ -31,6 +31,8 @@ type Drawn = {
   eurTotalCents: number;
   eurAmountCents: number;
   fragmentOnZero: boolean;
+  overlapExtraCents: number;
+  overlapTotalCents: number;
 };
 
 type Built = {
@@ -40,6 +42,20 @@ type Built = {
   kinds: Record<string, TotalKind>;
   zeroLineIds: string[];
   mismatchLineIds: string[];
+  defenseIds: string[];
+};
+
+const INVOICE_COUNT = 11;
+const MAX_LINES = 12;
+const MAX_FINDINGS = 48;
+const DEFENSE_CANDIDATES = ["SYN-HOST", "SYN-LATER", "SYN-EUR", "SYN-SKIP"];
+
+type Sample = {
+  drawn: Drawn;
+  invoicePerm: number[];
+  linePerm: number[];
+  findingPerm: number[];
+  defenseExtra: string[];
 };
 
 const drawnArb: fc.Arbitrary<Drawn> = fc.record({
@@ -52,21 +68,36 @@ const drawnArb: fc.Arbitrary<Drawn> = fc.record({
   eurTotalCents: fc.integer({ min: 1, max: 20_000 }),
   eurAmountCents: fc.integer({ min: 0, max: 20_000 }),
   fragmentOnZero: fc.boolean(),
+  overlapExtraCents: fc.integer({ min: 100, max: 50_000 }),
+  overlapTotalCents: fc.integer({ min: 100, max: 800_000 }),
+});
+
+const caseArb: fc.Arbitrary<Sample> = fc.record({
+  drawn: drawnArb,
+  invoicePerm: permArb(INVOICE_COUNT),
+  linePerm: permArb(MAX_LINES),
+  findingPerm: permArb(MAX_FINDINGS),
+  defenseExtra: fc.subarray(DEFENSE_CANDIDATES, { minLength: 0 }),
 });
 
 describe("money properties", () => {
   it("holds the money invariants on invoices run through the checks", () => {
     fc.assert(
-      fc.property(drawnArb, (drawn) => {
-        const built = build(drawn);
-        const report = execute(built);
-        assertNonnegative(report);
-        assertCeilings(built, report);
-        assertTotals(report);
-        assertExcluded(report);
-        assertShuffle(built, report);
-        assertAddedOverlap(drawn);
-        assertR5Lines(built, report);
+      fc.property(caseArb, (sample) => {
+        const built = build(sample.drawn, ["SYN-DEF", ...sample.defenseExtra]);
+        const shuffled = reorderBuilt(built, sample.invoicePerm, sample.linePerm);
+        for (const convention of ["day0", "day1"] as const) {
+          const report = execute(built, convention);
+          expect(signature(execute(shuffled, convention))).toEqual(signature(report));
+          assertNonnegative(report);
+          assertCeilings(built, report);
+          assertTotals(report);
+          assertExcluded(report);
+          assertFindingOrder(built, report, sample.findingPerm);
+          assertDefense(built, report);
+          assertOverlap(sample.drawn, convention);
+          assertR5Lines(built, report);
+        }
       }),
       { numRuns: 300 },
     );
@@ -92,9 +123,10 @@ function assertCeilings(built: Built, report: RunReport): void {
     const row = report.invoices.find((item) => item.invoice_id === invoice.invoice_number);
     if (row === undefined) throw new Error(`Missing ${invoice.invoice_number}`);
     const kind = built.kinds[invoice.invoice_number];
-    if (kind === "unreadable" || kind === "negative") {
+    if (kind === "unreadable" || kind === "negative" || kind === "absent") {
       expect(row.disputable).toBe("0.00");
       expect(row.defense).toBe("0.00");
+      expect(report.findings.some((finding) => finding.invoice_id === invoice.invoice_number)).toBe(false);
     }
     if (kind === "zero" || kind === "valid") {
       const cap = kind === "zero" ? new Decimal(0) : printedTotal(invoice);
@@ -134,6 +166,11 @@ function assertTotals(report: RunReport): void {
       .reduce((sum, invoice) => sum.plus(invoice.disputable), new Decimal(0));
     const shown = report.total_disputable.find((total) => total.currency === currency);
     expect(new Decimal(shown?.amount ?? "0").equals(eligible)).toBe(true);
+    const eligibleDefense = report.invoices
+      .filter((invoice) => invoice.currency === currency && !invoice.do_not_pursue && invoice.superseded_by === "")
+      .reduce((sum, invoice) => sum.plus(invoice.defense), new Decimal(0));
+    const shownDefense = report.total_defense.find((total) => total.currency === currency);
+    expect(new Decimal(shownDefense?.amount ?? "0").equals(eligibleDefense)).toBe(true);
   }
 }
 
@@ -153,32 +190,68 @@ function assertExcluded(report: RunReport): void {
   }
 }
 
-function assertShuffle(built: Built, report: RunReport): void {
-  const shuffledInvoices = permute(built.invoices).map((invoice) => ({ ...invoice, lines: permute(invoice.lines) }));
-  const shuffled = execute({ ...built, invoices: shuffledInvoices });
-  expect(signature(shuffled)).toEqual(signature(report));
+function assertFindingOrder(built: Built, report: RunReport, findingPerm: readonly number[]): void {
   for (const invoice of built.invoices) {
     const findings = report.findings.filter((finding) => finding.invoice_id === invoice.invoice_number);
     if (findings.length <= 1) continue;
-    expect(counted(invoice, permute(findings)).equals(counted(invoice, findings))).toBe(true);
+    expect(counted(invoice, reorder(findings, findingPerm)).equals(counted(invoice, findings))).toBe(true);
   }
 }
 
-function assertAddedOverlap(drawn: Drawn): void {
-  const source = drawn.hostLines[0];
-  if (source === undefined) throw new Error("A host line is required.");
-  const from = addDays("2026-02-10", source.start);
-  const to = addDays(from, source.span - 1);
-  const rate = money(source.rateCents);
-  const amount = money(source.rateCents * dayCount(from, to, "day1"));
-  const line = charge({ id: "ln_1", container: "SLLU0000099", charge: source.charge, charged_from: from, charged_to: to, rate, amount });
-  const first = makeInvoice("SYN-A", "USD", "2026-03-01", "valid", 100_000, [line], false);
-  const second = makeInvoice("SYN-B", "USD", "2026-03-20", "valid", 100_000, [{ ...line }], false);
-  const parties = { "SYN-A": "sample_line", "SYN-B": "sample_line" };
-  const alone = execute({ invoices: [first], parties, reissues: [], kinds: {}, zeroLineIds: [], mismatchLineIds: [] });
-  const both = execute({ invoices: [first, second], parties, reissues: [], kinds: {}, zeroLineIds: [], mismatchLineIds: [] });
-  expect(rowAmount(both, "SYN-A")).toBe(rowAmount(alone, "SYN-A"));
-  expect(rowDefense(both, "SYN-A")).toBe(rowDefense(alone, "SYN-A"));
+function assertOverlap(drawn: Drawn, convention: "day0" | "day1"): void {
+  const rate = money(20_000);
+  const exact = charge({
+    id: "ln_early",
+    container: "SLLU0000088",
+    charged_from: "2026-02-13",
+    charged_to: "2026-02-17",
+    days: "5",
+    rate,
+    amount: money(20_000 * 5),
+  });
+  const extra = charge({
+    id: "ln_extra",
+    container: "SLLU0000088",
+    charged_from: "2026-02-18",
+    charged_to: "2026-02-20",
+    days: "3",
+    rate,
+    amount: money(20_000 * 3 + drawn.overlapExtraCents),
+  });
+  const lineSumCents = 20_000 * 5 + 20_000 * 3 + drawn.overlapExtraCents;
+  const totalCents = Math.min(drawn.overlapTotalCents, lineSumCents);
+  const early = withAvailability(makeInvoice("SYN-EARLY", "USD", "2026-03-01", "valid", 20_000 * 5, [exact], false));
+  const late = withAvailability(
+    makeInvoice("SYN-LATE", "USD", "2026-03-21", "valid", totalCents, [{ ...exact, id: "ln_same" }, extra], false),
+  );
+  const report = execute(
+    {
+      invoices: [early, late],
+      parties: { "SYN-EARLY": "sample_line", "SYN-LATE": "sample_line" },
+      reissues: [],
+      kinds: {},
+      zeroLineIds: [],
+      mismatchLineIds: [],
+      defenseIds: [],
+    },
+    convention,
+  );
+  const row = report.invoices.find((invoice) => invoice.invoice_id === "SYN-LATE");
+  if (row === undefined) throw new Error("Missing the overlap invoice.");
+  const printed = new Decimal(moneyDigits(exact.amount)).plus(moneyDigits(extra.amount));
+  const total = printedTotal(late);
+  const own = report.findings.filter((finding) => finding.invoice_id === "SYN-LATE");
+  const amount = counted(late, own);
+  expect(amount.lessThanOrEqualTo(printed)).toBe(true);
+  expect(amount.lessThanOrEqualTo(total)).toBe(true);
+  expect(new Decimal(row.disputable).lessThanOrEqualTo(printed)).toBe(true);
+  expect(new Decimal(row.disputable).lessThanOrEqualTo(total)).toBe(true);
+  expect(new Decimal(row.defense).lessThanOrEqualTo(printed)).toBe(true);
+  expect(new Decimal(row.defense).lessThanOrEqualTo(total)).toBe(true);
+  const rules = report.findings.filter((finding) => finding.invoice_id === "SYN-LATE").map((finding) => finding.rule);
+  expect(rules).toContain("R3");
+  expect(rules).toContain("R4");
+  expect(rules).toContain("R5");
 }
 
 function assertR5Lines(built: Built, report: RunReport): void {
@@ -192,7 +265,19 @@ function assertR5Lines(built: Built, report: RunReport): void {
   }
 }
 
-function build(drawn: Drawn): Built {
+function assertDefense(built: Built, report: RunReport): void {
+  const invoice = built.invoices.find((item) => item.invoice_number === "SYN-DEF");
+  const row = report.invoices.find((item) => item.invoice_id === "SYN-DEF");
+  if (invoice === undefined || row === undefined) throw new Error("Missing the defense invoice.");
+  const defense = new Decimal(row.defense);
+  expect(defense.greaterThan(0)).toBe(true);
+  expect(defense.lessThanOrEqualTo(printedTotal(invoice))).toBe(true);
+  expect(row.disputable).toBe("0.00");
+  const own = report.findings.filter((finding) => finding.invoice_id === "SYN-DEF" && finding.defense_only);
+  expect(counted(invoice, own).toFixed(2)).toBe(row.defense);
+}
+
+function build(drawn: Drawn, defenseIds: readonly string[]): Built {
   const hostLine = drawn.hostLines[0];
   if (hostLine === undefined) throw new Error("A host line is required.");
   const hostFrom = addDays("2026-02-10", hostLine.start);
@@ -254,7 +339,27 @@ function build(drawn: Drawn): Built {
       [charge({ id: "ln_eur", container: "SLLU0000051", amount: money(drawn.eurAmountCents), rate: "10.00" })],
       false,
     ),
+    makeInvoice(
+      "SYN-DEF",
+      "USD",
+      "2026-03-11",
+      "valid",
+      100_000,
+      [
+        charge({
+          id: "ln_def",
+          container: "SLLU0000040",
+          amount: "80.00",
+          rate: "10.00",
+          charged_from: "2026-02-13",
+          charged_to: "2026-02-17",
+          days: "5",
+        }),
+      ],
+      false,
+    ),
   ];
+  if (invoices.length !== INVOICE_COUNT) throw new Error(`Expected ${INVOICE_COUNT} invoices.`);
   return {
     invoices,
     parties: {
@@ -268,6 +373,7 @@ function build(drawn: Drawn): Built {
       "SYN-OLD": "sample_line",
       "SYN-NEW": "sample_line",
       "SYN-EUR": "sample_line",
+      "SYN-DEF": "cobalt_line",
     },
     reissues: [{ invoice_number: "SYN-NEW", reissue_of: "SYN-OLD" }],
     kinds: {
@@ -281,14 +387,19 @@ function build(drawn: Drawn): Built {
       "SYN-OLD": "valid",
       "SYN-NEW": "valid",
       "SYN-EUR": "valid",
+      "SYN-DEF": "valid",
     },
     zeroLineIds: ["ln_zero", "ln_z"],
     mismatchLineIds: ["ln_surcharge", "ln_discount"],
+    defenseIds: [...defenseIds],
   };
 }
 
-function execute(built: Built): RunReport {
-  return runRules(built.invoices, config, "day1", built.parties, built.reissues, catalog);
+function execute(built: Built, convention: "day0" | "day1"): RunReport {
+  return runRules(built.invoices, config, convention, built.parties, built.reissues, catalog, {
+    asOf: "2030-01-01",
+    defenseInvoiceIds: built.defenseIds,
+  });
 }
 
 function signature(report: RunReport): unknown {
@@ -302,11 +413,36 @@ function signature(report: RunReport): unknown {
   };
 }
 
-function permute<T>(items: readonly T[]): T[] {
-  if (items.length <= 1) return [...items];
-  const [shuffled] = fc.sample(fc.shuffledSubarray([...items], { minLength: items.length, maxLength: items.length }), 1);
-  if (shuffled === undefined || shuffled.length !== items.length) throw new Error("The shuffle did not keep every item.");
-  return shuffled;
+function permArb(length: number): fc.Arbitrary<number[]> {
+  return fc.shuffledSubarray(
+    Array.from({ length }, (_, index) => index),
+    { minLength: length, maxLength: length },
+  );
+}
+
+function reorder<T>(items: readonly T[], perm: readonly number[]): T[] {
+  const place = new Map(perm.map((index, order) => [index, order]));
+  return items
+    .map((item, index) => ({ item, index }))
+    .sort((left, right) => (place.get(left.index) ?? 0) - (place.get(right.index) ?? 0) || left.index - right.index)
+    .map((entry) => entry.item);
+}
+
+function reorderBuilt(built: Built, invoicePerm: readonly number[], linePerm: readonly number[]): Built {
+  return {
+    ...built,
+    invoices: reorder(built.invoices, invoicePerm).map((invoice) => ({ ...invoice, lines: reorder(invoice.lines, linePerm) })),
+  };
+}
+
+function withAvailability(invoice: RunInvoice): RunInvoice {
+  return {
+    ...invoice,
+    elements: {
+      ...invoice.elements,
+      container_availability_date: { state: "present", text: "2026-02-10", value: "2026-02-10", page: 1 },
+    },
+  };
 }
 
 function makeInvoice(
@@ -411,7 +547,7 @@ function withKinds(loaded: CustomerConfig): CustomerConfig {
       ...(loaded.billing_party_kinds ?? {}),
       sample_line: "ocean_carrier",
       northbay_line: "ocean_carrier",
-      cobalt_line: "ocean_carrier",
+      cobalt_line: "terminal",
     },
   };
 }
@@ -437,12 +573,4 @@ function isLine(finding: Finding): boolean {
 
 function isGroup(finding: Finding): boolean {
   return finding.rule !== "R1" && finding.rule !== "R2" && finding.line_ids.length > 1 && !finding.evidence.some((item) => item.field === "total_due");
-}
-
-function rowAmount(report: RunReport, invoiceId: string): string {
-  return report.invoices.find((invoice) => invoice.invoice_id === invoiceId)?.disputable ?? "";
-}
-
-function rowDefense(report: RunReport, invoiceId: string): string {
-  return report.invoices.find((invoice) => invoice.invoice_id === invoiceId)?.defense ?? "";
 }

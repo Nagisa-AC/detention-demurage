@@ -59,7 +59,7 @@ export default async function CustomerPage({ params }: { params: Promise<{ custo
             Settings
           </a>
           <ExportButton customerId={customer.id} phase={exported.phase} reason={exported.reason} latest={exported.latest} />
-          <PublishButton customerId={customer.id} state={publication} />
+          <PublishButton customerId={customer.id} state={publication.state} reason={publication.reason} />
         </div>
       </div>
       {checks?.status === "failed" ? (

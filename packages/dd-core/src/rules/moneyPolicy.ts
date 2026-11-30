@@ -17,6 +17,9 @@ export const R5_OVERLAP_UNDETERMINED =
 /** Marks an R1 result whose dollars are not established. It is not a stored finding of 0.00. */
 export const AMOUNT_UNDETERMINED = "The disputable amount is undetermined.";
 
+/** A rule found dollars, and there is no valid printed total to cap them. Not a stored finding of 0.00. */
+export const NO_PRINTED_TOTAL = `An amount was found, but it cannot be claimed because the invoice has no printed total. ${AMOUNT_UNDETERMINED}`;
+
 export const RUN_CHECKS_FOR_MONEY = "Run the checks again before authorizing an amount.";
 
 export const CAP_UNAVAILABLE = "The printed amount could not be used as a cap. The checks are held.";

@@ -12,7 +12,8 @@ import { allowDdAppLogin } from "./test-role";
 import { lookupPortalCustomer, resolvePortalCustomer, withPortalQuery } from "portal";
 import { loadHome, loadInvoice } from "../../../dd-portal/src/model";
 import { HomeView, InvoiceDetailView, MissingInvoice } from "../../../dd-portal/src/views";
-import { recordPublication } from "../publish";
+import { MONEY_POLICY, RUN_CHECKS_FOR_MONEY } from "dd-core";
+import { publishState, recordPublication } from "../publish";
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -396,15 +397,15 @@ describe("portal database", () => {
     const customerId = await insertCustomer("later_line", "Later Line");
     const older = await app.query<{ id: string }>(
       `INSERT INTO "ProcessingRun" (customer_id, kind, started_at, finished_at, page_records)
-       VALUES ($1, 'rules', now() - interval '2 hours', now() - interval '1 hour', '{"failed":false}'::jsonb)
+       VALUES ($1, 'rules', now() - interval '2 hours', now() - interval '1 hour', $2::jsonb)
        RETURNING id`,
-      [customerId],
+      [customerId, JSON.stringify({ failed: false, money_policy: MONEY_POLICY })],
     );
     const newer = await app.query<{ id: string }>(
       `INSERT INTO "ProcessingRun" (customer_id, kind, finished_at, page_records)
-       VALUES ($1, 'rules', now(), '{"failed":false}'::jsonb)
+       VALUES ($1, 'rules', now(), $2::jsonb)
        RETURNING id`,
-      [customerId],
+      [customerId, JSON.stringify({ failed: false, money_policy: MONEY_POLICY })],
     );
     expect(await recordPublication(appSql(), customerId, "Reviewer")).toBe(true);
     const event = await app.query<{ run_id: string }>(
@@ -420,6 +421,115 @@ describe("portal database", () => {
       [failedCustomer],
     );
     expect(await recordPublication(appSql(), failedCustomer, "Reviewer")).toBe(false);
+  });
+
+  it("refuses an unpublished pre-H1 run and writes no audit event", async () => {
+    const customerId = await insertCustomer("old_policy", "Old Policy");
+    await app.query(
+      `INSERT INTO "ProcessingRun" (customer_id, kind, finished_at, page_records)
+       VALUES ($1, 'rules', now(), '{"failed":false}'::jsonb)`,
+      [customerId],
+    );
+    expect(await recordPublication(appSql(), customerId, "Reviewer")).toBe(false);
+    expect(await publishState(appSql(), customerId)).toEqual({ state: "blocked", reason: RUN_CHECKS_FOR_MONEY });
+    const events = await app.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM "AuditEvent" WHERE customer_id = $1 AND action = 'results_published'`,
+      [customerId],
+    );
+    expect(events.rows[0]?.n).toBe(0);
+  });
+
+  it("refuses an unknown money policy and does not publish an older eligible run", async () => {
+    const customerId = await insertCustomer("unknown_policy", "Unknown Policy");
+    await app.query(
+      `INSERT INTO "ProcessingRun" (customer_id, kind, started_at, finished_at, page_records)
+       VALUES ($1, 'rules', now() - interval '2 hours', now() - interval '1 hour', $2::jsonb)`,
+      [customerId, JSON.stringify({ failed: false, money_policy: MONEY_POLICY })],
+    );
+    await app.query(
+      `INSERT INTO "ProcessingRun" (customer_id, kind, finished_at, page_records)
+       VALUES ($1, 'rules', now(), '{"failed":false,"money_policy":"money-v0"}'::jsonb)`,
+      [customerId],
+    );
+    expect(await recordPublication(appSql(), customerId, "Reviewer")).toBe(false);
+    expect(await publishState(appSql(), customerId)).toEqual({ state: "blocked", reason: RUN_CHECKS_FOR_MONEY });
+    const events = await app.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM "AuditEvent" WHERE customer_id = $1`,
+      [customerId],
+    );
+    expect(events.rows[0]?.n).toBe(0);
+  });
+
+  it("publishes a fresh money-v1 run", async () => {
+    const customerId = await insertCustomer("current_policy", "Current Policy");
+    const run = await app.query<{ id: string }>(
+      `INSERT INTO "ProcessingRun" (customer_id, kind, finished_at, page_records)
+       VALUES ($1, 'rules', now(), $2::jsonb)
+       RETURNING id`,
+      [customerId, JSON.stringify({ failed: false, money_policy: MONEY_POLICY })],
+    );
+    expect(await publishState(appSql(), customerId)).toEqual({ state: "ready", reason: null });
+    expect(await recordPublication(appSql(), customerId, "Reviewer")).toBe(true);
+    expect(await publishState(appSql(), customerId)).toEqual({ state: "published", reason: null });
+    const event = await app.query<{ run_id: string }>(
+      `SELECT payload->>'processing_run_id' AS run_id FROM "AuditEvent" WHERE customer_id = $1 AND action = 'results_published'`,
+      [customerId],
+    );
+    expect(event.rows).toEqual([{ run_id: run.rows[0]?.id }]);
+  });
+
+  it("leaves an existing publication unchanged when a later run has no current money policy", async () => {
+    const customerId = await insertCustomer("kept_publication", "Kept Publication");
+    const published = await app.query<{ id: string }>(
+      `INSERT INTO "ProcessingRun" (customer_id, kind, started_at, finished_at, page_records)
+       VALUES ($1, 'rules', now() - interval '2 hours', now() - interval '1 hour', $2::jsonb)
+       RETURNING id`,
+      [customerId, JSON.stringify({ failed: false, money_policy: MONEY_POLICY })],
+    );
+    expect(await recordPublication(appSql(), customerId, "Reviewer")).toBe(true);
+    const before = await app.query(
+      `SELECT id, actor, action, payload FROM "AuditEvent" WHERE customer_id = $1 AND action = 'results_published' ORDER BY id`,
+      [customerId],
+    );
+    await app.query(
+      `INSERT INTO "ProcessingRun" (customer_id, kind, finished_at, page_records)
+       VALUES ($1, 'rules', now(), '{"failed":false}'::jsonb)`,
+      [customerId],
+    );
+    expect(await recordPublication(appSql(), customerId, "Reviewer")).toBe(false);
+    const after = await app.query(
+      `SELECT id, actor, action, payload FROM "AuditEvent" WHERE customer_id = $1 AND action = 'results_published' ORDER BY id`,
+      [customerId],
+    );
+    expect(after.rows).toEqual(before.rows);
+    expect(after.rows[0]?.payload).toEqual({ processing_run_id: published.rows[0]?.id });
+    expect(await publishState(appSql(), customerId)).toEqual({ state: "blocked", reason: RUN_CHECKS_FOR_MONEY });
+  });
+
+  it("leaves a published pre-H1 record unchanged", async () => {
+    const customerId = await insertCustomer("published_old", "Published Old");
+    const run = await app.query<{ id: string }>(
+      `INSERT INTO "ProcessingRun" (customer_id, kind, finished_at, page_records)
+       VALUES ($1, 'rules', now(), '{"failed":false}'::jsonb)
+       RETURNING id`,
+      [customerId],
+    );
+    await app.query(
+      `INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
+       VALUES ($1, 'Reviewer', 'results_published', $2::jsonb)`,
+      [customerId, JSON.stringify({ processing_run_id: run.rows[0]?.id })],
+    );
+    const before = await app.query(
+      `SELECT id, actor, action, payload FROM "AuditEvent" WHERE customer_id = $1 ORDER BY id`,
+      [customerId],
+    );
+    expect(await recordPublication(appSql(), customerId, "Reviewer")).toBe(false);
+    const after = await app.query(
+      `SELECT id, actor, action, payload FROM "AuditEvent" WHERE customer_id = $1 ORDER BY id`,
+      [customerId],
+    );
+    expect(after.rows).toEqual(before.rows);
+    expect(await publishState(appSql(), customerId)).toEqual({ state: "published", reason: null });
   });
 
   it("shows each finding once from the latest published run and counts the invoice once", async () => {
@@ -601,6 +711,7 @@ describe("portal database", () => {
     });
     const payload = {
       failed: false,
+      money_policy: "money-v1",
       settings_version: 1,
       invoice_ids: invoices.map((invoice) => invoice.id),
       total_disputable: {

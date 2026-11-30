@@ -16,6 +16,7 @@ import { requiredElements, type RequiredElementsResult, type RuleInvoice } from 
 import {
   CAP_UNAVAILABLE,
   FRAGMENTS_UNRESOLVED,
+  NO_PRINTED_TOTAL,
   SET_BILLER_KIND,
   TOTAL_NEGATIVE,
   TOTAL_UNREADABLE,
@@ -623,7 +624,7 @@ function r5Outcome(
  * contains the excess and may contain the same days as R5. The total keeps the larger of those two views.
  * R1 and R2 claim the whole printed total, so they do not add on top of the line count.
  * R3 emits at most one finding per invoice, so this reduction does not depend on finding order.
- * A valid printed total caps the result. An unreadable, negative, or unresolved total contributes nothing.
+ * A valid printed total caps the result. Any other total, including a confirmed absence, contributes nothing.
  */
 export function counted(invoice: RunInvoice, findings: readonly Finding[]): Decimal {
   const r3 = findings.filter((finding) => finding.rule === "R3");
@@ -667,9 +668,8 @@ export function counted(invoice: RunInvoice, findings: readonly Finding[]): Deci
   );
   const raw = maxDecimal(maxDecimal(whole, lines), zero);
   const total = classifyPrintedTotal(invoice);
-  if (total.kind === "valid") return minDecimal(raw, total.amount);
-  if (total.kind === "confirmed_absent") return raw;
-  return zero;
+  if (total.kind !== "valid") return zero;
+  return minDecimal(raw, total.amount);
 }
 
 /** Keep findings that fit their ceilings. A finding that cannot be capped is a visible hold, including a manual one. */
@@ -684,7 +684,8 @@ export function capFindings(
     if (invoice === undefined) continue;
     const capped = capStoredFinding(invoice, finding);
     if (capped === null) {
-      dropped.push({ invoice_id: finding.invoice_id, rule: finding.rule, missing: CAP_UNAVAILABLE });
+      const missing = classifyPrintedTotal(invoice).kind === "valid" ? CAP_UNAVAILABLE : NO_PRINTED_TOTAL;
+      dropped.push({ invoice_id: finding.invoice_id, rule: finding.rule, missing });
       continue;
     }
     kept.push(capped);
@@ -693,21 +694,24 @@ export function capFindings(
 }
 
 function withCapHolds(outcomes: readonly RuleOutcome[], holds: readonly NotEvaluable[]): RuleOutcome[] {
-  const dropped = new Set(holds.map((hold) => hold.rule));
+  const dropped = new Map(holds.map((hold) => [hold.rule, hold.missing]));
   return outcomes.map((outcome) => {
-    if (!dropped.has(outcome.rule) || outcome.outcome !== "finding") return outcome;
-    return { ...outcome, outcome: "not_evaluable", missing: CAP_UNAVAILABLE, not_evaluable: true };
+    const missing = dropped.get(outcome.rule);
+    if (missing === undefined || outcome.outcome !== "finding") return outcome;
+    return { ...outcome, outcome: "not_evaluable", missing, not_evaluable: true };
   });
 }
 
 /**
  * Cap one stored finding at every ceiling that applies to it.
- * Returns null when a ceiling cannot be read, so the uncapped amount is not stored.
+ * Returns null when the invoice has no valid printed total, or when another ceiling cannot be read.
+ * The uncapped amount is not stored.
  * R3 produces one grouped finding per invoice; this does not allocate one total across several findings.
  */
 export function capStoredFinding(invoice: RunInvoice, finding: Finding): Finding | null {
   const total = classifyPrintedTotal(invoice);
-  const invoiceCap = total.kind === "valid" ? total.amount : null;
+  if (total.kind !== "valid") return null;
+  const invoiceCap = total.amount;
   const shape = findingShape(finding);
   let ceiling: Decimal | null;
   if (shape === "invoice") {
@@ -716,13 +720,13 @@ export function capStoredFinding(invoice: RunInvoice, finding: Finding): Finding
     const lineId = finding.line_ids[0];
     const line = lineId === undefined ? null : nonnegativePrinted(invoice, lineId);
     if (line === null) return null;
-    ceiling = invoiceCap === null ? line : minDecimal(line, invoiceCap);
+    ceiling = minDecimal(line, invoiceCap);
   } else {
     const lines = nonnegativeSum(invoice, finding.line_ids);
     if (lines === null) return null;
-    ceiling = invoiceCap === null ? lines : minDecimal(lines, invoiceCap);
+    ceiling = minDecimal(lines, invoiceCap);
   }
-  if (ceiling === null || ceiling.lessThan(0)) return null;
+  if (ceiling.lessThan(0)) return null;
   const amount = amountOf(finding);
   if (amount.lessThan(0)) return null;
   if (amount.lessThanOrEqualTo(ceiling)) return finding;

@@ -5,7 +5,9 @@ import { loadCustomerConfig, type CustomerConfig } from "../config.js";
 import { catalogFromConfig } from "../contracts.js";
 import { ELEMENT_KEYS } from "../elements.js";
 import { findingSchema, type Finding } from "../schema.js";
-import { CAP_UNAVAILABLE } from "./moneyPolicy.js";
+import { AMOUNT_UNDETERMINED, CAP_UNAVAILABLE, NO_PRINTED_TOTAL } from "./moneyPolicy.js";
+import { startReview } from "../review.js";
+import type { ElementRecord } from "../schema.js";
 import { capFindings, capStoredFinding, classifyPrintedTotal, counted, runRules, type RunInvoice, type RunLine } from "./runRules.js";
 
 const harborPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../fixtures/config/harbor_home.yaml");
@@ -131,6 +133,88 @@ describe("money ceilings", () => {
     expect(result.dropped).toEqual([{ invoice_id: "SYN-1", rule: "manual", missing: CAP_UNAVAILABLE }]);
   });
 
+  it("stores no money for a confirmed-absent total, even when the duplicate would otherwise be valid", () => {
+    const line = charge({
+      container: "SLLU0000099",
+      charged_from: "2026-03-01",
+      charged_to: "2026-03-10",
+      days: "10",
+      rate: "200.00",
+      amount: "2000.00",
+    });
+    const early = named(absentTotal(dated(shell("5000.00", [{ ...line, id: "ln_a" }]), "2026-03-01")), "SYN-A");
+    const late = named(absentTotal(dated(shell("5000.00", [{ ...line, id: "ln_b" }]), "2026-03-20")), "SYN-B");
+    const terminal = { ...harbor(), billing_party_kinds: { sample_line: "terminal" as const } };
+    const report = runRules([early, late], terminal, "day1", { "SYN-A": "sample_line", "SYN-B": "sample_line" }, [], catalogFromConfig(terminal), {
+      asOf: "2030-01-01",
+      defenseInvoiceIds: ["SYN-A", "SYN-B"],
+    });
+    expect(report.findings).toEqual([]);
+    expect(report.invoices.map((invoice) => invoice.disputable)).toEqual(["0.00", "0.00"]);
+    expect(report.invoices.map((invoice) => invoice.defense)).toEqual(["0.00", "0.00"]);
+    expect(report.total_disputable).toEqual([{ currency: "USD", amount: "0.00" }]);
+    expect(report.total_defense).toEqual([{ currency: "USD", amount: "0.00" }]);
+    expect(report.needs_info).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ invoice_id: "SYN-B", rule: "R1", missing: expect.stringContaining(`Confirmed absent:`) }),
+      ]),
+    );
+    const reason = report.needs_info.find((note) => note.invoice_id === "SYN-B" && note.rule === "R1")?.missing ?? "";
+    expect(reason).toContain(AMOUNT_UNDETERMINED);
+    expect(report.not_evaluable).toContainEqual({ invoice_id: "SYN-B", rule: "R5", missing: NO_PRINTED_TOTAL });
+    expect(report.findings.some((finding) => finding.disputable_amount === "0.00")).toBe(false);
+  });
+
+  it("stores no money for a confirmed-absent total, even when free time was overbilled", () => {
+    const invoice = named(
+      absentTotal(
+        dated(
+          shell("1600.00", [
+            charge({
+              charged_from: "2026-02-13",
+              charged_to: "2026-02-20",
+              days: "8",
+              rate: "200.00",
+              amount: "1600.00",
+            }),
+          ]),
+          "2026-02-25",
+        ),
+      ),
+      "SYN-1",
+    );
+    invoice.elements.container_availability_date = { state: "present", text: "2026-02-10", value: "2026-02-10", page: 1 };
+    const terminal = { ...harbor(), billing_party_kinds: { sample_line: "terminal" as const } };
+    const report = runRules([invoice], terminal, "day1", { "SYN-1": "sample_line" }, [], catalogFromConfig(terminal), {
+      asOf: "2030-01-01",
+      defenseInvoiceIds: ["SYN-1"],
+    });
+    expect(report.findings).toEqual([]);
+    expect(report.invoices[0]?.disputable).toBe("0.00");
+    expect(report.invoices[0]?.defense).toBe("0.00");
+    expect(report.total_disputable).toEqual([{ currency: "USD", amount: "0.00" }]);
+    expect(report.total_defense).toEqual([{ currency: "USD", amount: "0.00" }]);
+    const reason = report.needs_info.find((note) => note.rule === "R1")?.missing ?? "";
+    expect(reason).toContain("Confirmed absent:");
+    expect(reason).toContain(AMOUNT_UNDETERMINED);
+    expect(report.not_evaluable).toContainEqual({ invoice_id: "SYN-1", rule: "R3", missing: NO_PRINTED_TOTAL });
+    expect(JSON.stringify(report.findings)).not.toContain("0.00");
+  });
+
+  it("refuses to cap a finding when the printed total is unreadable, negative, or absent", () => {
+    const finding = lineFinding("40.00");
+    const unreadable = shell("100.00", [charge()]);
+    unreadable.elements.total_due = { state: "unreadable", text: "see attached", page: 1 };
+    const negative = shell("-5.00", [charge()]);
+    const absent = absentTotal(shell("100.00", [charge()]));
+    expect(capStoredFinding(unreadable, finding)).toBeNull();
+    expect(capStoredFinding(negative, finding)).toBeNull();
+    expect(capStoredFinding(absent, finding)).toBeNull();
+    expect(counted(unreadable, [finding]).toFixed(2)).toBe("0.00");
+    expect(counted(negative, [finding]).toFixed(2)).toBe("0.00");
+    expect(counted(absent, [finding]).toFixed(2)).toBe("0.00");
+  });
+
   it("keeps the counted amount when findings are reordered", () => {
     const invoice = shell("500.00", [charge({ amount: "80.00" }), charge({ id: "ln_2", amount: "40.00" })]);
     const findings = [lineFinding("30.00"), groupFinding("90.00", ["ln_1", "ln_2"]), totalFinding("20.00", ["ln_1", "ln_2"])];
@@ -155,6 +239,24 @@ function shell(total: string, lines: readonly RunLine[]): RunInvoice {
   elements.invoice_date = { state: "present", text: "2026-02-25", value: "2026-02-25", page: 1 };
   elements.applicable_rule = { state: "present", text: "Sample schedule", value: "Sample schedule", page: 1 };
   return { invoice_number: "SYN-1", currency: "USD", elements, lines, unresolved: [] };
+}
+
+function named(invoice: RunInvoice, invoiceNumber: string): RunInvoice {
+  return { ...invoice, invoice_number: invoiceNumber };
+}
+
+function absentTotal(invoice: RunInvoice): RunInvoice {
+  const session = startReview({
+    documentHash: "hash-absent",
+    pages: 1,
+    name: "Reviewer",
+    at: "2026-11-09T21:13:00Z",
+    invoice: { elements: {}, conflicts: [], header_conflicts: [], charge_lines: [], unresolved: [] },
+    elements: { ...invoice.elements, total_due: { state: "suggested_absent", page: null } } as ElementRecord,
+  });
+  session.acknowledge(1);
+  session.confirmAbsent("total_due");
+  return { ...invoice, elements: session.view().elements };
 }
 
 function dated(invoice: RunInvoice, iso: string): RunInvoice {
