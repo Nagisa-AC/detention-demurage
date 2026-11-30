@@ -105,14 +105,14 @@ export function draftFromConfig(config: CustomerConfig): SettingsDraft {
       : config.billing_parties.do_not_pursue.includes(id)
         ? "skip"
         : "covered";
-    carriers.push({ id, stance, kind: config.billing_party_kinds?.[id] ?? "ocean_carrier" });
+    carriers.push({ id, stance, kind: config.billing_party_kinds?.[id] ?? "" });
   }
   for (const id of [...config.billing_parties.pursue, ...config.billing_parties.do_not_pursue]) {
     if (covered.has(id)) continue;
     carriers.push({
       id,
       stance: config.billing_parties.pursue.includes(id) ? "pursue" : "skip",
-      kind: config.billing_party_kinds?.[id] ?? "ocean_carrier",
+      kind: config.billing_party_kinds?.[id] ?? "",
     });
   }
   return {
@@ -203,7 +203,7 @@ export function addCarrier(draft: SettingsDraft): SettingsDraft {
   return { ...draft, carriers: [...draft.carriers, { id: "", stance: "pursue", kind: "" }] };
 }
 
-/** A party added in this form has no kind until staff choose one. Saved parties already show ocean carrier. */
+/** A party has no kind until staff choose one, including ocean carrier. */
 export function carrierKindProblems(draft: SettingsDraft): { path: string; message: string }[] {
   return draft.carriers.flatMap((carrier, index) =>
     carrier.kind === ""
@@ -285,7 +285,7 @@ export function documentFromDraft(draft: SettingsDraft): Record<string, unknown>
   };
   const kinds: Record<string, string> = {};
   for (const carrier of draft.carriers) {
-    if (carrier.kind !== undefined && carrier.kind !== "" && carrier.kind !== "ocean_carrier") {
+    if (carrier.kind !== undefined && carrier.kind !== "") {
       kinds[carrier.id] = carrier.kind;
     }
   }

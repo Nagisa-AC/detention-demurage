@@ -5,6 +5,7 @@ import { parseMoney } from "../normalize/money.js";
 import { forRules } from "../presence.js";
 import type { ConfirmedAbsent } from "../review.js";
 import { findingSchema, type ElementValue, type Finding } from "../schema.js";
+import { FRAGMENTS_UNRESOLVED } from "./moneyPolicy.js";
 
 export type ArithmeticLine = {
   id: string;
@@ -31,7 +32,7 @@ export type ArithmeticInvoice = {
 export type ArithmeticResult =
   | { outcome: "finding"; findings: Finding[] }
   | { outcome: "none" }
-  | { outcome: "not_evaluable" };
+  | { outcome: "not_evaluable"; missing?: string };
 
 const notEvaluable = { outcome: "not_evaluable" } as const;
 const moneyText = /^\d+\.\d{2}$/;
@@ -46,6 +47,7 @@ const none = { outcome: "none" } as const;
  * R3 can dispute the same printed dollars. runRules owns that overlap too.
  */
 export function arithmetic(invoice: ArithmeticInvoice): ArithmeticResult {
+  if (invoice.unresolved.length > 0) return { outcome: "not_evaluable", missing: FRAGMENTS_UNRESOLVED };
   const facts = readFacts(invoice);
   if (facts === null) return notEvaluable;
 

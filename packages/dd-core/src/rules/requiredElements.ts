@@ -1,21 +1,22 @@
-import { Decimal } from "decimal.js";
 import { ELEMENTS, type Applicability, type ElementKey } from "../elements.js";
-import { parseMoney } from "../normalize/money.js";
 import { forRules, type Movement } from "../presence.js";
 import { isConfirmedAbsent, type ConfirmedAbsent } from "../review.js";
 import { findingSchema, type ElementValue, type Finding } from "../schema.js";
 import { part541Elements, type ListedElement } from "./elementLists.js";
+import { AMOUNT_UNDETERMINED, FRAGMENTS_UNRESOLVED } from "./moneyPolicy.js";
 
 export type RuleInvoice = {
   invoice_number: string;
   currency: string;
   lines: readonly { id: string; amount: string }[];
   elements: Record<ElementKey, ElementValue | ConfirmedAbsent>;
+  unresolved?: readonly { page: number }[];
 };
 
 export type RequiredElementsResult =
   | { outcome: "finding"; finding: Finding }
-  | { outcome: "not_evaluable" }
+  | { outcome: "not_evaluable"; missing?: string }
+  | { outcome: "needs_info"; missing: string }
   | { outcome: "none" };
 
 const notEvaluable = { outcome: "not_evaluable" } as const;
@@ -24,7 +25,8 @@ const moneyText = /^\d+\.\d{2}$/;
 /**
  * R1. One finding lists every confirmed absence on the active element list.
  * A suggested absence or an unreadable element on that list blocks the rule.
- * The amount is the printed total, or the sum of the charge lines when that total is confirmed absent.
+ * The amount is the printed total. A confirmed-absent total is reported as needs_info with no dollars.
+ * An unresolved fragment blocks the rule. The line sum is never a recoverable amount.
  * The default list is 46 CFR 541.6. A caller passes the 13-item list for the 2022 statute.
  */
 export function requiredElements(
@@ -32,6 +34,7 @@ export function requiredElements(
   list: readonly ListedElement[] = part541Elements(),
   movement: Movement = "import",
 ): RequiredElementsResult {
+  if ((invoice.unresolved ?? []).length > 0) return { outcome: "not_evaluable", missing: FRAGMENTS_UNRESOLVED };
   const absent: ListedElement[] = [];
   let totalValue: string | undefined;
   let totalAbsent = false;
@@ -55,15 +58,16 @@ export function requiredElements(
 
   if (absent.length === 0) return { outcome: "none" };
   if (!/^[A-Z]{3}$/.test(invoice.currency) || invoice.invoice_number.trim() === "") return notEvaluable;
+  const labels = absent.map((item) => ELEMENTS[item.key].label).join("; ");
+  if (totalAbsent) {
+    return { outcome: "needs_info", missing: `Confirmed absent: ${labels}. ${AMOUNT_UNDETERMINED}` };
+  }
   if (invoice.lines.some((line) => line.id.trim() === "")) return notEvaluable;
 
-  const amount = totalAbsent ? sumLines(invoice.lines, invoice.currency) : printedTotal(totalValue);
+  const amount = printedTotal(totalValue);
   if (amount === null) return notEvaluable;
 
-  const labels = absent.map((item) => ELEMENTS[item.key].label).join("; ");
-  const ending = totalAbsent
-    ? `Invoice total not printed; charge lines sum to ${amount} ${invoice.currency}.`
-    : `Invoice total ${amount} ${invoice.currency}.`;
+  const ending = `Invoice total ${amount} ${invoice.currency}.`;
   return {
     outcome: "finding",
     finding: findingSchema.parse({
@@ -91,18 +95,4 @@ function listedFor(applicability: Applicability, movement: Movement): boolean {
 function printedTotal(value: string | undefined): string | null {
   if (value === undefined || !moneyText.test(value)) return null;
   return value;
-}
-
-function sumLines(lines: readonly { amount: string }[], currency: string): string | null {
-  if (lines.length === 0) return null;
-  let sum = new Decimal("0");
-  for (const line of lines) {
-    const parsed = parseMoney(line.amount);
-    if ("status" in parsed) return null;
-    if (parsed.currency !== null && parsed.currency !== currency) return null;
-    sum = sum.plus(parsed.amount);
-  }
-  const amount = sum.toFixed(2);
-  if (!moneyText.test(amount)) return null;
-  return amount;
 }

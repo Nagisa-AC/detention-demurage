@@ -14,6 +14,7 @@ const open: ExportGate = {
   checks: "ok",
   recorded: true,
   checksCurrent: true,
+  moneyCurrent: true,
   invoiceCount: 8,
   unapproved: 0,
   pendingDocuments: 0,
@@ -28,6 +29,7 @@ describe("report export", () => {
     expect(exportRefusal({ ...open, checks: "failed" })).toBe("The latest checks run did not succeed.");
     expect(exportRefusal({ ...open, recorded: false })).toBe("The latest checks run has no per-invoice amounts. Run checks again.");
     expect(exportRefusal({ ...open, checksCurrent: false })).toBe("Checks have not run on every approved invoice. Run checks again.");
+    expect(exportRefusal({ ...open, moneyCurrent: false })).toBe("Run the checks again before authorizing an amount.");
     expect(exportRefusal({ ...open, invoiceCount: 0 })).toBe("There are no invoices to report.");
     expect(exportRefusal({ ...open, unapproved: 1 })).toBe("An invoice is not approved.");
     expect(exportRefusal({ ...open, pendingDocuments: 1 })).toBe("An upload is waiting for review.");
@@ -49,6 +51,7 @@ describe("report export", () => {
     expect(knownFailure("nope")).toBe("The report could not be built.");
     expect(knownFailure("The report could not be stored.")).toBe("The report could not be stored.");
     expect(knownFailure("This report is too large to build at once.")).toBe("This report is too large to build at once.");
+    expect(knownFailure("Run the checks again before authorizing an amount.")).toBe("Run the checks again before authorizing an amount.");
     const web = fs.readFileSync(path.join(repoRoot, "apps/dd-web/src/report/export.ts"), "utf8");
     expect(web).not.toContain("@react-pdf/renderer");
     expect(web).not.toContain("pdf-lib");

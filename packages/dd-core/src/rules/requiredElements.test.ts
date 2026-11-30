@@ -125,7 +125,7 @@ describe("requiredElements", () => {
     ]);
   });
 
-  it("sums the charge lines when the total is confirmed absent", () => {
+  it("reports a confirmed-absent total as undetermined and does not sum the lines", () => {
     const { invoice, elements } = prepared("missing_elements");
     const missingTotal: ElementRecord = {
       ...elements,
@@ -151,22 +151,25 @@ describe("requiredElements", () => {
       { id: "ln_2", amount: "50.20 USD" },
     ];
     const result = requiredElements(ruleInvoice(reviewed, lines));
-    expect(result.outcome).toBe("finding");
-    if (result.outcome !== "finding") return;
-    expect(result.finding.disputable_amount).toBe("150.30");
-    expect(result.finding.citations).toContain("46 CFR 541.6(c)(1)");
-    expect(result.finding.explain.endsWith("Invoice total not printed; charge lines sum to 150.30 USD.")).toBe(true);
-    expect(result.finding.line_ids).toEqual(["ln_1", "ln_2"]);
+    expect(result.outcome).toBe("needs_info");
+    if (result.outcome !== "needs_info") return;
+    expect(result.missing).toContain("Total amount due");
+    expect(result.missing).toContain("Confirmed absent");
+    expect(result.missing).toContain("The disputable amount is undetermined.");
+    expect(JSON.stringify(result)).not.toContain("150.30");
+    expect(JSON.stringify(result)).not.toContain("disputable_amount");
 
-    expect(requiredElements(ruleInvoice(reviewed, [
-      { id: "ln_1", amount: "100.10" },
-      { id: "ln_2", amount: "not-money" },
-    ]))).toEqual({ outcome: "not_evaluable" });
-    expect(requiredElements(ruleInvoice(reviewed, [
-      { id: "ln_1", amount: "100.10 USD" },
-      { id: "ln_2", amount: "50.20 EUR" },
-    ]))).toEqual({ outcome: "not_evaluable" });
-    expect(requiredElements(ruleInvoice(reviewed, []))).toEqual({ outcome: "not_evaluable" });
+    const unread = { ...reviewed, total_due: { state: "unreadable" as const, text: "SECRET-TOTAL", page: 1 } };
+    const unreadable = requiredElements(ruleInvoice(unread, lines));
+    expect(unreadable).toEqual({ outcome: "not_evaluable" });
+    expect(JSON.stringify(unreadable)).not.toContain("confirmed absent");
+    expect(JSON.stringify(unreadable)).not.toContain("SECRET-TOTAL");
+
+    const fragmented = requiredElements({ ...ruleInvoice(reviewed, lines), unresolved: [{ page: 1 }] });
+    expect(fragmented.outcome).toBe("not_evaluable");
+    if (fragmented.outcome !== "not_evaluable") return;
+    expect(fragmented.missing).toContain("unresolved");
+    expect(JSON.stringify(fragmented)).not.toContain("150.30");
   });
 
   it("returns none when every applicable element is present", () => {

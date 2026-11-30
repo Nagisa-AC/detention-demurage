@@ -1,4 +1,4 @@
-import { customerConfigSchema, isRuleSetId, ruleSetLabel, savedDecisionSchema, type CustomerConfig } from "dd-core";
+import { customerConfigSchema, isRuleSetId, MONEY_POLICY, ruleSetLabel, savedDecisionSchema, type CustomerConfig } from "dd-core";
 import type { ReportFindingSource, SourceInvoice } from "./model.js";
 import { ReportJobError } from "./reasons.js";
 import { REPORT_SERIES, type RateBand } from "./wording.js";
@@ -71,6 +71,7 @@ type Convention = {
 
 type Summary = {
   timeLimitPolicy: string | null;
+  moneyPolicy: string | null;
   settingsVersion: number | null;
   invoice_ids: string[];
   total: { day0: { currency: string; amount: string }[]; day1: { currency: string; amount: string }[] };
@@ -171,6 +172,7 @@ async function rulesRun(sql: Sql, customerId: string, runId: string): Promise<Su
   if (row === undefined || row.finished_at === null) throw new ReportJobError("build");
   const summary = parseSummary(row.page_records);
   if (summary === null) throw new ReportJobError("build");
+  if (summary.moneyPolicy !== MONEY_POLICY) throw new ReportJobError("money");
   return { ...summary, id: row.id, finishedAt: row.finished_at };
 }
 
@@ -456,6 +458,7 @@ function parseSummary(value: unknown): Summary | null {
     total: { day0, day1 },
     invoices: { day0: invoices0, day1: invoices1 },
     timeLimitPolicy: typeof value.time_limit_policy === "string" ? value.time_limit_policy : null,
+    moneyPolicy: typeof value.money_policy === "string" ? value.money_policy : null,
   };
 }
 

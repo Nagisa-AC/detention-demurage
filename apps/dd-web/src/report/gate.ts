@@ -1,9 +1,13 @@
+import { RUN_CHECKS_FOR_MONEY } from "dd-core";
+
 export type ExportGate = {
   firmReady: boolean;
   hasSettings: boolean;
   checks: "missing" | "running" | "failed" | "ok";
   recorded: boolean;
   checksCurrent: boolean;
+  /** False when the latest successful rules run is not the current money policy. */
+  moneyCurrent: boolean;
   invoiceCount: number;
   unapproved: number;
   pendingDocuments: number;
@@ -18,6 +22,7 @@ export function exportRefusal(gate: ExportGate): string | null {
   if (gate.checks === "failed") return "The latest checks run did not succeed.";
   if (!gate.recorded) return "The latest checks run has no per-invoice amounts. Run checks again.";
   if (!gate.checksCurrent) return "Checks have not run on every approved invoice. Run checks again.";
+  if (!gate.moneyCurrent) return RUN_CHECKS_FOR_MONEY;
   if (gate.invoiceCount === 0) return "There are no invoices to report.";
   if (gate.unapproved > 0) return "An invoice is not approved.";
   if (gate.pendingDocuments > 0) return "An upload is waiting for review.";

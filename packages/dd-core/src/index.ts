@@ -75,6 +75,20 @@ export {
 } from "./rules/ruleSet.js";
 
 export {
+  AMOUNT_UNDETERMINED,
+  CAP_UNAVAILABLE,
+  NO_PRINTED_TOTAL,
+  FRAGMENTS_UNRESOLVED,
+  MONEY_POLICY,
+  R5_OVERLAP_UNDETERMINED,
+  RUN_CHECKS_FOR_MONEY,
+  SET_BILLER_KIND,
+  TOTAL_NEGATIVE,
+  TOTAL_UNREADABLE,
+  TOTAL_UNRESOLVED,
+} from "./rules/moneyPolicy.js";
+
+export {
   CONTRACT_REVIEW_LABEL,
   DATE_BASIS,
   DEFENSE_ONLY_LABEL,
@@ -113,7 +127,7 @@ export type { ArithmeticInvoice, ArithmeticLine, ArithmeticResult } from "./rule
 export { duplicates } from "./rules/duplicates.js";
 export type { DuplicateInvoice, DuplicateLine, DuplicateResult, ReissueLink } from "./rules/duplicates.js";
 
-export { present, runRules } from "./rules/runRules.js";
+export { capStoredFinding, classifyPrintedTotal, counted, present, runRules } from "./rules/runRules.js";
 export type {
   ReportElement,
   ReportFinding,

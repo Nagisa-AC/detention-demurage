@@ -73,6 +73,7 @@ describe("rules run", () => {
     expect(success.summary.reissue_link_ids).toEqual([]);
     expect(success.summary.run_date).toBe("2026-11-30");
     expect(success.summary.time_limit_policy).toBe("time-limits-v1");
+    expect(success.summary.money_policy).toBe("money-v1");
     expect(success.summary.date_basis).toBe("charge_days");
     expect(success.summary.inputs_loaded_at).toBe("2026-11-30T16:00:00.000Z");
     expect(success.summary.eligibility_revision).toBe("0");

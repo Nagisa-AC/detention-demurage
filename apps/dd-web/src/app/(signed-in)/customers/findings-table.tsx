@@ -38,7 +38,10 @@ export function FindingsTable({
     all: narrowed.length,
     findings: narrowed.filter((row) => slice(row, convention).checks.length > 0).length,
     clear: narrowed.filter((row) => slice(row, convention).checks.length === 0).length,
-    review: narrowed.filter((row) => slice(row, convention).needsInfo).length,
+    review: narrowed.filter((row) => {
+      const view = slice(row, convention);
+      return view.needsInfo || view.notes.length > 0;
+    }).length,
     manual: narrowed.filter((row) => slice(row, convention).manual).length,
     refused: narrowed.filter((row) => isRefused(row, convention)).length,
   };
@@ -265,6 +268,11 @@ function FindingRow({
             <div className="why">{item.reason}</div>
           </div>
         ))}
+        {view.notes.map((note) => (
+          <div key={note} className="why">
+            {note}
+          </div>
+        ))}
         {(view.limits ?? []).map((limit) => (
           <div key={limit.findingId} className="why">
             {limitLines(limit, today).join(" · ")}
@@ -285,9 +293,13 @@ function FindingRow({
         {view.recorded ? (
           shown !== null ? (
             <span className={warn ? "pill warn" : "pill"}>{formatAmount(shown)}</span>
+          ) : view.undetermined && view.amounts.length === 0 ? (
+            <span className="none">Undetermined</span>
           ) : (
             <span className="none">—</span>
           )
+        ) : view.undetermined && view.amounts.length === 0 ? (
+          <span className="none">Undetermined</span>
         ) : view.amounts.length === 0 ? (
           <span className="none">—</span>
         ) : (
@@ -373,7 +385,7 @@ function statusOf(row: FindingsTableRow, view: ReturnType<typeof slice>, warn: b
   if (view.recorded ? view.doNotPursue : row.refused) return "Do not pursue";
   if (view.supersededBy !== "") return `Superseded by ${view.supersededBy}`;
   if (view.manual) return "Needs manual entry";
-  if (view.needsInfo && view.checks.length === 0) return "Needs review";
+  if ((view.needsInfo || view.notes.length > 0) && view.checks.length === 0) return "Needs review";
   if (warn && view.checks.length > 0) return "Changes with day count";
   if (view.checks.length > 0) return "Ready for a case";
   return "Passed every check";
@@ -383,7 +395,7 @@ function inTab(row: FindingsTableRow, tab: Tab, convention: "day0" | "day1"): bo
   const view = slice(row, convention);
   if (tab === "findings") return view.checks.length > 0;
   if (tab === "clear") return view.checks.length === 0;
-  if (tab === "review") return view.needsInfo;
+  if (tab === "review") return view.needsInfo || view.notes.length > 0;
   if (tab === "manual") return view.manual;
   if (tab === "refused") return isRefused(row, convention);
   return true;

@@ -5,6 +5,7 @@ import { parseMoney } from "../normalize/money.js";
 import { forRules } from "../presence.js";
 import type { ConfirmedAbsent } from "../review.js";
 import { findingSchema, type ElementValue, type Finding } from "../schema.js";
+import { R5_OVERLAP_UNDETERMINED } from "./moneyPolicy.js";
 
 export type DuplicateLine = {
   id: string;
@@ -13,6 +14,7 @@ export type DuplicateLine = {
   charged_from: string;
   charged_to: string;
   rate: string;
+  amount: string;
   container_page: number;
   from_page: number;
   to_page: number;
@@ -34,10 +36,15 @@ export type ReissueLink = {
   reissue_of: string;
 };
 
+export type DuplicateNeedsInfo = {
+  invoice_id: string;
+  missing: string;
+};
+
 export type DuplicateResult =
-  | { outcome: "finding"; findings: Finding[]; not_evaluable: string[] }
-  | { outcome: "none"; not_evaluable: string[] }
-  | { outcome: "not_evaluable"; not_evaluable: string[] };
+  | { outcome: "finding"; findings: Finding[]; not_evaluable: string[]; needs_info: DuplicateNeedsInfo[] }
+  | { outcome: "none"; not_evaluable: string[]; needs_info: DuplicateNeedsInfo[] }
+  | { outcome: "not_evaluable"; not_evaluable: string[]; needs_info: DuplicateNeedsInfo[] };
 
 const moneyText = /^\d+\.\d{2}$/;
 const isoDate = /^\d{4}-\d{2}-\d{2}$/;
@@ -63,13 +70,14 @@ export function duplicates(invoices: readonly DuplicateInvoice[], reissues: read
   }
 
   const unresolved = new Set<string>();
+  const indeterminate = new Set<string>();
   const overlaps = new Map<string, Overlap>();
   for (let leftIndex = 0; leftIndex < ready.length; leftIndex += 1) {
     for (let rightIndex = leftIndex + 1; rightIndex < ready.length; rightIndex += 1) {
       const left = ready[leftIndex];
       const right = ready[rightIndex];
       if (left === undefined || right === undefined) continue;
-      compare(left, right, reissues, overlaps, unresolved);
+      compare(left, right, reissues, overlaps, unresolved, indeterminate);
     }
   }
 
@@ -85,9 +93,14 @@ export function duplicates(invoices: readonly DuplicateInvoice[], reissues: read
   }
 
   const notEvaluable = uniqueSorted([...blocked, ...unresolved]);
-  if (findings.length > 0) return { outcome: "finding", findings, not_evaluable: notEvaluable };
-  if (notEvaluable.length > 0) return { outcome: "not_evaluable", not_evaluable: notEvaluable };
-  return { outcome: "none", not_evaluable: [] };
+  const needsInfo = [...indeterminate].sort().map((invoiceId) => ({
+    invoice_id: invoiceId,
+    missing: R5_OVERLAP_UNDETERMINED,
+  }));
+  if (findings.length > 0) return { outcome: "finding", findings, not_evaluable: notEvaluable, needs_info: needsInfo };
+  if (notEvaluable.length > 0) return { outcome: "not_evaluable", not_evaluable: notEvaluable, needs_info: needsInfo };
+  if (needsInfo.length > 0) return { outcome: "none", not_evaluable: [], needs_info: needsInfo };
+  return { outcome: "none", not_evaluable: [], needs_info: [] };
 }
 
 type ReadyLine = {
@@ -97,6 +110,9 @@ type ReadyLine = {
   from: string;
   to: string;
   rate: Decimal;
+  amount: Decimal;
+  /** True when the printed amount equals the date span times the rate. A waived line is not here. */
+  exact: boolean;
   containerPage: number;
   fromPage: number;
   toPage: number;
@@ -177,7 +193,12 @@ function readLines(invoice: DuplicateInvoice): ReadyLine[] | null {
     const to = parseDate(line.charged_to);
     if (isUnreadable(from) || isUnreadable(to) || from > to) return null;
     const rate = parseMoney(line.rate);
+    const amount = parseMoney(line.amount);
     if ("status" in rate || (rate.currency !== null && rate.currency !== invoice.currency)) return null;
+    if ("status" in amount || (amount.currency !== null && amount.currency !== invoice.currency)) return null;
+    if (amount.amount.isNegative()) return null;
+    if (amount.amount.isZero()) continue;
+    const span = dayCount(from, to, "day1");
     lines.push({
       id: line.id,
       container: line.container,
@@ -185,6 +206,8 @@ function readLines(invoice: DuplicateInvoice): ReadyLine[] | null {
       from,
       to,
       rate: rate.amount,
+      amount: amount.amount,
+      exact: amount.amount.equals(times(rate.amount, span)),
       containerPage: line.container_page,
       fromPage: line.from_page,
       toPage: line.to_page,
@@ -200,6 +223,7 @@ function compare(
   reissues: readonly ReissueLink[],
   overlaps: Map<string, Overlap>,
   unresolved: Set<string>,
+  indeterminate: Set<string>,
 ): void {
   if (left.party !== right.party || left.currency !== right.currency) return;
   if (linked(reissues, left.number, right.number)) return;
@@ -217,6 +241,10 @@ function compare(
       if (line.container !== other.container || line.charge !== other.charge) continue;
       const days = overlapDays(line.from, line.to, other.from, other.to);
       if (days.length === 0) continue;
+      if (!line.exact || !other.exact) {
+        indeterminate.add(later.number);
+        continue;
+      }
       const overlap = bucket(overlaps, later, line);
       for (const day of days) overlap.days.add(day);
       const range = `${other.from} through ${other.to}`;
