@@ -1,5 +1,5 @@
 import { GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
-import { customerConfigSchema, type CustomerConfig } from "dd-core";
+import { customerConfigSchema, MONEY_POLICY, RUN_CHECKS_FOR_MONEY, type CustomerConfig } from "dd-core";
 import { readLatestFirm, type FirmProfile } from "../firm";
 import { uploadConfig, webS3 } from "../intake/aws";
 import { isUuid } from "../intake/limits";
@@ -25,6 +25,7 @@ const FAILURES = new Set([
   "The report could not be built.",
   "The report could not be stored.",
   "This report is too large to build at once.",
+  RUN_CHECKS_FOR_MONEY,
 ]);
 
 export function reportObjectKey(customerId: string, exportId: string, ext: "pdf" | "csv"): string {
@@ -190,6 +191,7 @@ function gateOf(input: {
     checks: input.run === null ? "missing" : input.run.state,
     recorded: input.run?.state === "ok" && recorded,
     checksCurrent: input.run?.state === "ok" && recorded && checksCurrent,
+    moneyCurrent: input.run?.state === "ok" && input.run.moneyPolicy === MONEY_POLICY,
     invoiceCount: input.invoices.length,
     unapproved: input.invoices.filter((invoice) => !invoice.approved).length,
     pendingDocuments: input.pending,
@@ -232,6 +234,7 @@ type RulesRun = {
   finishedAt: Date;
   state: "running" | "failed" | "ok";
   summary: Summary | null;
+  moneyPolicy: string | null;
 };
 
 type Summary = {
@@ -254,11 +257,12 @@ async function latestRulesRun(sql: ReviewSql, customerId: string): Promise<Rules
   );
   const row = result.rows[0];
   if (row === undefined) return null;
-  if (row.finished_at === null) return { id: row.id, finishedAt: new Date(0), state: "running", summary: null };
+  const moneyPolicy = isRecord(row.page_records) && typeof row.page_records.money_policy === "string" ? row.page_records.money_policy : null;
+  if (row.finished_at === null) return { id: row.id, finishedAt: new Date(0), state: "running", summary: null, moneyPolicy };
   if (isRecord(row.page_records) && row.page_records.failed === true) {
-    return { id: row.id, finishedAt: row.finished_at, state: "failed", summary: null };
+    return { id: row.id, finishedAt: row.finished_at, state: "failed", summary: null, moneyPolicy };
   }
-  return { id: row.id, finishedAt: row.finished_at, state: "ok", summary: parseSummary(row.page_records) };
+  return { id: row.id, finishedAt: row.finished_at, state: "ok", summary: parseSummary(row.page_records), moneyPolicy };
 }
 
 async function currentConfig(sql: ReviewSql, customerId: string): Promise<{ version: number; config: CustomerConfig } | null> {

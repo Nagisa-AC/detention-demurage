@@ -90,6 +90,60 @@ describe("report job", () => {
     }
   }, 60_000);
 
+  it("refuses a new report for a pre-H1 rules run and leaves the existing report unchanged", async () => {
+    const fixture = new Uint8Array(fs.readFileSync(path.join(repoRoot, "fixtures/synthetic/clean.pdf")));
+    const held = await seed("job_old_money");
+    try {
+      expect(await runReport({
+        pool,
+        claimed: held.claimed,
+        download: async () => fixture,
+        put: async () => undefined,
+      })).toBe("finished");
+      const before = await pool.query<{ id: string; report_number: string; pdf_sha256: string; csv_sha256: string }>(
+        `SELECT id, report_number, pdf_sha256, csv_sha256 FROM "ReportExport" WHERE customer_id = $1`,
+        [held.customerId],
+      );
+      await pool.query(`UPDATE "ProcessingRun" SET page_records = page_records - 'money_policy' WHERE id = $1`, [held.rulesRunId]);
+      const again = await claimReport(held.customerId, held.rulesRunId);
+      expect(await runReport({
+        pool,
+        claimed: again,
+        download: async () => fixture,
+        put: async () => { throw new Error("should not store"); },
+      })).toBe("finished");
+      const failed = await pool.query<{ page_records: { reason?: string } }>(
+        `SELECT page_records FROM "ProcessingRun" WHERE id = $1`,
+        [again.id],
+      );
+      expect(failed.rows[0]?.page_records.reason).toBe(REPORT_FAILURES.money);
+
+      await pool.query(
+        `UPDATE "ProcessingRun" SET page_records = jsonb_set(page_records, '{money_policy}', '"money-v0"') WHERE id = $1`,
+        [held.rulesRunId],
+      );
+      const other = await claimReport(held.customerId, held.rulesRunId);
+      expect(await runReport({
+        pool,
+        claimed: other,
+        download: async () => fixture,
+        put: async () => { throw new Error("should not store"); },
+      })).toBe("finished");
+      const refused = await pool.query<{ page_records: { reason?: string } }>(
+        `SELECT page_records FROM "ProcessingRun" WHERE id = $1`,
+        [other.id],
+      );
+      expect(refused.rows[0]?.page_records.reason).toBe(REPORT_FAILURES.money);
+      const after = await pool.query<{ id: string; report_number: string; pdf_sha256: string; csv_sha256: string }>(
+        `SELECT id, report_number, pdf_sha256, csv_sha256 FROM "ReportExport" WHERE customer_id = $1`,
+        [held.customerId],
+      );
+      expect(after.rows).toEqual(before.rows);
+    } finally {
+      await clear(held.customerId);
+    }
+  }, 60_000);
+
   it("saves a fixed reason when the rules run is missing, and when the invoices are too large", async () => {
     const missing = await seed("job_missing");
     try {
@@ -157,6 +211,19 @@ describe("report job", () => {
   });
 });
 
+async function claimReport(
+  customerId: string,
+  rulesRunId: string,
+): Promise<{ kind: "report"; id: string; customerId: string; attempts: number; leaseToken: string }> {
+  const token = randomUUID();
+  const report = await pool.query<{ id: string }>(
+    `INSERT INTO "ProcessingRun" (customer_id, kind, attempts, lease_token, leased_at, page_records)
+     VALUES ($1, 'report', 1, $2::uuid, now(), $3::jsonb) RETURNING id`,
+    [customerId, token, JSON.stringify({ rules_run_id: rulesRunId, firm_profile_version: 1, actor: "Ada" })],
+  );
+  return { kind: "report", id: required(report.rows[0]?.id), customerId, attempts: 1, leaseToken: token };
+}
+
 async function seed(configId: string): Promise<{ customerId: string; rulesRunId: string; claimed: { kind: "report"; id: string; customerId: string; attempts: number; leaseToken: string } }> {
   const config = loadCustomerConfig(path.join(repoRoot, "fixtures/config/harbor_home.yaml"));
   const customer = await pool.query<{ id: string }>(
@@ -184,6 +251,7 @@ async function seed(configId: string): Promise<{ customerId: string; rulesRunId:
   const invoiceId = required(invoice.rows[0]?.id);
   const summary = {
     failed: false,
+    money_policy: "money-v1",
     settings_version: 1,
     invoice_ids: [invoiceId],
     total_disputable: {

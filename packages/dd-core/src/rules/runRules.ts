@@ -116,7 +116,7 @@ export type NotEvaluable = {
   invoice_id: string;
   /** Database id. Absent on a run saved before this field. Matching uses it when present. */
   invoice_db_id?: string;
-  rule: RuleOutcome["rule"];
+  rule: Finding["rule"];
   missing?: string;
 };
 
@@ -189,20 +189,9 @@ export function runRules(
   }
 
   const byInvoice = new Map(invoices.map((invoice) => [invoice.invoice_number, invoice]));
-  const capHolds: NotEvaluable[] = [];
-  const findings: Finding[] = [];
-  for (const finding of rawFindings) {
-    const invoice = byInvoice.get(finding.invoice_id);
-    if (invoice === undefined) continue;
-    const capped = capStoredFinding(invoice, finding);
-    if (capped === null) {
-      if (finding.rule !== "manual") {
-        capHolds.push({ invoice_id: finding.invoice_id, rule: finding.rule, missing: CAP_UNAVAILABLE });
-      }
-      continue;
-    }
-    findings.push(capped);
-  }
+  const capped = capFindings(byInvoice, rawFindings);
+  const capHolds = capped.dropped;
+  const findings = capped.kept;
   const stamps = new Map<Finding, TimeLimitStamp & { defense_only: boolean }>();
   for (const finding of findings) {
     const stamp = limitOf(finding, byInvoice.get(finding.invoice_id), config, parties[finding.invoice_id] ?? "", asOf);
@@ -245,7 +234,11 @@ export function runRules(
     const row = judged[index];
     const countedRow = countedRows[index];
     if (row === undefined || countedRow === undefined) throw new Error("Every invoice is judged.");
-    const outcomes = [...row.outcomes, r5Outcome(invoice, r5Findings, r5Blocked, selections.get(invoice.invoice_number), duplicateResult.needs_info)];
+    const holds = capHolds.filter((note) => note.invoice_id === invoice.invoice_number);
+    const outcomes = withCapHolds(
+      [...row.outcomes, r5Outcome(invoice, r5Findings, r5Blocked, selections.get(invoice.invoice_number), duplicateResult.needs_info)],
+      holds,
+    );
     for (const outcome of outcomes) {
       if (outcome.outcome === "not_evaluable" || outcome.not_evaluable === true) {
         notEvaluable.push({
@@ -267,8 +260,8 @@ export function runRules(
       if (needsInfo.some((item) => item.invoice_id === invoice.invoice_number && item.rule === "R5")) continue;
       needsInfo.push({ invoice_id: invoice.invoice_number, rule: "R5", missing: note.missing });
     }
-    for (const note of capHolds) {
-      if (note.invoice_id !== invoice.invoice_number) continue;
+    for (const note of holds) {
+      if (note.rule !== "manual") continue;
       notEvaluable.push(note);
     }
     return toReportInvoice(invoice, outcomes, countedRow, row.ruleSet);
@@ -677,6 +670,34 @@ export function counted(invoice: RunInvoice, findings: readonly Finding[]): Deci
   if (total.kind === "valid") return minDecimal(raw, total.amount);
   if (total.kind === "confirmed_absent") return raw;
   return zero;
+}
+
+/** Keep findings that fit their ceilings. A finding that cannot be capped is a visible hold, including a manual one. */
+export function capFindings(
+  invoices: ReadonlyMap<string, RunInvoice>,
+  findings: readonly Finding[],
+): { kept: Finding[]; dropped: NotEvaluable[] } {
+  const kept: Finding[] = [];
+  const dropped: NotEvaluable[] = [];
+  for (const finding of findings) {
+    const invoice = invoices.get(finding.invoice_id);
+    if (invoice === undefined) continue;
+    const capped = capStoredFinding(invoice, finding);
+    if (capped === null) {
+      dropped.push({ invoice_id: finding.invoice_id, rule: finding.rule, missing: CAP_UNAVAILABLE });
+      continue;
+    }
+    kept.push(capped);
+  }
+  return { kept, dropped };
+}
+
+function withCapHolds(outcomes: readonly RuleOutcome[], holds: readonly NotEvaluable[]): RuleOutcome[] {
+  const dropped = new Set(holds.map((hold) => hold.rule));
+  return outcomes.map((outcome) => {
+    if (!dropped.has(outcome.rule) || outcome.outcome !== "finding") return outcome;
+    return { ...outcome, outcome: "not_evaluable", missing: CAP_UNAVAILABLE, not_evaluable: true };
+  });
 }
 
 /**

@@ -2,9 +2,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { loadCustomerConfig, type CustomerConfig } from "../config.js";
+import { catalogFromConfig } from "../contracts.js";
 import { ELEMENT_KEYS } from "../elements.js";
 import { findingSchema, type Finding } from "../schema.js";
-import { capStoredFinding, classifyPrintedTotal, counted, runRules, type RunInvoice, type RunLine } from "./runRules.js";
+import { CAP_UNAVAILABLE } from "./moneyPolicy.js";
+import { capFindings, capStoredFinding, classifyPrintedTotal, counted, runRules, type RunInvoice, type RunLine } from "./runRules.js";
 
 const harborPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../fixtures/config/harbor_home.yaml");
 
@@ -88,6 +90,45 @@ describe("money ceilings", () => {
     ]);
     expect(JSON.stringify(report)).not.toContain("confirmed absent");
     expect(report.total_disputable).toEqual([{ currency: "USD", amount: "0.00" }]);
+  });
+
+  it("marks the rule not evaluable when its finding cannot be capped", () => {
+    const invoice = dated(
+      shell("5000.00", [
+        charge({ id: "ln_1", charged_from: "2026-02-13", charged_to: "2026-02-20", days: "8", rate: "200.00", amount: "2000.00" }),
+        charge({ id: "ln_2", charged_from: "2026-02-21", charged_to: "2026-02-22", days: "2", rate: "200.00", amount: "-1.00" }),
+      ]),
+      "2026-02-25",
+    );
+    invoice.elements.container_availability_date = { state: "present", text: "2026-02-10", value: "2026-02-10", page: 1 };
+    const report = runRules([invoice], harbor(), "day1", { "SYN-1": "sample_line" }, [], catalogFromConfig(harbor()));
+    expect(report.findings.some((finding) => finding.rule === "R3")).toBe(false);
+    expect(report.invoices[0]?.outcomes.find((item) => item.rule === "R3")).toMatchObject({
+      outcome: "not_evaluable",
+      missing: CAP_UNAVAILABLE,
+    });
+    expect(report.not_evaluable).toContainEqual({ invoice_id: "SYN-1", rule: "R3", missing: CAP_UNAVAILABLE });
+  });
+
+  it("leaves a visible reason when a manual finding cannot be capped", () => {
+    const invoice = shell("100.00", [charge({ amount: "10.00 EUR" })]);
+    const manual = findingSchema.parse({
+      rule: "manual",
+      rule_version: 1,
+      ground: "billing_error",
+      citations: ["schedule"],
+      invoice_id: "SYN-1",
+      line_ids: ["ln_1"],
+      expected: "0.00",
+      actual: "40.00",
+      disputable_amount: "40.00",
+      currency: "USD",
+      evidence: [{ page: 1, field: "amount" }],
+      explain: "Staff entered this.",
+    });
+    const result = capFindings(new Map([[invoice.invoice_number, invoice]]), [manual]);
+    expect(result.kept).toEqual([]);
+    expect(result.dropped).toEqual([{ invoice_id: "SYN-1", rule: "manual", missing: CAP_UNAVAILABLE }]);
   });
 
   it("keeps the counted amount when findings are reordered", () => {
