@@ -233,15 +233,15 @@ export function billingPartyListed(config: CustomerConfig, partyId: string): boo
 }
 
 /**
- * A party already listed in the config is an ocean carrier until staff set a kind.
- * A party with no entry returns null. Callers must not treat that as an ocean carrier.
+ * The kind stored for a listed party. A missing kind is null, not an ocean carrier.
+ * A party that is not in the config is also null. Callers must not invent a kind.
  */
 export function billerKind(config: CustomerConfig, partyId: string): BillerKind | null {
   if (!billingPartyListed(config, partyId)) return null;
-  return config.billing_party_kinds?.[partyId] ?? "ocean_carrier";
+  return config.billing_party_kinds?.[partyId] ?? null;
 }
 
-/** One row per party named in the config. A listed party with no kind is an ocean carrier. */
+/** One row per party that has a stored kind. A listed party with no kind is left out. */
 export function listedBillingParties(config: CustomerConfig): { id: string; kind: BillerKind }[] {
   const ids = [
     ...config.authorization.covers,

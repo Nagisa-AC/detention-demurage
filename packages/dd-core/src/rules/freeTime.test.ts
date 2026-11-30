@@ -28,6 +28,54 @@ const citation = "Sample Line Logistics demurrage schedule SL-1";
 const others = ["clean", "missing_elements", "late_37", "arithmetic", "duplicate_a", "duplicate_b", "split_row"];
 
 describe("freeTime", () => {
+  it("returns one finding for an invoice", () => {
+    const result = judge(overbill(), harbor(), party, "day1");
+    expect(result.outcome).toBe("finding");
+    if (result.outcome !== "finding") return;
+    expect(result.findings).toHaveLength(1);
+  });
+
+  it("prices only billed days after free time, at their tariff index", () => {
+    const first = overbill().lines[0];
+    if (first === undefined) throw new Error("overbill has a line");
+    const lateStart = {
+      ...overbill(),
+      lines: [{ ...first, charged_from: "2026-02-18", charged_to: "2026-02-20", amount: "1000.00" }],
+    };
+    const day1 = judge(lateStart, harbor(), party, "day1");
+    const day0 = judge(lateStart, harbor(), party, "day0");
+    expect(day1).toMatchObject({
+      outcome: "finding",
+      findings: [{ disputable_amount: "350.00", expected: expect.stringContaining("650.00 USD") }],
+    });
+    expect(day0).toMatchObject({
+      outcome: "finding",
+      findings: [{ disputable_amount: "450.00", expected: expect.stringContaining("550.00 USD") }],
+    });
+  });
+
+  it("prices billed days inside free time at zero", () => {
+    const first = overbill().lines[0];
+    if (first === undefined) throw new Error("overbill has a line");
+    const inside = {
+      ...overbill(),
+      lines: [{ ...first, charged_from: "2026-02-10", charged_to: "2026-02-12", amount: "300.00" }],
+    };
+    expect(judge(inside, harbor(), party, "day1")).toMatchObject({
+      outcome: "finding",
+      findings: [{ disputable_amount: "300.00", expected: expect.stringContaining("0 chargeable days, 0.00 USD") }],
+    });
+    expect(judge(inside, harbor(), party, "day0")).toMatchObject({
+      outcome: "finding",
+      findings: [{ disputable_amount: "300.00" }],
+    });
+  });
+
+  it("is not evaluable while a fragment is unresolved", () => {
+    const result = judge({ ...overbill(), unresolved: [{ page: 2 }] }, harbor(), party, "day1");
+    expect(result).toEqual({ outcome: "not_evaluable", missing: "A charge line on this invoice is unresolved. The checks are held." });
+  });
+
   it("prices free_time_overbill at 500 under day 1 and 750 under day 0", () => {
     const invoice = overbill();
     const config = harbor();

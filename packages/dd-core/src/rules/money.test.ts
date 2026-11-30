@@ -1,0 +1,196 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { loadCustomerConfig, type CustomerConfig } from "../config.js";
+import { ELEMENT_KEYS } from "../elements.js";
+import { findingSchema, type Finding } from "../schema.js";
+import { capStoredFinding, classifyPrintedTotal, counted, runRules, type RunInvoice, type RunLine } from "./runRules.js";
+
+const harborPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../fixtures/config/harbor_home.yaml");
+
+describe("money ceilings", () => {
+  it("caps a stored line finding by the line and by the invoice total", () => {
+    const invoice = shell("25.00", [charge({ amount: "80.00" })]);
+    const finding = lineFinding("70.00");
+    const capped = capStoredFinding(invoice, finding);
+    expect(capped?.disputable_amount).toBe("25.00");
+    expect(capped?.explain).toContain("8 × 10.00");
+    expect(capped?.explain).toContain("The recovery amount is capped at 25.00 USD.");
+    expect(counted(invoice, capped === null ? [] : [capped]).toFixed(2)).toBe("25.00");
+  });
+
+  it("caps a grouped finding by the combined lines and by the invoice total", () => {
+    const lines = [charge({ id: "ln_1", amount: "30.00" }), charge({ id: "ln_2", amount: "40.00" })];
+    const wide = shell("200.00", lines);
+    const tight = shell("50.00", lines);
+    const finding = groupFinding("80.00", ["ln_1", "ln_2"]);
+    expect(capStoredFinding(wide, finding)?.disputable_amount).toBe("70.00");
+    expect(capStoredFinding(tight, finding)?.disputable_amount).toBe("50.00");
+  });
+
+  it("caps an invoice-level total finding at the invoice total, not at the single line", () => {
+    const invoice = shell("90.00", [charge({ amount: "40.00" })]);
+    const line = lineFinding("70.00");
+    const total = totalFinding("50.00", ["ln_1"]);
+    expect(capStoredFinding(invoice, line)?.disputable_amount).toBe("40.00");
+    expect(capStoredFinding(invoice, total)?.disputable_amount).toBe("50.00");
+    expect(capStoredFinding(invoice, total)?.explain).not.toContain("capped");
+  });
+
+  it("gives a zero printed total zero disputable and defense amounts", () => {
+    const invoice = dated(shell("0.00", [charge({ amount: "80.00" })]), "2026-02-25");
+    for (const convention of ["day0", "day1"] as const) {
+      const open = runRules([invoice], harbor(), convention, { "SYN-1": "sample_line" }, []);
+      expect(open.invoices[0]?.disputable).toBe("0.00");
+      expect(open.invoices[0]?.defense).toBe("0.00");
+      expect(open.total_disputable).toEqual([{ currency: "USD", amount: "0.00" }]);
+      expect(open.total_defense).toEqual([{ currency: "USD", amount: "0.00" }]);
+      expect(open.findings.every((finding) => finding.disputable_amount === "0.00")).toBe(true);
+      expect(open.findings.some((finding) => finding.explain.includes("capped at 0.00 USD"))).toBe(true);
+    }
+    const terminal = { ...harbor(), billing_party_kinds: { sample_line: "terminal" as const } };
+    const defense = runRules([invoice], terminal, "day1", { "SYN-1": "sample_line" }, [], undefined, {
+      asOf: "2030-01-01",
+      defenseInvoiceIds: ["SYN-1"],
+    });
+    expect(defense.invoices[0]?.defense).toBe("0.00");
+    expect(defense.findings.some((finding) => finding.defense_only)).toBe(true);
+    expect(defense.total_defense).toEqual([{ currency: "USD", amount: "0.00" }]);
+    expect(defense.total_disputable).toEqual([{ currency: "USD", amount: "0.00" }]);
+  });
+
+  it("does not let an unreadable line or a mismatched currency bypass the cap", () => {
+    const invoice = shell("100.00", [charge({ amount: "10.00 EUR" })]);
+    expect(capStoredFinding(invoice, lineFinding("50.00"))).toBeNull();
+    expect(counted(invoice, [lineFinding("50.00")]).toFixed(2)).toBe("0.00");
+
+    const wrongTotal = shell("100.00 EUR", [charge({ amount: "80.00" })]);
+    expect(classifyPrintedTotal(wrongTotal).kind).toBe("unresolved");
+    expect(counted(wrongTotal, [lineFinding("50.00")]).toFixed(2)).toBe("0.00");
+
+    const negative = shell("-5.00", [charge({ amount: "80.00" })]);
+    expect(classifyPrintedTotal(negative).kind).toBe("negative");
+    expect(counted(negative, [lineFinding("50.00")]).toFixed(2)).toBe("0.00");
+  });
+
+  it("holds an unreadable total and does not call it confirmed absent", () => {
+    const invoice = dated(shell("100.00", [charge()]), "2026-02-25");
+    invoice.elements.total_due = { state: "unreadable", text: "see attached", page: 1 };
+    const report = runRules([invoice], harbor(), "day1", { "SYN-1": "sample_line" }, []);
+    expect(report.findings).toEqual([]);
+    expect(report.needs_info).toEqual([]);
+    expect(report.not_evaluable.map((note) => note.missing)).toEqual([
+      "The invoice total could not be read. The checks are held.",
+      "The invoice total could not be read. The checks are held.",
+      "The invoice total could not be read. The checks are held.",
+      "The invoice total could not be read. The checks are held.",
+      "The invoice total could not be read. The checks are held.",
+    ]);
+    expect(JSON.stringify(report)).not.toContain("confirmed absent");
+    expect(report.total_disputable).toEqual([{ currency: "USD", amount: "0.00" }]);
+  });
+
+  it("keeps the counted amount when findings are reordered", () => {
+    const invoice = shell("500.00", [charge({ amount: "80.00" }), charge({ id: "ln_2", amount: "40.00" })]);
+    const findings = [lineFinding("30.00"), groupFinding("90.00", ["ln_1", "ln_2"]), totalFinding("20.00", ["ln_1", "ln_2"])];
+    const forward = counted(invoice, findings).toFixed(2);
+    expect(counted(invoice, [...findings].reverse()).toFixed(2)).toBe(forward);
+    expect(Number(forward)).toBeGreaterThanOrEqual(0);
+    expect(Number(forward)).toBeLessThanOrEqual(500);
+  });
+});
+
+function harbor(): CustomerConfig {
+  const config = structuredClone(loadCustomerConfig(harborPath));
+  return { ...config, billing_party_kinds: { sample_line: "ocean_carrier" } };
+}
+
+function shell(total: string, lines: readonly RunLine[]): RunInvoice {
+  const elements = {} as RunInvoice["elements"];
+  for (const key of ELEMENT_KEYS) {
+    elements[key] = { state: "present", text: "shown", value: "shown", page: 1 };
+  }
+  elements.total_due = { state: "present", text: total, value: total, page: 1 };
+  elements.invoice_date = { state: "present", text: "2026-02-25", value: "2026-02-25", page: 1 };
+  elements.applicable_rule = { state: "present", text: "Sample schedule", value: "Sample schedule", page: 1 };
+  return { invoice_number: "SYN-1", currency: "USD", elements, lines, unresolved: [] };
+}
+
+function dated(invoice: RunInvoice, iso: string): RunInvoice {
+  return {
+    ...invoice,
+    elements: { ...invoice.elements, invoice_date: { state: "present", text: iso, value: iso, page: 1 } },
+  };
+}
+
+function charge(overrides: Partial<RunLine> = {}): RunLine {
+  return {
+    id: "ln_1",
+    container: "SLLU0000048",
+    charge: "demurrage",
+    charged_from: "2026-02-13",
+    charged_to: "2026-02-17",
+    days: "5",
+    rate: "10.00",
+    amount: "80.00",
+    container_page: 1,
+    from_page: 1,
+    to_page: 1,
+    days_page: 1,
+    rate_page: 1,
+    amount_page: 1,
+    ...overrides,
+  };
+}
+
+function lineFinding(amount: string): Finding {
+  return findingSchema.parse({
+    rule: "R4",
+    rule_version: 1,
+    ground: "billing_error",
+    citations: ["schedule"],
+    invoice_id: "SYN-1",
+    line_ids: ["ln_1"],
+    expected: "50.00 USD",
+    actual: "80.00 USD",
+    disputable_amount: amount,
+    currency: "USD",
+    evidence: [{ page: 1, field: "amount" }],
+    explain: "2026-02-13 through 2026-02-17 is 5 days. 8 × 10.00 USD is 50.00 USD. The line amount is 80.00 USD.",
+  });
+}
+
+function groupFinding(amount: string, lineIds: string[]): Finding {
+  return findingSchema.parse({
+    rule: "R3",
+    rule_version: 3,
+    ground: "billing_error",
+    citations: ["schedule"],
+    invoice_id: "SYN-1",
+    line_ids: lineIds,
+    expected: "10.00 USD",
+    actual: "80.00 USD",
+    disputable_amount: amount,
+    currency: "USD",
+    evidence: [{ page: 1, field: "amount" }],
+    explain: "Billed more than the free-time schedule.",
+    convention: "day1",
+  });
+}
+
+function totalFinding(amount: string, lineIds: string[]): Finding {
+  return findingSchema.parse({
+    rule: "R4",
+    rule_version: 1,
+    ground: "billing_error",
+    citations: ["schedule"],
+    invoice_id: "SYN-1",
+    line_ids: lineIds,
+    expected: "40.00 USD",
+    actual: "90.00 USD",
+    disputable_amount: amount,
+    currency: "USD",
+    evidence: [{ page: 1, field: "total_due" }],
+    explain: "The charge lines sum to 40.00 USD. The invoice total is 90.00 USD.",
+  });
+}

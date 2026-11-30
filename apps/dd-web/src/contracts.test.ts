@@ -529,7 +529,7 @@ function secretConfig(): CustomerConfig {
   const rate = term.rates[0];
   if (rate === undefined) throw new Error("harbor_home has a rate");
   rate.per_day = SECRET_RATE;
-  return config;
+  return withFixtureKinds(config);
 }
 
 function yearConfig(from: string, to: string, freeDays: number): CustomerConfig {
@@ -539,7 +539,19 @@ function yearConfig(from: string, to: string, freeDays: number): CustomerConfig 
   term.valid_from = from;
   term.valid_to = to;
   term.demurrage.free_days = freeDays;
-  return config;
+  return withFixtureKinds(config);
+}
+
+function withFixtureKinds(config: CustomerConfig): CustomerConfig {
+  return {
+    ...config,
+    billing_party_kinds: {
+      sample_line: "ocean_carrier",
+      cobalt_line: "ocean_carrier",
+      northbay_line: "ocean_carrier",
+      ...(config.billing_party_kinds ?? {}),
+    },
+  };
 }
 
 async function ensureAppRole(url: string): Promise<void> {

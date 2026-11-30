@@ -26,6 +26,11 @@ import { replayReview } from "../review-store";
 import { insertSettingsVersion, type SettingsSql } from "../settings";
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+
+/** Harbor's fixture stores no kinds. A save that plans contracts needs them written down. */
+function withRecordedKinds(yaml: string): string {
+  return `${yaml.trimEnd()}\nbilling_party_kinds:\n  sample_line: ocean_carrier\n  cobalt_line: ocean_carrier\n  northbay_line: ocean_carrier\n`;
+}
 const documentHash = createHash("sha256").update("synthetic-db-fixture").digest("hex");
 const appendOnly = ["Submission", "LedgerEntry", "AuditEvent", "CustomerConfigVersion", "FirmProfileVersion", "ReportExport", "PortalUser", "Contract", "ContractTerm", "ContainerEvent", "Evidence", "EvidenceTrip", "InvoiceReissue", "InvoiceUnpaid"] as const;
 const laterTables = ["Case", "CaseLine", "Submission", "LedgerEntry", "FeeInvoice", "ReportExport"] as const;
@@ -443,7 +448,7 @@ describe("database", () => {
 
   it("saves settings as a new version and leaves the previous version in place", async () => {
     const customerId = await insertHarbor();
-    const yaml = fs.readFileSync(path.resolve(webRoot, "../../fixtures/config/harbor_home.yaml"), "utf8");
+    const yaml = withRecordedKinds(fs.readFileSync(path.resolve(webRoot, "../../fixtures/config/harbor_home.yaml"), "utf8"));
     const first = await insertSettingsVersion(settingsSql(), { customerId, yaml, actor: "Ada" });
     expect(first).toEqual({ ok: true, version: 1 });
     const second = await insertSettingsVersion(settingsSql(), {
@@ -613,9 +618,9 @@ describe("database", () => {
   it("updates the biller kind when settings are saved again", async () => {
     const customerId = await insertHarbor();
     const yaml = fs.readFileSync(path.resolve(webRoot, "../../fixtures/config/harbor_home.yaml"), "utf8");
-    const first = await insertSettingsVersion(settingsSql(), { customerId, yaml, actor: "Ada" });
+    const first = await insertSettingsVersion(settingsSql(), { customerId, yaml: withRecordedKinds(yaml), actor: "Ada" });
     expect(first.ok).toBe(true);
-    const changed = `${yaml}billing_party_kinds:\n  sample_line: terminal\n`;
+    const changed = `${yaml.trimEnd()}\nbilling_party_kinds:\n  sample_line: terminal\n`;
     const second = await insertSettingsVersion(settingsSql(), { customerId, yaml: changed, actor: "Bea" });
     expect(second.ok).toBe(true);
     const billers = await app.query<{ party_id: string; kind: string }>(
@@ -631,7 +636,7 @@ describe("database", () => {
 
   it("allocates approved lines and leaves the rest for a second run to skip", async () => {
     const customerId = await insertHarbor();
-    const yaml = fs.readFileSync(path.resolve(webRoot, "../../fixtures/config/harbor_home.yaml"), "utf8");
+    const yaml = withRecordedKinds(fs.readFileSync(path.resolve(webRoot, "../../fixtures/config/harbor_home.yaml"), "utf8"));
     await insertSettingsVersion(settingsSql(), { customerId, yaml, actor: "Ada" });
     const first = await seedReviewedInvoice(customerId, {
       number: "SYN-A",
@@ -1190,6 +1195,58 @@ describe("database", () => {
     expect(status.rows[0]?.status).toBe("disputed");
   });
 
+  it("refuses a pre-H1 run for send and acceptance, and still records a payment", async () => {
+    const seeded = await seedStatusFinding("300.00", "300.00");
+    await appQuery(`UPDATE "ProcessingRun" SET page_records = page_records - 'money_policy' WHERE id = $1`, [seeded.runId]);
+    const before = await appQuery<{ page_records: unknown }>(`SELECT page_records FROM "ProcessingRun" WHERE id = $1`, [seeded.runId]);
+    await reachApproved(seeded);
+    await expect(send(seeded)).rejects.toThrow("Run the checks again before authorizing an amount.");
+    await expect(
+      transitionFinding(appSql(), {
+        customerId: seeded.customerId,
+        findingStatusId: seeded.statusId,
+        step: { to: "accepted", actor: "Ada", replyRef: "reply-old", agreedAmount: "100.00" },
+      }),
+    ).rejects.toThrow("Run the checks again before authorizing an amount.");
+
+    await appQuery(
+      `UPDATE "FindingStatus" SET status = 'accepted', reply_ref = 'already', agreed_amount = 100, agreed_currency = 'USD' WHERE id = $1`,
+      [seeded.statusId],
+    );
+    const entryId = await recordLedgerEntry(appSql(), {
+      customerId: seeded.customerId,
+      findingStatusId: seeded.statusId,
+      amount: "40.00",
+      currency: "USD",
+      kind: "credit_issued",
+      recordedBy: "Ada",
+      proofRef: "old-credit",
+    });
+    const after = await appQuery<{ page_records: unknown }>(`SELECT page_records FROM "ProcessingRun" WHERE id = $1`, [seeded.runId]);
+    expect(after.rows[0]?.page_records).toEqual(before.rows[0]?.page_records);
+    expect(JSON.stringify(after.rows[0]?.page_records)).not.toContain("money-v1");
+    const ledger = await appQuery<{ id: string; amount: string }>(
+      `SELECT id, amount::text AS amount FROM "LedgerEntry" WHERE id = $1`,
+      [entryId],
+    );
+    expect(ledger.rows[0]).toEqual({ id: entryId, amount: "40.00" });
+
+    await appQuery(
+      `UPDATE "ProcessingRun" SET page_records = jsonb_set(page_records, '{money_policy}', '"money-v0"') WHERE id = $1`,
+      [seeded.runId],
+    );
+    await appQuery(`UPDATE "FindingStatus" SET status = 'approved' WHERE id = $1`, [seeded.statusId]);
+    await expect(send(seeded)).rejects.toThrow("Run the checks again before authorizing an amount.");
+
+    await appQuery(
+      `UPDATE "ProcessingRun" SET page_records = jsonb_set(page_records, '{money_policy}', '"money-v1"') WHERE id = $1`,
+      [seeded.runId],
+    );
+    await send(seeded);
+    const restored = await appQuery<{ status: string }>(`SELECT status FROM "FindingStatus" WHERE id = $1`, [seeded.statusId]);
+    expect(restored.rows[0]?.status).toBe("disputed");
+  });
+
   it("keeps an unpaid mark append-only, id-only in the audit, and one withdrawal", async () => {
     const seeded = await seedStatusFinding("300.00", "300.00");
     const hash = await appQuery<{ sha256: string }>(
@@ -1397,6 +1454,7 @@ async function seedStatusFinding(day0Amount: string, day1Amount: string): Promis
         invoice_ids: [invoiceId],
         inputs_loaded_at: new Date().toISOString(),
         eligibility_revision: "0",
+        money_policy: "money-v1",
       }),
     ],
   );

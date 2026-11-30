@@ -175,6 +175,8 @@ function row(input: {
     daysWarn: false,
     manual: false,
     needsInfo: false,
+    notes: [],
+    undetermined: false,
   };
   return {
     invoiceId: input.invoiceId,

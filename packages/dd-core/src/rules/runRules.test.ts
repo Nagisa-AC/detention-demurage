@@ -181,10 +181,10 @@ describe("runRules", () => {
     expect(amounts(report, "SYN-9001")).toEqual([
       { rule: "R3", ground: "billing_error", disputable_amount: "900.00", currency: "USD" },
       { rule: "R4", ground: "billing_error", disputable_amount: "400.00", currency: "USD" },
-      { rule: "R5", ground: "duplicate_charge", disputable_amount: "600.00", currency: "USD" },
     ]);
-    expect(report.total_disputable).toEqual([{ currency: "USD", amount: "1000.00" }]);
-    expect(invoiceOf(report, "SYN-9001")?.disputable).toBe("1000.00");
+    expect(report.needs_info.some((note) => note.rule === "R5" && note.missing?.includes("cannot be established"))).toBe(true);
+    expect(report.total_disputable).toEqual([{ currency: "USD", amount: "900.00" }]);
+    expect(invoiceOf(report, "SYN-9001")?.disputable).toBe("900.00");
 
     const alone = fixtureRules([later], harbor(), "day1", partyMap([later], "sample_line"), []);
     expect(amounts(alone, "SYN-9001").map((finding) => finding.disputable_amount)).toEqual(["900.00", "400.00"]);
@@ -192,12 +192,13 @@ describe("runRules", () => {
 
     const gap = overbillLine("SYN-9001", "2026-02-25", "2100.00");
     const withGap = fixtureRules([gap, earlier], harbor(), "day1", partyMap([gap, earlier], "sample_line"), []);
-    expect(amounts(withGap, "SYN-9001").map((finding) => finding.disputable_amount)).toEqual(["900.00", "100.00", "400.00", "600.00"]);
-    expect(withGap.total_disputable).toEqual([{ currency: "USD", amount: "1100.00" }]);
+    expect(amounts(withGap, "SYN-9001").map((finding) => finding.disputable_amount).sort()).toEqual(["100.00", "400.00", "900.00"]);
+    expect(withGap.needs_info.some((note) => note.rule === "R5")).toBe(true);
+    expect(withGap.total_disputable).toEqual([{ currency: "USD", amount: "1000.00" }]);
 
     const late = overbillLine("SYN-9001", "2026-04-01", "2100.00");
     const withLate = fixtureRules([late, earlier], harbor(), "day1", partyMap([late, earlier], "sample_line"), []);
-    expect(amounts(withLate, "SYN-9001").map((finding) => finding.rule)).toEqual(["R2", "R3", "R4", "R4", "R5"]);
+    expect(amounts(withLate, "SYN-9001").map((finding) => finding.rule).sort()).toEqual(["R2", "R3", "R4", "R4"]);
     expect(withLate.findings.find((finding) => finding.rule === "R2")?.disputable_amount).toBe("2100.00");
     expect(withLate.total_disputable).toEqual([{ currency: "USD", amount: "2100.00" }]);
   });
@@ -935,11 +936,12 @@ describe("time limits", () => {
   it("leaves a party with no stored kind unknown and out of the total", () => {
     const config = structuredClone(loadCustomerConfig(harborPath));
     delete config.billing_party_kinds;
-    expect(billerKind(config, "sample_line")).toBe("ocean_carrier");
+    expect(billerKind(config, "sample_line")).toBeNull();
     const invoice = withChargeDates(overbillLine("SYN-1", "2026-02-25", "2000.00"), "2026-02-13", "2026-02-20");
     const report = fixtureRules([invoice], config, "day1", { "SYN-1": "sample_line" }, [], { asOf });
-    expect(report.findings.length).toBeGreaterThan(0);
-    expect(report.findings.every((finding) => finding.time_limit === "unknown" && finding.unknown_reason === "no_kind")).toBe(true);
+    expect(report.findings).toEqual([]);
+    expect(report.invoices[0]?.rule_set).toBeNull();
+    expect(report.not_evaluable.every((note) => note.missing === "Set this billing party's kind in customer settings.")).toBe(true);
     expect(report.total_disputable).toEqual([{ currency: "USD", amount: "0.00" }]);
   });
 

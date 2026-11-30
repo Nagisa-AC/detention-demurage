@@ -127,7 +127,10 @@ describe("arithmetic", () => {
 
   it("is not evaluable for an unresolved fragment, another currency, or an unreadable element", () => {
     const clean = preparedInvoice("clean");
-    expect(arithmetic({ ...clean, unresolved: [{ page: 1 }] })).toEqual({ outcome: "not_evaluable" });
+    expect(arithmetic({ ...clean, unresolved: [{ page: 1 }] })).toEqual({
+      outcome: "not_evaluable",
+      missing: "A charge line on this invoice is unresolved. The checks are held.",
+    });
     expect(arithmetic({ ...clean, lines: [] })).toEqual({ outcome: "not_evaluable" });
 
     const euros = mapLines(preparedInvoice("arithmetic"), (line, index) =>

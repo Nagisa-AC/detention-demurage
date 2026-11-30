@@ -94,6 +94,8 @@ function board(
     daysWarn: false,
     manual: false,
     needsInfo: false,
+    notes: [],
+    undetermined: false,
     limits: [item],
   };
   const row: FindingsTableRow = {

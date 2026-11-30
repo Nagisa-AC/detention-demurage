@@ -1,4 +1,5 @@
 import {
+  AMOUNT_UNDETERMINED,
   customerConfigSchema,
   dayCount,
   ELEMENTS,
@@ -37,6 +38,10 @@ export type ConventionSlice = {
   daysWarn: boolean;
   manual: boolean;
   needsInfo: boolean;
+  /** Reasons from needs_info and not_evaluable. Empty when this run stored none. */
+  notes: string[];
+  /** True when R1 reported a required element and no recoverable amount. */
+  undetermined: boolean;
   limits?: FindingLimitView[];
 };
 
@@ -334,6 +339,8 @@ type RunFacts = {
   day1Defense: MoneyTotal | null;
   needsDay0: unknown;
   needsDay1: unknown;
+  blockedDay0: unknown;
+  blockedDay1: unknown;
   day0Invoices: Map<string, StoredInvoiceAmount> | null;
   day1Invoices: Map<string, StoredInvoiceAmount> | null;
 };
@@ -524,8 +531,8 @@ function toRow(
     replacesNumber,
     replacedByNumber,
     unpaid,
-    day0: sliceOf(day0, invoiceNeedsInfo(run?.needsDay0, invoice), run?.day0Invoices?.get(invoice.id) ?? null),
-    day1: sliceOf(day1, invoiceNeedsInfo(run?.needsDay1, invoice), run?.day1Invoices?.get(invoice.id) ?? null),
+    day0: sliceOf(day0, reviewOf(run, "day0", invoice), run?.day0Invoices?.get(invoice.id) ?? null),
+    day1: sliceOf(day1, reviewOf(run, "day1", invoice), run?.day1Invoices?.get(invoice.id) ?? null),
   };
 }
 
@@ -535,8 +542,13 @@ function partyNote(partyId: string | null, listed: Set<string> | null): string |
   return UNCONFIGURED_BILLING_PARTY;
 }
 
-function sliceOf(findings: readonly StoredFindingView[], needsInfo: boolean, stored: StoredInvoiceAmount | null): ConventionSlice {
+function sliceOf(
+  findings: readonly StoredFindingView[],
+  review: { needsInfo: boolean; notes: string[] },
+  stored: StoredInvoiceAmount | null,
+): ConventionSlice {
   const lead = leadFinding(findings);
+  const undetermined = review.notes.some((note) => note.includes(AMOUNT_UNDETERMINED));
   return {
     checks: findings.length === 0 ? [] : checkCells(findings),
     amounts: findings.map((finding) => finding.amount),
@@ -547,8 +559,24 @@ function sliceOf(findings: readonly StoredFindingView[], needsInfo: boolean, sto
     findingId: lead?.id ?? null,
     daysWarn: findings.some((finding) => finding.rule === "R2"),
     manual: findings.some((finding) => finding.rule === "manual"),
-    needsInfo,
+    needsInfo: review.needsInfo || review.notes.length > 0,
+    notes: review.notes,
+    undetermined,
     limits: findings.map(limitView),
+  };
+}
+
+function reviewOf(
+  run: RunFacts | null,
+  convention: "day0" | "day1",
+  invoice: { id: string; number: string },
+): { needsInfo: boolean; notes: string[] } {
+  if (run === null) return { needsInfo: false, notes: [] };
+  const needs = convention === "day0" ? run.needsDay0 : run.needsDay1;
+  const blocked = convention === "day0" ? run.blockedDay0 : run.blockedDay1;
+  return {
+    needsInfo: invoiceNeedsInfo(needs, invoice),
+    notes: invoiceReviewNotes(needs, blocked, invoice),
   };
 }
 
@@ -614,6 +642,8 @@ function parseRun(payload: unknown): Omit<RunFacts, "id" | "ranAt"> {
     day1Defense: moneyTotal(defense.day1),
     needsDay0: needs.day0,
     needsDay1: needs.day1,
+    blockedDay0: isRecord(record.not_evaluable) ? record.not_evaluable.day0 : undefined,
+    blockedDay1: isRecord(record.not_evaluable) ? record.not_evaluable.day1 : undefined,
     day0Invoices: invoices === null ? null : invoiceAmounts(invoices.day0),
     day1Invoices: invoices === null ? null : invoiceAmounts(invoices.day1),
   };
@@ -656,6 +686,24 @@ export function invoiceNeedsInfo(entries: unknown, invoice: { id: string; number
     if (item.invoice_id === invoice.number) return true;
   }
   return false;
+}
+
+/** Sentences stored on needs_info and not_evaluable for this invoice. */
+export function invoiceReviewNotes(
+  needs: unknown,
+  blocked: unknown,
+  invoice: { id: string; number: string },
+): string[] {
+  const notes: string[] = [];
+  for (const entries of [needs, blocked]) {
+    if (!Array.isArray(entries)) continue;
+    for (const item of entries) {
+      if (!isRecord(item) || typeof item.missing !== "string" || item.missing.trim() === "") continue;
+      if (!invoiceNeedsInfo([item], invoice)) continue;
+      if (!notes.includes(item.missing)) notes.push(item.missing);
+    }
+  }
+  return notes;
 }
 
 function inputsOf(

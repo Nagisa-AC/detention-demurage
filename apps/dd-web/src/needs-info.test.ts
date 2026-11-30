@@ -54,6 +54,38 @@ describe("needs info for two invoices with one printed number", () => {
     expect(statuses(html)).toEqual(["Needs review", "Passed every check"]);
     expect(shownNumbers(html)).toEqual([printed, "SYN-9"]);
   });
+
+  it("shows an undetermined amount and a reason even when another finding is present", () => {
+    const reason = "Confirmed absent: Total amount due. The disputable amount is undetermined.";
+    const overlap = "The overlapping charge amount cannot be established from the printed invoice. Additional billing information is required.";
+    const html = renderBoard([
+      {
+        ...row(originalId, printed, false, false),
+        day0: { ...slice(false), undetermined: true, notes: [reason], needsInfo: true },
+        day1: { ...slice(false), undetermined: true, notes: [reason], needsInfo: true },
+      },
+      {
+        ...row(otherId, "SYN-9", true, true),
+        day0: {
+          ...slice(true),
+          checks: [{ label: "Arithmetic", reason: "The line is high." }],
+          amounts: ["40.00"],
+          notes: [overlap],
+        },
+        day1: {
+          ...slice(true),
+          checks: [{ label: "Arithmetic", reason: "The line is high." }],
+          amounts: ["40.00"],
+          notes: [overlap],
+        },
+      },
+    ]);
+    expect(html).toContain("Undetermined");
+    expect(html).toContain("Total amount due");
+    expect(html).toContain(overlap);
+    expect(html).not.toContain("Passed every check");
+    expect(html).toContain("Needs review");
+  });
 });
 
 function statuses(html: string): string[] {
@@ -111,5 +143,7 @@ function slice(needsInfo: boolean): FindingsTableRow["day0"] {
     daysWarn: false,
     manual: false,
     needsInfo,
+    notes: [],
+    undetermined: false,
   };
 }

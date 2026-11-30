@@ -6,6 +6,7 @@ import { parseMoney } from "../normalize/money.js";
 import { forRules } from "../presence.js";
 import type { ConfirmedAbsent } from "../review.js";
 import { findingSchema, type ElementValue, type Finding } from "../schema.js";
+import { FRAGMENTS_UNRESOLVED } from "./moneyPolicy.js";
 
 export type FreeLine = {
   id: string;
@@ -24,13 +25,14 @@ export type FreeInvoice = {
   currency: string;
   elements: Record<ElementKey, ElementValue | ConfirmedAbsent>;
   lines: readonly FreeLine[];
+  unresolved?: readonly { page: number }[];
 };
 
 export type FreeResult =
   | { outcome: "finding"; findings: Finding[]; convention_sensitive: boolean; contractVersionId: string }
   | { outcome: "none"; convention_sensitive: boolean; contractVersionId: string }
   | { outcome: "needs_info"; missing: string }
-  | { outcome: "not_evaluable" };
+  | { outcome: "not_evaluable"; missing?: string };
 
 const notEvaluable = { outcome: "not_evaluable" } as const;
 const moneyText = /^\d+\.\d{2}$/;
@@ -56,6 +58,7 @@ export function freeTime(
   convention: DayConvention,
 ): FreeResult {
   if (convention !== "day0" && convention !== "day1") throw new TypeError("convention must be day0 or day1");
+  if ((invoice.unresolved ?? []).length > 0) return { outcome: "not_evaluable", missing: FRAGMENTS_UNRESOLVED };
   const facts = readFacts(invoice, catalog, billingPartyId);
   if (facts === null) return notEvaluable;
   if ("missing" in facts) return { outcome: "needs_info", missing: facts.missing };
@@ -254,23 +257,39 @@ function byStart(left: ReadyLine, right: ReadyLine): number {
   return left.charged_to < right.charged_to ? -1 : 1;
 }
 
+/**
+ * Price only calendar days that appear on a charge line.
+ * The chargeable-day index still starts at availability, so a billed day keeps its tariff tier.
+ * Days inside free time add nothing. Days the invoice did not charge are not priced.
+ */
 function price(facts: Facts, convention: DayConvention): Priced | null {
-  const span = dayCount(facts.availability, facts.lastTo, convention);
-  const days = span > facts.freeDays ? span - facts.freeDays : 0;
   const offset = convention === "day0" ? facts.freeDays : facts.freeDays - 1;
-  const expected = priceDays(days, facts.rates);
-  if (expected === null) return null;
-  return { days, expected, lastFree: addDays(facts.availability, offset) };
+  const lastFree = addDays(facts.availability, offset);
+  let expected = new Decimal("0");
+  let days = 0;
+  for (const line of facts.lines) {
+    let cursor = line.charged_from;
+    while (cursor <= line.charged_to) {
+      const index = chargeableIndex(facts.availability, cursor, facts.freeDays, convention);
+      if (index > 0) {
+        const perDay = rateFor(index, facts.rates);
+        if (perDay === null) return null;
+        expected = expected.plus(new Decimal(perDay));
+        days += 1;
+      }
+      const next = addDays(cursor, 1);
+      if (next <= cursor) return null;
+      cursor = next;
+    }
+  }
+  return { days, expected, lastFree };
 }
 
-function priceDays(days: number, rates: readonly ReadyRate[]): Decimal | null {
-  let sum = new Decimal("0");
-  for (let day = 1; day <= days; day += 1) {
-    const perDay = rateFor(day, rates);
-    if (perDay === null) return null;
-    sum = sum.plus(new Decimal(perDay));
-  }
-  return sum;
+/** 0 while the day is still free. Otherwise the tariff day number, starting at 1. */
+function chargeableIndex(availability: string, day: string, freeDays: number, convention: DayConvention): number {
+  const count = dayCount(availability, day, convention);
+  if (count <= freeDays) return 0;
+  return count - freeDays;
 }
 
 function rateFor(day: number, rates: readonly ReadyRate[]): string | null {

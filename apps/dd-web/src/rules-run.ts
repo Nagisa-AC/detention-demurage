@@ -2,6 +2,7 @@ import { Client } from "pg";
 import {
   DATE_BASIS,
   ReviewError,
+  MONEY_POLICY,
   TIME_LIMIT_POLICY,
   customerConfigSchema,
   contractVersionUsed,
@@ -38,6 +39,7 @@ export type RulesSummary = {
   reissue_link_ids: string[];
   run_date: string;
   time_limit_policy: string;
+  money_policy: string;
   date_basis: typeof DATE_BASIS;
   /** clock_timestamp() taken before settings, invoices, links, unpaid marks, or contracts were read. Display only. */
   inputs_loaded_at: string;
@@ -198,6 +200,7 @@ async function prepareChecks(sql: ReviewSql, customerId: string): Promise<Prepar
       reissue_link_ids: links.map((link) => link.id),
       run_date: runDate,
       time_limit_policy: TIME_LIMIT_POLICY,
+      money_policy: MONEY_POLICY,
       date_basis: DATE_BASIS,
       inputs_loaded_at: inputsLoadedAt,
       eligibility_revision: eligibilityRevision,

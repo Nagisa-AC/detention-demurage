@@ -3,12 +3,14 @@ import { addDays, dayCount, isUnreadable, parseDate, type DayConvention } from "
 import { forRules } from "../presence.js";
 import type { ConfirmedAbsent } from "../review.js";
 import { findingSchema, type ElementValue, type Finding } from "../schema.js";
+import { FRAGMENTS_UNRESOLVED } from "./moneyPolicy.js";
 
 export type LateInvoice = {
   invoice_number: string;
   currency: string;
   elements: Record<ElementKey, ElementValue | ConfirmedAbsent>;
   lines: readonly { id: string; charged_to: string; page: number }[];
+  unresolved?: readonly { page: number }[];
 };
 
 export type LateConfig = {
@@ -19,7 +21,7 @@ export type LateConfig = {
 export type LateResult =
   | { outcome: "finding"; finding: Finding; convention_sensitive: boolean }
   | { outcome: "none"; convention_sensitive: boolean }
-  | { outcome: "not_evaluable" };
+  | { outcome: "not_evaluable"; missing?: string };
 
 const notEvaluable = { outcome: "not_evaluable" } as const;
 const moneyText = /^\d+\.\d{2}$/;
@@ -33,6 +35,7 @@ const isoDate = /^\d{4}-\d{2}-\d{2}$/;
 export function lateIssuance(invoice: LateInvoice, config: LateConfig, convention: DayConvention): LateResult {
   if (convention !== "day0" && convention !== "day1") throw new TypeError("convention must be day0 or day1");
   if (config.clock !== "last_charge") throw new TypeError("clock must be last_charge");
+  if ((invoice.unresolved ?? []).length > 0) return { outcome: "not_evaluable", missing: FRAGMENTS_UNRESOLVED };
   const facts = readFacts(invoice);
   if (facts === null) return notEvaluable;
 

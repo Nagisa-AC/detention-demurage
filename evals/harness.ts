@@ -9,6 +9,7 @@ import {
   isUnreadable,
   catalogFromConfig,
   loadCustomerConfig,
+  type CustomerConfig,
   pageExtractionSchema,
   parseDate,
   runRules,
@@ -107,7 +108,7 @@ type Io = {
 
 export function scoreDirectory(dir: string, options: ScoreOptions): ScoreReport {
   const ids = caseIds(dir, options.expectedIds);
-  const config = loadCustomerConfig(options.configPath);
+  const config = configForScore(options.configPath);
   const loaded = ids.map((id) => loadCase(dir, id, options));
   const parties: Record<string, string> = {};
   const invoices: RunInvoice[] = [];
@@ -761,6 +762,26 @@ function compare(left: string, right: string): number {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * The harbor fixture yaml does not store billing party kinds.
+ * Scoring that fixture records its three parties as ocean carriers.
+ * A customer file is left as written.
+ */
+function configForScore(configPath: string): CustomerConfig {
+  const config = loadCustomerConfig(configPath);
+  const fixture = path.join(repoRoot(), "fixtures/config/harbor_home.yaml");
+  if (path.resolve(configPath) !== path.resolve(fixture)) return config;
+  if (config.billing_party_kinds !== undefined) return config;
+  return {
+    ...config,
+    billing_party_kinds: {
+      sample_line: "ocean_carrier",
+      cobalt_line: "ocean_carrier",
+      northbay_line: "ocean_carrier",
+    },
+  };
 }
 
 function repoRoot(): string {

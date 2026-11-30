@@ -128,13 +128,13 @@ describe("settings form draft", () => {
 });
 
 describe("biller kind", () => {
-  it("requires a kind for a new party and defaults a saved party to ocean carrier", () => {
+  it("requires a kind for a new party and stores ocean carrier when staff choose it", () => {
     const loaded = parseCustomerConfig(fs.readFileSync(harborPath, "utf8"), "settings");
     const draft = addCarrier(draftFromConfig(loaded));
     const index = draft.carriers.length - 1;
-    expect(carrierKindProblems(draft)).toEqual([
-      { path: `billing_party_kinds.${index}`, message: "Choose a kind before saving" },
-    ]);
+    expect(carrierKindProblems(draft)).toEqual(
+      draft.carriers.map((_, at) => ({ path: `billing_party_kinds.${at}`, message: "Choose a kind before saving" })),
+    );
     const chosen = {
       ...draft,
       carriers: draft.carriers.map((carrier, at) =>
@@ -144,8 +144,22 @@ describe("biller kind", () => {
     const saved = parseCustomerConfig(settingsYaml(chosen), "settings");
     expect(saved.billing_party_kinds?.new_line).toBe("terminal");
     expect(saved.billing_party_kinds?.sample_line).toBeUndefined();
-    expect(billerKind(saved, "sample_line")).toBe("ocean_carrier");
+    expect(billerKind(saved, "sample_line")).toBeNull();
     expect(billerKind(saved, "new_line")).toBe("terminal");
+
+    const chosenOcean = {
+      ...chosen,
+      carriers: chosen.carriers.map((carrier) =>
+        carrier.id === "sample_line" ? { ...carrier, kind: "ocean_carrier" } : carrier,
+      ),
+    };
+    const stored = parseCustomerConfig(settingsYaml(chosenOcean), "settings");
+    expect(stored.billing_party_kinds?.sample_line).toBe("ocean_carrier");
+    const reloaded = draftFromConfig(stored);
+    expect(reloaded.carriers.find((carrier) => carrier.id === "sample_line")?.kind).toBe("ocean_carrier");
+    const again = parseCustomerConfig(settingsYaml(reloaded), "settings");
+    expect(again.billing_party_kinds?.sample_line).toBe("ocean_carrier");
+    expect(again.billing_party_kinds?.new_line).toBe("terminal");
   });
 });
 

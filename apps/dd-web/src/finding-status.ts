@@ -1,6 +1,8 @@
 import {
   FINDING_STATUSES,
   FindingStatusError,
+  MONEY_POLICY,
+  RUN_CHECKS_FOR_MONEY,
   newYorkDate,
   LEDGER_KINDS,
   findingIdentity,
@@ -339,8 +341,8 @@ async function conventionAmount(
   findingStatusId: string,
   convention: "day0" | "day1",
 ): Promise<{ amount: string; currency: string }> {
-  const found = await sql.query<{ amount: string; currency: string }>(
-    `SELECT f.disputable_amount::text AS amount, f.currency
+  const found = await sql.query<{ amount: string; currency: string; money_policy: string | null }>(
+    `SELECT f.disputable_amount::text AS amount, f.currency, r.page_records->>'money_policy' AS money_policy
      FROM "Finding" f
      JOIN "ProcessingRun" r ON r.id = f.processing_run_id
      WHERE f.customer_id = $1::uuid AND f.finding_status_id = $2::uuid AND f.convention = $3
@@ -350,7 +352,8 @@ async function conventionAmount(
   );
   const row = found.rows[0];
   if (row === undefined) throw new FindingStatusError("That convention has no finding for this status.");
-  return row;
+  if (row.money_policy !== MONEY_POLICY) throw new FindingStatusError(RUN_CHECKS_FOR_MONEY);
+  return { amount: row.amount, currency: row.currency };
 }
 
 function conventionOf(value: string | null): "day0" | "day1" {
@@ -399,6 +402,7 @@ async function assertSendable(sql: Sql, customerId: string, findingStatusId: str
     [customerId, run.id, findingStatusId],
   );
   if (findings.rows.length === 0) throw new FindingStatusError(NOT_IN_LATEST);
+  if (records.money_policy !== MONEY_POLICY) throw new FindingStatusError(RUN_CHECKS_FOR_MONEY);
   for (const finding of findings.rows) {
     if (finding.defense_only === true) throw new FindingStatusError("Defense only — for review.");
     if (finding.time_limit !== "open") throw new FindingStatusError(closedReason(finding.time_limit));

@@ -1,18 +1,26 @@
 import { Decimal } from "decimal.js";
 import type { ContractCatalog } from "../contracts.js";
-import { billerKind, billingPartyListed, type CustomerConfig } from "../config.js";
+import { billingPartyListed, type CustomerConfig } from "../config.js";
 import { ELEMENT_KEYS, type ElementKey } from "../elements.js";
 import { isUnreadable, parseDate, type DayConvention } from "../normalize/dates.js";
 import { parseMoney } from "../normalize/money.js";
 import { forRules, type Movement } from "../presence.js";
 import { isConfirmedAbsent, type ConfirmedAbsent } from "../review.js";
 import type { ElementValue, Finding } from "../schema.js";
-import { arithmetic, type ArithmeticInvoice } from "./arithmetic.js";
-import { duplicates, type DuplicateInvoice, type ReissueLink } from "./duplicates.js";
+import { arithmetic, type ArithmeticInvoice, type ArithmeticResult } from "./arithmetic.js";
+import { duplicates, type DuplicateInvoice, type DuplicateNeedsInfo, type ReissueLink } from "./duplicates.js";
 import { OSRA_2022_ELEMENTS, part541Elements, type ListedElement } from "./elementLists.js";
 import { freeTime, type FreeInvoice, type FreeResult } from "./freeTime.js";
 import { lateIssuance, type LateInvoice, type LateResult } from "./lateIssuance.js";
-import { requiredElements, type RuleInvoice } from "./requiredElements.js";
+import { requiredElements, type RequiredElementsResult, type RuleInvoice } from "./requiredElements.js";
+import {
+  CAP_UNAVAILABLE,
+  FRAGMENTS_UNRESOLVED,
+  SET_BILLER_KIND,
+  TOTAL_NEGATIVE,
+  TOTAL_UNREADABLE,
+  TOTAL_UNRESOLVED,
+} from "./moneyPolicy.js";
 import { ruleSetFor, type BillerKind, type RuleSetId, type RuleSetPlan } from "./ruleSet.js";
 import {
   classifyWindow,
@@ -76,7 +84,7 @@ export type RuleOutcome = {
   outcome: "finding" | "none" | "not_evaluable" | "not_applicable" | "needs_info";
   convention_sensitive?: boolean;
   not_evaluable?: true;
-  /** Why R3 stopped. Absent for every other rule. It names no term value. */
+  /** Why this rule stopped, or why its amount is not a recovery. It names no term value. */
   missing?: string;
 };
 
@@ -154,8 +162,9 @@ export function runRules(
   const refused = new Set(config.billing_parties.do_not_pursue);
   const superseded = supersededBy(reissues);
   const repeated = repeatedNumbers(invoices);
+  const selections = new Map(invoices.map((invoice) => [invoice.invoice_number, selectionFor(invoice, config, parties)]));
   const held = new Set(
-    invoices.filter((invoice) => selectionFor(invoice, config, parties).held).map((invoice) => invoice.invoice_number),
+    invoices.filter((invoice) => selections.get(invoice.invoice_number)?.held === true).map((invoice) => invoice.invoice_number),
   );
   const duplicateResult = duplicates(
     invoices
@@ -171,15 +180,29 @@ export function runRules(
     judgeInvoice(invoice, invoices, config, catalog, convention, parties, reissues, repeated.has(invoice.invoice_number)),
   );
 
-  const findings: Finding[] = [];
-  for (const row of judged) findings.push(...row.findings);
+  const rawFindings: Finding[] = [];
+  for (const row of judged) rawFindings.push(...row.findings);
   for (const finding of r5Findings) {
     const set = judged.find((row) => row.invoiceNumber === finding.invoice_id)?.ruleSet;
     if (set === undefined || set === null) continue;
-    findings.push(stamp(finding, set));
+    rawFindings.push(stamp(finding, set));
   }
 
   const byInvoice = new Map(invoices.map((invoice) => [invoice.invoice_number, invoice]));
+  const capHolds: NotEvaluable[] = [];
+  const findings: Finding[] = [];
+  for (const finding of rawFindings) {
+    const invoice = byInvoice.get(finding.invoice_id);
+    if (invoice === undefined) continue;
+    const capped = capStoredFinding(invoice, finding);
+    if (capped === null) {
+      if (finding.rule !== "manual") {
+        capHolds.push({ invoice_id: finding.invoice_id, rule: finding.rule, missing: CAP_UNAVAILABLE });
+      }
+      continue;
+    }
+    findings.push(capped);
+  }
   const stamps = new Map<Finding, TimeLimitStamp & { defense_only: boolean }>();
   for (const finding of findings) {
     const stamp = limitOf(finding, byInvoice.get(finding.invoice_id), config, parties[finding.invoice_id] ?? "", asOf);
@@ -222,10 +245,14 @@ export function runRules(
     const row = judged[index];
     const countedRow = countedRows[index];
     if (row === undefined || countedRow === undefined) throw new Error("Every invoice is judged.");
-    const outcomes = [...row.outcomes, r5Outcome(invoice.invoice_number, r5Findings, r5Blocked, held)];
+    const outcomes = [...row.outcomes, r5Outcome(invoice, r5Findings, r5Blocked, selections.get(invoice.invoice_number), duplicateResult.needs_info)];
     for (const outcome of outcomes) {
       if (outcome.outcome === "not_evaluable" || outcome.not_evaluable === true) {
-        notEvaluable.push({ invoice_id: invoice.invoice_number, rule: outcome.rule });
+        notEvaluable.push({
+          invoice_id: invoice.invoice_number,
+          rule: outcome.rule,
+          ...(outcome.missing === undefined ? {} : { missing: outcome.missing }),
+        });
       }
       if (outcome.outcome === "needs_info") {
         needsInfo.push({
@@ -234,6 +261,15 @@ export function runRules(
           ...(outcome.missing === undefined ? {} : { missing: outcome.missing }),
         });
       }
+    }
+    for (const note of duplicateResult.needs_info) {
+      if (note.invoice_id !== invoice.invoice_number) continue;
+      if (needsInfo.some((item) => item.invoice_id === invoice.invoice_number && item.rule === "R5")) continue;
+      needsInfo.push({ invoice_id: invoice.invoice_number, rule: "R5", missing: note.missing });
+    }
+    for (const note of capHolds) {
+      if (note.invoice_id !== invoice.invoice_number) continue;
+      notEvaluable.push(note);
     }
     return toReportInvoice(invoice, outcomes, countedRow, row.ruleSet);
   });
@@ -294,12 +330,7 @@ function judgeInvoice(
       invoiceNumber: invoice.invoice_number,
       ruleSet: selected.held ? null : selected.plan.id,
       findings: [],
-      outcomes: [
-        blocked("R1"),
-        { rule: "R2", outcome: "not_evaluable", convention_sensitive: false },
-        { rule: "R3", outcome: "not_evaluable", convention_sensitive: false },
-        blocked("R4"),
-      ],
+      outcomes: heldOutcomes(),
     };
   }
 
@@ -309,12 +340,7 @@ function judgeInvoice(
       invoiceNumber: invoice.invoice_number,
       ruleSet: null,
       findings: [],
-      outcomes: [
-        blocked("R1"),
-        { rule: "R2", outcome: "not_evaluable", convention_sensitive: false },
-        { rule: "R3", outcome: "not_evaluable", convention_sensitive: false },
-        blocked("R4"),
-      ],
+      outcomes: heldOutcomes(selected.reason),
     };
   }
 
@@ -344,21 +370,29 @@ function judgeInvoice(
     ruleSet: plan.id,
     findings,
     outcomes: [
-      simpleOutcome("R1", required.outcome),
+      fromRequired(required),
       late.outcome,
       r3Outcome(free),
-      simpleOutcome("R4", arith.outcome),
+      fromArithmetic(arith),
     ],
   };
 }
 
 type Selection =
-  | { held: true }
+  | { held: true; reason?: string }
   | { held: false; plan: RuleSetPlan; inferred: boolean };
 
 function r3Outcome(free: FreeResult | { outcome: "not_applicable"; convention_sensitive: false }): RuleOutcome {
   if (free.outcome === "needs_info") {
     return { rule: "R3", outcome: "needs_info", convention_sensitive: false, missing: free.missing };
+  }
+  if (free.outcome === "not_evaluable") {
+    return {
+      rule: "R3",
+      outcome: "not_evaluable",
+      convention_sensitive: false,
+      ...(free.missing === undefined ? {} : { missing: free.missing }),
+    };
   }
   if (free.outcome === "finding" || free.outcome === "none") {
     return { rule: "R3", outcome: free.outcome, convention_sensitive: free.convention_sensitive };
@@ -373,15 +407,24 @@ function selectionFor(
 ): Selection {
   const partyId = parties[invoice.invoice_number] ?? "";
   if (!billingPartyListed(config, partyId)) return { held: true };
-  const kind = billerKind(config, partyId);
-  if (kind === null) return { held: true };
+  const kind = recordedPartyKind(config, partyId);
+  if (kind === null) return { held: true, reason: SET_BILLER_KIND };
   const date = readInvoiceDate(invoice);
-  if (date.kind === "dated") return { held: false, plan: ruleSetFor(kind, date.date), inferred: false };
+  if (date.kind === "dated") return holdForTotal(invoice, { held: false, plan: ruleSetFor(kind, date.date), inferred: false });
   if (date.kind === "absent") {
     const latest = latestChargedTo(invoice);
-    if (latest !== null) return { held: false, plan: ruleSetFor(kind, latest), inferred: true };
+    if (latest !== null) return holdForTotal(invoice, { held: false, plan: ruleSetFor(kind, latest), inferred: true });
   }
   return { held: true };
+}
+
+/** A bad printed total holds the invoice. Confirmed absent does not: R1 reports that itself. */
+function holdForTotal(invoice: RunInvoice, ready: { held: false; plan: RuleSetPlan; inferred: boolean }): Selection {
+  const total = classifyPrintedTotal(invoice);
+  if (total.kind === "unreadable") return { held: true, reason: TOTAL_UNREADABLE };
+  if (total.kind === "negative") return { held: true, reason: TOTAL_NEGATIVE };
+  if (total.kind === "unresolved") return { held: true, reason: TOTAL_UNRESOLVED };
+  return ready;
 }
 
 function readInvoiceDate(invoice: RunInvoice): { kind: "dated"; date: string } | { kind: "absent" } | { kind: "unresolved" } {
@@ -463,7 +506,16 @@ function judgeReissue(
   if (original === undefined) return { outcome: { rule: "R2", outcome: "not_evaluable", convention_sensitive: false } };
   const judged = pairedLate(original, reissue, convention);
   const other = pairedLate(original, reissue, convention === "day0" ? "day1" : "day0");
-  if (judged.kind !== "judged") return { outcome: { rule: "R2", outcome: judged.kind, convention_sensitive: false } };
+  if (judged.kind !== "judged") {
+    return {
+      outcome: {
+        rule: "R2",
+        outcome: judged.kind,
+        convention_sensitive: false,
+        ...(judged.missing === undefined ? {} : { missing: judged.missing }),
+      },
+    };
+  }
   const sensitive = other.kind === "judged" && judged.late !== other.late;
   if (!judged.late) return { outcome: { rule: "R2", outcome: "none", convention_sensitive: sensitive } };
   return {
@@ -474,19 +526,33 @@ function judgeReissue(
 
 function suppressOriginal(invoice: RunInvoice, convention: DayConvention): { outcome: RuleOutcome } {
   const judged = lateIssuance(toLate(invoice), { clock: "last_charge" }, convention);
-  if (judged.outcome === "not_evaluable") return { outcome: { rule: "R2", outcome: "not_evaluable", convention_sensitive: false } };
+  if (judged.outcome === "not_evaluable") {
+    return {
+      outcome: {
+        rule: "R2",
+        outcome: "not_evaluable",
+        convention_sensitive: false,
+        ...(judged.missing === undefined ? {} : { missing: judged.missing }),
+      },
+    };
+  }
   return { outcome: { rule: "R2", outcome: "none", convention_sensitive: false } };
 }
 
 type Paired =
-  | { kind: "not_evaluable" }
+  | { kind: "not_evaluable"; missing?: string }
   | { kind: "judged"; late: false }
   | { kind: "judged"; late: true; finding: Finding };
 
 function pairedLate(original: RunInvoice, reissue: RunInvoice, convention: DayConvention): Paired {
   const originalResult = lateIssuance(toLate(original), { clock: "last_charge" }, convention);
   const reissueResult = lateIssuance(toLate(reissue), { clock: "last_charge" }, convention);
-  if (originalResult.outcome === "not_evaluable" || reissueResult.outcome === "not_evaluable") return { kind: "not_evaluable" };
+  if (originalResult.outcome === "not_evaluable" || reissueResult.outcome === "not_evaluable") {
+    const missing = originalResult.outcome === "not_evaluable" ? originalResult.missing : undefined;
+    const other = reissueResult.outcome === "not_evaluable" ? reissueResult.missing : undefined;
+    const reason = missing ?? other;
+    return reason === undefined ? { kind: "not_evaluable" } : { kind: "not_evaluable", missing: reason };
+  }
   if (originalResult.outcome === "finding" && reissueResult.outcome === "finding") {
     return { kind: "judged", late: true, finding: reissueResult.finding };
   }
@@ -498,29 +564,64 @@ function fromLate(result: LateResult): { outcome: RuleOutcome; finding?: Finding
     return { outcome: { rule: "R2", outcome: "finding", convention_sensitive: result.convention_sensitive }, finding: result.finding };
   }
   if (result.outcome === "none") return { outcome: { rule: "R2", outcome: "none", convention_sensitive: result.convention_sensitive } };
-  return { outcome: { rule: "R2", outcome: "not_evaluable", convention_sensitive: false } };
+  return {
+    outcome: {
+      rule: "R2",
+      outcome: "not_evaluable",
+      convention_sensitive: false,
+      ...(result.missing === undefined ? {} : { missing: result.missing }),
+    },
+  };
 }
 
-function simpleOutcome(rule: "R1" | "R4", outcome: RuleOutcome["outcome"]): RuleOutcome {
-  return { rule, outcome };
+function fromRequired(result: RequiredElementsResult | { outcome: "not_applicable" }): RuleOutcome {
+  if (result.outcome === "needs_info") return { rule: "R1", outcome: "needs_info", missing: result.missing };
+  if (result.outcome === "not_evaluable") {
+    return { rule: "R1", outcome: "not_evaluable", ...(result.missing === undefined ? {} : { missing: result.missing }) };
+  }
+  return { rule: "R1", outcome: result.outcome };
 }
 
-function blocked(rule: "R1" | "R4"): RuleOutcome {
-  return { rule, outcome: "not_evaluable" };
+function fromArithmetic(result: ArithmeticResult): RuleOutcome {
+  if (result.outcome === "not_evaluable") {
+    return { rule: "R4", outcome: "not_evaluable", ...(result.missing === undefined ? {} : { missing: result.missing }) };
+  }
+  return { rule: "R4", outcome: result.outcome };
+}
+
+function heldOutcomes(reason?: string): RuleOutcome[] {
+  const missing = reason === undefined ? {} : { missing: reason };
+  return [
+    { rule: "R1", outcome: "not_evaluable", ...missing },
+    { rule: "R2", outcome: "not_evaluable", convention_sensitive: false, ...missing },
+    { rule: "R3", outcome: "not_evaluable", convention_sensitive: false, ...missing },
+    { rule: "R4", outcome: "not_evaluable", ...missing },
+  ];
 }
 
 function r5Outcome(
-  invoiceId: string,
+  invoice: RunInvoice,
   findings: readonly Finding[],
   blockedIds: ReadonlySet<string>,
-  held: ReadonlySet<string>,
+  selection: Selection | undefined,
+  needsInfo: readonly DuplicateNeedsInfo[],
 ): RuleOutcome {
-  if (held.has(invoiceId)) return { rule: "R5", outcome: "not_evaluable" };
+  const invoiceId = invoice.invoice_number;
+  if (selection?.held === true) {
+    return { rule: "R5", outcome: "not_evaluable", ...(selection.reason === undefined ? {} : { missing: selection.reason }) };
+  }
   const hasFinding = findings.some((finding) => finding.invoice_id === invoiceId);
   const blockedId = blockedIds.has(invoiceId);
-  if (hasFinding && blockedId) return { rule: "R5", outcome: "finding", not_evaluable: true };
+  const fragment = invoice.unresolved.length > 0 ? FRAGMENTS_UNRESOLVED : undefined;
+  if (hasFinding && blockedId) {
+    return { rule: "R5", outcome: "finding", not_evaluable: true, ...(fragment === undefined ? {} : { missing: fragment }) };
+  }
   if (hasFinding) return { rule: "R5", outcome: "finding" };
-  if (blockedId) return { rule: "R5", outcome: "not_evaluable" };
+  const needs = needsInfo.find((note) => note.invoice_id === invoiceId);
+  if (needs !== undefined && !blockedId) return { rule: "R5", outcome: "needs_info", missing: needs.missing };
+  if (blockedId) {
+    return { rule: "R5", outcome: "not_evaluable", ...(fragment === undefined ? {} : { missing: fragment }) };
+  }
   return { rule: "R5", outcome: "none" };
 }
 
@@ -528,8 +629,10 @@ function r5Outcome(
  * R4's excess and R5's days are different dollars. R3 is computed from the printed sum, so it already
  * contains the excess and may contain the same days as R5. The total keeps the larger of those two views.
  * R1 and R2 claim the whole printed total, so they do not add on top of the line count.
+ * R3 emits at most one finding per invoice, so this reduction does not depend on finding order.
+ * A valid printed total caps the result. An unreadable, negative, or unresolved total contributes nothing.
  */
-function counted(invoice: RunInvoice, findings: readonly Finding[]): Decimal {
+export function counted(invoice: RunInvoice, findings: readonly Finding[]): Decimal {
   const r3 = findings.filter((finding) => finding.rule === "R3");
   const r4Line = findings.filter((finding) => finding.rule === "R4" && !isTotal(finding));
   const r4Total = findings.filter((finding) => finding.rule === "R4" && isTotal(finding));
@@ -545,7 +648,8 @@ function counted(invoice: RunInvoice, findings: readonly Finding[]): Decimal {
     let group = maxDecimal(amountOf(finding), lineSum);
     if (ids.size > 0) {
       const printed = printedSum(invoice, [...ids]);
-      if (printed !== null) group = minDecimal(group, printed);
+      if (printed === null) continue;
+      group = minDecimal(group, printed);
     }
     lines = lines.plus(group);
   }
@@ -558,8 +662,9 @@ function counted(invoice: RunInvoice, findings: readonly Finding[]): Decimal {
     extras.set(lineId, (extras.get(lineId) ?? zero).plus(amountOf(finding)));
   }
   for (const [lineId, amount] of extras) {
-    const printed = printedOf(invoice, lineId);
-    lines = lines.plus(printed === null ? amount : minDecimal(amount, printed));
+    const printed = nonnegativePrinted(invoice, lineId);
+    if (printed === null) continue;
+    lines = lines.plus(minDecimal(amount, printed));
   }
   lines = lines.plus(sumAmounts(r4Total));
 
@@ -567,7 +672,72 @@ function counted(invoice: RunInvoice, findings: readonly Finding[]): Decimal {
     sumAmounts(findings.filter((finding) => finding.rule === "R1")),
     sumAmounts(findings.filter((finding) => finding.rule === "R2")),
   );
-  return maxDecimal(whole, lines);
+  const raw = maxDecimal(maxDecimal(whole, lines), zero);
+  const total = classifyPrintedTotal(invoice);
+  if (total.kind === "valid") return minDecimal(raw, total.amount);
+  if (total.kind === "confirmed_absent") return raw;
+  return zero;
+}
+
+/**
+ * Cap one stored finding at every ceiling that applies to it.
+ * Returns null when a ceiling cannot be read, so the uncapped amount is not stored.
+ * R3 produces one grouped finding per invoice; this does not allocate one total across several findings.
+ */
+export function capStoredFinding(invoice: RunInvoice, finding: Finding): Finding | null {
+  const total = classifyPrintedTotal(invoice);
+  const invoiceCap = total.kind === "valid" ? total.amount : null;
+  const shape = findingShape(finding);
+  let ceiling: Decimal | null;
+  if (shape === "invoice") {
+    ceiling = invoiceCap;
+  } else if (shape === "line") {
+    const lineId = finding.line_ids[0];
+    const line = lineId === undefined ? null : nonnegativePrinted(invoice, lineId);
+    if (line === null) return null;
+    ceiling = invoiceCap === null ? line : minDecimal(line, invoiceCap);
+  } else {
+    const lines = nonnegativeSum(invoice, finding.line_ids);
+    if (lines === null) return null;
+    ceiling = invoiceCap === null ? lines : minDecimal(lines, invoiceCap);
+  }
+  if (ceiling === null || ceiling.lessThan(0)) return null;
+  const amount = amountOf(finding);
+  if (amount.lessThan(0)) return null;
+  if (amount.lessThanOrEqualTo(ceiling)) return finding;
+  const capped = ceiling.toFixed(2);
+  if (!/^\d+\.\d{2}$/.test(capped)) return null;
+  return {
+    ...finding,
+    disputable_amount: capped,
+    explain: `${finding.explain} The recovery amount is capped at ${capped} ${finding.currency}.`,
+  };
+}
+
+function findingShape(finding: Finding): "invoice" | "line" | "group" {
+  if (finding.rule === "R1" || finding.rule === "R2" || isTotal(finding)) return "invoice";
+  if (finding.line_ids.length > 1) return "group";
+  return "line";
+}
+
+type PrintedTotal =
+  | { kind: "valid"; amount: Decimal }
+  | { kind: "confirmed_absent" }
+  | { kind: "unreadable" }
+  | { kind: "negative" }
+  | { kind: "unresolved" };
+
+/** An unreadable total is never reported as confirmed absent. */
+export function classifyPrintedTotal(invoice: RunInvoice): PrintedTotal {
+  const view = forRules(invoice.elements.total_due);
+  if (view.state === "unreadable") return { kind: "unreadable" };
+  if (isConfirmedAbsent(view)) return { kind: "confirmed_absent" };
+  if (view.state !== "present") return { kind: "unresolved" };
+  const parsed = parseMoney(view.value ?? view.text);
+  if ("status" in parsed) return { kind: "unreadable" };
+  if (parsed.currency !== null && parsed.currency !== invoice.currency) return { kind: "unresolved" };
+  if (parsed.amount.lessThan(0)) return { kind: "negative" };
+  return { kind: "valid", amount: parsed.amount };
 }
 
 function isTotal(finding: Finding): boolean {
@@ -589,20 +759,26 @@ function amountOf(finding: Finding): Decimal {
 }
 
 function printedSum(invoice: RunInvoice, ids: readonly string[]): Decimal | null {
+  return nonnegativeSum(invoice, ids);
+}
+
+function nonnegativeSum(invoice: RunInvoice, ids: readonly string[]): Decimal | null {
   let sum = zero;
   for (const id of ids) {
-    const printed = printedOf(invoice, id);
+    const printed = nonnegativePrinted(invoice, id);
     if (printed === null) return null;
     sum = sum.plus(printed);
   }
   return sum;
 }
 
-function printedOf(invoice: RunInvoice, id: string): Decimal | null {
+function nonnegativePrinted(invoice: RunInvoice, id: string): Decimal | null {
   const line = invoice.lines.find((item) => item.id === id);
   if (line === undefined) return null;
   const parsed = parseMoney(line.amount);
   if ("status" in parsed) return null;
+  if (parsed.currency !== null && parsed.currency !== invoice.currency) return null;
+  if (parsed.amount.lessThan(0)) return null;
   return parsed.amount;
 }
 
@@ -740,6 +916,7 @@ function toRequired(invoice: RunInvoice): RuleInvoice {
     invoice_number: invoice.invoice_number,
     currency: invoice.currency,
     elements: invoice.elements,
+    unresolved: invoice.unresolved,
     lines: invoice.lines.map((line) => ({ id: line.id, amount: line.amount })),
   };
 }
@@ -749,6 +926,7 @@ function toLate(invoice: RunInvoice): LateInvoice {
     invoice_number: invoice.invoice_number,
     currency: invoice.currency,
     elements: invoice.elements,
+    unresolved: invoice.unresolved,
     lines: invoice.lines.map((line) => ({ id: line.id, charged_to: line.charged_to, page: line.to_page })),
   };
 }
@@ -758,6 +936,7 @@ function toFree(invoice: RunInvoice): FreeInvoice {
     invoice_number: invoice.invoice_number,
     currency: invoice.currency,
     elements: invoice.elements,
+    unresolved: invoice.unresolved,
     lines: invoice.lines.map((line) => ({
       id: line.id,
       container: line.container,
@@ -808,6 +987,7 @@ function toDuplicate(invoice: RunInvoice, partyId: string): DuplicateInvoice {
       charged_from: line.charged_from,
       charged_to: line.charged_to,
       rate: line.rate,
+      amount: line.amount,
       container_page: line.container_page,
       from_page: line.from_page,
       to_page: line.to_page,

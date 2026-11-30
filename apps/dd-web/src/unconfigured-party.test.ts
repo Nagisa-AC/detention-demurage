@@ -94,6 +94,8 @@ function board(): FindingsBoard {
     daysWarn: false,
     manual: false,
     needsInfo: false,
+    notes: [],
+    undetermined: false,
   };
   return {
     ranAt: "",
