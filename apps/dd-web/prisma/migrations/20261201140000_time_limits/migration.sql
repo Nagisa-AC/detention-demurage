@@ -79,6 +79,7 @@ BEGIN
       FROM "InvoiceUnpaid" mark
       WHERE mark.customer_id = NEW.customer_id
         AND mark.invoice_id = NEW.invoice_id
+        AND mark.supersedes_id IS NULL
         AND NOT EXISTS (
           SELECT 1 FROM "InvoiceUnpaid" undo WHERE undo.supersedes_id = mark.id
         )

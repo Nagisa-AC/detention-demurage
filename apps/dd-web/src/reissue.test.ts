@@ -23,6 +23,7 @@ import { appDatabaseUrl, testDatabaseUrl } from "./db/guard";
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./db/test-role";
 import { disputeFromSendGate, readFindingMismatches, transitionFinding } from "./finding-status";
 import { saveReissueChoice } from "./reissue";
+import { saveUnpaidMark } from "./unpaid";
 import type { ReviewSql } from "./review-data";
 import { runCustomerChecks, setAfterInputsLoadedForTests, type RulesSummary } from "./rules-run";
 
@@ -383,6 +384,50 @@ describe("reissue links", () => {
     );
     expect(await reportFingerprint(world.customerId, saved.id)).toEqual(unchanged);
   }, 60_000);
+
+  it("stops treating an invoice as defense only once its unpaid mark is withdrawn", async () => {
+    const world = await seedCustomer("unpaid");
+    await seedSettings(world.customerId);
+    const invoice = await fixtureInvoice(world, "duplicate_a");
+    await app.query(
+      `UPDATE "ChargeLine" SET charged_from = DATE '2020-01-01', charged_to = DATE '2020-01-10' WHERE invoice_id = $1`,
+      [invoice.invoiceId],
+    );
+    const note = "Ada said the carrier portal still shows this invoice open";
+    expect(await saveUnpaidMark(sqlOf(app), { invoiceId: invoice.invoiceId, note, actor: "Ada", withdraw: false })).toEqual({ ok: true });
+    expect(await saveUnpaidMark(sqlOf(app), { invoiceId: invoice.invoiceId, note, actor: "Ada", withdraw: true })).toEqual({ ok: true });
+    const beforeRepeat = await app.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM "InvoiceUnpaid" WHERE customer_id = $1`,
+      [world.customerId],
+    );
+    const repeated = await saveUnpaidMark(sqlOf(app), { invoiceId: invoice.invoiceId, note, actor: "Ada", withdraw: true });
+    expect(repeated).toEqual({ ok: false, message: "That mark was already withdrawn." });
+    const afterRepeat = await app.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM "InvoiceUnpaid" WHERE customer_id = $1`,
+      [world.customerId],
+    );
+    expect(afterRepeat.rows[0]?.n).toBe(beforeRepeat.rows[0]?.n);
+
+    await runCustomerChecks(sqlOf(app), world.customerId);
+    const withdrawn = await unpaidRun(world.customerId, invoice.invoiceId);
+    expect(withdrawn.summary.unpaid_decision_ids).toEqual([]);
+    expect(withdrawn.expired.length).toBeGreaterThan(0);
+    expect(withdrawn.expired.every((finding) => finding.defense_only !== true)).toBe(true);
+
+    expect(await saveUnpaidMark(sqlOf(app), { invoiceId: invoice.invoiceId, note, actor: "Ada", withdraw: false })).toEqual({ ok: true });
+    const live = await app.query<{ id: string }>(
+      `SELECT id FROM "InvoiceUnpaid"
+       WHERE customer_id = $1 AND invoice_id = $2 AND supersedes_id IS NULL
+         AND NOT EXISTS (SELECT 1 FROM "InvoiceUnpaid" undo WHERE undo.supersedes_id = "InvoiceUnpaid".id)`,
+      [world.customerId, invoice.invoiceId],
+    );
+    expect(live.rows).toHaveLength(1);
+    await runCustomerChecks(sqlOf(app), world.customerId);
+    const marked = await unpaidRun(world.customerId, invoice.invoiceId);
+    expect(marked.summary.unpaid_decision_ids).toEqual([live.rows[0]?.id]);
+    expect(marked.expired.length).toBeGreaterThan(0);
+    expect(marked.expired.every((finding) => finding.defense_only === true)).toBe(true);
+  }, 60_000);
 });
 
 function printedIds(value: unknown): unknown {
@@ -427,6 +472,18 @@ async function reportFingerprint(customerId: string, runId: string): Promise<str
     day0: prepared.build.day0,
     day1: prepared.build.day1,
   });
+}
+
+async function unpaidRun(
+  customerId: string,
+  invoiceId: string,
+): Promise<{ summary: RulesSummary; expired: { defense_only: boolean | null }[] }> {
+  const run = await latestSummary(customerId);
+  const expired = await app.query<{ defense_only: boolean | null }>(
+    `SELECT defense_only FROM "Finding" WHERE processing_run_id = $1 AND invoice_id = $2 AND time_limit = 'expired'`,
+    [run.id, invoiceId],
+  );
+  return { summary: run.summary, expired: expired.rows };
 }
 
 async function latestSummary(customerId: string): Promise<{ id: string; summary: RulesSummary; findings: { rule: string }[] }> {

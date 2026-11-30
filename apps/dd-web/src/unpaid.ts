@@ -26,6 +26,7 @@ export async function loadLiveUnpaid(sql: ReviewSql, customerId: string): Promis
     `SELECT id, invoice_id
      FROM "InvoiceUnpaid"
      WHERE customer_id = $1
+       AND supersedes_id IS NULL
        AND NOT EXISTS (
          SELECT 1 FROM "InvoiceUnpaid" undo WHERE undo.supersedes_id = "InvoiceUnpaid".id
        )`,
@@ -62,7 +63,7 @@ export async function saveUnpaidMark(
     if (input.withdraw) {
       if (current === null) {
         await sql.query("ROLLBACK");
-        return { ok: false, message: SAVED };
+        return { ok: false, message: "That mark was already withdrawn." };
       }
       await insertWithdrawal(sql, customerId, current, note, actor);
     } else if (current === null) {
