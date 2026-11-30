@@ -219,6 +219,7 @@ function FindingRow({ customerId, row, convention }: { customerId: string; row: 
             <span className="sub">{sub}</span>
           </span>
         </a>
+        <a href={`/review/${row.invoiceId}`}>Invoice</a>
       </td>
       <td>
         {row.partyNote !== null ? <span className="check none">{row.partyNote}</span> : null}
