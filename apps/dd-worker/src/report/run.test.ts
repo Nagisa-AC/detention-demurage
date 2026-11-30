@@ -8,7 +8,7 @@ import { Client, Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runReport } from "./run.js";
 import { REPORT_FAILURES } from "./reasons.js";
-import { allowDdAppLogin, queryIgnoringDuplicateRole } from "../../../dd-web/src/db/test-role.ts";
+import { allowDdAppLogin, queryIgnoringDuplicateRole } from "../../../dd-web/src/db/test-role.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 const webRoot = path.join(repoRoot, "apps/dd-web");

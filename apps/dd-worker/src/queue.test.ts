@@ -10,7 +10,7 @@ import { processDocument, sha256Hex, type GroundPage, type ProcessResult } from 
 import { claimNext, finishRun, loadRunDocument, requeueRun, type ClaimedExtract, type ClaimedRun } from "./queue.js";
 import { pagesFromFixture, textOf } from "./synthetic-pages.js";
 import { runOnce } from "./loop.js";
-import { allowDdAppLogin, queryIgnoringDuplicateRole } from "../../dd-web/src/db/test-role.ts";
+import { allowDdAppLogin, queryIgnoringDuplicateRole } from "../../dd-web/src/db/test-role.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const webRoot = path.join(repoRoot, "apps/dd-web");
