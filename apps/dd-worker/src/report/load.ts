@@ -56,6 +56,7 @@ export type PreparedReport = {
     rates: { partyId: string; bands: RateBand[] }[];
     ratesRecorded: boolean;
     versionRates: { versionId: string; bands: RateBand[] }[];
+    timeLimitPolicy: string | null;
     day0: Convention;
     day1: Convention;
     invoices: SourceInvoice[];
@@ -69,6 +70,7 @@ type Convention = {
 };
 
 type Summary = {
+  timeLimitPolicy: string | null;
   settingsVersion: number | null;
   invoice_ids: string[];
   total: { day0: { currency: string; amount: string }[]; day1: { currency: string; amount: string }[] };
@@ -142,6 +144,7 @@ export async function prepareReport(
       rates: settings === null ? [] : ratesOf(settings.config),
       ratesRecorded: settings !== null,
       versionRates: await versionRatesOf(sql, findings),
+      timeLimitPolicy: run.timeLimitPolicy,
       day0: conventionOf(run, "day0", findings, byId),
       day1: conventionOf(run, "day1", findings, byId),
       invoices: sources,
@@ -314,8 +317,9 @@ async function loadFindings(sql: Sql, runId: string, invoices: readonly LoadedIn
     convention: string | null;
     evidence: unknown;
     contract_version_id: string | null;
+    time_limit: string | null;
   }>(
-    `SELECT invoice_id, rule, rule_set, citations, line_ids, expected, actual, disputable_amount::text AS amount, explain, convention, evidence, contract_version_id
+    `SELECT invoice_id, rule, rule_set, citations, line_ids, expected, actual, disputable_amount::text AS amount, explain, convention, evidence, contract_version_id, time_limit
      FROM "Finding"
      WHERE processing_run_id = $1::uuid
      ORDER BY invoice_id, rule, id`,
@@ -336,6 +340,7 @@ async function loadFindings(sql: Sql, runId: string, invoices: readonly LoadedIn
       evidence: evidenceList(row.evidence),
       convention: row.convention,
       contractVersionId: row.contract_version_id,
+      timeLimit: row.time_limit,
     };
     const label = ruleSetOf(row.rule_set);
     if (label !== undefined) finding.ruleSet = label;
@@ -450,6 +455,7 @@ function parseSummary(value: unknown): Summary | null {
     invoice_ids: value.invoice_ids,
     total: { day0, day1 },
     invoices: { day0: invoices0, day1: invoices1 },
+    timeLimitPolicy: typeof value.time_limit_policy === "string" ? value.time_limit_policy : null,
   };
 }
 

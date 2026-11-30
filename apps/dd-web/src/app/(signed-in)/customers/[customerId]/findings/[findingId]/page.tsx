@@ -1,4 +1,6 @@
 import { notFound } from "next/navigation";
+import { newYorkDate } from "dd-core";
+import { limitLines } from "../../../../../../findings-view";
 import { formatAmount } from "../../../../../../review-format";
 import { readFindingDetail } from "../../../../../../findings-data";
 import { requireSession } from "../../../../../../session";
@@ -32,6 +34,19 @@ export default async function FindingDetailPage({ params }: { params: Promise<{ 
         <h1>{finding.title}</h1>
         <div className="meta mono">
           {finding.rule} · {finding.invoiceNumber} · <a href={`/review/${finding.invoiceId}`}>Open invoice</a>
+        </div>
+        <div className="meta">
+          {limitLines(
+            {
+              findingId: finding.id,
+              timeLimit: finding.timeLimit,
+              fileBy: finding.fileBy,
+              defenseOnly: finding.defenseOnly,
+              unknownReason: finding.unknownReason,
+              partyKind: finding.partyKind,
+            },
+            newYorkDate(),
+          ).join(" · ")}
         </div>
         <div className="actions">
           <span className={differs ? "pill warn" : "pill"}>

@@ -189,7 +189,7 @@ export function blankDraft(input: { configId: string; name: string }): SettingsD
     signedOn: "",
     validUntil: "",
     carriers: [],
-    lookbackFrom: "",
+    lookbackFrom: "2022-06-16",
     retentionDays: "",
     acceptsRealDocuments: false,
     storeContractTerms: null,

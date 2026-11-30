@@ -171,15 +171,6 @@ export function SettingsForm({
             </div>
             <p className="help">Carriers covered are the list in Carriers.</p>
             <div className="field-row">
-              <Field id={`${base}-lookback`} label="Lookback date" error={take("lookback_from")}>
-                <input
-                  id={`${base}-lookback`}
-                  type="date"
-                  value={draft.lookbackFrom}
-                  aria-invalid={take("lookback_from") !== ""}
-                  onChange={(event) => setDraft({ ...draft, lookbackFrom: event.target.value })}
-                />
-              </Field>
               <Field
                 id={`${base}-retention`}
                 label="Retention days"

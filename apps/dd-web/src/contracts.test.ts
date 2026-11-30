@@ -49,7 +49,7 @@ describe("contract versions", () => {
 
   beforeEach(async () => {
     await owner.query(`TRUNCATE TABLE
-      "InvoiceReissue", "ContainerEvent", "EvidenceTrip", "Evidence",
+      "InvoiceUnpaid", "InvoiceReissue", "ContainerEvent", "EvidenceTrip", "Evidence",
       "ChargeAllocation", "ContainerTrip", "Shipment",
       "ReportExport", "Finding", "FindingStatus", "ProcessingRun", "ChargeLine", "ElementValue", "Invoice",
       "ContractTerm", "ContractVersion", "Contract", "Biller", "Document",

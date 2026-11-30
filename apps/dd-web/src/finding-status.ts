@@ -1,6 +1,7 @@
 import {
   FINDING_STATUSES,
   FindingStatusError,
+  newYorkDate,
   LEDGER_KINDS,
   findingIdentity,
   findingMismatches,
@@ -98,10 +99,11 @@ export async function transitionFinding(
 
 export async function disputeFromSendGate(
   sql: Sql,
-  input: { customerId: string; findingStatusId: string; actor: string; submissionId: string },
+  input: { customerId: string; findingStatusId: string; actor: string; submissionId: string; today?: string },
 ): Promise<void> {
   await transaction(sql, async () => {
     const row = await lockStatus(sql, input.customerId, input.findingStatusId);
+    await assertSendable(sql, input.customerId, row.id, input.today ?? newYorkDate());
     const planned = planSendTransition(asStatus(row.status));
     await sql.query(
       `UPDATE "FindingStatus" SET status = 'disputed', submission_id = $2::uuid WHERE id = $1::uuid`,
@@ -354,6 +356,83 @@ async function conventionAmount(
 function conventionOf(value: string | null): "day0" | "day1" {
   if (value === "day0" || value === "day1") return value;
   throw new FindingStatusError("That convention has no finding for this status.");
+}
+
+const RUN_AGAIN = "Run the checks again first";
+const DEADLINE_PASSED = "Estimated deadline passed.";
+const NOT_IN_LATEST = "That finding is not in the latest checks.";
+const FILE_BY_MISSING = "Estimated file-by is missing.";
+
+async function assertSendable(sql: Sql, customerId: string, findingStatusId: string, today: string): Promise<void> {
+  const latest = await sql.query<{ id: string; page_records: unknown }>(
+    `SELECT id, page_records
+     FROM "ProcessingRun"
+     WHERE customer_id = $1 AND kind = 'rules' AND finished_at IS NOT NULL
+     ORDER BY finished_at DESC, id DESC
+     LIMIT 1`,
+    [customerId],
+  );
+  const run = latest.rows[0];
+  const records = isRecord(run?.page_records) ? run.page_records : {};
+  if (run === undefined || records.failed === true) throw new FindingStatusError(RUN_AGAIN);
+  const loadedAt = records.inputs_loaded_at;
+  if (typeof loadedAt !== "string" || loadedAt.trim() === "") throw new FindingStatusError(RUN_AGAIN);
+  const findings = await sql.query<{
+    time_limit: string | null;
+    file_by: string | null;
+    defense_only: boolean | null;
+    party_kind: string | null;
+  }>(
+    `SELECT time_limit, file_by::text AS file_by, defense_only, party_kind
+     FROM "Finding"
+     WHERE customer_id = $1 AND processing_run_id = $2 AND finding_status_id = $3`,
+    [customerId, run.id, findingStatusId],
+  );
+  if (findings.rows.length === 0) throw new FindingStatusError(NOT_IN_LATEST);
+  for (const finding of findings.rows) {
+    if (finding.defense_only === true) throw new FindingStatusError("Defense only — for review.");
+    if (finding.time_limit !== "open") throw new FindingStatusError(closedReason(finding.time_limit));
+    if (finding.party_kind === "terminal") {
+      const problem = sendFileByProblem(today, finding.file_by);
+      if (problem !== null) throw new FindingStatusError(problem);
+    }
+  }
+  const changed = await sql.query<{ changed: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1 FROM "AuditEvent"
+       WHERE customer_id = $1
+         AND at > $2::timestamptz
+         AND (
+           (action = 'review_decision' AND payload->>'outcome' = 'approved')
+           OR action IN ('invoice_reissue', 'invoice_unpaid', 'settings_saved')
+         )
+       UNION ALL
+       SELECT 1 FROM "ContractVersion"
+       WHERE customer_id = $1 AND created_at > $2::timestamptz
+     ) AS changed`,
+    [customerId, loadedAt],
+  );
+  if (changed.rows[0]?.changed === true) throw new FindingStatusError(RUN_AGAIN);
+}
+
+/** Why an open terminal finding cannot be sent. Null means the deadline day is still allowed. */
+export function sendFileByProblem(today: string, fileBy: string | null): string | null {
+  const day = fileBy?.slice(0, 10) ?? "";
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return FILE_BY_MISSING;
+  if (today > day) return DEADLINE_PASSED;
+  return null;
+}
+
+function closedReason(timeLimit: string | null): string {
+  if (timeLimit === "expired") return "That finding is outside the time limit.";
+  if (timeLimit === "straddles") return "Charge dates fall on both sides of a boundary.";
+  if (timeLimit === "unknown") return "The time limit could not be checked.";
+  if (timeLimit === "contract") return "Contract review — FMC eligibility not assessed.";
+  return "Not checked.";
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 async function lockStatus(sql: Sql, customerId: string, findingStatusId: string): Promise<StatusRow> {

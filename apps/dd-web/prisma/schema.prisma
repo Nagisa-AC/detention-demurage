@@ -44,6 +44,7 @@ model Customer {
   evidenceTrips   EvidenceTrip[]
   containerEvents ContainerEvent[]
   invoiceReissues InvoiceReissue[]
+  invoiceUnpaids  InvoiceUnpaid[]
 
   @@map("Customer")
 }
@@ -98,6 +99,7 @@ model Invoice {
   shipments       Shipment[]
   reissuesAsOriginal    InvoiceReissue[] @relation("ReissueOriginal")
   reissuesAsReplacement InvoiceReissue[] @relation("ReissueReplacement")
+  unpaidMarks           InvoiceUnpaid[]
 
   @@unique([id, customerId])
   @@index([customerId])
@@ -452,6 +454,13 @@ model Finding {
   findingStatusId  String? @map("finding_status_id") @db.Uuid
   /// Null when R3 did not price from a stored contract version.
   contractVersionId String? @map("contract_version_id") @db.Uuid
+  /// Null on a finding stored before time limits. Never treat null as open.
+  timeLimit        String?  @map("time_limit")
+  /// Estimated file-by for an open terminal finding. Not attorney-confirmed.
+  fileBy           DateTime? @map("file_by") @db.Date
+  defenseOnly      Boolean? @map("defense_only")
+  unknownReason    String?  @map("unknown_reason")
+  partyKind        String?  @map("party_kind")
 
   customer        Customer         @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   invoice         Invoice          @relation(fields: [invoiceId], references: [id], onDelete: Restrict, onUpdate: Restrict)
@@ -670,6 +679,29 @@ model InvoiceReissue {
   @@index([originalInvoiceId])
   @@index([reissueInvoiceId])
   @@map("InvoiceReissue")
+}
+
+/// Append-only. A row with no successor is a live unpaid mark. An undo is a new row.
+/// The note says who reported the invoice unpaid and how they know.
+/// Foreign keys are ON DELETE RESTRICT and ON UPDATE RESTRICT.
+model InvoiceUnpaid {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId   String   @map("customer_id") @db.Uuid
+  invoiceId    String   @map("invoice_id") @db.Uuid
+  note         String
+  createdBy    String   @map("created_by")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  supersedesId String?  @map("supersedes_id") @db.Uuid
+
+  customer   Customer        @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  invoice    Invoice         @relation(fields: [invoiceId, customerId], references: [id, customerId], onDelete: Restrict, onUpdate: Restrict)
+  supersedes InvoiceUnpaid?  @relation("UnpaidUndo", fields: [supersedesId, customerId], references: [id, customerId], onDelete: Restrict, onUpdate: Restrict)
+  undoneBy   InvoiceUnpaid[] @relation("UnpaidUndo")
+
+  @@unique([id, customerId])
+  @@index([customerId])
+  @@index([invoiceId])
+  @@map("InvoiceUnpaid")
 }
 
 /// Append-only for dd_app. Review decisions are rows here.

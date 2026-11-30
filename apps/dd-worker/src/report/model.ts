@@ -60,7 +60,17 @@ export type ReportFindingSource = ReportFindingInput & {
   invoiceNumber: string;
   /** Set when R3 priced from a stored contract version. */
   contractVersionId?: string | null;
+  /** Null on a finding stored before time limits. */
+  timeLimit?: string | null;
 };
+
+function policyFindings(convention: ConventionSource, policy: string | null | undefined): ConventionSource {
+  if (policy === undefined || policy === null || policy === "") return convention;
+  return {
+    ...convention,
+    findings: convention.findings.filter((finding) => finding.timeLimit === "open" || finding.timeLimit === "contract"),
+  };
+}
 
 export type ConventionSource = {
   total: readonly Money[];
@@ -165,15 +175,19 @@ export function buildReport(input: {
    * unless a finding names a contract version.
    */
   ratesRecorded?: boolean;
+  /** Set on a run that recorded a time-limit policy. Older runs omit it and keep every finding. */
+  timeLimitPolicy?: string | null;
   day0: ConventionSource;
   day1: ConventionSource;
   invoices: readonly SourceInvoice[];
 }): ReportBuild {
+  const day0 = policyFindings(input.day0, input.timeLimitPolicy);
+  const day1 = policyFindings(input.day1, input.timeLimitPolicy);
   const finishedAt = new Date(input.finishedAt);
   const issuedLong = issuedDate(finishedAt);
-  const convention = lowerConvention(input.day0.total, input.day1.total);
-  const chosen = convention === "day0" ? input.day0 : input.day1;
-  const other = convention === "day0" ? input.day1 : input.day0;
+  const convention = lowerConvention(day0.total, day1.total);
+  const chosen = convention === "day0" ? day0 : day1;
+  const other = convention === "day0" ? day1 : day0;
   const invoices = new Map(input.invoices.map((invoice) => [invoice.number, invoice]));
   const chosenAmount = new Map(chosen.invoices.map((invoice) => [invoice.number, invoice]));
   const otherAmount = new Map(other.invoices.map((invoice) => [invoice.number, invoice]));
@@ -392,8 +406,8 @@ export function buildReport(input: {
     limitsTitle: "Limitations",
     limits: limitationsParagraph(),
     csv: csvFrom({
-      day0: input.day0,
-      day1: input.day1,
+      day0,
+      day1,
       invoices: input.invoices,
       findings: chosen.findings.filter((finding) => {
         const amount = chosenAmount.get(finding.invoiceNumber);

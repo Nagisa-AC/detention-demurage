@@ -1,3 +1,18 @@
+import {
+  CONTRACT_REVIEW_LABEL,
+  DEFENSE_ONLY_LABEL,
+  ESTIMATED_DEADLINE_PASSED,
+  NOT_CHECKED_LABEL,
+  deadlineSoonText,
+  deadlineState,
+  estimatedFileByText,
+  findingGroup,
+  unknownReasonText,
+  type FindingGroup,
+  type TimeLimit,
+  type UnknownReason,
+} from "dd-core";
+
 /** Display of stored finding fields. No rule is run again here. */
 
 export type StoredFindingView = {
@@ -14,7 +29,76 @@ export type StoredFindingView = {
   explain: string;
   convention: string;
   evidence: { page: number | null; field: string }[];
+  timeLimit?: string | null;
+  fileBy?: string | null;
+  defenseOnly?: boolean | null;
+  unknownReason?: string | null;
+  partyKind?: string | null;
 };
+
+export type FindingLimitView = {
+  findingId: string;
+  timeLimit: string | null;
+  fileBy: string | null;
+  defenseOnly: boolean;
+  unknownReason: string | null;
+  partyKind: string | null;
+};
+
+const TIME_LIMITS = new Set<string>(["open", "expired", "straddles", "unknown", "contract"]);
+const UNKNOWN_REASONS = new Set<string>(["no_kind", "no_lines", "missing_date", "unparseable_date", "reversed_dates"]);
+
+export function limitView(finding: StoredFindingView): FindingLimitView {
+  return {
+    findingId: finding.id,
+    timeLimit: finding.timeLimit ?? null,
+    fileBy: finding.fileBy ?? null,
+    defenseOnly: finding.defenseOnly === true,
+    unknownReason: finding.unknownReason ?? null,
+    partyKind: finding.partyKind ?? null,
+  };
+}
+
+export function groupOf(limit: Pick<FindingLimitView, "timeLimit" | "defenseOnly">): FindingGroup {
+  const timeLimit = TIME_LIMITS.has(limit.timeLimit ?? "") ? (limit.timeLimit as TimeLimit) : null;
+  return findingGroup({ timeLimit, defenseOnly: limit.defenseOnly });
+}
+
+/** Lines shown under a finding. A null result is Not checked and is never called open. */
+export function limitLines(limit: FindingLimitView, today: string): string[] {
+  const lines: string[] = [];
+  if (limit.defenseOnly) lines.push(DEFENSE_ONLY_LABEL);
+  if (limit.timeLimit === null) {
+    lines.push(NOT_CHECKED_LABEL);
+    return lines;
+  }
+  if (limit.timeLimit === "contract") {
+    lines.push(CONTRACT_REVIEW_LABEL);
+    return lines;
+  }
+  if (limit.timeLimit === "unknown") {
+    const reason = UNKNOWN_REASONS.has(limit.unknownReason ?? "") ? (limit.unknownReason as UnknownReason) : null;
+    lines.push(reason === null ? "The time limit could not be checked." : unknownReasonText(reason));
+    return lines;
+  }
+  if (limit.timeLimit === "straddles") {
+    lines.push("Charge dates fall on both sides of a boundary.");
+    return lines;
+  }
+  if (limit.timeLimit === "expired") {
+    lines.push("Expired");
+    return lines;
+  }
+  lines.push("Open");
+  if (limit.partyKind === "terminal") {
+    const fileBy = limit.fileBy?.slice(0, 10) ?? "";
+    if (fileBy !== "") lines.push(estimatedFileByText(fileBy));
+    const state = fileBy === "" ? "passed" : deadlineState(fileBy, today);
+    if (state === "soon") lines.push(deadlineSoonText(fileBy));
+    if (state === "passed") lines.push(ESTIMATED_DEADLINE_PASSED);
+  }
+  return lines;
+}
 
 const RULE_LABELS: Record<string, string> = {
   R1: "Missing info",

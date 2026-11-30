@@ -1,8 +1,11 @@
 import { Client } from "pg";
 import {
+  DATE_BASIS,
   ReviewError,
+  TIME_LIMIT_POLICY,
   customerConfigSchema,
   contractVersionUsed,
+  newYorkDate,
   runRules,
   type CustomerConfig,
   type ReportFinding,
@@ -12,6 +15,7 @@ import { loadContractCatalog } from "./contracts";
 import { shownPartyId } from "./billing-party";
 import { linkFinding } from "./finding-status";
 import { loadLiveLinks, orderLinks, sharesNumberOutsideChain } from "./reissue";
+import { loadLiveUnpaid } from "./unpaid";
 import type { ReviewSql } from "./review-data";
 import { buildRunInvoice, RulesInputError, type StoredChargeLine, type StoredRulesInvoice } from "./rules-input";
 import { readDecisions, type StoredElement } from "./review-view";
@@ -32,6 +36,13 @@ export type RulesSummary = {
   total_disputable: { day0: RunReport["total_disputable"]; day1: RunReport["total_disputable"] };
   invoices: { day0: RulesInvoiceAmount[]; day1: RulesInvoiceAmount[] };
   reissue_link_ids: string[];
+  run_date: string;
+  time_limit_policy: string;
+  date_basis: typeof DATE_BASIS;
+  /** clock_timestamp() taken before settings, invoices, links, unpaid marks, or contracts were read. */
+  inputs_loaded_at: string;
+  unpaid_decision_ids: string[];
+  total_defense: { day0: RunReport["total_defense"]; day1: RunReport["total_defense"] };
 };
 
 export type RulesFailure = {
@@ -59,6 +70,13 @@ const NO_PARTY = "Choose a billing party before the checks can run.";
 const NO_SETTINGS = "This customer has no settings.";
 const NO_INVOICES = "No approved invoices.";
 const SHARED_NUMBER = "Two approved invoices share a number.";
+
+/** Test seam. Runs after the input clock is read and before those inputs are loaded. */
+let afterInputsLoaded: (() => Promise<void>) | undefined;
+
+export function setAfterInputsLoadedForTests(hook: (() => Promise<void>) | undefined): void {
+  afterInputsLoaded = hook;
+}
 
 /** After an approval commits, check every approved invoice for that customer. A failure is its own finished run. */
 export async function runChecksForInvoice(sql: ReviewSql, invoiceId: string): Promise<void> {
@@ -119,6 +137,11 @@ export function formatDisputable(totals: readonly { currency: string; amount: st
 }
 
 async function prepareChecks(sql: ReviewSql, customerId: string): Promise<Prepared> {
+  const clock = await sql.query<{ loaded_at: Date | string }>(`SELECT clock_timestamp() AS loaded_at`);
+  const loadedAt = clock.rows[0]?.loaded_at;
+  if (loadedAt === undefined) throw new RulesInputError("The database clock could not be read.");
+  const inputsLoadedAt = loadedAt instanceof Date ? loadedAt.toISOString() : new Date(loadedAt).toISOString();
+  if (afterInputsLoaded !== undefined) await afterInputsLoaded();
   const settings = await currentSettings(sql, customerId);
   if (settings === null) throw new RulesInputError(NO_SETTINGS);
   const invoices = await approvedInvoices(sql, customerId);
@@ -139,10 +162,14 @@ async function prepareChecks(sql: ReviewSql, customerId: string): Promise<Prepar
   });
   const printed = new Map(built.map((invoice) => [invoice.id, invoice.number]));
   const reissues = links.map((link) => ({ invoice_number: link.reissueInvoiceId, reissue_of: link.originalInvoiceId }));
+  const unpaid = await loadLiveUnpaid(sql, customerId);
+  const defenseInvoiceIds = unpaid.map((mark) => mark.invoiceId);
   const catalog = await loadContractCatalog(sql, customerId);
   const runs = built.map((invoice) => invoice.run);
-  const day0 = runRules(runs, settings.config, "day0", parties, reissues, catalog);
-  const day1 = runRules(runs, settings.config, "day1", parties, reissues, catalog);
+  const runDate = newYorkDate(new Date(inputsLoadedAt));
+  const options = { asOf: runDate, defenseInvoiceIds };
+  const day0 = runRules(runs, settings.config, "day0", parties, reissues, catalog, options);
+  const day1 = runRules(runs, settings.config, "day1", parties, reissues, catalog, options);
   rewriteReport(day0, printed);
   rewriteReport(day1, printed);
   const byNumber = new Map(built.map((invoice) => [invoice.run.invoice_number, invoice.id]));
@@ -155,8 +182,14 @@ async function prepareChecks(sql: ReviewSql, customerId: string): Promise<Prepar
       not_evaluable: { day0: day0.not_evaluable, day1: day1.not_evaluable },
       needs_info: { day0: day0.needs_info, day1: day1.needs_info },
       total_disputable: { day0: day0.total_disputable, day1: day1.total_disputable },
+      total_defense: { day0: day0.total_defense, day1: day1.total_defense },
       invoices: { day0: invoiceAmounts(day0, byNumber), day1: invoiceAmounts(day1, byNumber) },
       reissue_link_ids: links.map((link) => link.id),
+      run_date: runDate,
+      time_limit_policy: TIME_LIMIT_POLICY,
+      date_basis: DATE_BASIS,
+      inputs_loaded_at: inputsLoadedAt,
+      unpaid_decision_ids: unpaid.map((mark) => mark.id),
     },
     findings: [...rowsOf(day0, byNumber, byRun, parties, catalog), ...rowsOf(day1, byNumber, byRun, parties, catalog)],
   };
@@ -295,11 +328,13 @@ async function insertFinding(
     `INSERT INTO "Finding" (
        customer_id, invoice_id, processing_run_id, rule, rule_version, ground,
        citations, line_ids, expected, actual, disputable_amount, currency,
-       evidence, explain, convention, rule_set, finding_status_id, contract_version_id
+       evidence, explain, convention, rule_set, finding_status_id, contract_version_id,
+       time_limit, file_by, defense_only, unknown_reason, party_kind
      ) VALUES (
        $1::uuid, $2::uuid, $3::uuid, $4, $5, $6,
        $7::jsonb, $8::jsonb, $9, $10, $11::numeric, $12,
-       $13::jsonb, $14, $15, $16, $17::uuid, $18::uuid
+       $13::jsonb, $14, $15, $16, $17::uuid, $18::uuid,
+       $19, $20::date, $21, $22, $23
      )`,
     [
       customerId,
@@ -320,6 +355,11 @@ async function insertFinding(
       finding.rule_set ?? null,
       statusId,
       row.contractVersionId,
+      finding.time_limit,
+      finding.file_by,
+      finding.defense_only,
+      finding.unknown_reason,
+      finding.party_kind,
     ],
   );
 }

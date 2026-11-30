@@ -71,6 +71,16 @@ describe("rules run", () => {
     expect(success.summary.invoices.day0).toEqual(counted);
     expect(success.summary.invoices.day1).toEqual(counted);
     expect(success.summary.reissue_link_ids).toEqual([]);
+    expect(success.summary.run_date).toBe("2026-11-30");
+    expect(success.summary.time_limit_policy).toBe("time-limits-v1");
+    expect(success.summary.date_basis).toBe("charge_days");
+    expect(success.summary.inputs_loaded_at).toBe("2026-11-30T16:00:00.000Z");
+    expect(success.summary.unpaid_decision_ids).toEqual([]);
+    expect(success.summary.total_defense.day0).toEqual(success.summary.total_defense.day1);
+    const day0Limits = success.findings.filter((finding) => finding.convention === "day0").map((finding) => finding.timeLimit);
+    const day1Limits = success.findings.filter((finding) => finding.convention === "day1").map((finding) => finding.timeLimit);
+    expect(day0Limits).toEqual(day1Limits);
+    expect(day1Limits.every((limit) => limit === "open" || limit === "contract")).toBe(true);
 
     const blank = storedInvoice("clean", clean.id);
     blank.unresolved = null;
@@ -446,6 +456,7 @@ type RecordedFinding = {
   explain: string;
   expected: string;
   actual: string;
+  timeLimit?: string;
 };
 
 function recording(
@@ -474,6 +485,7 @@ function recording(
           expected: String(values?.[8]),
           actual: String(values?.[9]),
           explain: String(values?.[13]),
+          timeLimit: String(values?.[18]),
         });
         return { rows: [] as T[] };
       }
@@ -521,6 +533,8 @@ function recording(
       }
       if (text.includes("billing_party_set")) return { rows: [] as T[] };
       if (text.includes('FROM "ContractVersion"') || text.includes('FROM "ContractTerm"')) return { rows: [] as T[] };
+      if (text.includes("clock_timestamp")) return { rows: [{ loaded_at: new Date("2026-11-30T16:00:00.000Z") } as unknown as T] };
+      if (text.includes('"InvoiceUnpaid"')) return { rows: [] as T[] };
       if (text.includes('"InvoiceReissue"')) return { rows: links.map((link) => ({ ...link })) as unknown as T[] };
       if (text.includes('FROM "Invoice"')) {
         return {
@@ -595,7 +609,17 @@ function truthOf(id: FixtureId): FixtureTruth {
 }
 
 function harbor(): CustomerConfig {
-  return parseCustomerConfig(fs.readFileSync(path.join(repoRoot, "fixtures/config/harbor_home.yaml"), "utf8"), "harbor_home.yaml");
+  const config = parseCustomerConfig(fs.readFileSync(path.join(repoRoot, "fixtures/config/harbor_home.yaml"), "utf8"), "harbor_home.yaml");
+  const ids = [
+    ...config.authorization.covers,
+    ...config.billing_parties.pursue,
+    ...config.billing_parties.do_not_pursue,
+  ];
+  const kinds = { ...(config.billing_party_kinds ?? {}) };
+  for (const id of ids) {
+    if (kinds[id] === undefined) kinds[id] = "ocean_carrier";
+  }
+  return { ...config, billing_party_kinds: kinds };
 }
 
 function documentHash(id: string): string {

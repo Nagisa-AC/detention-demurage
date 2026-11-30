@@ -139,6 +139,11 @@ function finding(): FindingDetail {
     ranAt: "2026-11-10T16:00:00.000Z",
     settingsVersion: 1,
     inputs: [],
+    timeLimit: null,
+    fileBy: null,
+    defenseOnly: false,
+    unknownReason: null,
+    partyKind: null,
   };
 }
 

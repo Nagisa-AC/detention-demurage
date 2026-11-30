@@ -20,10 +20,10 @@ import { prepareReport } from "../../dd-worker/src/report/load";
 import { assembleRead } from "../../dd-worker/src/read";
 import { pagesFromFixture, textOf } from "../../dd-worker/src/synthetic-pages";
 import { appDatabaseUrl, testDatabaseUrl } from "./db/guard";
-import { readFindingMismatches, transitionFinding } from "./finding-status";
+import { disputeFromSendGate, readFindingMismatches, transitionFinding } from "./finding-status";
 import { saveReissueChoice } from "./reissue";
 import type { ReviewSql } from "./review-data";
-import { runCustomerChecks, type RulesSummary } from "./rules-run";
+import { runCustomerChecks, setAfterInputsLoadedForTests, type RulesSummary } from "./rules-run";
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = path.resolve(webRoot, "../..");
@@ -67,7 +67,7 @@ describe("reissue links", () => {
       [mine.rows[0]?.pid],
     );
     await owner.query(`TRUNCATE TABLE
-      "InvoiceReissue", "ContainerEvent", "EvidenceTrip", "Evidence",
+      "InvoiceUnpaid", "InvoiceReissue", "ContainerEvent", "EvidenceTrip", "Evidence",
       "ChargeAllocation", "ContainerTrip", "Shipment",
       "ReportExport", "Finding", "FindingStatus", "ProcessingRun", "ChargeLine", "ElementValue", "Invoice",
       "ContractTerm", "ContractVersion", "Contract", "Biller", "Document",
@@ -321,6 +321,66 @@ describe("reissue links", () => {
     expect(restored.findings.some((finding) => finding.rule === "R5")).toBe(true);
     expect(await reportFingerprint(world.customerId, runId)).toEqual(exported);
     expect(await reportFingerprint(world.customerId, after.id)).toEqual(linkedExport);
+  }, 60_000);
+
+  it("refuses sending when a reissue is withdrawn after the input clock and before the run is saved", async () => {
+    const world = await seedCustomer("clock");
+    await seedSettings(world.customerId);
+    await seedFirm();
+    const original = await fixtureInvoice(world, "duplicate_a");
+    const reissue = await fixtureInvoice(world, "duplicate_b");
+    const linkId = await insertLink(world.customerId, original.invoiceId, reissue.invoiceId, "the biller reissued this invoice");
+    setAfterInputsLoadedForTests(async () => {
+      await app.query("SELECT pg_sleep(0.05)");
+      await app.query(undoText(), [world.customerId, original.invoiceId, reissue.invoiceId, "withdrawn during the run", linkId]);
+    });
+    try {
+      await runCustomerChecks(sqlOf(app), world.customerId);
+    } finally {
+      setAfterInputsLoadedForTests(undefined);
+    }
+    const saved = await latestSummary(world.customerId);
+    const withdrawal = await app.query<{ at: Date }>(
+      `SELECT at FROM "AuditEvent"
+       WHERE customer_id = $1 AND action = 'invoice_reissue' AND payload->>'supersedes_id' = $2`,
+      [world.customerId, linkId],
+    );
+    const withdrawnAt = withdrawal.rows[0]?.at;
+    if (withdrawnAt === undefined) throw new Error("missing withdrawal");
+    expect(withdrawnAt.getTime()).toBeGreaterThan(new Date(saved.summary.inputs_loaded_at).getTime());
+    const open = await app.query<{ id: string }>(
+      `SELECT finding_status_id AS id FROM "Finding"
+       WHERE processing_run_id = $1 AND time_limit = 'open' AND finding_status_id IS NOT NULL
+       LIMIT 1`,
+      [saved.id],
+    );
+    const statusId = open.rows[0]?.id;
+    if (statusId === undefined) throw new Error("no open finding");
+    await transitionFinding(sqlOf(app), { customerId: world.customerId, findingStatusId: statusId, step: { to: "validated", actor: "Ada" } });
+    await transitionFinding(sqlOf(app), {
+      customerId: world.customerId,
+      findingStatusId: statusId,
+      step: { to: "approved", actor: "Harbor", source: "customer", convention: "day1" },
+    });
+    const submission = await app.query<{ id: string }>(
+      `INSERT INTO "Submission" (customer_id) VALUES ($1) RETURNING id`,
+      [world.customerId],
+    );
+    await expect(
+      disputeFromSendGate(sqlOf(app), {
+        customerId: world.customerId,
+        findingStatusId: statusId,
+        actor: "Send gate",
+        submissionId: required(submission.rows[0]?.id),
+      }),
+    ).rejects.toThrow("Run the checks again first");
+    const unchanged = await reportFingerprint(world.customerId, saved.id);
+    await app.query(
+      `INSERT INTO "InvoiceUnpaid" (customer_id, invoice_id, note, created_by)
+       VALUES ($1, $2, 'Ada said the portal still shows it open', 'Ada')`,
+      [world.customerId, original.invoiceId],
+    );
+    expect(await reportFingerprint(world.customerId, saved.id)).toEqual(unchanged);
   }, 60_000);
 });
 
@@ -590,6 +650,11 @@ async function fixtureInvoice(world: World, id: FixtureId): Promise<{ invoiceId:
 
 async function seedSettings(customerId: string): Promise<void> {
   const config = parseCustomerConfig(fs.readFileSync(path.join(repoRoot, "fixtures/config/harbor_home.yaml"), "utf8"), "harbor_home.yaml");
+  const kinds = { ...(config.billing_party_kinds ?? {}) };
+  for (const id of [...config.authorization.covers, ...config.billing_parties.pursue, ...config.billing_parties.do_not_pursue]) {
+    if (kinds[id] === undefined) kinds[id] = "ocean_carrier";
+  }
+  config.billing_party_kinds = kinds;
   await app.query(
     `INSERT INTO "CustomerConfigVersion" (customer_id, version, config, created_by) VALUES ($1, 1, $2::jsonb, 'Ada')`,
     [customerId, JSON.stringify(config)],

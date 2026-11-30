@@ -125,7 +125,7 @@ describe("report export", () => {
   }, 60_000);
 
   it("shows the February rates on a February finding after a later version", () => {
-    const config = loadCustomerConfig(harborPath);
+    const config = recordedCarriers(loadCustomerConfig(harborPath));
     const entry = load("free_time_overbill");
     const parties = { [entry.invoice.invoice_number]: "sample_line" };
     const catalog = catalogFromConfig(config);
@@ -199,10 +199,66 @@ describe("report export", () => {
     expect(missing).toContain("The terms used aren't recorded.");
     expect(missing).not.toContain("400.00");
   });
+
+  it("keeps an old run's findings and totals, and hides closed findings only after a policy", () => {
+    const shared = {
+      firmName: "Tidemark Recovery",
+      cityState: "New Haven, CT",
+      replyTo: "disputes@tidemark.example",
+      signerName: "Ibrahim Kebbeh",
+      signerTitle: "Principal",
+      customerName: "Harbor Home Goods",
+      reportNumber: "TMR-2026-001",
+      runId: "8f3c1a20-6b14-4d55-9c0e-1a2b3c4d5e6f",
+      finishedAt: "2026-11-18T16:00:00.000Z",
+      feeLabel: "25%",
+      rates: [],
+      day0: storedConvention(),
+      day1: storedConvention(),
+      invoices: [{
+        number: "SYN-1",
+        carrier: "Sample",
+        container: "SLLU0000048",
+        billed: "100.00",
+        currency: "USD",
+        invoiceDate: "2026-02-25",
+        partyId: "sample_line",
+        lines: [],
+        pdf: null,
+      }],
+    };
+    const old = buildReport(shared);
+    const next = buildReport({ ...shared, timeLimitPolicy: "time-limits-v1" });
+    expect(old.headline).toEqual(next.headline);
+    expect(old.csv).toContain("OPEN-CITE");
+    expect(old.csv).toContain("EXPIRED-CITE");
+    expect(next.csv).toContain("OPEN-CITE");
+    expect(next.csv).not.toContain("EXPIRED-CITE");
+  });
 });
 
+function storedConvention(): ConventionSource {
+  const finding = (explain: string, timeLimit: string) => ({
+    invoiceNumber: "SYN-1",
+    rule: "R3",
+    citations: [timeLimit === "open" ? "OPEN-CITE" : "EXPIRED-CITE"],
+    lineIds: ["ln_1"],
+    expected: "0.00",
+    actual: "10.00",
+    amount: "10.00",
+    explain,
+    evidence: [{ page: 1, field: "amount" }],
+    timeLimit,
+  });
+  return {
+    total: [{ currency: "USD", amount: "10.00" }],
+    invoices: [{ number: "SYN-1", disputable: "10.00", currency: "USD", doNotPursue: false, supersededBy: "" }],
+    findings: [finding("Open line", "open"), finding("Expired line", "expired")],
+  };
+}
+
 function harborReport(only?: readonly (typeof ids)[number][]) {
-  const config = loadCustomerConfig(harborPath);
+  const config = recordedCarriers(loadCustomerConfig(harborPath));
   const chosen = only === undefined ? [...ids] : ids.filter((id) => only.includes(id));
   const loaded = chosen.map((id) => load(id));
   const invoices = loaded.map((entry) => (entry.invoice.invoice_number === "SYN-1002" ? reviewedMissing(entry) : entry.invoice));
@@ -409,4 +465,18 @@ async function pdfText(bytes: Uint8Array): Promise<string> {
 
 function plain(amount: string | null): string {
   return amount?.replaceAll(",", "") ?? "";
+}
+
+/** The saved harbor file stores no kinds. These report fixtures record ocean carrier explicitly. */
+function recordedCarriers(config: ReturnType<typeof loadCustomerConfig>): ReturnType<typeof loadCustomerConfig> {
+  const ids = [
+    ...config.authorization.covers,
+    ...config.billing_parties.pursue,
+    ...config.billing_parties.do_not_pursue,
+  ];
+  const kinds = { ...(config.billing_party_kinds ?? {}) };
+  for (const id of ids) {
+    if (kinds[id] === undefined) kinds[id] = "ocean_carrier";
+  }
+  return { ...config, billing_party_kinds: kinds };
 }

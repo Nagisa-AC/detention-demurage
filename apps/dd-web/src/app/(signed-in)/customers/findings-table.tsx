@@ -1,14 +1,25 @@
 "use client";
 
 import { useState } from "react";
-import { amountsDiffer } from "../../../findings-view";
+import { deadlineState, newYorkDate } from "dd-core";
+import { amountsDiffer, groupOf, limitLines } from "../../../findings-view";
 import { formatAmount, minusAmount } from "../../../review-format";
 import type { FindingsBoard, FindingsTableRow } from "../../../findings-data";
+import { saveUnpaidAction } from "./unpaid-action";
 
 type Tab = "all" | "findings" | "clear" | "review" | "manual" | "refused";
 type Sort = "dispute" | "number" | "date" | "days";
 
-export function FindingsTable({ customerId, board }: { customerId: string; board: FindingsBoard }) {
+export function FindingsTable({
+  customerId,
+  board,
+  today,
+}: {
+  customerId: string;
+  board: FindingsBoard;
+  today?: string;
+}) {
+  const asOf = today ?? newYorkDate();
   const [query, setQuery] = useState("");
   const [carrier, setCarrier] = useState("all");
   const [check, setCheck] = useState("any");
@@ -32,6 +43,8 @@ export function FindingsTable({ customerId, board }: { customerId: string; board
   const visible = narrowed.filter((row) => inTab(row, tab, convention)).slice().sort((left, right) => compareRows(left, right, sort, convention));
   const total = convention === "day0" ? board.day0Total : board.day1Total;
   const other = convention === "day0" ? board.day1Total : board.day0Total;
+  const defense = convention === "day0" ? (board.day0Defense ?? null) : (board.day1Defense ?? null);
+  const deadlines = deadlineCounts(board.rows, convention, asOf);
   const largest = largestFinding(board.rows, convention);
 
   return (
@@ -41,6 +54,14 @@ export function FindingsTable({ customerId, board }: { customerId: string; board
           <div className="k mono">Disputable</div>
           <StatMoney total={total} />
           <div className="s">{dayNote(convention, total, other)}</div>
+          <div className="s">
+            {deadlines.soon} within 60 days · {deadlines.past} past the estimated file-by
+          </div>
+        </div>
+        <div className="stat">
+          <div className="k mono">Defense only — for review</div>
+          <StatMoney total={defense} />
+          <div className="s">Not savings</div>
         </div>
         <div className="stat">
           <div className="k mono">Invoices</div>
@@ -139,6 +160,7 @@ export function FindingsTable({ customerId, board }: { customerId: string; board
           {visible.length} {visible.length === 1 ? "invoice" : "invoices"}
         </div>
       </div>
+      <LimitGroups customerId={customerId} rows={visible} convention={convention} today={asOf} />
       <div className="card">
         <div className="tabs" role="tablist">
           <TabButton id="all" current={tab} count={counts.all} onSelect={setTab}>
@@ -181,7 +203,7 @@ export function FindingsTable({ customerId, board }: { customerId: string; board
               </tr>
             ) : null}
             {visible.map((row) => (
-              <FindingRow key={row.invoiceId} customerId={customerId} row={row} convention={convention} />
+              <FindingRow key={row.invoiceId} customerId={customerId} row={row} convention={convention} today={asOf} />
             ))}
           </tbody>
         </table>
@@ -190,7 +212,17 @@ export function FindingsTable({ customerId, board }: { customerId: string; board
   );
 }
 
-function FindingRow({ customerId, row, convention }: { customerId: string; row: FindingsTableRow; convention: "day0" | "day1" }) {
+function FindingRow({
+  customerId,
+  row,
+  convention,
+  today,
+}: {
+  customerId: string;
+  row: FindingsTableRow;
+  convention: "day0" | "day1";
+  today: string;
+}) {
   const view = slice(row, convention);
   const other = slice(row, convention === "day0" ? "day1" : "day0");
   const warn = disputeDiffers(view, other);
@@ -220,6 +252,7 @@ function FindingRow({ customerId, row, convention }: { customerId: string; row: 
           </span>
         </a>
         <a href={`/review/${row.invoiceId}`}>Invoice</a>
+        <UnpaidForm customerId={customerId} invoiceId={row.invoiceId} number={row.number} />
       </td>
       <td>
         {row.partyNote !== null ? <span className="check none">{row.partyNote}</span> : null}
@@ -228,6 +261,11 @@ function FindingRow({ customerId, row, convention }: { customerId: string; row: 
           <div key={item.label} className="check">
             {item.label}
             <div className="why">{item.reason}</div>
+          </div>
+        ))}
+        {(view.limits ?? []).map((limit) => (
+          <div key={limit.findingId} className="why">
+            {limitLines(limit, today).join(" · ")}
           </div>
         ))}
       </td>
@@ -388,6 +426,82 @@ function isRefused(row: FindingsTableRow, convention: "day0" | "day1"): boolean 
 
 function slice(row: FindingsTableRow, convention: "day0" | "day1") {
   return convention === "day0" ? row.day0 : row.day1;
+}
+
+function LimitGroups({
+  customerId,
+  rows,
+  convention,
+  today,
+}: {
+  customerId: string;
+  rows: readonly FindingsTableRow[];
+  convention: "day0" | "day1";
+  today: string;
+}) {
+  const groups = [
+    ["disputable", "Disputable"],
+    ["defense", "Defense only — for review"],
+    ["outside", "Outside time limits"],
+  ] as const;
+  return (
+    <>
+      {groups.map(([id, title]) => {
+        const items = rows.flatMap((row) =>
+          (slice(row, convention).limits ?? [])
+            .filter((limit) => groupOf(limit) === id)
+            .map((limit) => ({ row, limit })),
+        );
+        return (
+          <section key={id} aria-label={title}>
+            <h2>{title}</h2>
+            {items.length === 0 ? <p>None</p> : null}
+            <ul>
+              {items.map(({ row, limit }) => (
+                <li key={limit.findingId}>
+                  <a href={`/customers/${customerId}/findings/${limit.findingId}`}>{row.number}</a>
+                  {" · "}
+                  {limitLines(limit, today).join(" · ")}
+                </li>
+              ))}
+            </ul>
+          </section>
+        );
+      })}
+    </>
+  );
+}
+
+function UnpaidForm({ customerId, invoiceId, number }: { customerId: string; invoiceId: string; number: string }) {
+  return (
+    <form action={saveUnpaidAction}>
+      <input type="hidden" name="customerId" value={customerId} />
+      <input type="hidden" name="invoiceId" value={invoiceId} />
+      <input name="note" aria-label={`Unpaid note for ${number}`} placeholder="Who said it is unpaid, and how they know" />
+      <button type="submit" name="intent" value="mark">
+        Still unpaid
+      </button>
+      <button type="submit" name="intent" value="withdraw">
+        Withdraw unpaid mark
+      </button>
+    </form>
+  );
+}
+
+function deadlineCounts(rows: readonly FindingsTableRow[], convention: "day0" | "day1", today: string): { soon: number; past: number } {
+  let soon = 0;
+  let past = 0;
+  for (const row of rows) {
+    for (const limit of slice(row, convention).limits ?? []) {
+      if (limit.partyKind !== "terminal" || limit.timeLimit !== "open") continue;
+      const fileBy = limit.fileBy?.slice(0, 10) ?? "";
+      if (fileBy === "") continue;
+      const state = deadlineState(fileBy, today);
+      if (state === "soon") soon += 1;
+      if (state === "passed") past += 1;
+    }
+  }
+  return { soon, past };
 }
 
 function maxCents(amounts: readonly string[]): number {
