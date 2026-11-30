@@ -362,8 +362,18 @@ const RUN_AGAIN = "Run the checks again first";
 const DEADLINE_PASSED = "Estimated deadline passed.";
 const NOT_IN_LATEST = "That finding is not in the latest checks.";
 const FILE_BY_MISSING = "Estimated file-by is missing.";
+const REPLACED = "That invoice was replaced.";
+const DO_NOT_PURSUE = "That invoice is do not pursue.";
 
 async function assertSendable(sql: Sql, customerId: string, findingStatusId: string, today: string): Promise<void> {
+  const locked = await sql.query<{ eligibility_revision: string }>(
+    `SELECT eligibility_revision::text AS eligibility_revision
+     FROM "Customer"
+     WHERE id = $1
+     FOR UPDATE`,
+    [customerId],
+  );
+  const currentRevision = locked.rows[0]?.eligibility_revision;
   const latest = await sql.query<{ id: string; page_records: unknown }>(
     `SELECT id, page_records
      FROM "ProcessingRun"
@@ -374,16 +384,16 @@ async function assertSendable(sql: Sql, customerId: string, findingStatusId: str
   );
   const run = latest.rows[0];
   const records = isRecord(run?.page_records) ? run.page_records : {};
-  if (run === undefined || records.failed === true) throw new FindingStatusError(RUN_AGAIN);
-  const loadedAt = records.inputs_loaded_at;
-  if (typeof loadedAt !== "string" || loadedAt.trim() === "") throw new FindingStatusError(RUN_AGAIN);
+  if (run === undefined || records.failed === true || currentRevision === undefined) throw new FindingStatusError(RUN_AGAIN);
+  if (revisionOf(records) !== currentRevision) throw new FindingStatusError(RUN_AGAIN);
   const findings = await sql.query<{
+    invoice_id: string;
     time_limit: string | null;
     file_by: string | null;
     defense_only: boolean | null;
     party_kind: string | null;
   }>(
-    `SELECT time_limit, file_by::text AS file_by, defense_only, party_kind
+    `SELECT invoice_id, time_limit, file_by::text AS file_by, defense_only, party_kind
      FROM "Finding"
      WHERE customer_id = $1 AND processing_run_id = $2 AND finding_status_id = $3`,
     [customerId, run.id, findingStatusId],
@@ -396,23 +406,35 @@ async function assertSendable(sql: Sql, customerId: string, findingStatusId: str
       const problem = sendFileByProblem(today, finding.file_by);
       if (problem !== null) throw new FindingStatusError(problem);
     }
+    const excluded = invoiceExclusion(records, finding.invoice_id);
+    if (excluded !== null) throw new FindingStatusError(excluded);
   }
-  const changed = await sql.query<{ changed: boolean }>(
-    `SELECT EXISTS (
-       SELECT 1 FROM "AuditEvent"
-       WHERE customer_id = $1
-         AND at > $2::timestamptz
-         AND (
-           (action = 'review_decision' AND payload->>'outcome' = 'approved')
-           OR action IN ('invoice_reissue', 'invoice_unpaid', 'settings_saved')
-         )
-       UNION ALL
-       SELECT 1 FROM "ContractVersion"
-       WHERE customer_id = $1 AND created_at > $2::timestamptz
-     ) AS changed`,
-    [customerId, loadedAt],
-  );
-  if (changed.rows[0]?.changed === true) throw new FindingStatusError(RUN_AGAIN);
+}
+
+function revisionOf(records: Record<string, unknown>): string | null {
+  const value = records.eligibility_revision;
+  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return String(value);
+  if (typeof value === "string" && /^\d+$/.test(value)) return value;
+  return null;
+}
+
+function invoiceExclusion(records: Record<string, unknown>, invoiceId: string): string | null {
+  const invoices = records.invoices;
+  if (!isRecord(invoices)) return null;
+  let replaced = false;
+  let refused = false;
+  for (const key of ["day0", "day1"]) {
+    const rows = invoices[key];
+    if (!Array.isArray(rows)) continue;
+    for (const row of rows) {
+      if (!isRecord(row) || row.invoice_id !== invoiceId) continue;
+      if (typeof row.superseded_by === "string" && row.superseded_by !== "") replaced = true;
+      if (row.do_not_pursue === true) refused = true;
+    }
+  }
+  if (replaced) return REPLACED;
+  if (refused) return DO_NOT_PURSUE;
+  return null;
 }
 
 /** Why an open terminal finding cannot be sent. Null means the deadline day is still allowed. */

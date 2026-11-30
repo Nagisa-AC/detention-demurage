@@ -10,6 +10,7 @@ import {
 } from "dd-core";
 import { initials } from "./initials";
 import { loadLiveLinks } from "./reissue";
+import { loadLiveUnpaid } from "./unpaid";
 import { withReviewDb, type ReviewSql } from "./review-data";
 import { readDecisions } from "./review-view";
 import {
@@ -56,6 +57,8 @@ export type FindingsTableRow = {
   partyNote: string | null;
   replacesNumber: string | null;
   replacedByNumber: string | null;
+  /** True when this invoice has a live unpaid mark. */
+  unpaid?: boolean;
   day0: ConventionSlice;
   day1: ConventionSlice;
 };
@@ -134,6 +137,7 @@ export async function readFindingsBoard(customerId: string): Promise<FindingsBoa
     const approved = invoices.filter((invoice) => invoice.approved);
     const findings = run === null || run.failed ? [] : await loadFindings(sql, run.id);
     const links = await loadLiveLinks(sql, customerId);
+    const unpaid = new Set((await loadLiveUnpaid(sql, customerId)).map((mark) => mark.invoiceId));
     const numbers = new Map(invoices.map((invoice) => [invoice.id, invoice.number]));
     const replaces = new Map(links.map((link) => [link.reissueInvoiceId, numbers.get(link.originalInvoiceId) ?? null]));
     const replacedBy = new Map(links.map((link) => [link.originalInvoiceId, numbers.get(link.reissueInvoiceId) ?? null]));
@@ -147,7 +151,16 @@ export async function readFindingsBoard(customerId: string): Promise<FindingsBoa
       approved: approved.length,
       waiting: invoices.length - approved.length,
       rows: approved.map((invoice) =>
-        toRow(invoice, findings, run, refused, listed, replaces.get(invoice.id) ?? null, replacedBy.get(invoice.id) ?? null),
+        toRow(
+          invoice,
+          findings,
+          run,
+          refused,
+          listed,
+          replaces.get(invoice.id) ?? null,
+          replacedBy.get(invoice.id) ?? null,
+          unpaid.has(invoice.id),
+        ),
       ),
     };
   });
@@ -479,6 +492,7 @@ function toRow(
   listed: Set<string> | null,
   replacesNumber: string | null,
   replacedByNumber: string | null,
+  unpaid: boolean,
 ): FindingsTableRow {
   const own = findings.filter((finding) => finding.invoiceId === invoice.id);
   const day0 = own.filter((finding) => finding.convention === "day0");
@@ -509,6 +523,7 @@ function toRow(
     partyNote: partyNote(invoice.partyId, listed),
     replacesNumber,
     replacedByNumber,
+    unpaid,
     day0: sliceOf(day0, invoiceNeedsInfo(run?.needsDay0, invoice), run?.day0Invoices?.get(invoice.id) ?? null),
     day1: sliceOf(day1, invoiceNeedsInfo(run?.needsDay1, invoice), run?.day1Invoices?.get(invoice.id) ?? null),
   };

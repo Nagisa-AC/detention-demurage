@@ -1,11 +1,11 @@
 "use client";
 
-import { useState } from "react";
+import { useActionState, useState } from "react";
 import { deadlineState, newYorkDate } from "dd-core/time-limits";
 import { amountsDiffer, groupOf, limitLines } from "../../../findings-view";
 import { formatAmount, minusAmount } from "../../../review-format";
 import type { FindingsBoard, FindingsTableRow } from "../../../findings-data";
-import { saveUnpaidAction } from "./unpaid-action";
+import { saveUnpaidAction, UNPAID_CHECKS_AGAIN, type UnpaidFormState } from "./unpaid-action";
 
 type Tab = "all" | "findings" | "clear" | "review" | "manual" | "refused";
 type Sort = "dispute" | "number" | "date" | "days";
@@ -252,7 +252,7 @@ function FindingRow({
           </span>
         </a>
         <a href={`/review/${row.invoiceId}`}>Invoice</a>
-        <UnpaidForm customerId={customerId} invoiceId={row.invoiceId} number={row.number} />
+        <UnpaidForm customerId={customerId} invoiceId={row.invoiceId} number={row.number} unpaid={row.unpaid === true} />
       </td>
       <td>
         {row.partyNote !== null ? <span className="check none">{row.partyNote}</span> : null}
@@ -457,13 +457,17 @@ function LimitGroups({
             <h2>{title}</h2>
             {items.length === 0 ? <p>None</p> : null}
             <ul>
-              {items.map(({ row, limit }) => (
-                <li key={limit.findingId}>
-                  <a href={`/customers/${customerId}/findings/${limit.findingId}`}>{row.number}</a>
-                  {" · "}
-                  {limitLines(limit, today).join(" · ")}
-                </li>
-              ))}
+              {items.map(({ row, limit }) => {
+                const excluded = exclusionLabel(slice(row, convention));
+                return (
+                  <li key={limit.findingId}>
+                    <a href={`/customers/${customerId}/findings/${limit.findingId}`}>{row.number}</a>
+                    {" · "}
+                    {limitLines(limit, today).join(" · ")}
+                    {excluded === null ? null : ` · ${excluded}`}
+                  </li>
+                );
+              })}
             </ul>
           </section>
         );
@@ -472,18 +476,46 @@ function LimitGroups({
   );
 }
 
-function UnpaidForm({ customerId, invoiceId, number }: { customerId: string; invoiceId: string; number: string }) {
+const unpaidInitial: UnpaidFormState = { message: "" };
+
+function exclusionLabel(view: { doNotPursue: boolean; supersededBy: string }): string | null {
+  if (view.supersededBy !== "") return `Excluded — replaced by ${view.supersededBy}`;
+  if (view.doNotPursue) return "Excluded — do not pursue";
+  return null;
+}
+
+function UnpaidForm({
+  customerId,
+  invoiceId,
+  number,
+  unpaid,
+}: {
+  customerId: string;
+  invoiceId: string;
+  number: string;
+  unpaid: boolean;
+}) {
+  const [state, action] = useActionState(saveUnpaidAction, unpaidInitial);
   return (
-    <form action={saveUnpaidAction}>
+    <form action={action}>
       <input type="hidden" name="customerId" value={customerId} />
       <input type="hidden" name="invoiceId" value={invoiceId} />
+      <p>{unpaid ? "Marked unpaid" : "Not marked unpaid"}</p>
       <input name="note" aria-label={`Unpaid note for ${number}`} placeholder="Who said it is unpaid, and how they know" />
-      <button type="submit" name="intent" value="mark">
-        Still unpaid
-      </button>
-      <button type="submit" name="intent" value="withdraw">
-        Withdraw unpaid mark
-      </button>
+      {unpaid ? (
+        <button type="submit" name="intent" value="withdraw">
+          Withdraw unpaid mark
+        </button>
+      ) : (
+        <button type="submit" name="intent" value="mark">
+          Still unpaid
+        </button>
+      )}
+      {state.message === "" ? null : (
+        <p className={`form-status ${state.message === UNPAID_CHECKS_AGAIN ? "ok" : "err"}`} role="status">
+          {state.message}
+        </p>
+      )}
     </form>
   );
 }

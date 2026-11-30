@@ -29,7 +29,7 @@ import { runCustomerChecks, setAfterInputsLoadedForTests, type RulesSummary } fr
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = path.resolve(webRoot, "../..");
-type FixtureId = "duplicate_a" | "duplicate_b" | "late_37";
+type FixtureId = "duplicate_a" | "duplicate_b" | "late_37" | "arithmetic";
 const reviewedAt = "2026-11-10T16:00:00Z";
 const RUN_KEY = /[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/i;
 
@@ -385,6 +385,139 @@ describe("reissue links", () => {
     expect(await reportFingerprint(world.customerId, saved.id)).toEqual(unchanged);
   }, 60_000);
 
+  it("treats a change that began before the input read and committed after it as stale", async () => {
+    const world = await seedCustomer("stale-begin");
+    await seedSettings(world.customerId);
+    await fixtureInvoice(world, "late_37");
+    const before = await app.query<{ eligibility_revision: string }>(
+      `SELECT eligibility_revision::text AS eligibility_revision FROM "Customer" WHERE id = $1`,
+      [world.customerId],
+    );
+    const seen = required(before.rows[0]?.eligibility_revision);
+    const other = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
+    await other.connect();
+    try {
+      await other.query("BEGIN");
+      const started = await other.query<{ at: Date }>("SELECT now() AS at");
+      const begunAt = started.rows[0]?.at;
+      if (begunAt === undefined) throw new Error("missing transaction time");
+      await other.query(
+        `INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
+         VALUES ($1, 'Ada', 'review_decision', '{"outcome":"approved","marker":"overlap"}'::jsonb)`,
+        [world.customerId],
+      );
+      await app.query("SELECT pg_sleep(0.05)");
+      setAfterInputsLoadedForTests(async () => {
+        await other.query("COMMIT");
+      });
+      await runCustomerChecks(sqlOf(app), world.customerId);
+      const saved = await latestSummary(world.customerId);
+      expect(saved.summary.eligibility_revision).toBe(seen);
+      const audit = await app.query<{ at: Date }>(
+        `SELECT at FROM "AuditEvent"
+         WHERE customer_id = $1 AND action = 'review_decision' AND payload->>'marker' = 'overlap'`,
+        [world.customerId],
+      );
+      const at = audit.rows[0]?.at;
+      if (at === undefined) throw new Error("missing overlapping approval");
+      expect(at.getTime()).toBeLessThan(new Date(saved.summary.inputs_loaded_at).getTime());
+      expect(begunAt.getTime()).toBeLessThan(new Date(saved.summary.inputs_loaded_at).getTime());
+      const current = await app.query<{ eligibility_revision: string }>(
+        `SELECT eligibility_revision::text AS eligibility_revision FROM "Customer" WHERE id = $1`,
+        [world.customerId],
+      );
+      expect(current.rows[0]?.eligibility_revision).toBe(String(BigInt(seen) + 1n));
+      const statusId = await openStatus(saved.id);
+      await approveFinding(world.customerId, statusId);
+      await expect(sendFinding(world.customerId, statusId)).rejects.toThrow("Run the checks again first");
+    } finally {
+      setAfterInputsLoadedForTests(undefined);
+      await other.query("ROLLBACK").catch(() => undefined);
+      await other.end();
+    }
+  }, 60_000);
+
+  it("does not let a change that commits during the send slip past the check", async () => {
+    const ready = await prepareOpenSend("send-race");
+    const holder = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
+    const sender = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
+    await holder.connect();
+    await sender.connect();
+    try {
+      const pid = await sender.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+      const waiter = pid.rows[0]?.pid;
+      if (waiter === undefined) throw new Error("missing backend pid");
+      const submissionId = await insertSubmission(ready.customerId);
+      await holder.query("BEGIN");
+      await holder.query(`SELECT eligibility_revision FROM "Customer" WHERE id = $1 FOR UPDATE`, [ready.customerId]);
+      const pending = disputeFromSendGate(sqlOf(sender), {
+        customerId: ready.customerId,
+        findingStatusId: ready.statusId,
+        actor: "Send gate",
+        submissionId,
+      }).then(
+        () => "sent" as const,
+        (error: unknown) => error,
+      );
+      try {
+        await waitForCustomerLock(waiter);
+        await holder.query(
+          `INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
+           VALUES ($1, 'Ada', 'review_decision', '{"outcome":"approved","marker":"during-send"}'::jsonb)`,
+          [ready.customerId],
+        );
+        await holder.query("COMMIT");
+        const result = await pending;
+        if (!(result instanceof Error)) throw new Error("the send succeeded");
+        expect(result.message).toContain("Run the checks again first");
+      } finally {
+        await holder.query("ROLLBACK").catch(() => undefined);
+        await pending.catch(() => undefined);
+      }
+      const status = await app.query<{ status: string }>(`SELECT status FROM "FindingStatus" WHERE id = $1`, [ready.statusId]);
+      expect(status.rows[0]?.status).toBe("approved");
+    } finally {
+      await sender.query("ROLLBACK").catch(() => undefined);
+      await holder.end().catch(() => undefined);
+      await sender.end().catch(() => undefined);
+    }
+  }, 60_000);
+
+  it("refuses an open finding on a replaced invoice until the link is withdrawn and the checks run again", async () => {
+    const world = await seedCustomer("send-replaced");
+    await seedSettings(world.customerId);
+    const original = await fixtureInvoice(world, "arithmetic");
+    const reissue = await fixtureInvoice(world, "duplicate_b");
+    await insertLink(world.customerId, original.invoiceId, reissue.invoiceId, "the biller reissued this invoice");
+    await runCustomerChecks(sqlOf(app), world.customerId);
+    const linked = await latestSummary(world.customerId);
+    expect(linked.summary.invoices.day1.find((row) => row.invoice_id === original.invoiceId)?.superseded_by).not.toBe("");
+    const statusId = await openStatus(linked.id, original.invoiceId);
+    await approveFinding(world.customerId, statusId);
+    await expect(sendFinding(world.customerId, statusId)).rejects.toThrow("That invoice was replaced.");
+    const withdrawn = await saveReissueChoice(sqlOf(app), {
+      reissueInvoiceId: reissue.invoiceId,
+      originalInvoiceId: "",
+      note: "that link was a mistake",
+      actor: "Ada",
+    });
+    expect(withdrawn).toEqual({ ok: true });
+    await runCustomerChecks(sqlOf(app), world.customerId);
+    const restored = await latestSummary(world.customerId);
+    expect(restored.summary.invoices.day1.find((row) => row.invoice_id === original.invoiceId)?.superseded_by).toBe("");
+    const again = await app.query<{ id: string; time_limit: string }>(
+      `SELECT finding_status_id AS id, time_limit
+       FROM "Finding"
+       WHERE processing_run_id = $1 AND invoice_id = $2 AND finding_status_id = $3`,
+      [restored.id, original.invoiceId, statusId],
+    );
+    expect(again.rows.length).toBeGreaterThan(0);
+    expect(again.rows.every((row) => row.time_limit === "open")).toBe(true);
+    await sendFinding(world.customerId, statusId);
+    const status = await app.query<{ status: string }>(`SELECT status FROM "FindingStatus" WHERE id = $1`, [statusId]);
+    expect(status.rows[0]?.status).toBe("disputed");
+  }, 60_000);
+
   it("stops treating an invoice as defense only once its unpaid mark is withdrawn", async () => {
     const world = await seedCustomer("unpaid");
     await seedSettings(world.customerId);
@@ -500,6 +633,60 @@ async function latestSummary(customerId: string): Promise<{ id: string; summary:
     [row.id],
   );
   return { id: row.id, summary: row.page_records, findings: findings.rows };
+}
+
+async function openStatus(runId: string, invoiceId?: string): Promise<string> {
+  const open = await app.query<{ id: string }>(
+    `SELECT finding_status_id AS id FROM "Finding"
+     WHERE processing_run_id = $1
+       AND time_limit = 'open'
+       AND finding_status_id IS NOT NULL
+       AND ($2::uuid IS NULL OR invoice_id = $2::uuid)
+     LIMIT 1`,
+    [runId, invoiceId ?? null],
+  );
+  return required(open.rows[0]?.id);
+}
+
+async function approveFinding(customerId: string, statusId: string): Promise<void> {
+  await transitionFinding(sqlOf(app), {
+    customerId,
+    findingStatusId: statusId,
+    step: { to: "validated", actor: "Ada" },
+  });
+  await transitionFinding(sqlOf(app), {
+    customerId,
+    findingStatusId: statusId,
+    step: { to: "approved", actor: "Harbor", source: "customer", convention: "day1" },
+  });
+}
+
+async function insertSubmission(customerId: string): Promise<string> {
+  const submission = await app.query<{ id: string }>(
+    `INSERT INTO "Submission" (customer_id) VALUES ($1) RETURNING id`,
+    [customerId],
+  );
+  return required(submission.rows[0]?.id);
+}
+
+async function sendFinding(customerId: string, statusId: string): Promise<void> {
+  await disputeFromSendGate(sqlOf(app), {
+    customerId,
+    findingStatusId: statusId,
+    actor: "Send gate",
+    submissionId: await insertSubmission(customerId),
+  });
+}
+
+async function prepareOpenSend(name: string): Promise<{ customerId: string; statusId: string }> {
+  const world = await seedCustomer(name);
+  await seedSettings(world.customerId);
+  await fixtureInvoice(world, "late_37");
+  await runCustomerChecks(sqlOf(app), world.customerId);
+  const saved = await latestSummary(world.customerId);
+  const statusId = await openStatus(saved.id);
+  await approveFinding(world.customerId, statusId);
+  return { customerId: world.customerId, statusId };
 }
 
 async function portalRows(customerId: string): Promise<string> {

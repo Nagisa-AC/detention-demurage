@@ -75,6 +75,7 @@ describe("rules run", () => {
     expect(success.summary.time_limit_policy).toBe("time-limits-v1");
     expect(success.summary.date_basis).toBe("charge_days");
     expect(success.summary.inputs_loaded_at).toBe("2026-11-30T16:00:00.000Z");
+    expect(success.summary.eligibility_revision).toBe("0");
     expect(success.summary.unpaid_decision_ids).toEqual([]);
     expect(success.summary.total_defense.day0).toEqual(success.summary.total_defense.day1);
     const day0Limits = success.findings.filter((finding) => finding.convention === "day0").map((finding) => finding.timeLimit);
@@ -533,7 +534,9 @@ function recording(
       }
       if (text.includes("billing_party_set")) return { rows: [] as T[] };
       if (text.includes('FROM "ContractVersion"') || text.includes('FROM "ContractTerm"')) return { rows: [] as T[] };
-      if (text.includes("clock_timestamp")) return { rows: [{ loaded_at: new Date("2026-11-30T16:00:00.000Z") } as unknown as T] };
+      if (text.includes("clock_timestamp")) {
+        return { rows: [{ loaded_at: new Date("2026-11-30T16:00:00.000Z"), eligibility_revision: "0" } as unknown as T] };
+      }
       if (text.includes('"InvoiceUnpaid"')) return { rows: [] as T[] };
       if (text.includes('"InvoiceReissue"')) return { rows: links.map((link) => ({ ...link })) as unknown as T[] };
       if (text.includes('FROM "Invoice"')) {

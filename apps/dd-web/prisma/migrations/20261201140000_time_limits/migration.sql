@@ -11,8 +11,15 @@ ALTER TABLE "Finding" ADD CONSTRAINT "Finding_time_limit_check"
 ALTER TABLE "Finding" ADD CONSTRAINT "Finding_unknown_reason_check"
   CHECK (
     "unknown_reason" IS NULL
-    OR "unknown_reason" IN ('no_kind', 'no_lines', 'missing_date', 'unparseable_date', 'reversed_dates')
+    OR "unknown_reason" IN (
+      'no_kind', 'no_lines', 'missing_line', 'missing_date', 'unparseable_date', 'reversed_dates'
+    )
   );
+
+-- Counts each change that can change a check result. A run stores the number it read.
+-- now() is the start of a transaction, so a timestamp comparison can miss a change
+-- that started before the run read its inputs and committed after.
+ALTER TABLE "Customer" ADD COLUMN "eligibility_revision" BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE "Finding" ADD CONSTRAINT "Finding_party_kind_check"
   CHECK (
     "party_kind" IS NULL
@@ -159,6 +166,50 @@ REVOKE ALL ON FUNCTION invoice_unpaid_guard() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION invoice_unpaid_before_insert() TO dd_app;
 GRANT EXECUTE ON FUNCTION invoice_unpaid_audit() TO dd_app;
 GRANT EXECUTE ON FUNCTION invoice_unpaid_guard() TO dd_app;
+
+-- An approval, a reissue link or withdrawal, an unpaid mark or withdrawal, and a settings
+-- save each insert one of these audit rows in the same transaction as the change.
+-- A contract version has no audit row of its own, so its insert bumps the counter directly.
+CREATE FUNCTION eligibility_revision_on_audit() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public
+AS $$
+BEGIN
+  IF (
+    NEW.action = 'review_decision' AND NEW.payload->>'outcome' = 'approved'
+  ) OR NEW.action IN ('invoice_reissue', 'invoice_unpaid', 'settings_saved') THEN
+    UPDATE "Customer"
+    SET eligibility_revision = eligibility_revision + 1
+    WHERE id = NEW.customer_id;
+  END IF;
+  RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER audit_event_eligibility_revision
+  AFTER INSERT ON "AuditEvent"
+  FOR EACH ROW EXECUTE FUNCTION eligibility_revision_on_audit();
+
+CREATE FUNCTION eligibility_revision_on_contract() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public
+AS $$
+BEGIN
+  UPDATE "Customer"
+  SET eligibility_revision = eligibility_revision + 1
+  WHERE id = NEW.customer_id;
+  RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER contract_version_eligibility_revision
+  AFTER INSERT ON "ContractVersion"
+  FOR EACH ROW EXECUTE FUNCTION eligibility_revision_on_contract();
+
+REVOKE ALL ON FUNCTION eligibility_revision_on_audit() FROM PUBLIC;
+REVOKE ALL ON FUNCTION eligibility_revision_on_contract() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION eligibility_revision_on_audit() TO dd_app;
+GRANT EXECUTE ON FUNCTION eligibility_revision_on_contract() TO dd_app;
 
 -- Portal findings stay as they were when the run recorded no time-limit policy.
 -- A run that recorded one shows only open and contract findings.

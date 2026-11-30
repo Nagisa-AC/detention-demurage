@@ -51,4 +51,10 @@ describe("time limit dates", () => {
     expect(none.ok).toBe(false);
     if (!none.ok) expect(none.reason).toBe("no_lines");
   });
+
+  it("returns unknown when a finding names a line that is not on the invoice", () => {
+    const lines = [{ id: "a", charged_from: "2024-01-01", charged_to: "2024-01-02" }];
+    expect(selectChargeDays(lines, ["a", "gone"])).toEqual({ ok: false, reason: "missing_line" });
+    expect(selectChargeDays(lines, ["gone"])).toEqual({ ok: false, reason: "missing_line" });
+  });
 });

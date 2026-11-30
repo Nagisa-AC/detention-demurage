@@ -39,8 +39,10 @@ export type RulesSummary = {
   run_date: string;
   time_limit_policy: string;
   date_basis: typeof DATE_BASIS;
-  /** clock_timestamp() taken before settings, invoices, links, unpaid marks, or contracts were read. */
+  /** clock_timestamp() taken before settings, invoices, links, unpaid marks, or contracts were read. Display only. */
   inputs_loaded_at: string;
+  /** Customer.eligibility_revision read with the clock, before those inputs. */
+  eligibility_revision: string;
   unpaid_decision_ids: string[];
   total_defense: { day0: RunReport["total_defense"]; day1: RunReport["total_defense"] };
 };
@@ -71,7 +73,7 @@ const NO_SETTINGS = "This customer has no settings.";
 const NO_INVOICES = "No approved invoices.";
 const SHARED_NUMBER = "Two approved invoices share a number.";
 
-/** Test seam. Runs after the input clock is read and before those inputs are loaded. */
+/** Test seam. Runs after the input clock and eligibility revision are read, and before those inputs are loaded. */
 let afterInputsLoaded: (() => Promise<void>) | undefined;
 
 export function setAfterInputsLoadedForTests(hook: (() => Promise<void>) | undefined): void {
@@ -137,9 +139,18 @@ export function formatDisputable(totals: readonly { currency: string; amount: st
 }
 
 async function prepareChecks(sql: ReviewSql, customerId: string): Promise<Prepared> {
-  const clock = await sql.query<{ loaded_at: Date | string }>(`SELECT clock_timestamp() AS loaded_at`);
-  const loadedAt = clock.rows[0]?.loaded_at;
-  if (loadedAt === undefined) throw new RulesInputError("The database clock could not be read.");
+  const clock = await sql.query<{ loaded_at: Date | string; eligibility_revision: string }>(
+    `SELECT clock_timestamp() AS loaded_at, eligibility_revision::text AS eligibility_revision
+     FROM "Customer"
+     WHERE id = $1`,
+    [customerId],
+  );
+  const clockRow = clock.rows[0];
+  const loadedAt = clockRow?.loaded_at;
+  const eligibilityRevision = clockRow?.eligibility_revision;
+  if (loadedAt === undefined || eligibilityRevision === undefined || !/^\d+$/.test(eligibilityRevision)) {
+    throw new RulesInputError("The database clock could not be read.");
+  }
   const inputsLoadedAt = loadedAt instanceof Date ? loadedAt.toISOString() : new Date(loadedAt).toISOString();
   if (afterInputsLoaded !== undefined) await afterInputsLoaded();
   const settings = await currentSettings(sql, customerId);
@@ -189,6 +200,7 @@ async function prepareChecks(sql: ReviewSql, customerId: string): Promise<Prepar
       time_limit_policy: TIME_LIMIT_POLICY,
       date_basis: DATE_BASIS,
       inputs_loaded_at: inputsLoadedAt,
+      eligibility_revision: eligibilityRevision,
       unpaid_decision_ids: unpaid.map((mark) => mark.id),
     },
     findings: [...rowsOf(day0, byNumber, byRun, parties, catalog), ...rowsOf(day1, byNumber, byRun, parties, catalog)],

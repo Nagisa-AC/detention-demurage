@@ -46,7 +46,14 @@ export type FindingLimitView = {
 };
 
 const TIME_LIMITS = new Set<string>(["open", "expired", "straddles", "unknown", "contract"]);
-const UNKNOWN_REASONS = new Set<string>(["no_kind", "no_lines", "missing_date", "unparseable_date", "reversed_dates"]);
+const UNKNOWN_REASONS = new Set<string>([
+  "no_kind",
+  "no_lines",
+  "missing_line",
+  "missing_date",
+  "unparseable_date",
+  "reversed_dates",
+]);
 
 export function limitView(finding: StoredFindingView): FindingLimitView {
   return {

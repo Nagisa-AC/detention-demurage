@@ -1168,9 +1168,19 @@ describe("database", () => {
     await appQuery(
       `INSERT INTO "ProcessingRun" (customer_id, kind, finished_at, page_records)
        VALUES ($1, 'rules', clock_timestamp(), $2::jsonb)`,
-      [missing.customerId, JSON.stringify({ failed: false, inputs_loaded_at: new Date().toISOString() })],
+      [missing.customerId, JSON.stringify({ failed: false, inputs_loaded_at: new Date().toISOString(), eligibility_revision: "0" })],
     );
     await expect(send(missing)).rejects.toThrow("not in the latest checks");
+
+    const replaced = await seedStatusFinding("300.00", "300.00");
+    await reachApproved(replaced);
+    await setInvoiceAmounts(replaced, { superseded_by: "SYN-9", do_not_pursue: false });
+    await expect(send(replaced)).rejects.toThrow("That invoice was replaced.");
+
+    const refusedParty = await seedStatusFinding("300.00", "300.00");
+    await reachApproved(refusedParty);
+    await setInvoiceAmounts(refusedParty, { superseded_by: "", do_not_pursue: true });
+    await expect(send(refusedParty)).rejects.toThrow("That invoice is do not pursue.");
 
     const onTime = await seedStatusFinding("300.00", "300.00");
     await reachApproved(onTime);
@@ -1380,7 +1390,15 @@ async function seedStatusFinding(day0Amount: string, day1Amount: string): Promis
   const run = await appQuery<{ id: string }>(
     `INSERT INTO "ProcessingRun" (customer_id, kind, finished_at, page_records)
      VALUES ($1, 'rules', clock_timestamp(), $2::jsonb) RETURNING id`,
-    [customerId, JSON.stringify({ failed: false, invoice_ids: [invoiceId], inputs_loaded_at: new Date().toISOString() })],
+    [
+      customerId,
+      JSON.stringify({
+        failed: false,
+        invoice_ids: [invoiceId],
+        inputs_loaded_at: new Date().toISOString(),
+        eligibility_revision: "0",
+      }),
+    ],
   );
   const runId = requiredId(run.rows[0]?.id, "run");
   const seeded = { customerId, invoiceId, statusId: "", runId };
@@ -1443,6 +1461,17 @@ async function send(seeded: { customerId: string; statusId: string }, today?: st
     submissionId: requiredId(submission.rows[0]?.id, "submission"),
     ...(today === undefined ? {} : { today }),
   });
+}
+
+async function setInvoiceAmounts(
+  seeded: { runId: string; invoiceId: string },
+  amount: { superseded_by: string; do_not_pursue: boolean },
+): Promise<void> {
+  const row = { invoice_id: seeded.invoiceId, disputable: "300.00", ...amount };
+  await appQuery(
+    `UPDATE "ProcessingRun" SET page_records = page_records || $2::jsonb WHERE id = $1`,
+    [seeded.runId, JSON.stringify({ invoices: { day0: [row], day1: [row] } })],
+  );
 }
 
 async function setLimit(

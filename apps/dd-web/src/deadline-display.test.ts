@@ -37,6 +37,26 @@ describe("terminal deadline display", () => {
     expect(html).toContain("Outside time limits");
     expect(html).not.toContain(">Open<");
   });
+
+  it("keeps an excluded finding in its group and says why it is excluded", () => {
+    const replaced = render(limit("replaced", addDays(today, 61)), { supersededBy: "SYN-9" });
+    expect(replaced).toContain("Disputable");
+    expect(replaced).toContain("Excluded — replaced by SYN-9");
+    const refused = render(limit("refused", addDays(today, 61)), { doNotPursue: true });
+    expect(refused).toContain("Disputable");
+    expect(refused).toContain("Excluded — do not pursue");
+  });
+
+  it("shows whether an invoice is marked unpaid and only the matching action", () => {
+    const clear = render(limit("clear", addDays(today, 61)));
+    expect(clear).toContain("Not marked unpaid");
+    expect(clear).toContain("Still unpaid");
+    expect(clear).not.toContain("Withdraw unpaid mark");
+    const marked = render(limit("marked", addDays(today, 61)), { unpaid: true });
+    expect(marked).toContain("Marked unpaid");
+    expect(marked).toContain("Withdraw unpaid mark");
+    expect(marked).not.toContain("Still unpaid");
+  });
 });
 
 describe("terminal file-by send check", () => {
@@ -48,22 +68,28 @@ describe("terminal file-by send check", () => {
   });
 });
 
-function render(item: FindingLimitView): string {
-  return renderToStaticMarkup(createElement(FindingsTable, { customerId: "customer-1", board: board(item), today }));
+function render(
+  item: FindingLimitView,
+  extra?: { doNotPursue?: boolean; supersededBy?: string; unpaid?: boolean },
+): string {
+  return renderToStaticMarkup(createElement(FindingsTable, { customerId: "customer-1", board: board(item, extra), today }));
 }
 
 function limit(id: string, fileBy: string): FindingLimitView {
   return { findingId: id, timeLimit: "open", fileBy, defenseOnly: false, unknownReason: null, partyKind: "terminal" };
 }
 
-function board(item: FindingLimitView): FindingsBoard {
+function board(
+  item: FindingLimitView,
+  extra?: { doNotPursue?: boolean; supersededBy?: string; unpaid?: boolean },
+): FindingsBoard {
   const slice = {
     checks: [],
     amounts: [],
     disputable: "10.00",
     recorded: true,
-    doNotPursue: false,
-    supersededBy: "",
+    doNotPursue: extra?.doNotPursue === true,
+    supersededBy: extra?.supersededBy ?? "",
     findingId: item.findingId,
     daysWarn: false,
     manual: false,
@@ -86,6 +112,7 @@ function board(item: FindingLimitView): FindingsBoard {
     partyNote: null,
     replacesNumber: null,
     replacedByNumber: null,
+    unpaid: extra?.unpaid === true,
     day0: slice,
     day1: slice,
   };

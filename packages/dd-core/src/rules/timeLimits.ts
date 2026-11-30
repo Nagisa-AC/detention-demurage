@@ -15,7 +15,7 @@ export const TIME_LIMITS = ["open", "expired", "straddles", "unknown", "contract
 
 export type TimeLimit = (typeof TIME_LIMITS)[number];
 
-export const UNKNOWN_REASONS = ["no_kind", "no_lines", "missing_date", "unparseable_date", "reversed_dates"] as const;
+export const UNKNOWN_REASONS = ["no_kind", "no_lines", "missing_line", "missing_date", "unparseable_date", "reversed_dates"] as const;
 
 export type UnknownReason = (typeof UNKNOWN_REASONS)[number];
 
@@ -51,11 +51,11 @@ export type TimeLimitStamp = {
 export function selectChargeDays(lines: readonly DatedLine[], lineIds: readonly string[]): ChargeWindow {
   if (lineIds.length === 0) return { ok: false, reason: "no_lines" };
   const byId = new Map(lines.map((line) => [line.id, line]));
+  if (lineIds.some((id) => !byId.has(id))) return { ok: false, reason: "missing_line" };
   const chosen = lineIds.flatMap((id) => {
     const line = byId.get(id);
     return line === undefined ? [] : [line];
   });
-  if (chosen.length === 0) return { ok: false, reason: "no_lines" };
   let earliest = "";
   let latest = "";
   for (const line of chosen) {
@@ -146,6 +146,7 @@ export function estimatedFileByText(fileBy: string): string {
 export function unknownReasonText(reason: UnknownReason): string {
   if (reason === "no_kind") return "Billing party has no kind";
   if (reason === "no_lines") return "Finding has no charge lines";
+  if (reason === "missing_line") return "A charge line was not found";
   if (reason === "missing_date") return "A charge date is missing";
   if (reason === "unparseable_date") return "A charge date could not be read";
   return "The charge dates are reversed";
