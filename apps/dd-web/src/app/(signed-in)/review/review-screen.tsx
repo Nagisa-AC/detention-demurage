@@ -231,6 +231,7 @@ function ReissueForm({
       <div className="ph">
         <h2>Replaces invoice</h2>
       </div>
+      <p className="why-body">Set this on the corrected invoice. Choose the invoice it replaces.</p>
       <form
         className="bar-form"
         style={{ padding: 16 }}

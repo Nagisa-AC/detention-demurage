@@ -31,7 +31,7 @@ export default async function FindingDetailPage({ params }: { params: Promise<{ 
       <div className="title">
         <h1>{finding.title}</h1>
         <div className="meta mono">
-          {finding.rule} · {finding.invoiceNumber}
+          {finding.rule} · {finding.invoiceNumber} · <a href={`/review/${finding.invoiceId}`}>Open invoice</a>
         </div>
         <div className="actions">
           <span className={differs ? "pill warn" : "pill"}>
