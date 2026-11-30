@@ -408,17 +408,16 @@ async function loserAfterLock(winnerSql: string, winnerValues: readonly unknown[
     await left.query("BEGIN");
     await right.query("BEGIN");
     await left.query(winnerSql, [...winnerValues]);
-    const pending = right.query(loserSql, [...loserValues]);
+    const pending = right.query(loserSql, [...loserValues]).then(
+      () => ({ failed: false as const }),
+      (error: unknown) => ({ failed: true as const, error }),
+    );
     await waitForCustomerLock(waiter);
     await left.query("COMMIT");
-    try {
-      await pending;
-      throw new Error("the second insert succeeded");
-    } catch (error) {
-      await right.query("ROLLBACK").catch(() => undefined);
-      if (error instanceof Error && error.message === "the second insert succeeded") throw error;
-      return error instanceof Error ? error.message : String(error);
-    }
+    const result = await pending;
+    await right.query("ROLLBACK").catch(() => undefined);
+    if (!result.failed) throw new Error("the second insert succeeded");
+    return result.error instanceof Error ? result.error.message : String(result.error);
   } finally {
     await left.end().catch(() => undefined);
     await right.end().catch(() => undefined);
