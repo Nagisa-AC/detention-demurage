@@ -9,6 +9,7 @@ import {
   type ElementKey,
 } from "dd-core";
 import { initials } from "./initials";
+import { loadLiveLinks } from "./reissue";
 import { withReviewDb, type ReviewSql } from "./review-data";
 import { readDecisions } from "./review-view";
 import {
@@ -50,6 +51,8 @@ export type FindingsTableRow = {
   refused: boolean;
   /** Set when the invoice's billing party is not in the customer's config. */
   partyNote: string | null;
+  replacesNumber: string | null;
+  replacedByNumber: string | null;
   day0: ConventionSlice;
   day1: ConventionSlice;
 };
@@ -120,6 +123,10 @@ export async function readFindingsBoard(customerId: string): Promise<FindingsBoa
     const listed = await listedParties(sql, customerId);
     const approved = invoices.filter((invoice) => invoice.approved);
     const findings = run === null || run.failed ? [] : await loadFindings(sql, run.id);
+    const links = await loadLiveLinks(sql, customerId);
+    const numbers = new Map(invoices.map((invoice) => [invoice.id, invoice.number]));
+    const replaces = new Map(links.map((link) => [link.reissueInvoiceId, numbers.get(link.originalInvoiceId) ?? null]));
+    const replacedBy = new Map(links.map((link) => [link.originalInvoiceId, numbers.get(link.reissueInvoiceId) ?? null]));
     return {
       ranAt: run?.ranAt ?? "",
       settingsVersion: run?.settingsVersion ?? null,
@@ -127,7 +134,9 @@ export async function readFindingsBoard(customerId: string): Promise<FindingsBoa
       day1Total: run?.day1Total ?? null,
       approved: approved.length,
       waiting: invoices.length - approved.length,
-      rows: approved.map((invoice) => toRow(invoice, findings, run, refused, listed)),
+      rows: approved.map((invoice) =>
+        toRow(invoice, findings, run, refused, listed, replaces.get(invoice.id) ?? null, replacedBy.get(invoice.id) ?? null),
+      ),
     };
   });
 }
@@ -285,8 +294,8 @@ type RunFacts = {
   settingsVersion: number | null;
   day0Total: MoneyTotal | null;
   day1Total: MoneyTotal | null;
-  needsDay0: Set<string>;
-  needsDay1: Set<string>;
+  needsDay0: unknown;
+  needsDay1: unknown;
   day0Invoices: Map<string, StoredInvoiceAmount> | null;
   day1Invoices: Map<string, StoredInvoiceAmount> | null;
 };
@@ -437,6 +446,8 @@ function toRow(
   run: RunFacts | null,
   refused: Set<string>,
   listed: Set<string> | null,
+  replacesNumber: string | null,
+  replacedByNumber: string | null,
 ): FindingsTableRow {
   const own = findings.filter((finding) => finding.invoiceId === invoice.id);
   const day0 = own.filter((finding) => finding.convention === "day0");
@@ -465,8 +476,10 @@ function toRow(
     days,
     refused: invoice.partyId !== null && refused.has(invoice.partyId),
     partyNote: partyNote(invoice.partyId, listed),
-    day0: sliceOf(day0, run?.needsDay0.has(invoice.number) ?? false, run?.day0Invoices?.get(invoice.id) ?? null),
-    day1: sliceOf(day1, run?.needsDay1.has(invoice.number) ?? false, run?.day1Invoices?.get(invoice.id) ?? null),
+    replacesNumber,
+    replacedByNumber,
+    day0: sliceOf(day0, invoiceNeedsInfo(run?.needsDay0, invoice), run?.day0Invoices?.get(invoice.id) ?? null),
+    day1: sliceOf(day1, invoiceNeedsInfo(run?.needsDay1, invoice), run?.day1Invoices?.get(invoice.id) ?? null),
   };
 }
 
@@ -539,8 +552,8 @@ function parseRun(payload: unknown): Omit<RunFacts, "id" | "ranAt"> {
     settingsVersion: typeof record.settings_version === "number" ? record.settings_version : null,
     day0Total: moneyTotal(totals.day0),
     day1Total: moneyTotal(totals.day1),
-    needsDay0: invoiceIds(needs.day0),
-    needsDay1: invoiceIds(needs.day1),
+    needsDay0: needs.day0,
+    needsDay1: needs.day1,
     day0Invoices: invoices === null ? null : invoiceAmounts(invoices.day0),
     day1Invoices: invoices === null ? null : invoiceAmounts(invoices.day1),
   };
@@ -571,13 +584,18 @@ function moneyTotal(value: unknown): MoneyTotal | null {
   return totals[0] ?? null;
 }
 
-function invoiceIds(value: unknown): Set<string> {
-  const ids = new Set<string>();
-  if (!Array.isArray(value)) return ids;
-  for (const item of value) {
-    if (isRecord(item) && typeof item.invoice_id === "string") ids.add(item.invoice_id);
+/** Match on invoice_db_id when that field is present. Older summaries match the printed invoice_id. */
+export function invoiceNeedsInfo(entries: unknown, invoice: { id: string; number: string }): boolean {
+  if (!Array.isArray(entries)) return false;
+  for (const item of entries) {
+    if (!isRecord(item) || typeof item.invoice_id !== "string") continue;
+    if (Object.prototype.hasOwnProperty.call(item, "invoice_db_id")) {
+      if (item.invoice_db_id === invoice.id) return true;
+      continue;
+    }
+    if (item.invoice_id === invoice.number) return true;
   }
-  return ids;
+  return false;
 }
 
 function inputsOf(

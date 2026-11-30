@@ -68,7 +68,7 @@ export default async function CustomerPage({ params }: { params: Promise<{ custo
         </div>
       ) : null}
       {board === null ? <p className="empty">No invoices yet.</p> : <FindingsTable customerId={customer.id} board={board} />}
-      <section className="panel" aria-label="Container trips">
+      <section className="panel trips-panel" aria-label="Container trips">
         <div className="ph">
           <h2>Container trips</h2>
         </div>

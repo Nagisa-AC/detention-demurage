@@ -2,7 +2,8 @@
 
 import { useState } from "react";
 import { elementStateSummary, formatAmount } from "../../../review-format";
-import { approveInvoice } from "./actions";
+import { approveInvoice, setReissueLink } from "./actions";
+import type { ReissueChoice } from "../../../reissue";
 import { PdfPane } from "./pdf-pane";
 import { DecisionBar, type PartyChoice } from "./decision-bar";
 
@@ -61,6 +62,7 @@ export function ReviewScreen({
   chosenPartyId,
   canBackfill,
   partyNote,
+  reissue,
 }: {
   invoiceId: string;
   customerId: string;
@@ -80,6 +82,7 @@ export function ReviewScreen({
   chosenPartyId: string | null;
   canBackfill: boolean;
   partyNote: string | null;
+  reissue: ReissueChoice | null;
 }) {
   const [page, setPage] = useState(1);
   const [viewed, setViewed] = useState<ReadonlySet<number>>(() => new Set());
@@ -184,6 +187,7 @@ export function ReviewScreen({
               </div>
             ))}
           </section>
+          {reissue === null ? null : <ReissueForm invoiceId={invoiceId} choice={reissue} onMessage={setMessage} />}
         </div>
       </div>
       <DecisionBar
@@ -206,5 +210,63 @@ export function ReviewScreen({
         partyNote={partyNote}
       />
     </div>
+  );
+}
+
+function ReissueForm({
+  invoiceId,
+  choice,
+  onMessage,
+}: {
+  invoiceId: string;
+  choice: ReissueChoice;
+  onMessage: (message: string) => void;
+}) {
+  const [originalId, setOriginalId] = useState(choice.currentOriginalId ?? "");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const replaced = choice.replacedByNumber === null ? null : `Replaced by ${choice.replacedByNumber}`;
+  return (
+    <section className="panel" style={{ marginTop: 20 }} aria-label="Replaces invoice">
+      <div className="ph">
+        <h2>Replaces invoice</h2>
+      </div>
+      <form
+        className="bar-form"
+        style={{ padding: 16 }}
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (busy) return;
+          setBusy(true);
+          setReissueLink(invoiceId, originalId, note)
+            .then((result) => onMessage(result.message))
+            .finally(() => setBusy(false));
+        }}
+      >
+        <label className="mono" htmlFor="replaces-invoice">
+          Replaces
+        </label>
+        <select id="replaces-invoice" value={originalId} onChange={(event) => setOriginalId(event.target.value)}>
+          <option value="">Does not replace an invoice</option>
+          {choice.candidates.map((candidate) => (
+            <option key={candidate.id} value={candidate.id}>
+              {candidate.number}
+              {candidate.invoiceDate === null ? "" : ` · ${candidate.invoiceDate}`}
+            </option>
+          ))}
+        </select>
+        <input
+          aria-label="Reason"
+          value={note}
+          onChange={(event) => setNote(event.target.value)}
+          placeholder="Reason"
+          maxLength={500}
+        />
+        <button type="submit" className={busy ? "btn dis" : "btn"} disabled={busy}>
+          Save link
+        </button>
+        {replaced === null ? null : <span className="bar-note">{replaced}</span>}
+      </form>
+    </section>
   );
 }

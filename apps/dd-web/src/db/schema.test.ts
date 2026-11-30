@@ -26,7 +26,7 @@ import { insertSettingsVersion, type SettingsSql } from "../settings";
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const documentHash = createHash("sha256").update("synthetic-db-fixture").digest("hex");
-const appendOnly = ["Submission", "LedgerEntry", "AuditEvent", "CustomerConfigVersion", "FirmProfileVersion", "ReportExport", "PortalUser", "Contract", "ContractTerm", "ContainerEvent", "Evidence", "EvidenceTrip"] as const;
+const appendOnly = ["Submission", "LedgerEntry", "AuditEvent", "CustomerConfigVersion", "FirmProfileVersion", "ReportExport", "PortalUser", "Contract", "ContractTerm", "ContainerEvent", "Evidence", "EvidenceTrip", "InvoiceReissue"] as const;
 const laterTables = ["Case", "CaseLine", "Submission", "LedgerEntry", "FeeInvoice", "ReportExport"] as const;
 const customerTables = [
   "AuditEvent",
@@ -50,6 +50,7 @@ const customerTables = [
   "Finding",
   "FindingStatus",
   "Invoice",
+  "InvoiceReissue",
   "LedgerEntry",
   "PortalUser",
   "ProcessingRun",
@@ -109,7 +110,7 @@ describe("database", () => {
 
   beforeEach(async () => {
     await owner.query(`TRUNCATE TABLE
-      "ContainerEvent", "EvidenceTrip", "Evidence",
+      "InvoiceReissue", "ContainerEvent", "EvidenceTrip", "Evidence",
       "ChargeAllocation", "ContainerTrip", "Shipment",
       "ReportExport", "Finding", "FindingStatus", "ProcessingRun", "ChargeLine", "ElementValue", "Invoice",
       "ContractTerm", "ContractVersion", "Contract", "Biller", "Document",

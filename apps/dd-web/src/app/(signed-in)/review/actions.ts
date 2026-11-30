@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { ELEMENT_KEYS, type ElementKey } from "dd-core";
 import { allocateInvoice } from "../../../allocate";
 import { logAllocateFailure } from "../../../log";
+import { saveReissueChoice } from "../../../reissue";
 import { recordApproval, recordBillingParty, recordDecision, withReviewDb } from "../../../review-data";
 import { runChecksForInvoice } from "../../../rules-run";
 import type { DecisionCommand } from "../../../review-view";
@@ -71,6 +72,28 @@ export async function approveInvoice(
     await withReviewDb((sql) => runChecksForInvoice(sql, invoiceId));
   } catch {
     // The approval is already committed. The customer page shows the failed run.
+  }
+  revalidatePath("/review");
+  revalidatePath(`/review/${invoiceId}`);
+  revalidatePath("/customers");
+  return { message: "" };
+}
+
+export async function setReissueLink(invoiceId: string, originalInvoiceId: string, note: string): Promise<ReviewActionState> {
+  const session = await requireSession({ path: "/review/reissue" });
+  try {
+    const result = await withReviewDb((sql) =>
+      saveReissueChoice(sql, { reissueInvoiceId: invoiceId, originalInvoiceId, note, actor: session.name }),
+    );
+    if (result === null) return { message: NOT_CONFIGURED };
+    if (!result.ok) return { message: result.message };
+  } catch {
+    return { message: NOT_SAVED };
+  }
+  try {
+    await withReviewDb((sql) => runChecksForInvoice(sql, invoiceId));
+  } catch {
+    // The link is already committed. The customer page shows the failed run.
   }
   revalidatePath("/review");
   revalidatePath(`/review/${invoiceId}`);

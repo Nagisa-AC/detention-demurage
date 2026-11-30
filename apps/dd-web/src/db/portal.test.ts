@@ -51,7 +51,7 @@ describe("portal database", () => {
 
   beforeEach(async () => {
     await owner.query(`TRUNCATE TABLE
-      "ContainerEvent", "EvidenceTrip", "Evidence",
+      "InvoiceReissue", "ContainerEvent", "EvidenceTrip", "Evidence",
       "ChargeAllocation", "ContainerTrip", "Shipment",
       "ReportExport", "Finding", "FindingStatus", "ProcessingRun", "ChargeLine", "ElementValue", "Invoice",
       "ContractTerm", "ContractVersion", "Contract", "Biller", "Document",

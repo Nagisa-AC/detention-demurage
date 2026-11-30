@@ -1,5 +1,6 @@
 import { notFound } from "next/navigation";
 import { ReviewError } from "dd-core";
+import { readReissueChoice } from "../../../../reissue";
 import { readBillingChoice, readInvoice, readQueue, withReviewDb } from "../../../../review-data";
 import { formatAmount, sumAmounts } from "../../../../review-format";
 import { presentReview } from "../../../../review-view";
@@ -20,10 +21,11 @@ export default async function InvoiceReviewPage({ params }: { params: Promise<{ 
     if (invoice === null) return null;
     const queue = await readQueue(sql);
     const billing = await readBillingChoice(sql, invoice);
-    return { invoice, queue, billing };
+    const reissue = invoice.approved ? await readReissueChoice(sql, invoice.id) : null;
+    return { invoice, queue, billing, reissue };
   });
   if (loaded === null) notFound();
-  const { invoice, queue, billing } = loaded;
+  const { invoice, queue, billing, reissue } = loaded;
   let replay: ReturnType<typeof presentReview>;
   try {
     replay = presentReview({
@@ -80,6 +82,7 @@ export default async function InvoiceReviewPage({ params }: { params: Promise<{ 
         chosenPartyId={billing.chosenPartyId}
         canBackfill={billing.canBackfill}
         partyNote={billing.partyNote}
+        reissue={reissue}
       />
     </Shell>
   );

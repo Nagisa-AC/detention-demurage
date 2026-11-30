@@ -124,7 +124,26 @@ describe("duplicates", () => {
     expect(duplicates([doubled], [])).toEqual({ outcome: "none", not_evaluable: [] });
   });
 
-  it("skips a confirmed reissue pair and still compares either invoice with a third", () => {
+  it("leaves a replaced invoice out of every comparison", () => {
+    const original = retitle(lineOn(preparedInvoice("duplicate_a"), "2026-02-01", "2026-02-10"), "A", "2026-02-20");
+    const reissue = retitle(lineOn(preparedInvoice("duplicate_a"), "2026-02-01", "2026-02-05"), "B", "2026-02-25");
+    const later = retitle(lineOn(preparedInvoice("duplicate_a"), "2026-02-06", "2026-02-10"), "D", "2026-03-01");
+    const middle = retitle(lineOn(preparedInvoice("duplicate_a"), "2026-02-01", "2026-02-10"), "C", "2026-03-05");
+    const link = { invoice_number: "B", reissue_of: "A" };
+    const chain = [link, { invoice_number: "C", reissue_of: "B" }];
+
+    expect(duplicates([original, reissue, middle], chain)).toEqual({ outcome: "none", not_evaluable: [] });
+    expect(duplicates([original, reissue, later], [link])).toEqual({ outcome: "none", not_evaluable: [] });
+
+    const repeat = retitle(lineOn(preparedInvoice("duplicate_a"), "2026-02-01", "2026-02-05"), "D", "2026-03-01");
+    const flagged = duplicates([original, reissue, repeat], [link]);
+    expect(flagged).toMatchObject({
+      outcome: "finding",
+      findings: [{ invoice_id: "D" }],
+    });
+  });
+
+  it("skips a confirmed reissue pair and still compares the reissue with a third", () => {
     const earlier = preparedInvoice("duplicate_a");
     const later = preparedInvoice("duplicate_b");
     const link = { invoice_number: "SYN-1007", reissue_of: "SYN-1006" };
