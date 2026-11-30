@@ -5,9 +5,9 @@ import { requireSession } from "../../../session";
 import { saveUnpaidMark } from "../../../unpaid";
 import { withReviewDb } from "../../../review-data";
 
-export const UNPAID_CHECKS_AGAIN = "Run the checks again to update totals.";
-
 export type UnpaidFormState = { message: string };
+
+const UNPAID_CHECKS_AGAIN = "Run the checks again to update totals.";
 
 export async function saveUnpaidAction(_previous: UnpaidFormState, formData: FormData): Promise<UnpaidFormState> {
   const session = await requireSession({ path: "/customers/unpaid" });

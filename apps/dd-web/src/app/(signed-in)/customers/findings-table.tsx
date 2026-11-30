@@ -5,7 +5,9 @@ import { deadlineState, newYorkDate } from "dd-core/time-limits";
 import { amountsDiffer, groupOf, limitLines } from "../../../findings-view";
 import { formatAmount, minusAmount } from "../../../review-format";
 import type { FindingsBoard, FindingsTableRow } from "../../../findings-data";
-import { saveUnpaidAction, UNPAID_CHECKS_AGAIN, type UnpaidFormState } from "./unpaid-action";
+import { saveUnpaidAction, type UnpaidFormState } from "./unpaid-action";
+
+const UNPAID_CHECKS_AGAIN = "Run the checks again to update totals.";
 
 type Tab = "all" | "findings" | "clear" | "review" | "manual" | "refused";
 type Sort = "dispute" | "number" | "date" | "days";
