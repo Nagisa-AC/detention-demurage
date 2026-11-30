@@ -61,18 +61,18 @@ export function orderLinks(links: readonly LiveLink[]): LiveLink[] {
 }
 
 /**
- * True when two approved invoices share a printed number and a biller, and are not on one live chain.
- * The same number from different billers is allowed.
+ * True when two approved invoices share a printed number and a chosen party, and are not on one live chain.
+ * The same number from different parties is allowed. A missing biller row does not skip the check.
  */
 export function sharesNumberOutsideChain(
-  invoices: readonly { id: string; invoiceNumber: string; billerId: string | null }[],
+  invoices: readonly { id: string; invoiceNumber: string; partyId: string | null }[],
   links: readonly LiveLink[],
 ): boolean {
   const members = chainMembers(links);
   const groups = new Map<string, string[]>();
   for (const invoice of invoices) {
-    if (invoice.billerId === null || invoice.billerId === "") continue;
-    const key = `${invoice.billerId}\u0000${invoice.invoiceNumber}`;
+    if (invoice.partyId === null || invoice.partyId === "") continue;
+    const key = `${invoice.partyId}\u0000${invoice.invoiceNumber}`;
     const ids = groups.get(key);
     if (ids === undefined) groups.set(key, [invoice.id]);
     else ids.push(invoice.id);

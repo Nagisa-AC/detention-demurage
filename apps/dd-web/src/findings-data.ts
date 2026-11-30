@@ -294,8 +294,8 @@ type RunFacts = {
   settingsVersion: number | null;
   day0Total: MoneyTotal | null;
   day1Total: MoneyTotal | null;
-  needsDay0: Set<string>;
-  needsDay1: Set<string>;
+  needsDay0: unknown;
+  needsDay1: unknown;
   day0Invoices: Map<string, StoredInvoiceAmount> | null;
   day1Invoices: Map<string, StoredInvoiceAmount> | null;
 };
@@ -478,8 +478,8 @@ function toRow(
     partyNote: partyNote(invoice.partyId, listed),
     replacesNumber,
     replacedByNumber,
-    day0: sliceOf(day0, run?.needsDay0.has(invoice.number) ?? false, run?.day0Invoices?.get(invoice.id) ?? null),
-    day1: sliceOf(day1, run?.needsDay1.has(invoice.number) ?? false, run?.day1Invoices?.get(invoice.id) ?? null),
+    day0: sliceOf(day0, invoiceNeedsInfo(run?.needsDay0, invoice), run?.day0Invoices?.get(invoice.id) ?? null),
+    day1: sliceOf(day1, invoiceNeedsInfo(run?.needsDay1, invoice), run?.day1Invoices?.get(invoice.id) ?? null),
   };
 }
 
@@ -552,8 +552,8 @@ function parseRun(payload: unknown): Omit<RunFacts, "id" | "ranAt"> {
     settingsVersion: typeof record.settings_version === "number" ? record.settings_version : null,
     day0Total: moneyTotal(totals.day0),
     day1Total: moneyTotal(totals.day1),
-    needsDay0: invoiceIds(needs.day0),
-    needsDay1: invoiceIds(needs.day1),
+    needsDay0: needs.day0,
+    needsDay1: needs.day1,
     day0Invoices: invoices === null ? null : invoiceAmounts(invoices.day0),
     day1Invoices: invoices === null ? null : invoiceAmounts(invoices.day1),
   };
@@ -584,13 +584,18 @@ function moneyTotal(value: unknown): MoneyTotal | null {
   return totals[0] ?? null;
 }
 
-function invoiceIds(value: unknown): Set<string> {
-  const ids = new Set<string>();
-  if (!Array.isArray(value)) return ids;
-  for (const item of value) {
-    if (isRecord(item) && typeof item.invoice_id === "string") ids.add(item.invoice_id);
+/** Match on invoice_db_id when that field is present. Older summaries match the printed invoice_id. */
+export function invoiceNeedsInfo(entries: unknown, invoice: { id: string; number: string }): boolean {
+  if (!Array.isArray(entries)) return false;
+  for (const item of entries) {
+    if (!isRecord(item) || typeof item.invoice_id !== "string") continue;
+    if (Object.prototype.hasOwnProperty.call(item, "invoice_db_id")) {
+      if (item.invoice_db_id === invoice.id) return true;
+      continue;
+    }
+    if (item.invoice_id === invoice.number) return true;
   }
-  return ids;
+  return false;
 }
 
 function inputsOf(

@@ -295,6 +295,7 @@ describe("reissue links", () => {
 
     const sameExport = await reportFingerprint(world.customerId, runId);
     expect(sameExport).toEqual(exported);
+    const linkedExport = await reportFingerprint(world.customerId, after.id);
 
     await app.query(
       `INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
@@ -319,8 +320,18 @@ describe("reissue links", () => {
     const restored = await latestSummary(world.customerId);
     expect(restored.findings.some((finding) => finding.rule === "R5")).toBe(true);
     expect(await reportFingerprint(world.customerId, runId)).toEqual(exported);
+    expect(await reportFingerprint(world.customerId, after.id)).toEqual(linkedExport);
   }, 60_000);
 });
+
+function printedIds(value: unknown): unknown {
+  if (!value || typeof value !== "object") return value;
+  const record = value as { day0?: { invoice_id?: string }[]; day1?: { invoice_id?: string }[] };
+  return {
+    day0: (record.day0 ?? []).map((item) => item.invoice_id),
+    day1: (record.day1 ?? []).map((item) => item.invoice_id),
+  };
+}
 
 function expectNoRunKeys(text: string, ids: readonly string[]): void {
   for (const id of ids) expect(text).not.toContain(id);
@@ -342,8 +353,8 @@ async function shownText(runId: string): Promise<string> {
       ...(records?.invoices?.day0 ?? []).map((row) => row.superseded_by),
       ...(records?.invoices?.day1 ?? []).map((row) => row.superseded_by),
     ],
-    not_evaluable: records?.not_evaluable,
-    needs_info: records?.needs_info,
+    not_evaluable: printedIds(records?.not_evaluable),
+    needs_info: printedIds(records?.needs_info),
   });
 }
 

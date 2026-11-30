@@ -86,6 +86,8 @@ export type ReportInvoice = {
 
 export type NotEvaluable = {
   invoice_id: string;
+  /** Database id. Absent on a run saved before this field. Matching uses it when present. */
+  invoice_db_id?: string;
   rule: RuleOutcome["rule"];
   missing?: string;
 };

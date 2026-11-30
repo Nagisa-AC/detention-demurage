@@ -20,6 +20,7 @@ import { describe, expect, it } from "vitest";
 import { toRunInvoice } from "../../dd-cli/src/rules-command";
 import { assembleRead } from "../../dd-worker/src/read";
 import { pagesFromFixture, textOf } from "../../dd-worker/src/synthetic-pages";
+import { invoiceNeedsInfo } from "./findings-data";
 import type { ReviewSql } from "./review-data";
 import { buildRunInvoice } from "./rules-input";
 import { formatChecksLine, formatDisputable, runCustomerChecks, type RulesFailure, type RulesSummary } from "./rules-run";
@@ -92,16 +93,37 @@ describe("rules run", () => {
     });
   });
 
-  it("allows one printed number per live chain and per biller", async () => {
+  it("stops when two approved invoices share a number and a party, even with no biller row", async () => {
+    const first = storedInvoice("duplicate_a", "00000000-0000-4000-8000-000000000011");
+    const second = storedInvoice("duplicate_b", "00000000-0000-4000-8000-000000000012");
+    second.number = first.number;
+    first.billerId = null;
+    second.billerId = null;
+    const blocked = recording(harbor(), [first, second]);
+    await runCustomerChecks(blocked.sql, customerId);
+    expect(blocked.read().summary).toEqual({ failed: true, message: "Two approved invoices share a number." });
+  });
+
+  it("allows the same printed number from different parties", async () => {
+    const first = storedInvoice("duplicate_a", "00000000-0000-4000-8000-000000000011");
+    const second = storedInvoice("duplicate_b", "00000000-0000-4000-8000-000000000012");
+    second.number = first.number;
+    first.billerId = null;
+    second.billerId = null;
+    withParty(second, "cobalt_line");
+    const separate = recording(harbor(), [first, second]);
+    await runCustomerChecks(separate.sql, customerId);
+    expect(separate.read().summary.failed).toBe(false);
+  });
+
+  it("allows one printed number inside a live chain and refuses an outsider", async () => {
     const originalId = "00000000-0000-4000-8000-000000000011";
     const reissueId = "00000000-0000-4000-8000-000000000012";
-    const otherId = "00000000-0000-4000-8000-000000000013";
-    const otherBiller = "00000000-0000-4000-8000-0000000000b2";
     const linkId = "00000000-0000-4000-8000-0000000000d1";
     const original = storedInvoice("duplicate_a", originalId);
     const reissue = storedInvoice("duplicate_b", reissueId);
-    original.billerId = BILLER;
-    reissue.billerId = BILLER;
+    original.billerId = null;
+    reissue.billerId = null;
     reissue.number = original.number;
     const linked = recording(harbor(), [original, reissue], [
       { id: linkId, original_invoice_id: originalId, reissue_invoice_id: reissueId },
@@ -114,30 +136,97 @@ describe("rules run", () => {
     expect(success.findings.some((finding) => finding.rule === "R5")).toBe(false);
     const originalAmount = success.summary.invoices.day1.find((invoice) => invoice.invoice_id === originalId);
     const reissueAmount = success.summary.invoices.day1.find((invoice) => invoice.invoice_id === reissueId);
-    expect(originalAmount?.superseded_by).toBe(original.number);
+    expect(originalAmount?.superseded_by).toBe(reissue.number);
     expect(reissueAmount?.superseded_by).toBe("");
-    expect(success.summary.invoices.day0.find((invoice) => invoice.invoice_id === originalId)?.superseded_by).toBe(original.number);
+    expect(success.summary.invoices.day0.map((invoice) => invoice.superseded_by)).toEqual(
+      success.summary.invoices.day1.map((invoice) => invoice.superseded_by),
+    );
     const shown = [
       ...success.findings.flatMap((finding) => [finding.explain, finding.expected, finding.actual]),
       ...success.summary.invoices.day0.map((invoice) => invoice.superseded_by),
       ...success.summary.invoices.day1.map((invoice) => invoice.superseded_by),
-      JSON.stringify(success.summary.not_evaluable),
-      JSON.stringify(success.summary.needs_info),
+      ...printedNoteIds(success.summary.not_evaluable),
+      ...printedNoteIds(success.summary.needs_info),
     ].join("\n");
     expect(shown).not.toContain(originalId);
     expect(shown).not.toContain(reissueId);
 
-    const again = storedInvoice("clean", otherId);
-    again.number = original.number;
-    again.billerId = BILLER;
-    const blocked = recording(harbor(), [original, again]);
+    const outsider = storedInvoice("clean", "00000000-0000-4000-8000-000000000013");
+    outsider.number = original.number;
+    outsider.billerId = null;
+    const blocked = recording(harbor(), [original, reissue, outsider], [
+      { id: linkId, original_invoice_id: originalId, reissue_invoice_id: reissueId },
+    ]);
     await runCustomerChecks(blocked.sql, customerId);
     expect(blocked.read().summary).toEqual({ failed: true, message: "Two approved invoices share a number." });
+  });
 
-    again.billerId = otherBiller;
-    const separate = recording(harbor(), [original, again]);
+  it("ignores a link whose reissue is not in the run and keeps the original in the totals", async () => {
+    const originalId = "00000000-0000-4000-8000-000000000031";
+    const missingId = "00000000-0000-4000-8000-000000000099";
+    const original = storedInvoice("duplicate_a", originalId);
+    const dangling = recording(harbor(), [original], [
+      { id: "00000000-0000-4000-8000-0000000000d9", original_invoice_id: originalId, reissue_invoice_id: missingId },
+    ]);
+    const alone = recording(harbor(), [original]);
+    await runCustomerChecks(dangling.sql, customerId);
+    await runCustomerChecks(alone.sql, customerId);
+    const withLink = dangling.read();
+    const without = alone.read();
+    expect(withLink.summary.failed).toBe(false);
+    expect(without.summary.failed).toBe(false);
+    if (withLink.summary.failed || without.summary.failed) return;
+    expect(withLink.summary.reissue_link_ids).toEqual([]);
+    expect(withLink.summary.invoice_ids).toEqual([originalId]);
+    expect(withLink.summary.invoices.day0.map((invoice) => invoice.invoice_id)).toEqual(withLink.summary.invoices.day1.map((invoice) => invoice.invoice_id));
+    expect(withLink.summary.invoices.day0.map((invoice) => invoice.superseded_by)).toEqual([""]);
+    expect(withLink.summary.invoices.day1.map((invoice) => invoice.superseded_by)).toEqual([""]);
+    expect(withLink.summary.total_disputable).toEqual(without.summary.total_disputable);
+    expect(withLink.summary.invoices.day0).toEqual(without.summary.invoices.day0);
+    expect(withLink.summary.invoices.day1).toEqual(without.summary.invoices.day1);
+  });
+
+  it("keeps the database id on needs info when two invoices share a printed number", async () => {
+    const originalId = "00000000-0000-4000-8000-000000000041";
+    const reissueId = "00000000-0000-4000-8000-000000000042";
+    const otherId = "00000000-0000-4000-8000-000000000043";
+    const linkId = "00000000-0000-4000-8000-0000000000d4";
+    const original = storedInvoice("free_time_overbill", originalId);
+    const reissue = storedInvoice("late_37", reissueId);
+    reissue.number = original.number;
+    markDateAbsent(reissue);
+    const linked = recording(harbor(), [original, reissue], [
+      { id: linkId, original_invoice_id: originalId, reissue_invoice_id: reissueId },
+    ]);
+    await runCustomerChecks(linked.sql, customerId);
+    const chain = linked.read();
+    expect(chain.summary.failed).toBe(false);
+    if (chain.summary.failed) return;
+    expect(r2Notes(chain.summary.needs_info.day0, reissue.number)).toEqual([reissueId]);
+    expect(r2Notes(chain.summary.needs_info.day1, reissue.number)).toEqual([reissueId]);
+    expect(invoiceNeedsInfo(r2Entries(chain.summary.needs_info.day0), { id: reissueId, number: reissue.number })).toBe(true);
+    expect(invoiceNeedsInfo(r2Entries(chain.summary.needs_info.day1), { id: reissueId, number: reissue.number })).toBe(true);
+    expect(invoiceNeedsInfo(r2Entries(chain.summary.needs_info.day0), { id: originalId, number: original.number })).toBe(false);
+    expect(invoiceNeedsInfo(r2Entries(chain.summary.needs_info.day1), { id: originalId, number: original.number })).toBe(false);
+
+    const dated = storedInvoice("free_time_overbill", originalId);
+    const missing = storedInvoice("late_37", otherId);
+    missing.number = dated.number;
+    missing.billerId = null;
+    dated.billerId = null;
+    withParty(missing, "cobalt_line");
+    markDateAbsent(missing);
+    const separate = recording(harbor(), [dated, missing]);
     await runCustomerChecks(separate.sql, customerId);
-    expect(separate.read().summary.failed).toBe(false);
+    const parties = separate.read();
+    expect(parties.summary.failed).toBe(false);
+    if (parties.summary.failed) return;
+    expect(r2Notes(parties.summary.needs_info.day0, missing.number)).toEqual([otherId]);
+    expect(r2Notes(parties.summary.needs_info.day1, missing.number)).toEqual([otherId]);
+    expect(invoiceNeedsInfo(r2Entries(parties.summary.needs_info.day0), { id: otherId, number: missing.number })).toBe(true);
+    expect(invoiceNeedsInfo(r2Entries(parties.summary.needs_info.day1), { id: otherId, number: missing.number })).toBe(true);
+    expect(invoiceNeedsInfo(r2Entries(parties.summary.needs_info.day0), { id: originalId, number: dated.number })).toBe(false);
+    expect(invoiceNeedsInfo(r2Entries(parties.summary.needs_info.day1), { id: originalId, number: dated.number })).toBe(false);
   });
 
   it("passes a chain in order and leaves every replaced invoice out of R5", async () => {
@@ -302,7 +391,7 @@ type Stored = {
   elements: ReturnType<typeof assembleRead>["elements"];
   lines: StoredLine[];
   decisions: SavedDecision[];
-  billerId?: string;
+  billerId?: string | null;
 };
 
 type RecordedLink = { id: string; original_invoice_id: string; reissue_invoice_id: string };
@@ -444,7 +533,7 @@ function recording(
             page_count: invoice.pageCount,
             unresolved: invoice.unresolved,
             sha256: invoice.hash,
-            biller_id: invoice.billerId ?? BILLER,
+            biller_id: invoice.billerId === undefined ? BILLER : invoice.billerId,
           })) as unknown as T[],
         };
       }
@@ -458,6 +547,43 @@ function recording(
       return { summary, findings };
     },
   };
+}
+
+function withParty(invoice: Stored, partyId: string): void {
+  invoice.decisions = invoice.decisions.map((decision) =>
+    decision.outcome === "approved" ? { ...decision, party_id: partyId } : decision,
+  );
+}
+
+function markDateAbsent(invoice: Stored): void {
+  const element = invoice.elements.find((item) => item.key === "invoice_date");
+  if (element === undefined) throw new Error("missing invoice date");
+  element.state = "suggested_absent";
+  element.text = null;
+  element.value = null;
+  element.page = null;
+  element.grounded = null;
+  invoice.decisions.push({
+    document_hash: invoice.hash,
+    element_key: "invoice_date",
+    extracted_text: null,
+    outcome: "confirmed_absent",
+    page: null,
+    decided_by: "Reviewer",
+    decided_at: reviewedAt,
+  });
+}
+
+function printedNoteIds(notes: { day0: { invoice_id: string }[]; day1: { invoice_id: string }[] }): string[] {
+  return [...notes.day0, ...notes.day1].map((item) => item.invoice_id);
+}
+
+function r2Entries(entries: readonly { invoice_id: string; invoice_db_id?: string; rule: string }[]): { invoice_id: string; invoice_db_id?: string; rule: string }[] {
+  return entries.filter((item) => item.rule === "R2");
+}
+
+function r2Notes(entries: readonly { invoice_id: string; invoice_db_id?: string; rule: string }[], printed: string): string[] {
+  return r2Entries(entries).filter((item) => item.invoice_id === printed).map((item) => item.invoice_db_id ?? "");
 }
 
 function confirmedKeys(truth: FixtureTruth): readonly ElementKey[] {

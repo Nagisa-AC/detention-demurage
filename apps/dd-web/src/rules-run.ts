@@ -123,7 +123,12 @@ async function prepareChecks(sql: ReviewSql, customerId: string): Promise<Prepar
   if (settings === null) throw new RulesInputError(NO_SETTINGS);
   const invoices = await approvedInvoices(sql, customerId);
   if (invoices.length === 0) throw new RulesInputError(NO_INVOICES);
-  const links = orderLinks(await loadLiveLinks(sql, customerId));
+  const approvedIds = new Set(invoices.map((invoice) => invoice.id));
+  const links = orderLinks(
+    (await loadLiveLinks(sql, customerId)).filter(
+      (link) => approvedIds.has(link.originalInvoiceId) && approvedIds.has(link.reissueInvoiceId),
+    ),
+  );
   if (sharesNumberOutsideChain(invoices, links)) throw new RulesInputError(SHARED_NUMBER);
   const parties: Record<string, string> = {};
   const built = invoices.map((invoice) => {
@@ -167,8 +172,14 @@ function rewriteReport(report: RunReport, printed: ReadonlyMap<string, string>):
   for (const invoice of report.invoices) {
     invoice.superseded_by = rewriteExact(invoice.superseded_by, printed);
   }
-  for (const item of report.not_evaluable) item.invoice_id = rewriteExact(item.invoice_id, printed);
-  for (const item of report.needs_info) item.invoice_id = rewriteExact(item.invoice_id, printed);
+  for (const item of report.not_evaluable) keepPrintedNumber(item, printed);
+  for (const item of report.needs_info) keepPrintedNumber(item, printed);
+}
+
+function keepPrintedNumber(item: RunReport["needs_info"][number], printed: ReadonlyMap<string, string>): void {
+  const databaseId = item.invoice_id;
+  item.invoice_db_id = databaseId;
+  item.invoice_id = rewriteExact(databaseId, printed);
 }
 
 function rewriteExact(text: string, printed: ReadonlyMap<string, string>): string {
