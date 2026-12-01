@@ -78,8 +78,12 @@ export {
   AMOUNT_UNDETERMINED,
   CAP_UNAVAILABLE,
   NO_PRINTED_TOTAL,
+  APPROVAL_PAUSED,
+  approvalPaused,
+  EXTRACTION_POLICY,
   FRAGMENTS_UNRESOLVED,
   MONEY_POLICY,
+  REVIEW_POLICY,
   R5_OVERLAP_UNDETERMINED,
   RUN_CHECKS_FOR_MONEY,
   SET_BILLER_KIND,
@@ -152,7 +156,16 @@ export type {
   TripRow,
 } from "./trips.js";
 
-export { carryDecisions, isConfirmedAbsent, loadReview, startReview, ReviewError, ReviewSession, savedDecisionSchema } from "./review.js";
+export {
+  carryDecisions,
+  decisionApproves,
+  isConfirmedAbsent,
+  loadReview,
+  startReview,
+  ReviewError,
+  ReviewSession,
+  savedDecisionSchema,
+} from "./review.js";
 export type { ConfirmedAbsent, ReviewResult, ReviewedElement, SavedDecision } from "./review.js";
 
 export { StitchError, stitch } from "./stitch.js";

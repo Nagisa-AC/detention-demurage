@@ -1,5 +1,5 @@
 import { GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
-import { customerConfigSchema, MONEY_POLICY, RUN_CHECKS_FOR_MONEY, type CustomerConfig } from "dd-core";
+import { APPROVAL_PAUSED, customerConfigSchema, MONEY_POLICY, RUN_CHECKS_FOR_MONEY, approvalPaused, type CustomerConfig } from "dd-core";
 import { readLatestFirm, type FirmProfile } from "../firm";
 import { uploadConfig, webS3 } from "../intake/aws";
 import { isUuid } from "../intake/limits";
@@ -26,6 +26,7 @@ const FAILURES = new Set([
   "The report could not be stored.",
   "This report is too large to build at once.",
   RUN_CHECKS_FOR_MONEY,
+  APPROVAL_PAUSED,
 ]);
 
 export function reportObjectKey(customerId: string, exportId: string, ext: "pdf" | "csv"): string {
@@ -84,6 +85,7 @@ export async function readExportView(sql: ReviewSql, customerId: string): Promis
 export async function enqueueReport(sql: ReviewSql, input: { customerId: string; actor: string }): Promise<EnqueueResult> {
   if (!isUuid(input.customerId)) return { ok: false, reason: "This customer was not found." };
   if (input.actor.trim() === "" || input.actor.length > 200) return { ok: false, reason: "The report could not be built." };
+  if (approvalPaused()) return { ok: false, reason: APPROVAL_PAUSED };
   await sql.query("BEGIN");
   try {
     const customer = await sql.query<{ display_name: string }>(
@@ -293,7 +295,7 @@ async function loadInvoices(sql: ReviewSql, customerId: string): Promise<{ id: s
   const payloads = events.rows.map((event) => event.payload);
   return headers.rows.map((header) => ({
     id: header.id,
-    approved: readDecisions(payloads, header.sha256).some((decision) => decision.outcome === "approved"),
+    approved: readDecisions(payloads, header.sha256).some((decision) => decision.outcome === "approved" && decision.review_policy === "review-v1"),
   }));
 }
 

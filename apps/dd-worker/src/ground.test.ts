@@ -17,6 +17,42 @@ describe("grounding", () => {
     expect(groundValue("", "SYN-1001")).toBe("miss");
   });
 
+  it("keeps sign, grouping, currency, and date parts on both paths", () => {
+    const misses: [string, string, { kind?: "money" | "days" | "date" | "identifier"; currency?: string }?][] = [
+      ["1500.00", "500.00", { kind: "money" }],
+      ["1,500.00", "500.00", { kind: "money" }],
+      ["21,500.00", "500.00", { kind: "money" }],
+      ["-500.00", "500.00", { kind: "money" }],
+      ["- 500.00", "500.00", { kind: "money" }],
+      ["1, 500.00", "500.00", { kind: "money" }],
+      ["1 , 500 . 00", "500.00", { kind: "money" }],
+      ["EUR 500.00", "500.00", { kind: "money" }],
+      ["EUR 500.00", "500.00", { kind: "money", currency: "USD" }],
+      ["USD 500.00", "EUR 500.00", { kind: "money" }],
+      ["EUR 500.00", "USD 500.00", { kind: "money", currency: "EUR" }],
+      ["5.00", "5", { kind: "days" }],
+      ["SLLU00000480", "SLLU0000048", { kind: "identifier" }],
+      ["03/02/2026", "5", { kind: "days" }],
+      ["03 / 02 / 2026", "02", { kind: "days" }],
+      ["03 / 02 / 2026", "2026-03-02", { kind: "date" }],
+      ["March 2, 2026", "2", { kind: "days" }],
+    ];
+    for (const [page, model, options] of misses) {
+      expect(groundValue(page, model, options), `${page} :: ${model}`).toBe("miss");
+    }
+
+    expect(groundValue("500.00", "500.00", { kind: "money" })).toBe("verbatim");
+    expect(groundValue("- 500.00", "-500.00", { kind: "money" })).toBe("verbatim");
+    expect(groundValue("1, 500.00", "1,500.00", { kind: "money" })).toBe("verbatim");
+    expect(groundValue("1 , 500 . 00", "1500.00", { kind: "money" })).toBe("normalized");
+    expect(groundValue("EUR 500.00", "EUR 500.00", { kind: "money" })).toBe("verbatim");
+    expect(groundValue("USD 500.00", "500.00", { kind: "money", currency: "USD" })).toBe("normalized");
+    expect(groundValue("EUR 500.00", "500.00", { kind: "money", currency: "EUR" })).toBe("normalized");
+    expect(groundValue("5", "5", { kind: "days" })).toBe("verbatim");
+    expect(groundValue("2026 - 03 - 02", "2026-03-02", { kind: "date" })).toBe("normalized");
+    expect(groundValue("March 2, 2026", "2026-03-02", { kind: "date" })).toBe("normalized");
+  });
+
   it("matches the 274 synthetic values on their own page, 21 of them three characters or fewer", async () => {
     let passed = 0;
     let short = 0;

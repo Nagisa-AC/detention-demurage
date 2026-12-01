@@ -177,6 +177,7 @@ describe("saved read", () => {
   const hash = sha256Hex(pdf);
 
   beforeEach(async () => {
+    await owner.query(`DELETE FROM "DocumentConflict"`);
     await pool.query(`DELETE FROM "ChargeLine"`);
     await pool.query(`DELETE FROM "ElementValue"`);
     await pool.query(`DELETE FROM "Finding"`);
@@ -202,9 +203,10 @@ describe("saved read", () => {
       invoice_date: string;
       due_date: string;
       page_count: number;
+      extraction_record: { extraction_policy?: string; extraction_id?: string; page_set?: { complete?: boolean; pdf_page_count?: number } } | null;
     }>(
       `SELECT id, customer_id, document_id, invoice_number, billing_party, billed_party, currency,
-              invoice_date::text AS invoice_date, due_date::text AS due_date, page_count
+              invoice_date::text AS invoice_date, due_date::text AS due_date, page_count, extraction_record
        FROM "Invoice"`,
     );
     expect(invoice.rows).toHaveLength(1);
@@ -219,6 +221,13 @@ describe("saved read", () => {
       due_date: "2026-02-19",
       page_count: 1,
     });
+    expect(invoice.rows[0]?.extraction_record).toMatchObject({
+      extraction_policy: "extract-v1",
+      page_set: { complete: true, pdf_page_count: 1, missing: [], duplicate: [], out_of_range: [] },
+    });
+    expect(invoice.rows[0]?.extraction_record?.extraction_id).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
     const invoiceId = invoice.rows[0]?.id;
     if (invoiceId === undefined) throw new Error("missing invoice");
 
@@ -363,7 +372,7 @@ describe("saved read", () => {
     const row = await pool.query<{ state: string; text: string | null; grounded: boolean | null }>(
       `SELECT state, text, grounded FROM "ElementValue" WHERE element_key = 'bl_number'`,
     );
-    expect(row.rows[0]).toEqual({ state: "unreadable", text: "SYN-BL-1001", grounded: true });
+    expect(row.rows[0]).toEqual({ state: "unreadable", text: null, grounded: false });
     expect(await pool.query<{ n: number }>(`SELECT count(*)::int AS n FROM "Invoice"`)).toMatchObject({ rows: [{ n: 1 }] });
   });
 
@@ -421,11 +430,17 @@ describe("saved read", () => {
       report: async () => "finished",
       log: (entry) => stitchLogs.push(entry),
     });
-    expect(stitchLogs[0]).toBe(`run ${stitchClaim.id} failed process StitchFailure`);
-    expect(stitchLogs[1]).toBe(`run ${stitchClaim.id} finished`);
+    expect(stitchLogs).toEqual([`run ${stitchClaim.id} finished`]);
     expect(stitchLogs.join("\n")).not.toContain(secret);
     expect(await claimNext(pool, 3600)).toBeNull();
     expect(await counts()).toEqual({ invoices: 0, elements: 0, lines: 0 });
+    const pageSet = await pool.query<{ page_records: unknown; invoice_id: string | null }>(
+      `SELECT page_records, invoice_id FROM "ProcessingRun" WHERE id = $1`,
+      [stitchClaim.id],
+    );
+    expect(pageSet.rows[0]?.invoice_id).toBeNull();
+    expect(JSON.stringify(pageSet.rows[0]?.page_records)).toContain("page_set");
+    expect(JSON.stringify(pageSet.rows[0]?.page_records)).not.toContain(secret);
   });
 
   it("does not save a second invoice when the run already has one", async () => {
@@ -450,11 +465,21 @@ describe("saved read", () => {
     const invoices = await pool.query<{ invoice_number: string; unresolved: unknown }>(
       `SELECT invoice_number, unresolved FROM "Invoice"`,
     );
-    expect(invoices.rows).toEqual([{ invoice_number: "SYN-1001", unresolved: [] }]);
+    expect(invoices.rows).toEqual([{ invoice_number: "SYN-1001", unresolved: null }]);
     const pages = await pool.query<{ container_page: number | null; amount_page: number | null }>(
       `SELECT container_page, amount_page FROM "ChargeLine"`,
     );
-    expect(pages.rows).toEqual([{ container_page: 1, amount_page: 1 }]);
+    expect(pages.rows).toEqual([{ container_page: null, amount_page: null }]);
+    const refused = await pool.query<{ page_records: { reason?: string }[] }>(
+      `SELECT page_records FROM "ProcessingRun" WHERE id = $1`,
+      [again.id],
+    );
+    expect(refused.rows[0]?.page_records).toEqual([{ page: 1, status: "failed", reason: "reread_refused", ungrounded: [] }]);
+    expect(JSON.stringify(refused.rows)).not.toContain("SYN-CHANGED");
+    const stamp = await pool.query<{ extraction_record: { extraction_policy?: string } | null }>(
+      `SELECT extraction_record FROM "Invoice"`,
+    );
+    expect(stamp.rows[0]?.extraction_record?.extraction_policy).toBe("extract-v1");
     expect(await counts()).toEqual({ invoices: 1, elements: 20, lines: 1 });
   });
 
@@ -549,6 +574,7 @@ async function counts(): Promise<{ invoices: number; elements: number; lines: nu
 }
 
 async function clearSaved(): Promise<void> {
+  await owner.query(`DELETE FROM "DocumentConflict"`);
   await pool.query(`DELETE FROM "ChargeLine"`);
   await pool.query(`DELETE FROM "ElementValue"`);
   await pool.query(`DELETE FROM "Finding"`);

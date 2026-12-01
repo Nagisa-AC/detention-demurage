@@ -2,6 +2,7 @@ import { Client } from "pg";
 import {
   DATE_BASIS,
   ReviewError,
+  decisionApproves,
   MONEY_POLICY,
   TIME_LIMIT_POLICY,
   customerConfigSchema,
@@ -444,7 +445,7 @@ async function approvedInvoices(sql: ReviewSql, customerId: string): Promise<App
       decisions.rows.map((row) => row.payload),
       header.sha256,
     );
-    if (!saved.some((decision) => decision.outcome === "approved")) continue;
+    if (!saved.some((decision) => decisionApproves(decision))) continue;
     approved.push({
       id: header.id,
       invoiceNumber: header.invoice_number,

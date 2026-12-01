@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { approvalPaused } from "dd-core";
 import type { Pool } from "pg";
 import type { ClaimedReport } from "../queue.js";
 import { renderReport, sha256 } from "./assemble.js";
@@ -59,6 +60,7 @@ async function finishReport(input: {
     if (current === null || current.rulesRunId !== request.rulesRunId || current.firmVersion !== request.firmVersion || current.actor !== request.actor) {
       throw new LeaseLost();
     }
+    if (approvalPaused()) throw new ReportJobError("paused");
     await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`dd-report-${REPORT_SERIES}`]);
     const year = issuedYear(prepared.finishedAt);
     const sequence = await nextSequence(client, year);

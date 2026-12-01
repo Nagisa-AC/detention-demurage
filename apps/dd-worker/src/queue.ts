@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
-import type { StoredPage } from "./process.js";
+import type { ExtractionRecord, StoredPage } from "./process.js";
 import type { SavedRead } from "./read.js";
 
 export type ClaimedExtract = {
@@ -144,6 +144,8 @@ export async function finishRun(
     finish?: "ok" | "failed";
     pages: StoredPage[];
     read?: SavedRead;
+    extraction?: ExtractionRecord;
+    identityConflicts?: { field: string; page: number; text: string }[];
     modelVersion: string | null;
     promptVersion: string | null;
     schemaVersion: string | null;
@@ -159,10 +161,22 @@ export async function finishRun(
     const row = locked.rows[0];
     if (row === undefined) throw new Error("The run lease was lost.");
     let invoiceId = row.invoice_id;
+    let pages = input.pages;
+    if (input.identityConflicts !== undefined && input.identityConflicts.length > 0) {
+      for (const conflict of input.identityConflicts) {
+        await client.query(
+          `INSERT INTO "DocumentConflict" (customer_id, document_id, processing_run_id, field, page, value)
+           VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5::int, $6)`,
+          [claimed.customerId, claimed.documentId, claimed.id, conflict.field, conflict.page, conflict.text],
+        );
+      }
+    }
     if (input.finish === "ok" && input.read !== undefined && invoiceId === null) {
-      invoiceId = await insertRead(client, claimed, input.read);
+      invoiceId = await insertRead(client, claimed, input.read, input.extraction);
     } else if (input.finish === "ok" && input.read !== undefined && invoiceId !== null) {
-      await refreshRead(client, invoiceId, input.read);
+      if (await hasStoredExtraction(client, invoiceId)) {
+        pages = [{ page: 1, status: "failed", reason: "reread_refused", ungrounded: [] }];
+      }
     }
     const updated = await client.query(
       `UPDATE "ProcessingRun"
@@ -179,7 +193,7 @@ export async function finishRun(
         claimed.id,
         claimed.leaseToken,
         input.permanent,
-        JSON.stringify(input.pages),
+        JSON.stringify(pages),
         input.modelVersion,
         input.promptVersion,
         input.schemaVersion,
@@ -196,13 +210,18 @@ export async function finishRun(
   }
 }
 
-async function insertRead(client: PoolClient, claimed: ClaimedExtract, read: SavedRead): Promise<string> {
+async function insertRead(
+  client: PoolClient,
+  claimed: ClaimedExtract,
+  read: SavedRead,
+  extraction: ExtractionRecord | undefined,
+): Promise<string> {
   const invoice = await client.query<{ id: string }>(
     `INSERT INTO "Invoice" (
        customer_id, document_id, invoice_number, billing_party, billed_party,
-       currency, invoice_date, due_date, page_count, unresolved
+       currency, invoice_date, due_date, page_count, unresolved, extraction_record, element_conflicts
      )
-     VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7::date, $8::date, $9, $10::jsonb)
+     VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7::date, $8::date, $9, $10::jsonb, $11::jsonb, $12::jsonb)
      RETURNING id`,
     [
       claimed.customerId,
@@ -215,6 +234,8 @@ async function insertRead(client: PoolClient, claimed: ClaimedExtract, read: Sav
       read.dueDate,
       read.pageCount,
       JSON.stringify(read.unresolved),
+      extraction === undefined ? null : JSON.stringify(extraction),
+      read.elementConflicts.length === 0 ? null : JSON.stringify(read.elementConflicts),
     ],
   );
   const invoiceId = invoice.rows[0]?.id;
@@ -282,32 +303,19 @@ async function insertRead(client: PoolClient, claimed: ClaimedExtract, read: Sav
   return invoiceId;
 }
 
-/** A requeue keeps the invoice. It writes the pages and fragments the fresh read actually produced. */
-async function refreshRead(client: PoolClient, invoiceId: string, read: SavedRead): Promise<void> {
-  await client.query(`UPDATE "Invoice" SET unresolved = $2::jsonb WHERE id = $1::uuid`, [
-    invoiceId,
-    JSON.stringify(read.unresolved),
-  ]);
-  for (const line of read.lines) {
-    await client.query(
-      `UPDATE "ChargeLine"
-       SET container_page = $3,
-           from_page = $4,
-           to_page = $5,
-           days_page = $6,
-           rate_page = $7,
-           amount_page = $8
-       WHERE invoice_id = $1::uuid AND line_id = $2`,
-      [
-        invoiceId,
-        line.lineId,
-        line.containerPage,
-        line.fromPage,
-        line.toPage,
-        line.daysPage,
-        line.ratePage,
-        line.amountPage,
-      ],
-    );
-  }
+/** A previous read already stored this invoice. H2a does not overwrite it. Re-reading is H4. */
+async function hasStoredExtraction(client: PoolClient, invoiceId: string): Promise<boolean> {
+  const found = await client.query(
+    `SELECT 1
+     FROM "Invoice" i
+     WHERE i.id = $1::uuid
+       AND (
+         i.unresolved IS NOT NULL
+         OR i.extraction_record IS NOT NULL
+         OR EXISTS (SELECT 1 FROM "ElementValue" e WHERE e.invoice_id = i.id)
+         OR EXISTS (SELECT 1 FROM "ChargeLine" l WHERE l.invoice_id = i.id)
+       )`,
+    [invoiceId],
+  );
+  return (found.rowCount ?? 0) > 0;
 }

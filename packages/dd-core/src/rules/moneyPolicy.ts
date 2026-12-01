@@ -1,6 +1,19 @@
 /** Stamped on every rules run. Send and acceptance refuse any other value, including a missing one. */
 export const MONEY_POLICY = "money-v1";
 
+/** Stamped on an extraction that passed the H2a checks. Older rows have no record. */
+export const EXTRACTION_POLICY = "extract-v1";
+
+/** The only approval marker that counts. It is not written during the review freeze. */
+export const REVIEW_POLICY = "review-v1";
+
+export const APPROVAL_PAUSED = "Approval is paused while review checks are updated.";
+
+/** H2c sets this to false. Until then, approval and new money actions are refused. */
+export function approvalPaused(): boolean {
+  return true;
+}
+
 export const SET_BILLER_KIND = "Set this billing party's kind in customer settings.";
 
 export const TOTAL_UNREADABLE = "The invoice total could not be read. The checks are held.";

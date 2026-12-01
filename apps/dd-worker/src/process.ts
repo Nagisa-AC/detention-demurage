@@ -1,7 +1,8 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   ELEMENT_KEYS,
   ELEMENTS,
+  EXTRACTION_POLICY,
   pdfReadFailure,
   realPdfLimits,
   refusalForRealPdf,
@@ -12,8 +13,8 @@ import {
   type RealPdfLimits,
 } from "dd-core";
 import { MAX_PAGES, PageLimitError } from "dd-extract";
-import { GroundingError, StitchFailure } from "./errors.js";
-import { foldText, groundValue } from "./ground.js";
+import { GroundingError, IdentityConflict, StitchFailure } from "./errors.js";
+import { foldText, groundValue, type GroundKind } from "./ground.js";
 import { MOVEMENT, assembleRead, type SavedRead } from "./read.js";
 
 export type GroundPage = {
@@ -37,6 +38,23 @@ export type StoredPage = {
   prompt_version?: string;
   schema_version?: string;
   ungrounded: string[];
+  /** Field names only. Conflicting text is not stored here. */
+  fields?: string[];
+};
+
+export type PageSetResult = {
+  pdf_page_count: number;
+  pages: number[];
+  missing: number[];
+  duplicate: number[];
+  out_of_range: number[];
+  complete: boolean;
+};
+
+export type ExtractionRecord = {
+  extraction_policy: typeof EXTRACTION_POLICY;
+  extraction_id: string;
+  page_set: PageSetResult;
 };
 
 export type ProcessResult = {
@@ -47,6 +65,12 @@ export type ProcessResult = {
   promptVersion: string | null;
   schemaVersion: string | null;
   read?: SavedRead;
+  /** Present only when this read passed every H2a check. Failures and the manual list get none. */
+  extraction?: ExtractionRecord;
+  /** Staff-only. Never copied into page_records or logs. */
+  identityConflicts?: { field: string; page: number; text: string }[];
+  /** A structural refusal is permanent. The model is not asked again. */
+  refusal?: "identity_conflict" | "page_set";
 };
 
 export async function processDocument(input: {
@@ -100,6 +124,32 @@ export async function processDocument(input: {
 
   const extracted = await input.extract(input.pdf, withText);
   input.log?.("document read");
+  const pageSet = pageSetOf(texts.length, [...stored.map((page) => page.page), ...extracted.map((page) => page.page)]);
+  if (!pageSet.complete) {
+    input.log?.("document page-set");
+    for (const page of extracted) {
+      if (page.page < 1 || page.page > texts.length) continue;
+      const pageText = texts[page.page - 1];
+      if (pageText === undefined) continue;
+      stored.push(storePage(page, pageText));
+    }
+    const have = new Set(stored.map((page) => page.page));
+    for (const page of pageSet.missing) {
+      if (!have.has(page)) stored.push({ page, status: "failed", reason: "page_set", ungrounded: [] });
+    }
+    for (const page of pageSet.out_of_range) stored.push({ page, status: "failed", reason: "page_set", ungrounded: [] });
+    stored.sort((left, right) => left.page - right.page);
+    const version = extracted.find((page) => page.status === "ok") ?? extracted[0];
+    return {
+      finish: "failed",
+      modelCalled: true,
+      pages: stored,
+      modelVersion: version?.model ?? null,
+      promptVersion: version?.promptVersion ?? null,
+      schemaVersion: version?.schemaVersion ?? null,
+      refusal: "page_set",
+    };
+  }
   for (const page of extracted) {
     const pageText = texts[page.page - 1];
     if (pageText === undefined) throw new GroundingError();
@@ -128,10 +178,56 @@ export async function processDocument(input: {
   try {
     result.read = assembleRead(extractions, texts);
   } catch (error) {
+    if (error instanceof IdentityConflict) {
+      input.log?.("document identity-conflict");
+      return {
+        ...result,
+        finish: "failed",
+        read: undefined,
+        refusal: "identity_conflict",
+        identityConflicts: error.values,
+        pages: [
+          ...stored,
+          { page: 1, status: "failed", reason: "identity_conflict", ungrounded: [], fields: [...error.fields] },
+        ],
+      };
+    }
     if (error instanceof StitchError) throw new StitchFailure();
     throw error;
   }
+  result.extraction = {
+    extraction_policy: EXTRACTION_POLICY,
+    extraction_id: randomUUID(),
+    page_set: pageSet,
+  };
   return result;
+}
+
+export function pageSetOf(pdfPageCount: number, returned: readonly number[]): PageSetResult {
+  const duplicate: number[] = [];
+  const outOfRange: number[] = [];
+  const seen = new Set<number>();
+  for (const page of returned) {
+    if (!Number.isInteger(page) || page < 1 || page > pdfPageCount) {
+      outOfRange.push(page);
+      continue;
+    }
+    if (seen.has(page)) duplicate.push(page);
+    seen.add(page);
+  }
+  const missing: number[] = [];
+  for (let page = 1; page <= pdfPageCount; page += 1) {
+    if (!seen.has(page)) missing.push(page);
+  }
+  const pages = [...seen].sort((left, right) => left - right);
+  return {
+    pdf_page_count: pdfPageCount,
+    pages,
+    missing,
+    duplicate,
+    out_of_range: outOfRange,
+    complete: pdfPageCount > 0 && missing.length === 0 && duplicate.length === 0 && outOfRange.length === 0,
+  };
 }
 
 export function sha256Hex(bytes: Uint8Array): string {
@@ -220,9 +316,25 @@ function missed(page: GroundPage, pageText: string): string[] {
   const ungrounded = new Set<string>();
   for (const value of page.values) {
     if (!countsAsUngrounded(value.field)) continue;
-    if (groundValue(pageText, value.text) === "miss") ungrounded.add(value.field);
+    const kind = kindOf(value.field);
+    const currency = page.extraction?.currency;
+    if (groundValue(pageText, value.text, kind === "money" && currency !== undefined ? { kind, currency } : { kind }) === "miss") {
+      ungrounded.add(value.field);
+    }
   }
   return [...ungrounded].sort();
+}
+
+function kindOf(field: string): GroundKind {
+  const name = field.includes(".") ? field.slice(field.lastIndexOf(".") + 1) : field;
+  if (name === "amount" || name === "rate" || name === "total_due") return "money";
+  if (name === "days") return "days";
+  if (name === "container" || name === "container_number") return "container";
+  if (name === "charged_from" || name === "charged_to" || name.endsWith("_date")) return "date";
+  if (name === "invoice_number" || name === "bl_number" || name === "currency" || name === "billing_party" || name === "billed_party") {
+    return "identifier";
+  }
+  return "text";
 }
 
 function countsAsUngrounded(field: string): boolean {

@@ -34,6 +34,8 @@ export default async function ReviewPage() {
     customer: document.customer,
     received: formatSavedAt(document.receivedAt),
     ...(document.label === undefined ? {} : { label: document.label }),
+    ...(document.note === undefined ? {} : { note: document.note }),
+    ...(document.conflicts === undefined ? {} : { conflicts: document.conflicts }),
   }));
   const approved: ApprovedRow[] = invoices
     .filter((invoice) => invoice.approved && invoice.approvedAt !== null && isSameEtDay(invoice.approvedAt))

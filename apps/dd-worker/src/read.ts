@@ -12,8 +12,8 @@ import {
   type StitchedInvoice,
   type UnresolvedFragment,
 } from "dd-core";
-import { NormalizeError } from "./errors.js";
-import { groundValue } from "./ground.js";
+import { IdentityConflict, NormalizeError } from "./errors.js";
+import { groundValue, type GroundKind } from "./ground.js";
 
 /** Every customer is an importer until a shipment says otherwise. */
 export const MOVEMENT = "import" as const;
@@ -62,6 +62,7 @@ export type SavedRead = {
   elements: SavedElement[];
   lines: SavedLine[];
   unresolved: UnresolvedFragment[];
+  elementConflicts: StitchedInvoice["conflicts"];
 };
 
 /**
@@ -70,6 +71,7 @@ export type SavedRead = {
  */
 export function assembleRead(pages: readonly PageExtraction[], pageTexts: readonly string[]): SavedRead {
   const stitched = stitch([...pages]);
+  if (stitched.header_conflicts.length > 0) throw new IdentityConflict(stitched.header_conflicts);
   const elements = assignPresence(stitched, MOVEMENT);
   const currency = requiredCurrency(stitched);
   return {
@@ -80,9 +82,10 @@ export function assembleRead(pages: readonly PageExtraction[], pageTexts: readon
     invoiceDate: storedDate(elements.invoice_date),
     dueDate: storedDate(elements.invoice_due_date),
     pageCount: pageCount(pageTexts),
-    elements: ELEMENT_KEYS.map((key) => savedElement(key, elements[key], pageTexts)),
+    elements: ELEMENT_KEYS.map((key) => savedElement(key, elements[key], pageTexts, currency)),
     lines: stitched.charge_lines.map((line) => savedLine(line, currency, pageTexts)),
     unresolved: stitched.unresolved,
+    elementConflicts: stitched.conflicts,
   };
 }
 
@@ -104,11 +107,7 @@ function requiredCurrency(invoice: StitchedInvoice): string {
 }
 
 function headerText(invoice: StitchedInvoice, field: HeaderField): string | undefined {
-  const kept = invoice[field];
-  if (kept !== undefined) return kept.text;
-  const conflict = invoice.header_conflicts.find((entry) => entry.field === field);
-  if (conflict === undefined) return undefined;
-  return conflict.values.reduce((first, item) => (item.page < first.page ? item : first)).text;
+  return invoice[field]?.text;
 }
 
 function storedDate(element: ElementValue): string | null {
@@ -117,7 +116,7 @@ function storedDate(element: ElementValue): string | null {
   return element.value;
 }
 
-function savedElement(key: ElementKey, element: ElementValue, pageTexts: readonly string[]): SavedElement {
+function savedElement(key: ElementKey, element: ElementValue, pageTexts: readonly string[], currency: string): SavedElement {
   return {
     key,
     state: element.state,
@@ -125,14 +124,43 @@ function savedElement(key: ElementKey, element: ElementValue, pageTexts: readonl
     value: element.value ?? null,
     page: element.page,
     region: savedRegion(element),
-    grounded: elementGrounded(element, pageTexts),
+    grounded: elementGrounded(key, element, pageTexts, currency),
   };
 }
 
-function elementGrounded(element: ElementValue, pageTexts: readonly string[]): boolean | null {
+function elementGrounded(key: ElementKey, element: ElementValue, pageTexts: readonly string[], currency: string): boolean | null {
   if (element.state === "suggested_absent" || element.state === "not_applicable") return null;
   if (element.text === undefined || element.page === null) return false;
-  return groundValue(pageTexts[element.page - 1] ?? "", element.text) !== "miss";
+  return groundValue(pageTexts[element.page - 1] ?? "", element.text, {
+    kind: elementKind(key),
+    ...(key === "total_due" ? { currency } : {}),
+  }) !== "miss";
+}
+
+function elementKind(key: ElementKey): GroundKind {
+  if (key === "total_due") return "money";
+  if (key === "container_number") return "container";
+  if (key === "free_time_days") return "text";
+  if (
+    key === "invoice_date" ||
+    key === "invoice_due_date" ||
+    key === "free_time_start" ||
+    key === "free_time_end" ||
+    key === "container_availability_date" ||
+    key === "earliest_return_date"
+  ) {
+    return "date";
+  }
+  if (key === "bl_number") return "identifier";
+  return "text";
+}
+
+function lineKind(field: (typeof LINE_FIELDS)[number]): GroundKind {
+  if (field === "amount" || field === "rate") return "money";
+  if (field === "days") return "days";
+  if (field === "charged_from" || field === "charged_to") return "date";
+  if (field === "container") return "container";
+  return "text";
 }
 
 function savedRegion(element: ElementValue): SavedElement["region"] {
@@ -171,7 +199,7 @@ function savedLine(line: StitchedChargeLine, currency: string, pageTexts: readon
     rate: requiredMoney(rate.text, currency),
     amount: requiredMoney(line.amount.text, currency),
     currency,
-    grounded: lineGrounded(line, pageTexts),
+    grounded: lineGrounded(line, pageTexts, currency),
     containerPage: requiredPage(line.container.page),
     fromPage: requiredPage(from.page),
     toPage: requiredPage(to.page),
@@ -186,11 +214,14 @@ function requiredPage(page: number): number {
   return page;
 }
 
-function lineGrounded(line: StitchedChargeLine, pageTexts: readonly string[]): boolean {
+function lineGrounded(line: StitchedChargeLine, pageTexts: readonly string[], currency: string): boolean {
   for (const field of LINE_FIELDS) {
     const printed = line[field];
     if (printed === undefined) continue;
-    if (groundValue(pageTexts[printed.page - 1] ?? "", printed.text) === "miss") return false;
+    if (groundValue(pageTexts[printed.page - 1] ?? "", printed.text, {
+      kind: lineKind(field),
+      ...((field === "amount" || field === "rate") ? { currency } : {}),
+    }) === "miss") return false;
   }
   return true;
 }

@@ -217,6 +217,14 @@ describe("duplicates", () => {
 
   it("returns none for the other complete fixtures and not_evaluable for missing elements", () => {
     for (const id of alone) {
+      if (id === "split_row") {
+        expect(duplicates([preparedInvoice(id)], [])).toEqual({
+          outcome: "not_evaluable",
+          not_evaluable: ["SYN-1008"],
+          needs_info: [],
+        });
+        continue;
+      }
       expect(duplicates([preparedInvoice(id)], [])).toEqual({ outcome: "none", not_evaluable: [], needs_info: [] });
     }
     expect(duplicates([preparedInvoice("missing_elements")], [])).toEqual({
@@ -230,7 +238,7 @@ describe("duplicates", () => {
     const result = duplicates(allIds.map((id) => preparedInvoice(id)), linksFromTruth([...allIds]));
     expect(result).toMatchObject({
       outcome: "finding",
-      not_evaluable: ["SYN-1002"],
+      not_evaluable: ["SYN-1002", "SYN-1008"],
       findings: [{ invoice_id: "SYN-1007", disputable_amount: "600.00", citations: [citation] }],
     });
     if (result.outcome !== "finding") return;

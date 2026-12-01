@@ -68,7 +68,12 @@ describe("review decisions", () => {
     expect(approved).toEqual({ ok: true });
     const insert = ready.calls.find((call) => call.text.includes("INSERT") && call.text.includes("review_decision"));
     const payload = savedDecisionSchema.parse(JSON.parse(String(insert?.values[3])));
-    expect(payload).toMatchObject({ outcome: "approved", party_id: "sample_line", settings_version: 4 });
+    expect(payload).toMatchObject({
+      outcome: "approved",
+      party_id: "sample_line",
+      settings_version: 4,
+      review_policy: "review-v1",
+    });
     expect(ready.calls.some((call) => call.text.trim().startsWith("UPDATE"))).toBe(false);
   });
 
@@ -269,6 +274,7 @@ function shell(approved: boolean) {
             element_key: "charge_lines",
             extracted_text: null,
             outcome: "approved" as const,
+            review_policy: "review-v1" as const,
             page: null,
             decided_by: "Ibrahim",
             decided_at: AT,
@@ -343,6 +349,7 @@ function fakeSql(options?: {
               element_key: "charge_lines",
               extracted_text: null,
               outcome: "approved",
+              review_policy: "review-v1",
               page: null,
               decided_by: "Ibrahim",
               decided_at: AT,

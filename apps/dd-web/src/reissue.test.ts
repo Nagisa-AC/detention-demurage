@@ -69,7 +69,7 @@ describe("reissue links", () => {
       [mine.rows[0]?.pid],
     );
     await owner.query(`TRUNCATE TABLE
-      "InvoiceUnpaid", "InvoiceReissue", "ContainerEvent", "EvidenceTrip", "Evidence",
+      "InvoiceUnpaid", "InvoiceReissue", "DocumentConflict", "ContainerEvent", "EvidenceTrip", "Evidence",
       "ChargeAllocation", "ContainerTrip", "Shipment",
       "ReportExport", "Finding", "FindingStatus", "ProcessingRun", "ChargeLine", "ElementValue", "Invoice",
       "ContractTerm", "ContractVersion", "Contract", "Biller", "Document",
@@ -375,7 +375,7 @@ describe("reissue links", () => {
         actor: "Send gate",
         submissionId: required(submission.rows[0]?.id),
       }),
-    ).rejects.toThrow("Run the checks again first");
+    ).rejects.toThrow("Approval is paused while review checks are updated.");
     const unchanged = await reportFingerprint(world.customerId, saved.id);
     await app.query(
       `INSERT INTO "InvoiceUnpaid" (customer_id, invoice_id, note, created_by)
@@ -429,7 +429,7 @@ describe("reissue links", () => {
       expect(current.rows[0]?.eligibility_revision).toBe(String(BigInt(seen) + 1n));
       const statusId = await openStatus(saved.id);
       await approveFinding(world.customerId, statusId);
-      await expect(sendFinding(world.customerId, statusId)).rejects.toThrow("Run the checks again first");
+      await expect(sendFinding(world.customerId, statusId)).rejects.toThrow("Approval is paused while review checks are updated.");
     } finally {
       setAfterInputsLoadedForTests(undefined);
       await other.query("ROLLBACK").catch(() => undefined);
@@ -437,19 +437,15 @@ describe("reissue links", () => {
     }
   }, 60_000);
 
-  it("does not let a change that commits during the send slip past the check", async () => {
+  it("refuses a send while approval is paused, before it takes the customer lock", async () => {
     const ready = await prepareOpenSend("send-race");
     const holder = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
     const sender = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
     await holder.connect();
     await sender.connect();
     try {
-      const pid = await sender.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
-      const waiter = pid.rows[0]?.pid;
-      if (waiter === undefined) throw new Error("missing backend pid");
       const submissionId = await insertSubmission(ready.customerId);
       await holder.query("BEGIN");
-      await holder.query(`SELECT eligibility_revision FROM "Customer" WHERE id = $1 FOR UPDATE`, [ready.customerId]);
       const pending = disputeFromSendGate(sqlOf(sender), {
         customerId: ready.customerId,
         findingStatusId: ready.statusId,
@@ -460,16 +456,10 @@ describe("reissue links", () => {
         (error: unknown) => error,
       );
       try {
-        await waitForCustomerLock(waiter);
-        await holder.query(
-          `INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
-           VALUES ($1, 'Ada', 'review_decision', '{"outcome":"approved","marker":"during-send"}'::jsonb)`,
-          [ready.customerId],
-        );
         await holder.query("COMMIT");
         const result = await pending;
         if (!(result instanceof Error)) throw new Error("the send succeeded");
-        expect(result.message).toContain("Run the checks again first");
+        expect(result.message).toContain("Approval is paused while review checks are updated.");
       } finally {
         await holder.query("ROLLBACK").catch(() => undefined);
         await pending.catch(() => undefined);
@@ -494,7 +484,7 @@ describe("reissue links", () => {
     expect(linked.summary.invoices.day1.find((row) => row.invoice_id === original.invoiceId)?.superseded_by).not.toBe("");
     const statusId = await openStatus(linked.id, original.invoiceId);
     await approveFinding(world.customerId, statusId);
-    await expect(sendFinding(world.customerId, statusId)).rejects.toThrow("That invoice was replaced.");
+    await expect(sendFinding(world.customerId, statusId)).rejects.toThrow("Approval is paused while review checks are updated.");
     const withdrawn = await saveReissueChoice(sqlOf(app), {
       reissueInvoiceId: reissue.invoiceId,
       originalInvoiceId: "",
@@ -513,9 +503,9 @@ describe("reissue links", () => {
     );
     expect(again.rows.length).toBeGreaterThan(0);
     expect(again.rows.every((row) => row.time_limit === "open")).toBe(true);
-    await sendFinding(world.customerId, statusId);
+    await expect(sendFinding(world.customerId, statusId)).rejects.toThrow("Approval is paused while review checks are updated.");
     const status = await app.query<{ status: string }>(`SELECT status FROM "FindingStatus" WHERE id = $1`, [statusId]);
-    expect(status.rows[0]?.status).toBe("disputed");
+    expect(status.rows[0]?.status).toBe("approved");
   }, 60_000);
 
   it("stops treating an invoice as defense only once its unpaid mark is withdrawn", async () => {
@@ -809,6 +799,7 @@ async function plainInvoice(world: World, number: string, approved: boolean, par
         element_key: "charge_lines",
         extracted_text: null,
         outcome: "approved",
+        review_policy: "review-v1",
         page: null,
         decided_by: "Ada",
         decided_at: reviewedAt,
@@ -934,7 +925,7 @@ function decisionsFor(id: FixtureId, hash: string): SavedDecision[] {
   }
   session.approveLines();
   return session.finish().decisions.map((decision) =>
-    decision.outcome === "approved" ? { ...decision, party_id: "sample_line", settings_version: 1 } : decision,
+    decision.outcome === "approved" ? { ...decision, party_id: "sample_line", settings_version: 1, review_policy: "review-v1" } : decision,
   );
 }
 

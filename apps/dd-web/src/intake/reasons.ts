@@ -9,6 +9,8 @@ export function rejectionLabel(reason: string): string {
   if (reason === "checksum") return "The file did not match its checksum.";
   if (reason === "missing") return "The upload was not there to confirm.";
   if (reason === "copy") return "The file could not be stored.";
+  if (reason === "identity_conflict") return "More than one invoice";
+  if (reason === "page_set") return "The page set is incomplete";
   return "This upload was not accepted.";
 }
 

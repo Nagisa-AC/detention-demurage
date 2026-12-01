@@ -4,6 +4,8 @@ import {
   ELEMENTS,
   ReviewError,
   carryDecisions,
+  REVIEW_POLICY,
+  decisionApproves,
   isConfirmedAbsent,
   savedDecisionSchema,
   startReview,
@@ -110,7 +112,7 @@ export function readDecisions(payloads: readonly unknown[], documentHash: string
 }
 
 export function isApproved(decisions: readonly SavedDecision[]): boolean {
-  return decisions.some((decision) => decision.outcome === "approved");
+  return decisions.some((decision) => decisionApproves(decision));
 }
 
 /** Replay stored rows through startReview. Decisions sit on top of the saved values. */
@@ -292,7 +294,7 @@ export function approvalDecision(input: {
   session.approveLines();
   const decision = taken(session);
   if (decision.outcome !== "approved") throw new ReviewError("The invoice was not approved.");
-  return decision;
+  return { ...decision, review_policy: REVIEW_POLICY };
 }
 
 export type QueueInvoice = {
@@ -361,11 +363,19 @@ export function reviewQueue(invoices: readonly QueueSource[]): QueueInvoice[] {
   return open;
 }
 
+export type ManualConflict = {
+  field: string;
+  page: number;
+  text: string;
+};
+
 export type ManualDocument = {
   id: string;
   customer: string;
   receivedAt: string;
   label?: string;
+  note?: string;
+  conflicts?: ManualConflict[];
 };
 
 const REFUSAL_REASONS = new Set([
@@ -377,6 +387,8 @@ const REFUSAL_REASONS = new Set([
   "too_many_pages",
   "encrypted",
   "malformed",
+  "identity_conflict",
+  "page_set",
 ]);
 
 export type FinishedRun = {
@@ -386,6 +398,7 @@ export type FinishedRun = {
   invoiceId: string | null;
   finishedAt: string;
   pageRecords: unknown;
+  conflicts?: ManualConflict[];
 };
 
 /** Latest finished run per document, when that run saved no invoice and a page has no text layer. */
@@ -409,6 +422,10 @@ export function manualEntries(runs: readonly FinishedRun[]): ManualDocument[] {
       customer: run.customer,
       receivedAt: run.receivedAt,
       label: rejectionLabel(reason),
+      ...(reason === "identity_conflict"
+        ? { note: "Split the PDF. Each invoice is its own file.", conflicts: run.conflicts ?? [] }
+        : {}),
+      ...(reason === "page_set" ? { note: "The read did not cover every page of the PDF." } : {}),
     });
   }
   documents.sort((left, right) => left.receivedAt.localeCompare(right.receivedAt) || left.id.localeCompare(right.id));

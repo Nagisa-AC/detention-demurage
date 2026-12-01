@@ -266,7 +266,16 @@ describe("processDocument", () => {
         readPages: async () => [secret],
         extract: async () => [page(4)],
       }),
-    ).rejects.toMatchObject({ name: "GroundingError", message: "A page could not be grounded." });
+    ).resolves.toMatchObject({ finish: "failed", refusal: "page_set" });
+    const outside = await processDocument({
+      pdf,
+      declaredHash: hash,
+      allow: new Set([hash]),
+      readPages: async () => [secret],
+      extract: async () => [page(4)],
+    });
+    expect(outside.extraction).toBeUndefined();
+    expect(JSON.stringify(outside.pages)).not.toContain(secret);
   });
 
   it("saves the clean fixture as one invoice, twenty elements, and a normalized line", async () => {
@@ -373,16 +382,29 @@ describe("processDocument", () => {
     expect(saved.invoiceNumber).toBe("SYN-1001");
     expect(saved.elements.find((element) => element.key === "bl_number")).toMatchObject({
       state: "unreadable",
-      text: "SYN-BL-1001",
+      text: null,
       page: 1,
-      grounded: true,
+      grounded: false,
     });
+    expect(saved.elementConflicts).toEqual([
+      {
+        key: "bl_number",
+        values: [
+          { text: "SYN-BL-1001", page: 1 },
+          { text: "SYN-BL-OTHER", page: 2 },
+        ],
+      },
+    ]);
+    expect(result.extraction?.extraction_policy).toBe("extract-v1");
     const headers = await read([conflicted, pageExtractionSchema.parse({ ...second, invoice_number: "SYN-1001" })], [
       textOf(conflicted),
       "SYN-1001",
     ]);
-    expect(headers.finish).toBe("ok");
-    expect(headers.read?.invoiceNumber).toBe("SYN-OTHER");
+    expect(headers.finish).toBe("failed");
+    expect(headers.refusal).toBe("identity_conflict");
+    expect(headers.read).toBeUndefined();
+    expect(headers.extraction).toBeUndefined();
+    expect(JSON.stringify(headers.pages)).not.toContain("SYN-OTHER");
   });
 
   it("normalizes a printed charge date", async () => {
@@ -407,9 +429,10 @@ describe("processDocument", () => {
       elements: { bl_number: { text: secret, page: 3 } },
       charge_lines: [],
     });
-    const stitchError = await rejection(read([clean, skipped], [textOf(clean), "middle page", "tail page"]));
-    expect(stitchError).toMatchObject({ name: "StitchFailure", message: "The pages could not be stitched." });
-    expect(stitchError.stack ?? "").not.toContain(secret);
+    const missing = await read([clean, skipped], [textOf(clean), "middle page", "tail page"]);
+    expect(missing).toMatchObject({ finish: "failed", refusal: "page_set" });
+    expect(missing.extraction).toBeUndefined();
+    expect(JSON.stringify(missing.pages)).not.toContain(secret);
 
     const line = clean.charge_lines[0];
     if (line === undefined) throw new Error("missing line");
@@ -418,7 +441,6 @@ describe("processDocument", () => {
     expect(normalizeError).toBeInstanceOf(NormalizeError);
     expect(normalizeError).toMatchObject({ name: "NormalizeError", message: "The invoice could not be normalized." });
     expect(normalizeError.stack ?? "").not.toContain(secret);
-    expect(stitchError).toBeInstanceOf(StitchFailure);
   });
 });
 

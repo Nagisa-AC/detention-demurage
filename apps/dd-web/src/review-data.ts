@@ -4,6 +4,7 @@ import {
   billingPartyListed,
   customerConfigSchema,
   ReviewError,
+  decisionApproves,
   savedDecisionSchema,
   type CustomerConfig,
   type SavedDecision,
@@ -172,6 +173,15 @@ export async function readQueue(
      JOIN "Customer" c ON c.id = d.customer_id
      WHERE r.finished_at IS NOT NULL`,
   );
+  const conflicts = await sql.query<{ document_id: string; field: string; page: number; value: string }>(
+    `SELECT document_id, field, page, value FROM "DocumentConflict" ORDER BY page, field, id`,
+  );
+  const conflictsByDocument = new Map<string, { field: string; page: number; text: string }[]>();
+  for (const conflict of conflicts.rows) {
+    const list = conflictsByDocument.get(conflict.document_id) ?? [];
+    list.push({ field: conflict.field, page: conflict.page, text: conflict.value });
+    conflictsByDocument.set(conflict.document_id, list);
+  }
   const finished: FinishedRun[] = runs.rows.map((row) => ({
     documentId: row.document_id,
     customer: row.display_name,
@@ -179,6 +189,7 @@ export async function readQueue(
     invoiceId: row.invoice_id,
     finishedAt: instant(row.finished_at),
     pageRecords: row.page_records,
+    ...(conflictsByDocument.has(row.document_id) ? { conflicts: conflictsByDocument.get(row.document_id) } : {}),
   }));
   return {
     invoices: reviewQueue(sources),
@@ -426,7 +437,7 @@ async function loadBody(sql: ReviewSql, invoiceId: string, row: HeaderRow): Prom
       grounded: line.grounded,
     })),
     decisions,
-    approved: decisions.some((decision) => decision.outcome === "approved"),
+    approved: decisions.some((decision) => decisionApproves(decision)),
   };
 }
 

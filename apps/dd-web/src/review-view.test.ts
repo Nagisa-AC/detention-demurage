@@ -198,6 +198,7 @@ describe("review queue", () => {
         element_key: "charge_lines",
         extracted_text: null,
         outcome: "approved",
+        review_policy: "review-v1",
         page: null,
         decided_by: "Ibrahim",
         decided_at: AT,

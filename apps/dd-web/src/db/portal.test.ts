@@ -12,7 +12,7 @@ import { allowDdAppLogin } from "./test-role";
 import { lookupPortalCustomer, resolvePortalCustomer, withPortalQuery } from "portal";
 import { loadHome, loadInvoice } from "../../../dd-portal/src/model";
 import { HomeView, InvoiceDetailView, MissingInvoice } from "../../../dd-portal/src/views";
-import { MONEY_POLICY, RUN_CHECKS_FOR_MONEY } from "dd-core";
+import { APPROVAL_PAUSED, MONEY_POLICY } from "dd-core";
 import { publishState, recordPublication } from "../publish";
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -22,6 +22,14 @@ describe("portal database", () => {
   let owner: Client;
   let app: Client;
   let portal: Client;
+
+  async function keepPublication(customerId: string, runId: string): Promise<void> {
+    await app.query(
+      `INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
+       VALUES ($1, 'Reviewer', 'results_published', $2::jsonb)`,
+      [customerId, JSON.stringify({ processing_run_id: runId })],
+    );
+  }
 
   beforeAll(async () => {
     const base = new URL(testDatabaseUrl());
@@ -53,7 +61,7 @@ describe("portal database", () => {
 
   beforeEach(async () => {
     await owner.query(`TRUNCATE TABLE
-      "InvoiceUnpaid", "InvoiceReissue", "ContainerEvent", "EvidenceTrip", "Evidence",
+      "InvoiceUnpaid", "InvoiceReissue", "DocumentConflict", "ContainerEvent", "EvidenceTrip", "Evidence",
       "ChargeAllocation", "ContainerTrip", "Shipment",
       "ReportExport", "Finding", "FindingStatus", "ProcessingRun", "ChargeLine", "ElementValue", "Invoice",
       "ContractTerm", "ContractVersion", "Contract", "Biller", "Document",
@@ -151,8 +159,11 @@ describe("portal database", () => {
       `SELECT status, disputable::text AS disputable FROM portal_invoice WHERE invoice_number = 'B-CHECKED'`,
     );
     expect(unpublished).toEqual([{ status: "Being checked", disputable: null }]);
-    const published = await recordPublication(appSql(), world.b, "Reviewer");
-    expect(published).toBe(true);
+    expect(await recordPublication(appSql(), world.b, "Reviewer")).toBe(false);
+    expect(await publishState(appSql(), world.b)).toEqual({ state: "blocked", reason: APPROVAL_PAUSED });
+    const held = await asCustomer(world.b, `SELECT invoice_number, plain_text FROM portal_finding`);
+    expect(held).toEqual([]);
+    await keepPublication(world.b, world.bRun);
     const again = await recordPublication(appSql(), world.b, "Reviewer");
     expect(again).toBe(false);
     const event = await app.query<{ actor: string; run_id: string }>(
@@ -175,13 +186,13 @@ describe("portal database", () => {
 
   it("shows only open and contract findings when the published run recorded a policy", async () => {
     const world = await seed();
-    await recordPublication(appSql(), world.a, "Reviewer");
     const run = await owner.query<{ id: string }>(
       `SELECT id FROM "ProcessingRun" WHERE customer_id = $1 AND kind = 'rules' AND finished_at IS NOT NULL ORDER BY finished_at DESC LIMIT 1`,
       [world.a],
     );
     const runId = run.rows[0]?.id;
     if (runId === undefined) throw new Error("missing run");
+    await keepPublication(world.a, runId);
     await owner.query(
       `UPDATE "ProcessingRun" SET page_records = page_records || '{"time_limit_policy":"time-limits-v1"}'::jsonb WHERE id = $1`,
       [runId],
@@ -407,13 +418,14 @@ describe("portal database", () => {
        RETURNING id`,
       [customerId, JSON.stringify({ failed: false, money_policy: MONEY_POLICY })],
     );
-    expect(await recordPublication(appSql(), customerId, "Reviewer")).toBe(true);
+    expect(await recordPublication(appSql(), customerId, "Reviewer")).toBe(false);
+    expect(await publishState(appSql(), customerId)).toEqual({ state: "blocked", reason: APPROVAL_PAUSED });
     const event = await app.query<{ run_id: string }>(
       `SELECT payload->>'processing_run_id' AS run_id FROM "AuditEvent" WHERE customer_id = $1`,
       [customerId],
     );
-    expect(event.rows[0]?.run_id).toBe(newer.rows[0]?.id);
-    expect(event.rows[0]?.run_id).not.toBe(older.rows[0]?.id);
+    expect(event.rows).toEqual([]);
+    expect(newer.rows[0]?.id).not.toBe(older.rows[0]?.id);
     const failedCustomer = await insertCustomer("failed_line", "Failed Line");
     await app.query(
       `INSERT INTO "ProcessingRun" (customer_id, kind, finished_at, page_records)
@@ -431,7 +443,7 @@ describe("portal database", () => {
       [customerId],
     );
     expect(await recordPublication(appSql(), customerId, "Reviewer")).toBe(false);
-    expect(await publishState(appSql(), customerId)).toEqual({ state: "blocked", reason: RUN_CHECKS_FOR_MONEY });
+    expect(await publishState(appSql(), customerId)).toEqual({ state: "blocked", reason: APPROVAL_PAUSED });
     const events = await app.query<{ n: number }>(
       `SELECT count(*)::int AS n FROM "AuditEvent" WHERE customer_id = $1 AND action = 'results_published'`,
       [customerId],
@@ -452,7 +464,7 @@ describe("portal database", () => {
       [customerId],
     );
     expect(await recordPublication(appSql(), customerId, "Reviewer")).toBe(false);
-    expect(await publishState(appSql(), customerId)).toEqual({ state: "blocked", reason: RUN_CHECKS_FOR_MONEY });
+    expect(await publishState(appSql(), customerId)).toEqual({ state: "blocked", reason: APPROVAL_PAUSED });
     const events = await app.query<{ n: number }>(
       `SELECT count(*)::int AS n FROM "AuditEvent" WHERE customer_id = $1`,
       [customerId],
@@ -468,14 +480,15 @@ describe("portal database", () => {
        RETURNING id`,
       [customerId, JSON.stringify({ failed: false, money_policy: MONEY_POLICY })],
     );
-    expect(await publishState(appSql(), customerId)).toEqual({ state: "ready", reason: null });
-    expect(await recordPublication(appSql(), customerId, "Reviewer")).toBe(true);
-    expect(await publishState(appSql(), customerId)).toEqual({ state: "published", reason: null });
-    const event = await app.query<{ run_id: string }>(
-      `SELECT payload->>'processing_run_id' AS run_id FROM "AuditEvent" WHERE customer_id = $1 AND action = 'results_published'`,
+    expect(await publishState(appSql(), customerId)).toEqual({ state: "blocked", reason: APPROVAL_PAUSED });
+    expect(await recordPublication(appSql(), customerId, "Reviewer")).toBe(false);
+    expect(await publishState(appSql(), customerId)).toEqual({ state: "blocked", reason: APPROVAL_PAUSED });
+    const event = await app.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM "AuditEvent" WHERE customer_id = $1 AND action = 'results_published'`,
       [customerId],
     );
-    expect(event.rows).toEqual([{ run_id: run.rows[0]?.id }]);
+    expect(event.rows[0]?.n).toBe(0);
+    expect(run.rows[0]?.id).toBeTruthy();
   });
 
   it("leaves an existing publication unchanged when a later run has no current money policy", async () => {
@@ -486,7 +499,10 @@ describe("portal database", () => {
        RETURNING id`,
       [customerId, JSON.stringify({ failed: false, money_policy: MONEY_POLICY })],
     );
-    expect(await recordPublication(appSql(), customerId, "Reviewer")).toBe(true);
+    const publishedId = published.rows[0]?.id;
+    if (publishedId === undefined) throw new Error("missing published run");
+    await keepPublication(customerId, publishedId);
+    expect(await recordPublication(appSql(), customerId, "Reviewer")).toBe(false);
     const before = await app.query(
       `SELECT id, actor, action, payload FROM "AuditEvent" WHERE customer_id = $1 AND action = 'results_published' ORDER BY id`,
       [customerId],
@@ -503,7 +519,7 @@ describe("portal database", () => {
     );
     expect(after.rows).toEqual(before.rows);
     expect(after.rows[0]?.payload).toEqual({ processing_run_id: published.rows[0]?.id });
-    expect(await publishState(appSql(), customerId)).toEqual({ state: "blocked", reason: RUN_CHECKS_FOR_MONEY });
+    expect(await publishState(appSql(), customerId)).toEqual({ state: "blocked", reason: APPROVAL_PAUSED });
   });
 
   it("leaves a published pre-H1 record unchanged", async () => {
@@ -537,7 +553,8 @@ describe("portal database", () => {
     const invoice = await insertInvoice(customerId, "RUN-INV");
     const first = await insertRules(customerId, [{ id: invoice.id, pursue: true }], "2 hours");
     await insertFinding(customerId, invoice.id, first, "day1", "First count.");
-    expect(await recordPublication(appSql(), customerId, "Reviewer")).toBe(true);
+    expect(await recordPublication(appSql(), customerId, "Reviewer")).toBe(false);
+    await keepPublication(customerId, first);
 
     const second = await insertRules(customerId, [{ id: invoice.id, pursue: true }]);
     await insertFinding(customerId, invoice.id, second, "day1", "Second count.");
@@ -547,7 +564,8 @@ describe("portal database", () => {
     const hidden = await asCustomer(customerId, `SELECT status FROM portal_invoice`);
     expect(hidden).toEqual([{ status: "Being checked" }]);
 
-    expect(await recordPublication(appSql(), customerId, "Reviewer")).toBe(true);
+    expect(await recordPublication(appSql(), customerId, "Reviewer")).toBe(false);
+    await keepPublication(customerId, second);
     const findings = await asCustomer(customerId, `SELECT plain_text FROM portal_finding ORDER BY plain_text`);
     expect(findings.map((row) => row.plain_text)).toEqual(["Second count.", "Second line."]);
     const summed = await asCustomer(

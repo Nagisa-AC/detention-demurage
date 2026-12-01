@@ -16,22 +16,24 @@ import { StitchError, stitch } from "./stitch.js";
 const fixtureDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../fixtures/synthetic");
 
 describe("stitch", () => {
-  it("joins the split row at the page break and keeps the page 3 element", () => {
+  it("does not join a continued row, and records the suggested pair", () => {
     const truth = readTruth("split_row");
     const stitched = stitch(pagesFromTruth(truth));
     stitchedInvoiceSchema.parse(stitched);
 
-    expect(stitched.charge_lines).toHaveLength(truth.charge_lines.length);
-    expect(stitched.charge_lines.map((line) => line.id)).toEqual(["ln_1", "ln_2", "ln_3", "ln_4"]);
-    expect(stitched.unresolved).toEqual([]);
+    expect(stitched.charge_lines).toHaveLength(truth.charge_lines.length - 1);
+    expect(stitched.charge_lines.map((line) => line.id)).toEqual(["ln_1", "ln_2", "ln_3"]);
+    expect(stitched.charge_lines.some((line) => line.placement.kind === "split")).toBe(false);
     expect(stitched.conflicts).toEqual([]);
 
-    const joined = stitched.charge_lines[3];
-    expect(joined?.placement).toEqual({ kind: "split", head_page: 2, tail_page: 3 });
-    expect(joined?.container).toEqual({ text: "SLLU0000074", page: 2 });
-    expect(joined?.charged_from).toEqual({ text: "2026-05-13", page: 2 });
-    expect(joined?.amount).toEqual({ text: "300.00", page: 3 });
-    expect(joined?.charge).toEqual({ text: "demurrage", page: 2 });
+    const head = stitched.unresolved.find((fragment) => fragment.container === "SLLU0000074");
+    const tail = stitched.unresolved.find((fragment) => fragment.amount === "300.00");
+    expect(head?.kind).toBe("open_head");
+    expect(head?.page).toBe(2);
+    expect(tail?.kind).toBe("orphan_tail");
+    expect(tail?.page).toBe(3);
+    expect(head?.suggested_with).toBe(tail?.occurrence_id);
+    expect(head?.occurrence_id).not.toBe(tail?.occurrence_id);
 
     expect(stitched.elements.dispute_contact).toEqual({
       text: "disputes@sample-line.example",
@@ -58,7 +60,8 @@ describe("stitch", () => {
 
     expect(stitched.charge_lines.map((entry) => entry.container.text)).toEqual(["SLLU0000011", "SLLU0000032"]);
     expect(stitched.charge_lines.some((entry) => entry.amount.text === "30.00")).toBe(false);
-    expect(stitched.unresolved).toEqual([
+    expect(stitched.unresolved.map((fragment) => fragment.suggested_with)).toEqual([undefined, undefined]);
+    expect(stitched.unresolved.map((fragment) => shown(fragment))).toEqual([
       {
         kind: "open_head",
         page: 1,
@@ -68,6 +71,24 @@ describe("stitch", () => {
       },
       { kind: "orphan_tail", page: 2, amount: "30.00" },
     ]);
+  });
+
+  it("does not join a head and tail that share no identifying field", () => {
+    const stitched = stitch([
+      page(1, {
+        charge_lines: [line(1, { container: "SLLU0000011", charge: "demurrage" })],
+      }),
+      page(2, {
+        charge_lines: [line(2, { amount: "30.00", rate: "100.00" })],
+      }),
+    ]);
+
+    expect(stitched.charge_lines).toEqual([]);
+    expect(stitched.charge_lines.some((entry) => entry.placement.kind === "split")).toBe(false);
+    expect(stitched.unresolved).toHaveLength(2);
+    expect(stitched.unresolved[0]?.container).toBe("SLLU0000011");
+    expect(stitched.unresolved[1]?.amount).toBe("30.00");
+    expect(stitched.unresolved[0]?.occurrence_id).not.toBe(stitched.unresolved[1]?.occurrence_id);
   });
 
   it("keeps an orphan tail unresolved", () => {
@@ -82,7 +103,9 @@ describe("stitch", () => {
 
     expect(stitched.charge_lines).toHaveLength(1);
     expect(stitched.charge_lines[0]?.id).toBe("ln_1");
-    expect(stitched.unresolved).toEqual([{ kind: "orphan_tail", page: 2, rate: "100.00", amount: "30.00" }]);
+    expect(stitched.unresolved.map((fragment) => shown(fragment))).toEqual([
+      { kind: "orphan_tail", page: 2, rate: "100.00", amount: "30.00" },
+    ]);
   });
 
   it("records both texts when one key disagrees and keeps the earlier page when they agree", () => {
@@ -154,8 +177,40 @@ describe("stitch", () => {
       }),
     ]);
     expect(stitched.charge_lines).toEqual([]);
-    expect(stitched.unresolved).toEqual([
+    expect(stitched.unresolved.map((fragment) => shown(fragment))).toEqual([
       { kind: "open_head", page: 1, container: "SLLU0000011", charge: "demurrage" },
+    ]);
+  });
+
+  it("treats equivalent money and dates as one value, and keeps a real conflict", () => {
+    const formatted = stitch([
+      page(1, { elements: { total_due: { text: "$500.00", page: 1 }, invoice_date: { text: "March 2, 2026", page: 1 } } }),
+      page(2, { elements: { total_due: { text: "500.00 USD", page: 2 }, invoice_date: { text: "2026-03-02", page: 2 } } }),
+    ]);
+    expect(formatted.conflicts).toEqual([]);
+    expect(formatted.elements.total_due?.text).toBe("$500.00");
+    expect(formatted.elements.invoice_date?.text).toBe("March 2, 2026");
+
+    const slash = stitch([
+      page(1, { elements: { invoice_date: { text: "2026-03-02", page: 1 } } }),
+      page(2, { elements: { invoice_date: { text: "03/02/2026", page: 2 } } }),
+    ]);
+    expect(slash.elements.invoice_date).toBeUndefined();
+    expect(slash.conflicts.map((entry) => entry.key)).toEqual(["invoice_date"]);
+
+    const distinct = stitch([
+      page(1, { elements: { total_due: { text: "500.00", page: 1 } } }),
+      page(2, { elements: { total_due: { text: "600.00", page: 2 } } }),
+    ]);
+    expect(distinct.elements.total_due).toBeUndefined();
+    expect(distinct.conflicts).toEqual([
+      {
+        key: "total_due",
+        values: [
+          { text: "500.00", page: 1 },
+          { text: "600.00", page: 2 },
+        ],
+      },
     ]);
   });
 });
@@ -226,6 +281,12 @@ function fullLine(entry: FixtureTruth["charge_lines"][number], pageNumber: numbe
     rate: entry.rate,
     amount: entry.amount,
   };
+}
+
+function shown<T extends { occurrence_id?: string }>(fragment: T): Omit<T, "occurrence_id"> {
+  const { occurrence_id: id, ...rest } = fragment;
+  if (id === undefined || id.length === 0) throw new Error("missing occurrence");
+  return rest;
 }
 
 function page(pageNumber: number, input: {

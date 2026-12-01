@@ -19,6 +19,8 @@ export type ManualRow = {
   customer: string;
   received: string;
   label?: string;
+  note?: string;
+  conflicts?: { field: string; page: number; text: string }[];
 };
 
 export type ApprovedRow = {
@@ -208,7 +210,14 @@ function ManualTable({ rows }: { rows: ManualRow[] }) {
                     <span className="mono2">{row.label ?? "No text layer"}</span>
                     <span className="tag">{row.label === undefined ? "No text" : "Refused"}</span>
                   </span>
-                  <span className="sub">{row.label === undefined ? "No invoice was read" : "The file was not stored for reading"}</span>
+                  <span className="sub">
+                    {row.note ?? (row.label === undefined ? "No invoice was read" : "The file was not stored for reading")}
+                  </span>
+                  {row.conflicts === undefined || row.conflicts.length === 0 ? null : (
+                    <span className="sub">
+                      {row.conflicts.map((conflict) => `${conflict.field} on page ${conflict.page}: ${conflict.text}`).join(" · ")}
+                    </span>
+                  )}
                 </span>
               </div>
             </td>
