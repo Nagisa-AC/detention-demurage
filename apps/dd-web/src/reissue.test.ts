@@ -15,6 +15,7 @@ import {
   type FixtureTruth,
   type SavedDecision,
 } from "dd-core";
+import { setApprovalPausedForTests } from "dd-core/testing";
 import { buildReport } from "../../dd-worker/src/report/model";
 import { prepareReport } from "../../dd-worker/src/report/load";
 import { assembleRead } from "../../dd-worker/src/read";
@@ -69,7 +70,7 @@ describe("reissue links", () => {
       [mine.rows[0]?.pid],
     );
     await owner.query(`TRUNCATE TABLE
-      "InvoiceUnpaid", "InvoiceReissue", "ContainerEvent", "EvidenceTrip", "Evidence",
+      "InvoiceUnpaid", "InvoiceReissue", "DocumentConflict", "ContainerEvent", "EvidenceTrip", "Evidence",
       "ChargeAllocation", "ContainerTrip", "Shipment",
       "ReportExport", "Finding", "FindingStatus", "ProcessingRun", "ChargeLine", "ElementValue", "Invoice",
       "ContractTerm", "ContractVersion", "Contract", "Biller", "Document",
@@ -375,7 +376,20 @@ describe("reissue links", () => {
         actor: "Send gate",
         submissionId: required(submission.rows[0]?.id),
       }),
-    ).rejects.toThrow("Run the checks again first");
+    ).rejects.toThrow("Approval is paused while review checks are updated.");
+    setApprovalPausedForTests(false);
+    try {
+      await expect(
+        disputeFromSendGate(sqlOf(app), {
+          customerId: world.customerId,
+          findingStatusId: statusId,
+          actor: "Send gate",
+          submissionId: required(submission.rows[0]?.id),
+        }),
+      ).rejects.toThrow("Run the checks again first");
+    } finally {
+      setApprovalPausedForTests(true);
+    }
     const unchanged = await reportFingerprint(world.customerId, saved.id);
     await app.query(
       `INSERT INTO "InvoiceUnpaid" (customer_id, invoice_id, note, created_by)
@@ -429,7 +443,13 @@ describe("reissue links", () => {
       expect(current.rows[0]?.eligibility_revision).toBe(String(BigInt(seen) + 1n));
       const statusId = await openStatus(saved.id);
       await approveFinding(world.customerId, statusId);
-      await expect(sendFinding(world.customerId, statusId)).rejects.toThrow("Run the checks again first");
+      await expect(sendFinding(world.customerId, statusId)).rejects.toThrow("Approval is paused while review checks are updated.");
+      setApprovalPausedForTests(false);
+      try {
+        await expect(sendFinding(world.customerId, statusId)).rejects.toThrow("Run the checks again first");
+      } finally {
+        setApprovalPausedForTests(true);
+      }
     } finally {
       setAfterInputsLoadedForTests(undefined);
       await other.query("ROLLBACK").catch(() => undefined);
@@ -438,7 +458,8 @@ describe("reissue links", () => {
   }, 60_000);
 
   it("does not let a change that commits during the send slip past the check", async () => {
-    const ready = await prepareOpenSend("send-race");
+    setApprovalPausedForTests(false);
+    const ready = await prepareOpenSend("send-race-open");
     const holder = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
     const sender = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
     await holder.connect();
@@ -477,6 +498,43 @@ describe("reissue links", () => {
       const status = await app.query<{ status: string }>(`SELECT status FROM "FindingStatus" WHERE id = $1`, [ready.statusId]);
       expect(status.rows[0]?.status).toBe("approved");
     } finally {
+      setApprovalPausedForTests(true);
+      await sender.query("ROLLBACK").catch(() => undefined);
+      await holder.end().catch(() => undefined);
+      await sender.end().catch(() => undefined);
+    }
+  }, 60_000);
+
+  it("refuses a send while approval is paused, before it takes the customer lock", async () => {
+    const ready = await prepareOpenSend("send-race");
+    const holder = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
+    const sender = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
+    await holder.connect();
+    await sender.connect();
+    try {
+      const submissionId = await insertSubmission(ready.customerId);
+      await holder.query("BEGIN");
+      const pending = disputeFromSendGate(sqlOf(sender), {
+        customerId: ready.customerId,
+        findingStatusId: ready.statusId,
+        actor: "Send gate",
+        submissionId,
+      }).then(
+        () => "sent" as const,
+        (error: unknown) => error,
+      );
+      try {
+        await holder.query("COMMIT");
+        const result = await pending;
+        if (!(result instanceof Error)) throw new Error("the send succeeded");
+        expect(result.message).toContain("Approval is paused while review checks are updated.");
+      } finally {
+        await holder.query("ROLLBACK").catch(() => undefined);
+        await pending.catch(() => undefined);
+      }
+      const status = await app.query<{ status: string }>(`SELECT status FROM "FindingStatus" WHERE id = $1`, [ready.statusId]);
+      expect(status.rows[0]?.status).toBe("approved");
+    } finally {
       await sender.query("ROLLBACK").catch(() => undefined);
       await holder.end().catch(() => undefined);
       await sender.end().catch(() => undefined);
@@ -494,7 +552,15 @@ describe("reissue links", () => {
     expect(linked.summary.invoices.day1.find((row) => row.invoice_id === original.invoiceId)?.superseded_by).not.toBe("");
     const statusId = await openStatus(linked.id, original.invoiceId);
     await approveFinding(world.customerId, statusId);
-    await expect(sendFinding(world.customerId, statusId)).rejects.toThrow("That invoice was replaced.");
+    await expect(sendFinding(world.customerId, statusId)).rejects.toThrow("Approval is paused while review checks are updated.");
+    const held = await app.query<{ status: string }>(`SELECT status FROM "FindingStatus" WHERE id = $1`, [statusId]);
+    expect(held.rows[0]?.status).toBe("approved");
+    setApprovalPausedForTests(false);
+    try {
+      await expect(sendFinding(world.customerId, statusId)).rejects.toThrow("That invoice was replaced.");
+    } finally {
+      setApprovalPausedForTests(true);
+    }
     const withdrawn = await saveReissueChoice(sqlOf(app), {
       reissueInvoiceId: reissue.invoiceId,
       originalInvoiceId: "",
@@ -513,7 +579,13 @@ describe("reissue links", () => {
     );
     expect(again.rows.length).toBeGreaterThan(0);
     expect(again.rows.every((row) => row.time_limit === "open")).toBe(true);
-    await sendFinding(world.customerId, statusId);
+    await expect(sendFinding(world.customerId, statusId)).rejects.toThrow("Approval is paused while review checks are updated.");
+    setApprovalPausedForTests(false);
+    try {
+      await sendFinding(world.customerId, statusId);
+    } finally {
+      setApprovalPausedForTests(true);
+    }
     const status = await app.query<{ status: string }>(`SELECT status FROM "FindingStatus" WHERE id = $1`, [statusId]);
     expect(status.rows[0]?.status).toBe("disputed");
   }, 60_000);
@@ -669,6 +741,21 @@ async function insertSubmission(customerId: string): Promise<string> {
   return required(submission.rows[0]?.id);
 }
 
+async function insertCountingApproval(customerId: string, payload: unknown): Promise<void> {
+  await owner.query("BEGIN");
+  try {
+    await owner.query("SET LOCAL session_replication_role = replica");
+    await owner.query(
+      `INSERT INTO "AuditEvent" (customer_id, actor, action, payload) VALUES ($1, 'Ada', 'review_decision', $2::jsonb)`,
+      [customerId, JSON.stringify(payload)],
+    );
+    await owner.query("COMMIT");
+  } catch (error) {
+    await owner.query("ROLLBACK");
+    throw error;
+  }
+}
+
 async function sendFinding(customerId: string, statusId: string): Promise<void> {
   await disputeFromSendGate(sqlOf(app), {
     customerId,
@@ -801,21 +888,18 @@ async function plainInvoice(world: World, number: string, approved: boolean, par
   );
   const invoiceId = required(invoice.rows[0]?.id);
   if (approved) {
-    await app.query(
-      `INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
-       VALUES ($1, 'Ada', 'review_decision', $2::jsonb)`,
-      [world.customerId, JSON.stringify({
-        document_hash: hash,
-        element_key: "charge_lines",
-        extracted_text: null,
-        outcome: "approved",
-        page: null,
-        decided_by: "Ada",
-        decided_at: reviewedAt,
-        party_id: party,
-        settings_version: 1,
-      })],
-    );
+    await insertCountingApproval(world.customerId, {
+      document_hash: hash,
+      element_key: "charge_lines",
+      extracted_text: null,
+      outcome: "approved",
+      review_policy: "review-v1",
+      page: null,
+      decided_by: "Ada",
+      decided_at: reviewedAt,
+      party_id: party,
+      settings_version: 1,
+    });
   }
   return invoiceId;
 }
@@ -885,10 +969,13 @@ async function fixtureInvoice(world: World, id: FixtureId): Promise<{ invoiceId:
     );
   }
   for (const decision of decisionsFor(id, hash)) {
-    await app.query(
-      `INSERT INTO "AuditEvent" (customer_id, actor, action, payload) VALUES ($1, 'Ada', 'review_decision', $2::jsonb)`,
-      [world.customerId, JSON.stringify(decision)],
-    );
+    if (decision.review_policy === "review-v1") await insertCountingApproval(world.customerId, decision);
+    else {
+      await app.query(
+        `INSERT INTO "AuditEvent" (customer_id, actor, action, payload) VALUES ($1, 'Ada', 'review_decision', $2::jsonb)`,
+        [world.customerId, JSON.stringify(decision)],
+      );
+    }
   }
   return { invoiceId, number: truth.invoice_number };
 }
@@ -934,7 +1021,7 @@ function decisionsFor(id: FixtureId, hash: string): SavedDecision[] {
   }
   session.approveLines();
   return session.finish().decisions.map((decision) =>
-    decision.outcome === "approved" ? { ...decision, party_id: "sample_line", settings_version: 1 } : decision,
+    decision.outcome === "approved" ? { ...decision, party_id: "sample_line", settings_version: 1, review_policy: "review-v1" } : decision,
   );
 }
 

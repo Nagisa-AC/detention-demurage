@@ -39,6 +39,7 @@ export function DecisionBar({
   partyNote: string | null;
 }) {
   const [busy, setBusy] = useState(false);
+  const paused = "Approval is paused while review checks are updated.";
   const ready = !approved && openCount === 0 && covers(viewed, pageCount);
   const showDecision = !approved && selected !== null && selected.needsDecision;
 
@@ -55,6 +56,7 @@ export function DecisionBar({
           </>
         )}
       </span>
+      {approved ? null : <span className="bar-message">{paused}</span>}
       {message === "" ? null : <span className="bar-message">{message}</span>}
       {showDecision && selected !== null ? (
         <DecisionForm key={selected.key} invoiceId={invoiceId} selected={selected} onMessage={onMessage} />
@@ -73,8 +75,9 @@ export function DecisionBar({
           {approved ? null : (
             <button
               type="button"
-              className={ready && !busy ? "btn primary" : "btn primary dis"}
-              disabled={!ready || busy}
+              className="btn primary dis"
+              title={paused}
+              disabled
               onClick={() => {
                 if (!ready || busy) return;
                 setBusy(true);

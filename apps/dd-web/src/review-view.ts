@@ -4,6 +4,7 @@ import {
   ELEMENTS,
   ReviewError,
   carryDecisions,
+  decisionApproves,
   isConfirmedAbsent,
   savedDecisionSchema,
   startReview,
@@ -110,7 +111,7 @@ export function readDecisions(payloads: readonly unknown[], documentHash: string
 }
 
 export function isApproved(decisions: readonly SavedDecision[]): boolean {
-  return decisions.some((decision) => decision.outcome === "approved");
+  return decisions.some((decision) => decisionApproves(decision));
 }
 
 /** Replay stored rows through startReview. Decisions sit on top of the saved values. */
@@ -305,6 +306,8 @@ export type QueueInvoice = {
   createdAt: string;
   documentHash: string;
   openCount: number;
+  /** Set when a later read of this invoice was refused. Null otherwise. */
+  note: string | null;
 };
 
 export type QueueSource = {
@@ -323,7 +326,8 @@ export type QueueSource = {
 };
 
 /** Invoices with no approval, oldest first, with the open-element count. */
-export function reviewQueue(invoices: readonly QueueSource[]): QueueInvoice[] {
+export function reviewQueue(invoices: readonly QueueSource[], runs: readonly FinishedRun[] = []): QueueInvoice[] {
+  const notes = rereadNotes(runs);
   const open: QueueInvoice[] = [];
   for (const invoice of invoices) {
     const decisions = readDecisions(invoice.decisions, invoice.documentHash);
@@ -355,17 +359,26 @@ export function reviewQueue(invoices: readonly QueueSource[]): QueueInvoice[] {
       createdAt: invoice.createdAt,
       documentHash: invoice.documentHash,
       openCount,
+      note: notes[invoice.id] ?? null,
     });
   }
   open.sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id));
   return open;
 }
 
+export type ManualConflict = {
+  field: string;
+  page: number;
+  text: string;
+};
+
 export type ManualDocument = {
   id: string;
   customer: string;
   receivedAt: string;
   label?: string;
+  note?: string;
+  conflicts?: ManualConflict[];
 };
 
 const REFUSAL_REASONS = new Set([
@@ -377,6 +390,8 @@ const REFUSAL_REASONS = new Set([
   "too_many_pages",
   "encrypted",
   "malformed",
+  "identity_conflict",
+  "page_set",
 ]);
 
 export type FinishedRun = {
@@ -386,6 +401,7 @@ export type FinishedRun = {
   invoiceId: string | null;
   finishedAt: string;
   pageRecords: unknown;
+  conflicts?: ManualConflict[];
 };
 
 /** Latest finished run per document, when that run saved no invoice and a page has no text layer. */
@@ -409,10 +425,67 @@ export function manualEntries(runs: readonly FinishedRun[]): ManualDocument[] {
       customer: run.customer,
       receivedAt: run.receivedAt,
       label: rejectionLabel(reason),
+      ...(reason === "identity_conflict"
+        ? { note: "Split the PDF. Each invoice is its own file.", conflicts: run.conflicts ?? [] }
+        : {}),
+      ...(reason === "page_set" ? { note: pageSetNote(run.pageRecords) } : {}),
     });
   }
   documents.sort((left, right) => left.receivedAt.localeCompare(right.receivedAt) || left.id.localeCompare(right.id));
   return documents;
+}
+
+export const REREAD_REFUSED_NOTE =
+  "A re-read was refused. Re-reading is paused until a later update. The existing read is unchanged.";
+
+/** Invoice id to the refusal sentence, for a run that stayed linked to that invoice. */
+export function rereadNotes(runs: readonly FinishedRun[]): Record<string, string> {
+  const notes: Record<string, string> = {};
+  for (const run of runs) {
+    if (run.invoiceId === null || !isRereadRefusal(run.pageRecords)) continue;
+    notes[run.invoiceId] = REREAD_REFUSED_NOTE;
+  }
+  return notes;
+}
+
+function isRereadRefusal(value: unknown): boolean {
+  if (!Array.isArray(value)) return false;
+  return value.some((item) => {
+    if (item === null || typeof item !== "object") return false;
+    const record = item as { status?: unknown; reason?: unknown };
+    const status = record.status;
+    return record.reason === "reread_refused" && (status === "failed" || status === "refused");
+  });
+}
+
+function pageSetNote(value: unknown): string {
+  const detail = pageSetDetail(value);
+  const parts: string[] = [];
+  if (detail.duplicate.length > 0) parts.push(`Duplicate pages: ${detail.duplicate.join(", ")}.`);
+  if (detail.missing.length > 0) parts.push(`Missing pages: ${detail.missing.join(", ")}.`);
+  if (detail.out_of_range.length > 0) parts.push(`Pages outside the PDF: ${detail.out_of_range.join(", ")}.`);
+  return parts.length === 0 ? "The page set does not match the PDF." : parts.join(" ");
+}
+
+function pageSetDetail(value: unknown): { missing: number[]; duplicate: number[]; out_of_range: number[] } {
+  const empty = { missing: [], duplicate: [], out_of_range: [] };
+  if (!Array.isArray(value)) return empty;
+  for (const item of value) {
+    if (item === null || typeof item !== "object") continue;
+    const record = item as { reason?: unknown; missing?: unknown; duplicate?: unknown; out_of_range?: unknown };
+    if (record.reason !== "page_set") continue;
+    return {
+      missing: numberList(record.missing),
+      duplicate: numberList(record.duplicate),
+      out_of_range: numberList(record.out_of_range),
+    };
+  }
+  return empty;
+}
+
+function numberList(value: unknown): number[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is number => typeof item === "number" && Number.isInteger(item));
 }
 
 function refusalReason(value: unknown): string | null {

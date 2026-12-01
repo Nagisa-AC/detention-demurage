@@ -227,6 +227,8 @@ export const stitchedChargeLineSchema = z.strictObject({
 export type StitchedChargeLine = z.infer<typeof stitchedChargeLineSchema>;
 
 const unresolvedFields = {
+  occurrence_id: z.string().min(1).exactOptional(),
+  suggested_with: z.string().min(1).exactOptional(),
   container: z.string().min(1).exactOptional(),
   charge: z.string().min(1).exactOptional(),
   charged_from: z.string().min(1).exactOptional(),

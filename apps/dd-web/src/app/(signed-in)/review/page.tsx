@@ -13,7 +13,12 @@ export const runtime = "nodejs";
 export default async function ReviewPage() {
   const session = await requireSession({ path: "/review" });
   const frame = await shellFrame();
-  const queue = (await withReviewDb(readQueue)) ?? { invoices: [], manual: [] };
+  const queue: Awaited<ReturnType<typeof readQueue>> = (await withReviewDb(readQueue)) ?? {
+    invoices: [],
+    manual: [],
+    mismatches: [],
+    rereadNotes: {},
+  };
   const invoices = (await listInvoices()) ?? [];
   const byId = new Map(invoices.map((invoice) => [invoice.id, invoice]));
   const waiting: QueueRow[] = queue.invoices.map((invoice) => {
@@ -27,6 +32,7 @@ export default async function ReviewPage() {
       total: stored?.total == null ? null : `${formatAmount(stored.total)} ${stored.currency}`,
       openCount: invoice.openCount,
       received: formatSavedAt(invoice.createdAt),
+      note: invoice.note,
     };
   });
   const manual: ManualRow[] = queue.manual.map((document) => ({
@@ -34,6 +40,8 @@ export default async function ReviewPage() {
     customer: document.customer,
     received: formatSavedAt(document.receivedAt),
     ...(document.label === undefined ? {} : { label: document.label }),
+    ...(document.note === undefined ? {} : { note: document.note }),
+    ...(document.conflicts === undefined ? {} : { conflicts: document.conflicts }),
   }));
   const approved: ApprovedRow[] = invoices
     .filter((invoice) => invoice.approved && invoice.approvedAt !== null && isSameEtDay(invoice.approvedAt))
@@ -45,6 +53,7 @@ export default async function ReviewPage() {
       pageCount: invoice.pageCount,
       total: invoice.total === null ? null : `${formatAmount(invoice.total)} ${invoice.currency}`,
       received: formatSavedAt(invoice.receivedAt),
+      note: queue.rereadNotes[invoice.id] ?? null,
     }));
   return (
     <Shell session={session} active="review" theme={frame.theme} waiting={frame.waiting}>

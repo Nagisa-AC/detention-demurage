@@ -1,4 +1,8 @@
+import { randomUUID } from "node:crypto";
 import { ELEMENT_KEYS, type ElementKey } from "./elements.js";
+import { parseContainer } from "./normalize/container.js";
+import { isUnreadable, parseDate } from "./normalize/dates.js";
+import { parseMoney } from "./normalize/money.js";
 import {
   invoiceExtractionSchema,
   stitchedInvoiceSchema,
@@ -38,9 +42,19 @@ export class StitchError extends Error {
   }
 }
 
+const DATE_KEYS = new Set<ElementKey>([
+  "invoice_date",
+  "invoice_due_date",
+  "free_time_start",
+  "free_time_end",
+  "container_availability_date",
+  "earliest_return_date",
+]);
+
 /**
  * Merge extracted pages into one invoice.
- * A split row joins only when the head is the last line on its page and the tail is the first line on the next page.
+ * A line that continues onto the next page stays two fragments. The head records suggested_with
+ * so a reviewer can confirm the pair. Nothing is merged here.
  * Conflicts and unresolved fragments are returned. They are not thrown.
  */
 export function stitch(pages: InvoiceExtraction): StitchedInvoice {
@@ -52,20 +66,23 @@ export function stitch(pages: InvoiceExtraction): StitchedInvoice {
 
   const chargeLines: Omit<StitchedChargeLine, "id">[] = [];
   const unresolved: UnresolvedFragment[] = [];
+  const byKey = new Map<string, UnresolvedFragment>();
   for (const pageLines of lines) {
     for (const fragment of pageLines) {
-      const pair = joined.pairs.get(fragmentKey(fragment));
-      if (pair !== undefined) {
-        chargeLines.push(splitLine(pair.head, pair.tail));
-        continue;
-      }
-      if (joined.tails.has(fragmentKey(fragment))) continue;
       if (hasText(fragment.fields.container) && hasText(fragment.fields.amount)) {
         chargeLines.push(rowLine(fragment));
         continue;
       }
-      unresolved.push(unresolvedFragment(fragment));
+      const item = unresolvedFragment(fragment);
+      unresolved.push(item);
+      byKey.set(fragmentKey(fragment), item);
     }
+  }
+  for (const pair of joined.pairs.values()) {
+    const head = byKey.get(fragmentKey(pair.head));
+    const tail = byKey.get(fragmentKey(pair.tail));
+    if (head === undefined || tail?.occurrence_id === undefined) continue;
+    head.suggested_with = tail.occurrence_id;
   }
 
   const headers = mergeHeaders(ordered);
@@ -144,25 +161,6 @@ function mergeFields(head: Fragment, tail: Fragment): PrintedFields {
   return merged;
 }
 
-function splitLine(head: Fragment, tail: Fragment): Omit<StitchedChargeLine, "id"> {
-  const merged = mergeFields(head, tail);
-  const line: Omit<StitchedChargeLine, "id"> = {
-    container: { text: requireText(head.fields.container), page: head.page },
-    amount: { text: requireText(merged.amount), page: sourcePage(head, tail, "amount") },
-    placement: { kind: "split", head_page: head.page, tail_page: tail.page },
-  };
-  for (const field of LINE_FIELDS) {
-    if (field === "container" || field === "amount") continue;
-    const text = merged[field];
-    if (text !== undefined) line[field] = { text, page: sourcePage(head, tail, field) };
-  }
-  return line;
-}
-
-function sourcePage(head: Fragment, tail: Fragment, field: LineField): number {
-  return head.fields[field] !== undefined ? head.page : tail.page;
-}
-
 function rowLine(fragment: Fragment): Omit<StitchedChargeLine, "id"> {
   const line: Omit<StitchedChargeLine, "id"> = {
     container: { text: requireText(fragment.fields.container), page: fragment.page },
@@ -179,7 +177,7 @@ function rowLine(fragment: Fragment): Omit<StitchedChargeLine, "id"> {
 
 function unresolvedFragment(fragment: Fragment): UnresolvedFragment {
   const kind = hasText(fragment.fields.container) ? "open_head" : "orphan_tail";
-  const unresolved: UnresolvedFragment = { kind, page: fragment.page };
+  const unresolved: UnresolvedFragment = { kind, page: fragment.page, occurrence_id: randomUUID() };
   for (const field of LINE_FIELDS) {
     const text = fragment.fields[field];
     if (text !== undefined) unresolved[field] = text;
@@ -206,7 +204,7 @@ function mergeElements(pages: readonly PageExtraction[]): {
   for (const key of ELEMENT_KEYS) {
     const sightings = seen.get(key);
     if (sightings === undefined) continue;
-    const chosen = choose(sightings);
+    const chosen = choose(sightings, (left, right) => sameElement(key, left, right));
     if (chosen.conflict) {
       conflicts.push({ key, values: chosen.conflict });
     } else if (chosen.kept !== undefined) {
@@ -231,23 +229,59 @@ function mergeHeaders(pages: readonly PageExtraction[]): {
       if (text === undefined || text.trim() === "") continue;
       sightings.push({ text, page: page.page });
     }
-    const chosen = choose(sightings);
+    const chosen = choose(sightings, (left, right) => sameHeader(field, left, right));
     if (chosen.conflict) conflicts.push({ field, values: chosen.conflict });
     else if (chosen.kept !== undefined) kept[field] = { text: chosen.kept.text, page: chosen.kept.page };
   }
   return { kept, conflicts };
 }
 
-function choose(sightings: readonly Sighting[]): {
+function choose(
+  sightings: readonly Sighting[],
+  same: (left: string, right: string) => boolean,
+): {
   kept?: Sighting;
   conflict?: { text: string; page: number }[];
 } {
-  if (sightings.length === 0) return {};
-  const texts = new Set(sightings.map((item) => item.text.trim()));
-  if (texts.size > 1) {
-    return { conflict: sightings.map((item) => ({ text: item.text, page: item.page })) };
+  const basis = sightings[0];
+  if (basis === undefined) return {};
+  if (sightings.every((item) => same(item.text, basis.text))) {
+    return { kept: sightings.reduce((earliest, item) => (item.page < earliest.page ? item : earliest)) };
   }
-  return { kept: sightings.reduce((earliest, item) => (item.page < earliest.page ? item : earliest)) };
+  return { conflict: sightings.map((item) => ({ text: item.text, page: item.page })) };
+}
+
+function sameHeader(field: HeaderField, left: string, right: string): boolean {
+  if (field === "currency") return left.trim().toUpperCase() === right.trim().toUpperCase();
+  return left.trim() === right.trim();
+}
+
+function sameElement(key: ElementKey, left: string, right: string): boolean {
+  if (collapse(left) === collapse(right)) return true;
+  if (DATE_KEYS.has(key)) {
+    const first = parseDate(left);
+    const second = parseDate(right);
+    return !isUnreadable(first) && first === second;
+  }
+  if (key === "total_due") return sameMoneyText(left, right);
+  if (key === "container_number") {
+    const first = parseContainer(left);
+    const second = parseContainer(right);
+    return !isUnreadable(first) && first === second;
+  }
+  return false;
+}
+
+function sameMoneyText(left: string, right: string): boolean {
+  const first = parseMoney(left);
+  const second = parseMoney(right);
+  if ("status" in first || "status" in second) return false;
+  if (!first.amount.eq(second.amount)) return false;
+  return first.currency === second.currency || first.currency === null || second.currency === null;
+}
+
+function collapse(value: string): string {
+  return value.trim().replace(/\s+/g, " ");
 }
 
 function sighting(element: PrintedElement): Sighting {

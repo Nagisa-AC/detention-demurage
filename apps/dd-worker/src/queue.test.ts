@@ -177,6 +177,7 @@ describe("saved read", () => {
   const hash = sha256Hex(pdf);
 
   beforeEach(async () => {
+    await owner.query(`DELETE FROM "DocumentConflict"`);
     await pool.query(`DELETE FROM "ChargeLine"`);
     await pool.query(`DELETE FROM "ElementValue"`);
     await pool.query(`DELETE FROM "Finding"`);
@@ -202,9 +203,10 @@ describe("saved read", () => {
       invoice_date: string;
       due_date: string;
       page_count: number;
+      extraction_record: { extraction_policy?: string; extraction_id?: string; page_set?: { complete?: boolean; pdf_page_count?: number } } | null;
     }>(
       `SELECT id, customer_id, document_id, invoice_number, billing_party, billed_party, currency,
-              invoice_date::text AS invoice_date, due_date::text AS due_date, page_count
+              invoice_date::text AS invoice_date, due_date::text AS due_date, page_count, extraction_record
        FROM "Invoice"`,
     );
     expect(invoice.rows).toHaveLength(1);
@@ -219,6 +221,13 @@ describe("saved read", () => {
       due_date: "2026-02-19",
       page_count: 1,
     });
+    expect(invoice.rows[0]?.extraction_record).toMatchObject({
+      extraction_policy: "extract-v1",
+      page_set: { complete: true, pdf_page_count: 1, missing: [], duplicate: [], out_of_range: [] },
+    });
+    expect(invoice.rows[0]?.extraction_record?.extraction_id).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
     const invoiceId = invoice.rows[0]?.id;
     if (invoiceId === undefined) throw new Error("missing invoice");
 
@@ -363,7 +372,7 @@ describe("saved read", () => {
     const row = await pool.query<{ state: string; text: string | null; grounded: boolean | null }>(
       `SELECT state, text, grounded FROM "ElementValue" WHERE element_key = 'bl_number'`,
     );
-    expect(row.rows[0]).toEqual({ state: "unreadable", text: "SYN-BL-1001", grounded: true });
+    expect(row.rows[0]).toEqual({ state: "unreadable", text: null, grounded: false });
     expect(await pool.query<{ n: number }>(`SELECT count(*)::int AS n FROM "Invoice"`)).toMatchObject({ rows: [{ n: 1 }] });
   });
 
@@ -421,11 +430,50 @@ describe("saved read", () => {
       report: async () => "finished",
       log: (entry) => stitchLogs.push(entry),
     });
-    expect(stitchLogs[0]).toBe(`run ${stitchClaim.id} failed process StitchFailure`);
-    expect(stitchLogs[1]).toBe(`run ${stitchClaim.id} finished`);
+    expect(stitchLogs).toEqual([`run ${stitchClaim.id} finished`]);
     expect(stitchLogs.join("\n")).not.toContain(secret);
     expect(await claimNext(pool, 3600)).toBeNull();
     expect(await counts()).toEqual({ invoices: 0, elements: 0, lines: 0 });
+    const pageSet = await pool.query<{ page_records: unknown; invoice_id: string | null }>(
+      `SELECT page_records, invoice_id FROM "ProcessingRun" WHERE id = $1`,
+      [stitchClaim.id],
+    );
+    expect(pageSet.rows[0]?.invoice_id).toBeNull();
+    expect(JSON.stringify(pageSet.rows[0]?.page_records)).toContain("page_set");
+    expect(JSON.stringify(pageSet.rows[0]?.page_records)).not.toContain(secret);
+  });
+
+  it("refuses a duplicate-only page set and shows the reason on the manual list", async () => {
+    const secret = "PAGE-TWO-SECRET";
+    const claimed = await seed("duplicate_pages", hash);
+    const pdf = new Uint8Array([9, 9]);
+    const fileHash = sha256Hex(pdf);
+    const result = await processDocument({
+      pdf,
+      declaredHash: fileHash,
+      allow: new Set([fileHash]),
+      readPages: async () => ["page one text", secret],
+      extract: async () => [
+        { page: 1, status: "ok", attempts: 1, model: "fake", promptVersion: "1", schemaVersion: "1", values: [] },
+        { page: 1, status: "ok", attempts: 1, model: "fake", promptVersion: "1", schemaVersion: "1", values: [{ field: "invoice_number", text: secret }] },
+        { page: 2, status: "ok", attempts: 1, model: "fake", promptVersion: "1", schemaVersion: "1", values: [] },
+      ],
+    });
+    expect(result).toMatchObject({ finish: "failed", refusal: "page_set" });
+    expect(result.extraction).toBeUndefined();
+    expect(result.read).toBeUndefined();
+    await finishRun(pool, claimed, { ...result, permanent: true });
+    const stored = await pool.query<{ page_records: unknown; invoice_id: string | null }>(
+      `SELECT page_records, invoice_id FROM "ProcessingRun" WHERE id = $1`,
+      [claimed.id],
+    );
+    expect(stored.rows[0]?.invoice_id).toBeNull();
+    expect(stored.rows[0]?.page_records).toEqual([
+      { page: 1, status: "failed", reason: "page_set", ungrounded: [], missing: [], duplicate: [1], out_of_range: [] },
+    ]);
+    expect(JSON.stringify(stored.rows[0]?.page_records)).not.toContain(secret);
+    const invoices = await pool.query<{ extraction_record: unknown }>(`SELECT extraction_record FROM "Invoice"`);
+    expect(invoices.rows).toEqual([]);
   });
 
   it("does not save a second invoice when the run already has one", async () => {
@@ -438,7 +486,13 @@ describe("saved read", () => {
            days_page = NULL, rate_page = NULL, amount_page = NULL`,
     );
     await pool.query(`UPDATE "Invoice" SET unresolved = NULL`);
-    expect(await requeueRun(pool, claimed.id)).toBe(true);
+    const before = await storedRead();
+    await pool.query(
+      `UPDATE "ProcessingRun"
+       SET finished_at = NULL, attempts = 0, lease_token = NULL, leased_at = NULL
+       WHERE id = $1`,
+      [claimed.id],
+    );
     const again = await claimNext(pool, 3600);
     if (again === null || again.kind !== "extract") throw new Error("missing reclaim");
     const [clean] = pagesFromFixture("clean");
@@ -450,12 +504,36 @@ describe("saved read", () => {
     const invoices = await pool.query<{ invoice_number: string; unresolved: unknown }>(
       `SELECT invoice_number, unresolved FROM "Invoice"`,
     );
-    expect(invoices.rows).toEqual([{ invoice_number: "SYN-1001", unresolved: [] }]);
+    expect(invoices.rows).toEqual([{ invoice_number: "SYN-1001", unresolved: null }]);
     const pages = await pool.query<{ container_page: number | null; amount_page: number | null }>(
       `SELECT container_page, amount_page FROM "ChargeLine"`,
     );
-    expect(pages.rows).toEqual([{ container_page: 1, amount_page: 1 }]);
+    expect(pages.rows).toEqual([{ container_page: null, amount_page: null }]);
+    const refused = await pool.query<{ invoice_id: string | null; page_records: { reason?: string }[] }>(
+      `SELECT invoice_id, page_records FROM "ProcessingRun" WHERE id = $1`,
+      [again.id],
+    );
+    expect(refused.rows[0]?.invoice_id).toBe(before.invoiceId);
+    expect(refused.rows[0]?.page_records).toEqual([{ page: 1, status: "failed", reason: "reread_refused", ungrounded: [] }]);
+    expect(JSON.stringify(refused.rows)).not.toContain("SYN-CHANGED");
+    expect(await storedRead()).toEqual(before);
     expect(await counts()).toEqual({ invoices: 1, elements: 20, lines: 1 });
+  });
+
+  it("refuses to requeue an extraction whose invoice already has a read", async () => {
+    const claimed = await seed("requeue_kept", hash);
+    const result = await readFixture(pdf, hash, pagesFromFixture("clean"));
+    await finishRun(pool, claimed, { ...result, permanent: true });
+    const before = await runDiagnostics(claimed.id);
+    expect(before.finished_at).toBeInstanceOf(Date);
+    expect(before.page_records).not.toBeNull();
+    expect(before.model_version).toBe("fake");
+    expect(before.prompt_version).toBe("1");
+    expect(before.schema_version).toBe("1");
+    await expect(requeueRun(pool, claimed.id)).rejects.toThrow(
+      "This document already has a read. Re-reading is paused until a later update.",
+    );
+    expect(await runDiagnostics(claimed.id)).toEqual(before);
   });
 
   it("saves nothing when the lease does not match", async () => {
@@ -541,6 +619,57 @@ function okPage(extraction: PageExtraction): GroundPage {
   };
 }
 
+async function runDiagnostics(runId: string): Promise<{
+  page_records: unknown;
+  finished_at: Date | null;
+  model_version: string | null;
+  prompt_version: string | null;
+  schema_version: string | null;
+}> {
+  const stored = await pool.query<{
+    page_records: unknown;
+    finished_at: Date | null;
+    model_version: string | null;
+    prompt_version: string | null;
+    schema_version: string | null;
+  }>(
+    `SELECT page_records, finished_at, model_version, prompt_version, schema_version
+     FROM "ProcessingRun" WHERE id = $1`,
+    [runId],
+  );
+  const row = stored.rows[0];
+  if (row === undefined) throw new Error("missing run");
+  return row;
+}
+
+async function storedRead(): Promise<{
+  invoiceId: string;
+  extractionRecord: unknown;
+  elements: unknown[];
+  lines: unknown[];
+}> {
+  const invoice = await pool.query<{ id: string; extraction_record: unknown }>(
+    `SELECT id, extraction_record FROM "Invoice" ORDER BY id`,
+  );
+  const elements = await pool.query(
+    `SELECT element_key, state, text, value, page, grounded
+     FROM "ElementValue" ORDER BY element_key`,
+  );
+  const lines = await pool.query(
+    `SELECT line_id, container, charge, charged_from::text, charged_to::text, days, rate::text, amount::text, currency,
+            container_page, from_page, to_page, days_page, rate_page, amount_page, grounded
+     FROM "ChargeLine" ORDER BY line_id`,
+  );
+  const row = invoice.rows[0];
+  if (row === undefined) throw new Error("missing invoice");
+  return {
+    invoiceId: row.id,
+    extractionRecord: row.extraction_record,
+    elements: elements.rows,
+    lines: lines.rows,
+  };
+}
+
 async function counts(): Promise<{ invoices: number; elements: number; lines: number }> {
   const invoices = await pool.query<{ n: number }>(`SELECT count(*)::int AS n FROM "Invoice"`);
   const elements = await pool.query<{ n: number }>(`SELECT count(*)::int AS n FROM "ElementValue"`);
@@ -549,6 +678,7 @@ async function counts(): Promise<{ invoices: number; elements: number; lines: nu
 }
 
 async function clearSaved(): Promise<void> {
+  await owner.query(`DELETE FROM "DocumentConflict"`);
   await pool.query(`DELETE FROM "ChargeLine"`);
   await pool.query(`DELETE FROM "ElementValue"`);
   await pool.query(`DELETE FROM "Finding"`);

@@ -95,7 +95,7 @@ describe("assignPresence", () => {
       ],
     });
     const elements = assignPresence(invoice, "import");
-    expect(elements.invoice_date).toEqual({ state: "unreadable", text: "2026-05-22", page: 1 });
+    expect(elements.invoice_date).toEqual({ state: "unreadable", page: 1 });
     expect(invoice.conflicts[0]?.values).toEqual([
       { text: "2026-05-22", page: 1 },
       { text: "2026-05-23", page: 2 },

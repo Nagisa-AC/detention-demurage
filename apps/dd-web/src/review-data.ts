@@ -1,9 +1,12 @@
 import { Client } from "pg";
 import {
+  APPROVAL_PAUSED,
   UNCONFIGURED_BILLING_PARTY,
+  approvalPaused,
   billingPartyListed,
   customerConfigSchema,
   ReviewError,
+  decisionApproves,
   savedDecisionSchema,
   type CustomerConfig,
   type SavedDecision,
@@ -22,6 +25,7 @@ import {
   buildDecision,
   manualEntries,
   readDecisions,
+  rereadNotes,
   reviewQueue,
   type DecisionCommand,
   type FinishedRun,
@@ -119,6 +123,7 @@ export async function readQueue(
   invoices: QueueInvoice[];
   manual: ManualDocument[];
   mismatches: { customerId: string; invoiceId: string; message: string }[];
+  rereadNotes: Record<string, string>;
 }> {
   const invoices = await sql.query<{
     id: string;
@@ -172,18 +177,32 @@ export async function readQueue(
      JOIN "Customer" c ON c.id = d.customer_id
      WHERE r.finished_at IS NOT NULL`,
   );
-  const finished: FinishedRun[] = runs.rows.map((row) => ({
-    documentId: row.document_id,
-    customer: row.display_name,
-    receivedAt: instant(row.received_at),
-    invoiceId: row.invoice_id,
-    finishedAt: instant(row.finished_at),
-    pageRecords: row.page_records,
-  }));
+  const conflicts = await sql.query<{ document_id: string; field: string; page: number; value: string }>(
+    `SELECT document_id, field, page, value FROM "DocumentConflict" ORDER BY page, field, id`,
+  );
+  const conflictsByDocument = new Map<string, { field: string; page: number; text: string }[]>();
+  for (const conflict of conflicts.rows) {
+    const list = conflictsByDocument.get(conflict.document_id) ?? [];
+    list.push({ field: conflict.field, page: conflict.page, text: conflict.value });
+    conflictsByDocument.set(conflict.document_id, list);
+  }
+  const finished: FinishedRun[] = runs.rows.map((row) => {
+    const found = conflictsByDocument.get(row.document_id);
+    return {
+      documentId: row.document_id,
+      customer: row.display_name,
+      receivedAt: instant(row.received_at),
+      invoiceId: row.invoice_id,
+      finishedAt: instant(row.finished_at),
+      pageRecords: row.page_records,
+      ...(found === undefined ? {} : { conflicts: found }),
+    };
+  });
   return {
-    invoices: reviewQueue(sources),
+    invoices: reviewQueue(sources, finished),
     manual: manualEntries(finished),
     mismatches: await readFindingMismatches(sql),
+    rereadNotes: rereadNotes(finished),
   };
 }
 
@@ -237,6 +256,7 @@ export async function recordApproval(
   sql: ReviewSql,
   input: { invoiceId: string; actor: string; at: string; acknowledgedPages: readonly number[] },
 ): Promise<{ ok: true } | { ok: false; message: string }> {
+  if (approvalPaused()) return { ok: false, message: APPROVAL_PAUSED };
   try {
     await sql.query("BEGIN");
     const locked = await lockInvoice(sql, input.invoiceId);
@@ -426,7 +446,7 @@ async function loadBody(sql: ReviewSql, invoiceId: string, row: HeaderRow): Prom
       grounded: line.grounded,
     })),
     decisions,
-    approved: decisions.some((decision) => decision.outcome === "approved"),
+    approved: decisions.some((decision) => decisionApproves(decision)),
   };
 }
 

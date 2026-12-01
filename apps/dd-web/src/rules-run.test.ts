@@ -333,6 +333,7 @@ function reviewFixture(id: FixtureId): {
     if (presence[key].state === "suggested_absent") session.confirmAbsent(key);
   }
   session.approveLines();
+  while (session.view().unresolved.length > 0) session.dismissFragment(0, "The continuation is not confirmed.");
   const review = session.finish();
   return {
     number: truth.invoice_number,
@@ -368,8 +369,8 @@ function reviewFixture(id: FixtureId): {
         ratePage: line.ratePage,
         amountPage: line.amountPage,
       })),
-      unresolved: read.unresolved,
-      decisions: review.decisions,
+      unresolved: [],
+      decisions: review.decisions.filter((decision) => decision.outcome !== "dismissed"),
     }),
   };
 }
@@ -446,7 +447,7 @@ function approvedDecisions(id: FixtureId): SavedDecision[] {
   }
   session.approveLines();
   return session.finish().decisions.map((decision) =>
-    decision.outcome === "approved" ? { ...decision, party_id: "sample_line", settings_version: 1 } : decision,
+    decision.outcome === "approved" ? { ...decision, party_id: "sample_line", settings_version: 1, review_policy: "review-v1" } : decision,
   );
 }
 
@@ -569,7 +570,7 @@ function recording(
 
 function withParty(invoice: Stored, partyId: string): void {
   invoice.decisions = invoice.decisions.map((decision) =>
-    decision.outcome === "approved" ? { ...decision, party_id: partyId } : decision,
+    decision.outcome === "approved" ? { ...decision, party_id: partyId, review_policy: "review-v1" } : decision,
   );
 }
 

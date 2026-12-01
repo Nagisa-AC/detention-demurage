@@ -91,6 +91,7 @@ describe("reaching an approved invoice", () => {
         chosenPartyId: "sample_line",
         canBackfill: false,
         partyNote: null,
+        rereadNote: null,
         reissue: {
           candidates: [{ id: "invoice-0", number: "SYN-1005", invoiceDate: "2026-02-01" }],
           currentOriginalId: null,

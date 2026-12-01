@@ -1,7 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { ELEMENT_KEYS, type ElementKey } from "dd-core";
+import { APPROVAL_PAUSED, ELEMENT_KEYS, approvalPaused, type ElementKey } from "dd-core";
 import { allocateInvoice } from "../../../allocate";
 import { logAllocateFailure } from "../../../log";
 import { saveReissueChoice } from "../../../reissue";
@@ -42,6 +42,7 @@ export async function approveInvoice(
   invoiceId: string,
   acknowledgedPages: readonly number[],
 ): Promise<ReviewActionState> {
+  if (approvalPaused()) return { message: APPROVAL_PAUSED };
   const session = await requireSession({ path: "/review/approve" });
   const at = new Date().toISOString();
   try {

@@ -40,7 +40,7 @@ export async function runOnce(deps: {
     terminal = error instanceof StitchFailure || error instanceof NormalizeError;
     result = failedResult(stage, error, log);
   }
-  const permanent = result.finish === "ok" || claimed.attempts >= 3 || terminal;
+  const permanent = result.finish === "ok" || claimed.attempts >= 3 || terminal || result.refusal !== undefined;
   try {
     await deps.finish(claimed, { ...result, permanent });
   } catch (error) {

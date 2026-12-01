@@ -2,6 +2,7 @@ import {
   AMOUNT_UNDETERMINED,
   customerConfigSchema,
   dayCount,
+  decisionApproves,
   ELEMENTS,
   isRuleSetId,
   ruleSetLabel,
@@ -268,8 +269,8 @@ export async function readFindingDetail(customerId: string, findingId: string): 
       [customerId],
     );
     const decisions = readDecisions(events.rows.map((event) => event.payload), row.sha256);
-    const approved = decisions.some((decision) => decision.outcome === "approved");
-    const linesApproved = decisions.some((decision) => decision.element_key === "charge_lines" && decision.outcome === "approved");
+    const approved = decisions.some((decision) => decisionApproves(decision));
+    const linesApproved = decisions.some((decision) => decision.element_key === "charge_lines" && decisionApproves(decision));
     const inputs = inputsOf(finding, elements.rows, lines.rows, decisions, approved, linesApproved);
     const page = citedPage(finding, row.page_count);
     const run = parseRun(row.page_records);
@@ -438,7 +439,7 @@ async function loadInvoices(sql: ReviewSql, customerId: string): Promise<Invoice
   return headers.rows.map((header) => {
     const saved = readDecisions(payloads, header.sha256);
     const stored = byInvoice.get(header.id) ?? [];
-    const approved = saved.some((decision) => decision.outcome === "approved");
+    const approved = saved.some((decision) => decisionApproves(decision));
     let partyId: string | null = null;
     for (const decision of saved) {
       if (decision.outcome === "approved" && decision.party_id !== undefined) partyId = decision.party_id;

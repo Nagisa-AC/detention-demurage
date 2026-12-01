@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadCustomerConfig } from "dd-core";
+import { setApprovalPausedForTests } from "dd-core/testing";
 import { Client, Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runReport } from "./run.js";
@@ -39,6 +40,7 @@ afterAll(async () => {
 
 describe("report job", () => {
   it("stores the PDF and CSV, the audit row, and the finished run in one transaction", async () => {
+    setApprovalPausedForTests(false);
     const fixture = new Uint8Array(fs.readFileSync(path.join(repoRoot, "fixtures/synthetic/clean.pdf")));
     const held = await seed("job_ok");
     const puts: { key: string; body: Uint8Array; type: string }[] = [];
@@ -86,11 +88,44 @@ describe("report job", () => {
       });
       expect(row?.page_records).toMatchObject({ failed: false, rules_run_id: held.rulesRunId });
     } finally {
+      setApprovalPausedForTests(true);
       await clear(held.customerId);
     }
   }, 60_000);
 
+  it("refuses a report job that was queued before the freeze and stores no PDF", async () => {
+    const held = await seed("job_paused");
+    const puts: { key: string; body: Uint8Array; type: string }[] = [];
+    try {
+      const outcome = await runReport({
+        pool,
+        claimed: held.claimed,
+        download: async () => new Uint8Array(fs.readFileSync(path.join(repoRoot, "fixtures/synthetic/clean.pdf"))),
+        put: async (key, body, type) => {
+          puts.push({ key, body, type });
+        },
+      });
+      expect(outcome).toBe("finished");
+      expect(puts).toEqual([]);
+      const exports = await pool.query(`SELECT 1 FROM "ReportExport" WHERE customer_id = $1`, [held.customerId]);
+      expect(exports.rowCount).toBe(0);
+      const stored = await pool.query<{ finished_at: Date | null; page_records: { reason?: string; failed?: boolean } }>(
+        `SELECT finished_at, page_records FROM "ProcessingRun" WHERE id = $1`,
+        [held.claimed.id],
+      );
+      expect(stored.rows[0]?.finished_at).toBeInstanceOf(Date);
+      expect(stored.rows[0]?.page_records).toMatchObject({
+        failed: true,
+        reason: REPORT_FAILURES.paused,
+        rules_run_id: held.rulesRunId,
+      });
+    } finally {
+      await clear(held.customerId);
+    }
+  });
+
   it("refuses a new report for a pre-H1 rules run and leaves the existing report unchanged", async () => {
+    setApprovalPausedForTests(false);
     const fixture = new Uint8Array(fs.readFileSync(path.join(repoRoot, "fixtures/synthetic/clean.pdf")));
     const held = await seed("job_old_money");
     try {
@@ -140,6 +175,7 @@ describe("report job", () => {
       );
       expect(after.rows).toEqual(before.rows);
     } finally {
+      setApprovalPausedForTests(true);
       await clear(held.customerId);
     }
   }, 60_000);
@@ -191,6 +227,7 @@ describe("report job", () => {
   });
 
   it("leaves the run unfinished when storage fails before the last attempt", async () => {
+    setApprovalPausedForTests(false);
     const held = await seed("job_store");
     try {
       const error = Object.assign(new Error("slow"), { name: "TimeoutError", $metadata: { httpStatusCode: 503 } });
@@ -205,6 +242,30 @@ describe("report job", () => {
         [held.claimed.id],
       );
       expect(row.rows[0]).toEqual({ finished_at: null, lease_token: null });
+    } finally {
+      setApprovalPausedForTests(true);
+      await clear(held.customerId);
+    }
+  });
+
+  it("refuses the queued report before it stores the PDF, even when storage would fail", async () => {
+    const held = await seed("job_store_paused");
+    try {
+      const error = Object.assign(new Error("slow"), { name: "TimeoutError", $metadata: { httpStatusCode: 503 } });
+      expect(await runReport({
+        pool,
+        claimed: held.claimed,
+        download: async () => new Uint8Array(fs.readFileSync(path.join(repoRoot, "fixtures/synthetic/clean.pdf"))),
+        put: async () => { throw error; },
+      })).toBe("finished");
+      const row = await pool.query<{ finished_at: Date | null; page_records: { reason?: string } }>(
+        `SELECT finished_at, page_records FROM "ProcessingRun" WHERE id = $1`,
+        [held.claimed.id],
+      );
+      expect(row.rows[0]?.finished_at).toBeInstanceOf(Date);
+      expect(row.rows[0]?.page_records.reason).toBe(REPORT_FAILURES.paused);
+      const exports = await pool.query(`SELECT 1 FROM "ReportExport" WHERE customer_id = $1`, [held.customerId]);
+      expect(exports.rowCount).toBe(0);
     } finally {
       await clear(held.customerId);
     }

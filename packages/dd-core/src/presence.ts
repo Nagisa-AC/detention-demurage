@@ -91,7 +91,7 @@ function assignKey(invoice: StitchedInvoice, key: ElementKey, movement: Movement
   const conflict = invoice.conflicts.find((entry) => entry.key === key);
   if (conflict !== undefined) {
     const earlier = conflict.values.reduce((first, item) => (item.page < first.page ? item : first));
-    return { state: "unreadable", text: earlier.text, page: earlier.page };
+    return { state: "unreadable", page: earlier.page };
   }
 
   const printed = invoice.elements[key];

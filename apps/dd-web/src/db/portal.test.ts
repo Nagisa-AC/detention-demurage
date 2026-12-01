@@ -6,13 +6,14 @@ import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Client } from "pg";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { appDatabaseUrl, testDatabaseUrl } from "./guard";
 import { allowDdAppLogin } from "./test-role";
 import { lookupPortalCustomer, resolvePortalCustomer, withPortalQuery } from "portal";
 import { loadHome, loadInvoice } from "../../../dd-portal/src/model";
 import { HomeView, InvoiceDetailView, MissingInvoice } from "../../../dd-portal/src/views";
-import { MONEY_POLICY, RUN_CHECKS_FOR_MONEY } from "dd-core";
+import { APPROVAL_PAUSED, MONEY_POLICY, RUN_CHECKS_FOR_MONEY } from "dd-core";
+import { setApprovalPausedForTests } from "dd-core/testing";
 import { publishState, recordPublication } from "../publish";
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -45,6 +46,10 @@ describe("portal database", () => {
     process.env.PORTAL_DATABASE_URL = portalDatabaseUrl(ownerUrl);
   }, 60_000);
 
+  afterEach(() => {
+    setApprovalPausedForTests(true);
+  });
+
   afterAll(async () => {
     await portal?.end();
     await app?.end();
@@ -52,8 +57,9 @@ describe("portal database", () => {
   });
 
   beforeEach(async () => {
+    setApprovalPausedForTests(false);
     await owner.query(`TRUNCATE TABLE
-      "InvoiceUnpaid", "InvoiceReissue", "ContainerEvent", "EvidenceTrip", "Evidence",
+      "InvoiceUnpaid", "InvoiceReissue", "DocumentConflict", "ContainerEvent", "EvidenceTrip", "Evidence",
       "ChargeAllocation", "ContainerTrip", "Shipment",
       "ReportExport", "Finding", "FindingStatus", "ProcessingRun", "ChargeLine", "ElementValue", "Invoice",
       "ContractTerm", "ContractVersion", "Contract", "Biller", "Document",
@@ -171,6 +177,18 @@ describe("portal database", () => {
     const skipped = await asCustomer(world.a, `SELECT plain_text FROM portal_finding`);
     expect(skipped.map((row) => row.plain_text)).not.toContain("Do not show this.");
     expect(skipped.map((row) => row.plain_text)).not.toContain("Day zero only.");
+  });
+
+  it("refuses to publish while approval is paused", async () => {
+    setApprovalPausedForTests(true);
+    const world = await seed();
+    expect(await recordPublication(appSql(), world.b, "Reviewer")).toBe(false);
+    expect(await publishState(appSql(), world.b)).toEqual({ state: "blocked", reason: APPROVAL_PAUSED });
+    const event = await app.query(
+      `SELECT 1 FROM "AuditEvent" WHERE customer_id = $1 AND action = 'results_published'`,
+      [world.b],
+    );
+    expect(event.rowCount).toBe(0);
   });
 
   it("shows only open and contract findings when the published run recorded a policy", async () => {

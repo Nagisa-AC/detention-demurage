@@ -1,4 +1,4 @@
-import { RUN_CHECKS_FOR_MONEY } from "dd-core";
+import { APPROVAL_PAUSED, RUN_CHECKS_FOR_MONEY } from "dd-core";
 
 /** Fixed sentences stored on a failed report run. The page shows one of these and nothing else. */
 export const REPORT_FAILURES = {
@@ -6,6 +6,7 @@ export const REPORT_FAILURES = {
   store: "The report could not be stored.",
   large: "This report is too large to build at once.",
   money: RUN_CHECKS_FOR_MONEY,
+  paused: APPROVAL_PAUSED,
 } as const;
 
 export type ReportFailure = keyof typeof REPORT_FAILURES;

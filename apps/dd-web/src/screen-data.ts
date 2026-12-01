@@ -1,4 +1,5 @@
 import { Client } from "pg";
+import { decisionApproves } from "dd-core";
 import { readDecisions } from "./review-view";
 
 export type ListedInvoice = {
@@ -57,7 +58,7 @@ export async function listInvoices(): Promise<ListedInvoice[] | null> {
       const saved = readDecisions(byCustomer.get(row.customer_id) ?? [], row.sha256);
       let approvedAt: string | null = null;
       for (const decision of saved) {
-        if (decision.outcome === "approved") approvedAt = decision.decided_at;
+        if (decisionApproves(decision)) approvedAt = decision.decided_at;
       }
       return {
         id: row.id,

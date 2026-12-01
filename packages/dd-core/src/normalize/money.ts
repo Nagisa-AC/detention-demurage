@@ -13,6 +13,14 @@ export type Money = {
   currency: string | null;
 };
 
+/** `$` or a three-letter code. Grounding uses this same rule, not a separate currency list. */
+export function currencyCode(token: string): string | null {
+  const trimmed = token.trim();
+  if (trimmed === "$") return "USD";
+  if (/^[A-Za-z]{3}$/.test(trimmed)) return trimmed.toUpperCase();
+  return null;
+}
+
 const PLAIN = /^(?:0|[1-9]\d*)$/;
 const US_GROUPS = /^(?:0|[1-9]\d{0,2})(?:,\d{3})+$/;
 const EU_GROUPS = /^(?:0|[1-9]\d{0,2})(?:\.\d{3})+$/;

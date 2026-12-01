@@ -80,11 +80,14 @@ describe("arithmetic", () => {
     }
   });
 
-  it("returns none for the joined split row", () => {
+  it("is not evaluable while a continued row is still unconfirmed", () => {
     const invoice = preparedInvoice("split_row");
-    expect(invoice.unresolved).toEqual([]);
-    expect(invoice.lines.some((line) => line.amount_page === 3)).toBe(true);
-    expect(arithmetic(invoice)).toEqual({ outcome: "none" });
+    expect(invoice.unresolved).toHaveLength(2);
+    expect(invoice.lines.some((line) => line.amount_page === 3)).toBe(false);
+    expect(arithmetic(invoice)).toEqual({
+      outcome: "not_evaluable",
+      missing: "A charge line on this invoice is unresolved. The checks are held.",
+    });
   });
 
   it("is not evaluable while an element is still suggested absent", () => {

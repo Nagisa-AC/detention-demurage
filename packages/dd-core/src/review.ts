@@ -3,6 +3,7 @@ import { ELEMENT_KEYS, type ElementKey } from "./elements.js";
 import { isUnreadable, parseDate, type FormatHint } from "./normalize/dates.js";
 import { parseContainer } from "./normalize/container.js";
 import { parseMoney } from "./normalize/money.js";
+import { REVIEW_POLICY } from "./rules/moneyPolicy.js";
 import type { ElementRecord, ElementValue, StitchedChargeLine, StitchedInvoice, UnresolvedFragment } from "./schema.js";
 import { elementValueSchema, regionSchema, stitchedInvoiceSchema } from "./schema.js";
 
@@ -61,9 +62,15 @@ export const savedDecisionSchema = z.strictObject({
   decided_at: z.string().min(1),
   party_id: z.string().min(1).exactOptional(),
   settings_version: z.int().positive().exactOptional(),
+  review_policy: z.literal(REVIEW_POLICY).exactOptional(),
 });
 
 export type SavedDecision = z.infer<typeof savedDecisionSchema>;
+
+/** An approval counts only when it was made under the current review policy. Older events stay in the log. */
+export function decisionApproves(decision: { outcome: string; review_policy?: string | undefined }): boolean {
+  return decision.outcome === "approved" && decision.review_policy === REVIEW_POLICY;
+}
 
 export type ReviewedElement = ElementValue | ConfirmedAbsent;
 
@@ -606,6 +613,7 @@ function requiredText(value: string, message: string): string {
 }
 
 function fragmentKey(fragment: UnresolvedFragment): string {
+  if (fragment.occurrence_id !== undefined) return `fragment|${fragment.occurrence_id}`;
   return [
     "fragment",
     fragment.page,

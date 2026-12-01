@@ -63,6 +63,7 @@ export function ReviewScreen({
   canBackfill,
   partyNote,
   reissue,
+  rereadNote,
 }: {
   invoiceId: string;
   customerId: string;
@@ -83,6 +84,7 @@ export function ReviewScreen({
   canBackfill: boolean;
   partyNote: string | null;
   reissue: ReissueChoice | null;
+  rereadNote: string | null;
 }) {
   const [page, setPage] = useState(1);
   const [viewed, setViewed] = useState<ReadonlySet<number>>(() => new Set());
@@ -109,6 +111,7 @@ export function ReviewScreen({
           {invoiceDate === null ? "" : ` · invoice date ${invoiceDate}`}
           {total === null ? "" : ` · ${total} ${currency}`}
         </div>
+        {rereadNote === null ? null : <p className="meta">{rereadNote}</p>}
         <div className="actions">
           <span className={openCount === 0 ? "st" : "st warn"}>
             {openCount === 0

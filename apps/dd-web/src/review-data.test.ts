@@ -1,5 +1,6 @@
-import { customerConfigSchema, ELEMENT_KEYS, savedDecisionSchema, type CustomerConfig, type ElementKey } from "dd-core";
-import { describe, expect, it } from "vitest";
+import { APPROVAL_PAUSED, customerConfigSchema, ELEMENT_KEYS, savedDecisionSchema, type CustomerConfig, type ElementKey } from "dd-core";
+import { setApprovalPausedForTests } from "dd-core/testing";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parseBillingParty } from "./billing-party";
 import { readBillingChoice, recordApproval, recordBillingParty, recordDecision, type ReviewSql } from "./review-data";
 import type { StoredElement } from "./review-view";
@@ -10,6 +11,22 @@ const HASH = "cd".repeat(32);
 const AT = "2026-11-17T20:00:00.000Z";
 
 describe("review decisions", () => {
+  beforeEach(() => setApprovalPausedForTests(false));
+  afterEach(() => setApprovalPausedForTests(true));
+
+  it("refuses to record an approval while approval is paused", async () => {
+    setApprovalPausedForTests(true);
+    const ready = fakeSql({ decided: true, settings: { version: 4, config: sampleConfig() }, parties: [party("sample_line", 1)] });
+    const approved = await recordApproval(ready, {
+      invoiceId: INVOICE,
+      actor: "Ibrahim",
+      at: AT,
+      acknowledgedPages: [1, 2],
+    });
+    expect(approved).toEqual({ ok: false, message: APPROVAL_PAUSED });
+    expect(ready.calls.some((call) => call.text.includes("INSERT"))).toBe(false);
+  });
+
   it("writes one audit event and does not change an element row", async () => {
     const sql = fakeSql();
     const result = await recordDecision(sql, {
@@ -68,7 +85,12 @@ describe("review decisions", () => {
     expect(approved).toEqual({ ok: true });
     const insert = ready.calls.find((call) => call.text.includes("INSERT") && call.text.includes("review_decision"));
     const payload = savedDecisionSchema.parse(JSON.parse(String(insert?.values[3])));
-    expect(payload).toMatchObject({ outcome: "approved", party_id: "sample_line", settings_version: 4 });
+    expect(payload).toMatchObject({
+      outcome: "approved",
+      party_id: "sample_line",
+      settings_version: 4,
+    });
+    expect(payload.review_policy).toBeUndefined();
     expect(ready.calls.some((call) => call.text.trim().startsWith("UPDATE"))).toBe(false);
   });
 
@@ -269,6 +291,7 @@ function shell(approved: boolean) {
             element_key: "charge_lines",
             extracted_text: null,
             outcome: "approved" as const,
+            review_policy: "review-v1" as const,
             page: null,
             decided_by: "Ibrahim",
             decided_at: AT,
@@ -343,6 +366,7 @@ function fakeSql(options?: {
               element_key: "charge_lines",
               extracted_text: null,
               outcome: "approved",
+              review_policy: "review-v1",
               page: null,
               decided_by: "Ibrahim",
               decided_at: AT,

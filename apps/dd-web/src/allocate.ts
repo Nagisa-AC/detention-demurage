@@ -1,6 +1,7 @@
 import {
   ReviewError,
   blKey,
+  decisionApproves,
   blText,
   billingPartyListed,
   containerKey,
@@ -289,7 +290,7 @@ async function loadCustomer(sql: ReviewSql, customerId: string): Promise<Loaded>
   const payloads = decisions.rows.map((row) => row.payload);
   for (const invoice of invoices.rows) {
     const saved = readDecisions(payloads, invoice.sha256);
-    if (!saved.some((decision) => decision.outcome === "approved")) continue;
+    if (!saved.some((decision) => decisionApproves(decision))) continue;
     approvedIds.add(invoice.id);
     const partyId = shownPartyId(invoice.id, saved, partyEvents.rows);
     if (partyId !== null) parties.set(invoice.id, partyId);

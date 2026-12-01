@@ -10,6 +10,7 @@ import {
   fixtureTruthSchema,
   pageExtractionSchema,
   startReview,
+  stitch,
   stitchedInvoiceSchema,
   type ElementKey,
   type FixtureTruth,
@@ -212,8 +213,8 @@ describe("dd commands", () => {
       expect(day1.findings.filter((finding) => finding.invoice_id === "SYN-1004").map((finding) => finding.disputable_amount)).toEqual(["500.00"]);
       expect(day0.findings.filter((finding) => finding.invoice_id === "SYN-1004").map((finding) => finding.disputable_amount)).toEqual(["750.00"]);
       expect(day1.findings.filter((finding) => finding.invoice_id === "SYN-1002").map((finding) => finding.rule)).toEqual(["R1"]);
-      expect(day1.total_disputable).toEqual([{ currency: "USD", amount: "3000.00" }]);
-      expect(day0.total_disputable).toEqual([{ currency: "USD", amount: "3250.00" }]);
+      expect(day1.total_disputable).toEqual([{ currency: "USD", amount: "3300.00" }]);
+      expect(day0.total_disputable).toEqual([{ currency: "USD", amount: "3550.00" }]);
       expect(day1.invoices.map((invoice) => invoice.run_id)).toEqual(day1.invoices.map(() => "batch"));
       const sample = day1.invoices[0];
       expect(sample === undefined ? [] : Object.keys(sample)).toEqual([
@@ -268,7 +269,7 @@ async function stageFixtures(label: string): Promise<{ dir: string; rules: Buffe
     if (truth.id === "missing_elements") continue;
     const hash = hashes.get(truth.id);
     if (hash === undefined) throw new Error(`missing ${truth.id}`);
-    const code = await reviewDocument(dir, hash, truth.pages, []);
+    const code = await reviewDocument(dir, hash, truth.pages, [], dismissalsFor(truth));
     expect(code).toBe(0);
   }
   const early = await rulesRun(dir);
@@ -299,8 +300,12 @@ function readPair(dir: string, kind: "rules" | "report"): Buffer[] {
   return ["day0/findings.csv", "day0/report.json", "day1/findings.csv", "day1/report.json"].map((name) => fs.readFileSync(path.join(folder, name)));
 }
 
-async function reviewDocument(dir: string, hash: string, pages: number, confirms: readonly string[]): Promise<number> {
-  const lines = [...Array.from({ length: pages }, () => "\n"), ...confirms.map((key) => `confirm ${key}\n`), "approve-lines\n", "finish\n"];
+function dismissalsFor(truth: FixtureTruth): string[] {
+  return stitch(pagesFromTruth(truth)).unresolved.map(() => "dismiss 0 The continuation is not confirmed.");
+}
+
+async function reviewDocument(dir: string, hash: string, pages: number, confirms: readonly string[], extra: readonly string[] = []): Promise<number> {
+  const lines = [...Array.from({ length: pages }, () => "\n"), ...confirms.map((key) => `confirm ${key}\n`), "approve-lines\n", ...extra.map((line) => `${line}\n`), "finish\n"];
   const stderr: string[] = [];
   const code = await runReview({
     ...command(dir, ["harbor_home", "--run", "batch", "--document", hash, "--name", "Reviewer", "--now", now], stderr),

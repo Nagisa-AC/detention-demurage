@@ -1,8 +1,10 @@
 import {
+  APPROVAL_PAUSED,
   FINDING_STATUSES,
   FindingStatusError,
   MONEY_POLICY,
   RUN_CHECKS_FOR_MONEY,
+  approvalPaused,
   newYorkDate,
   LEDGER_KINDS,
   findingIdentity,
@@ -193,6 +195,7 @@ export async function readFindingMismatches(
 
 async function planCommand(sql: Sql, customerId: string, row: StatusRow, step: StaffStep | Extract<StaffCommand, { to: "accepted" }>): Promise<StatusWrite> {
   if (step.to !== "accepted") return planStaffTransition(asStatus(row.status), step);
+  if (approvalPaused()) throw new FindingStatusError(APPROVAL_PAUSED);
   const convention = conventionOf(row.approved_convention);
   const disputable = await conventionAmount(sql, customerId, row.id, convention);
   return planStaffTransition(asStatus(row.status), {
@@ -369,6 +372,7 @@ const REPLACED = "That invoice was replaced.";
 const DO_NOT_PURSUE = "That invoice is do not pursue.";
 
 async function assertSendable(sql: Sql, customerId: string, findingStatusId: string, today: string): Promise<void> {
+  if (approvalPaused()) throw new FindingStatusError(APPROVAL_PAUSED);
   const locked = await sql.query<{ eligibility_revision: string }>(
     `SELECT eligibility_revision::text AS eligibility_revision
      FROM "Customer"

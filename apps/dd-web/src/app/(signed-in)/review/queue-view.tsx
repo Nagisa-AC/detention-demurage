@@ -12,6 +12,7 @@ export type QueueRow = {
   total: string | null;
   openCount: number;
   received: string;
+  note: string | null;
 };
 
 export type ManualRow = {
@@ -19,6 +20,8 @@ export type ManualRow = {
   customer: string;
   received: string;
   label?: string;
+  note?: string;
+  conflicts?: { field: string; page: number; text: string }[];
 };
 
 export type ApprovedRow = {
@@ -29,6 +32,7 @@ export type ApprovedRow = {
   pageCount: number;
   total: string | null;
   received: string;
+  note: string | null;
 };
 
 type Tab = "waiting" | "manual" | "approved";
@@ -155,6 +159,7 @@ function WaitingTable({ rows }: { rows: QueueRow[] }) {
                     <span className="tag">Waiting</span>
                   </span>
                   <span className="sub">{row.billingParty}</span>
+                  {row.note === null ? null : <span className="sub">{row.note}</span>}
                 </span>
               </a>
             </td>
@@ -208,7 +213,14 @@ function ManualTable({ rows }: { rows: ManualRow[] }) {
                     <span className="mono2">{row.label ?? "No text layer"}</span>
                     <span className="tag">{row.label === undefined ? "No text" : "Refused"}</span>
                   </span>
-                  <span className="sub">{row.label === undefined ? "No invoice was read" : "The file was not stored for reading"}</span>
+                  <span className="sub">
+                    {row.note ?? (row.label === undefined ? "No invoice was read" : "The file was not stored for reading")}
+                  </span>
+                  {row.conflicts === undefined || row.conflicts.length === 0 ? null : (
+                    <span className="sub">
+                      {row.conflicts.map((conflict) => `${conflict.field} on page ${conflict.page}: ${conflict.text}`).join(" · ")}
+                    </span>
+                  )}
                 </span>
               </div>
             </td>
@@ -253,6 +265,7 @@ function ApprovedTable({ rows }: { rows: ApprovedRow[] }) {
                     <span className="tag">Approved</span>
                   </span>
                   <span className="sub">{row.billingParty}</span>
+                  {row.note === null ? null : <span className="sub">{row.note}</span>}
                 </span>
               </a>
             </td>
