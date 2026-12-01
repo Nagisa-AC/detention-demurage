@@ -487,7 +487,12 @@ describe("saved read", () => {
     );
     await pool.query(`UPDATE "Invoice" SET unresolved = NULL`);
     const before = await storedRead();
-    expect(await requeueRun(pool, claimed.id)).toBe(true);
+    await pool.query(
+      `UPDATE "ProcessingRun"
+       SET finished_at = NULL, attempts = 0, lease_token = NULL, leased_at = NULL
+       WHERE id = $1`,
+      [claimed.id],
+    );
     const again = await claimNext(pool, 3600);
     if (again === null || again.kind !== "extract") throw new Error("missing reclaim");
     const [clean] = pagesFromFixture("clean");
@@ -513,6 +518,22 @@ describe("saved read", () => {
     expect(JSON.stringify(refused.rows)).not.toContain("SYN-CHANGED");
     expect(await storedRead()).toEqual(before);
     expect(await counts()).toEqual({ invoices: 1, elements: 20, lines: 1 });
+  });
+
+  it("refuses to requeue an extraction whose invoice already has a read", async () => {
+    const claimed = await seed("requeue_kept", hash);
+    const result = await readFixture(pdf, hash, pagesFromFixture("clean"));
+    await finishRun(pool, claimed, { ...result, permanent: true });
+    const before = await runDiagnostics(claimed.id);
+    expect(before.finished_at).toBeInstanceOf(Date);
+    expect(before.page_records).not.toBeNull();
+    expect(before.model_version).toBe("fake");
+    expect(before.prompt_version).toBe("1");
+    expect(before.schema_version).toBe("1");
+    await expect(requeueRun(pool, claimed.id)).rejects.toThrow(
+      "This document already has a read. Re-reading is paused until a later update.",
+    );
+    expect(await runDiagnostics(claimed.id)).toEqual(before);
   });
 
   it("saves nothing when the lease does not match", async () => {
@@ -596,6 +617,29 @@ function okPage(extraction: PageExtraction): GroundPage {
     values: extractionValues(extraction),
     extraction,
   };
+}
+
+async function runDiagnostics(runId: string): Promise<{
+  page_records: unknown;
+  finished_at: Date | null;
+  model_version: string | null;
+  prompt_version: string | null;
+  schema_version: string | null;
+}> {
+  const stored = await pool.query<{
+    page_records: unknown;
+    finished_at: Date | null;
+    model_version: string | null;
+    prompt_version: string | null;
+    schema_version: string | null;
+  }>(
+    `SELECT page_records, finished_at, model_version, prompt_version, schema_version
+     FROM "ProcessingRun" WHERE id = $1`,
+    [runId],
+  );
+  const row = stored.rows[0];
+  if (row === undefined) throw new Error("missing run");
+  return row;
 }
 
 async function storedRead(): Promise<{

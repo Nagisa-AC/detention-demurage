@@ -16,7 +16,7 @@ import { readModelPages } from "./model.js";
 import { inspectPdf, readPdfPages } from "./pdf-text.js";
 import { processDocument, sha256Hex } from "./process.js";
 import { acceptsRealDocuments } from "./real-documents.js";
-import { claimNext, finishRun, loadRunDocument, requeueRun } from "./queue.js";
+import { claimNext, finishRun, loadRunDocument, requeueRun, REREAD_PAUSED } from "./queue.js";
 import { renderProbePage } from "./report/check.js";
 import { runReport } from "./report/run.js";
 import { assertDatabaseTls, DATABASE_PARAMETER, readWorkerSecrets } from "./ssm.js";
@@ -225,6 +225,10 @@ async function requeue(runId: string): Promise<void> {
     }
     console.log(`requeued ${runId}`);
   } catch (error) {
+    if (error instanceof Error && error.message === REREAD_PAUSED) {
+      console.error(error.message);
+      process.exit(1);
+    }
     console.error(`The run was not requeued. ${errorToken(error)}`);
     process.exit(1);
   } finally {

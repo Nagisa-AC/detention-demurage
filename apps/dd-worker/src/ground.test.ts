@@ -63,6 +63,9 @@ describe("grounding", () => {
     expect(groundValue("SLLU00000480", "SLLU0000048", { kind: "identifier" })).toBe("miss");
     expect(groundValue("PLN 500.00", "500.00", { kind: "money", currency: "USD" })).toBe("miss");
     expect(groundValue("500ABC", "500", { kind: "money" })).toBe("miss");
+    expect(groundValue("ABCD500.00", "500.00", { kind: "money" })).toBe("miss");
+    expect(groundValue("ABCD500.00", "500.00", { kind: "money", currency: "USD" })).toBe("miss");
+    expect(groundValue("USD500.00", "500.00", { kind: "money", currency: "USD" })).toBe("normalized");
     expect(groundValue("500.00USD", "500.00", { kind: "money", currency: "USD" })).toBe("normalized");
     expect(groundValue("USD EUR 500.00", "500.00", { kind: "money", currency: "USD" })).toBe("miss");
 
@@ -90,6 +93,10 @@ describe("grounding", () => {
     expect(elementGrounded("bl_number", present("INV100"), ["INV 100"], "USD")).toBe(true);
     expect(elementGrounded("total_due", present("500.00"), ["PLN 500.00"], "USD")).toBe(false);
     expect(elementGrounded("total_due", present("500.00"), ["USD 500.00"], "USD")).toBe(true);
+    expect(elementGrounded("total_due", present("500.00"), ["ABCD500.00"], "USD")).toBe(false);
+    expect(elementGrounded("total_due", present("500.00"), ["USD500.00"], "USD")).toBe(true);
+    expect(lineGrounded(chargeLine({ amount: { text: "500.00", page: 1 } }), ["ABCD500.00 SLLU0000048 demurrage 2026-02-13 2026-02-17 5 10.00"], "USD")).toBe(false);
+    expect(lineGrounded(chargeLine({ amount: { text: "500.00", page: 1 } }), ["USD500.00 SLLU0000048 demurrage 2026-02-13 2026-02-17 5 10.00"], "USD")).toBe(true);
   });
 
   it("matches the 274 synthetic values on their own page, 21 of them three characters or fewer", async () => {

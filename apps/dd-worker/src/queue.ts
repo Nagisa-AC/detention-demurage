@@ -122,18 +122,44 @@ export async function loadRunDocument(
   return { storageKey: row.storage_key, sha256: row.sha256, customerId: row.customer_id };
 }
 
+export const REREAD_PAUSED = "This document already has a read. Re-reading is paused until a later update.";
+
 export async function requeueRun(pool: Pool, runId: string): Promise<boolean> {
-  const updated = await pool.query(
-    `UPDATE "ProcessingRun"
-     SET finished_at = NULL,
-         attempts = 0,
-         lease_token = NULL,
-         leased_at = NULL,
-         page_records = NULL
-     WHERE id = $1::uuid`,
-    [runId],
-  );
-  return (updated.rowCount ?? 0) === 1;
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const locked = await client.query<{ kind: string; invoice_id: string | null }>(
+      `SELECT kind, invoice_id FROM "ProcessingRun" WHERE id = $1::uuid FOR UPDATE`,
+      [runId],
+    );
+    const row = locked.rows[0];
+    if (row === undefined) {
+      await client.query("ROLLBACK");
+      return false;
+    }
+    if (row.kind === "extract" && row.invoice_id !== null && (await hasStoredExtraction(client, row.invoice_id))) {
+      await client.query("ROLLBACK");
+    } else {
+      const updated = await client.query(
+        `UPDATE "ProcessingRun"
+         SET finished_at = NULL,
+             attempts = 0,
+             lease_token = NULL,
+             leased_at = NULL,
+             page_records = NULL
+         WHERE id = $1::uuid`,
+        [runId],
+      );
+      await client.query("COMMIT");
+      return (updated.rowCount ?? 0) === 1;
+    }
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+  throw new Error(REREAD_PAUSED);
 }
 
 export async function finishRun(

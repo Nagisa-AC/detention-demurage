@@ -276,7 +276,10 @@ function isPlainIntegerSpan(tokens: readonly Token[], start: number, end: number
 /**
  * A piece of a glued token cannot ground a value of another kind on its own.
  * The 100 in INV100 is not a days value, and the 500 in ABC500 is not an amount.
- * A complete amount, date, or container still matches when another value is glued beside it.
+ * A decimal point is not enough to make the digits their own amount: ABCD500.00 is not 500.00.
+ * A decimal amount stands when the rest of the glued token is a currency code (USD500.00),
+ * a container number, or a label word. Anything else is an ambiguous boundary and stays ungrounded.
+ * A whole value still matches.
  */
 function usesSplitPieceAlone(tokens: readonly Token[], start: number, end: number, kind: GroundKind | undefined): boolean {
   const groups = new Set<number>();
@@ -302,10 +305,10 @@ function usesSplitPieceAlone(tokens: readonly Token[], start: number, end: numbe
 
 function splitPieceStands(included: string, excluded: readonly string[], kind: GroundKind | undefined): boolean {
   if (kind === "days") return false;
-  const decimalAmount = /^\d[\d,]*\.\d+$/.test(included);
+  const currencyOnly = excluded.length > 0 && excluded.every((part) => currencyCode(part) !== null);
+  const decimalAmount = decimalBesideKnown(included, excluded);
   const container = !isUnreadable(parseContainer(included));
   const date = isCompleteDate(included);
-  const currencyOnly = excluded.length > 0 && excluded.every((part) => currencyCode(part) !== null);
   if (kind === "money") {
     const currencyWord = currencyCode(included) !== null && excluded.every((part) => currencyCode(part) === null && /^[A-Za-z]/.test(part));
     return decimalAmount || (/^\d[\d,]*$/.test(included) && currencyOnly) || currencyWord;
@@ -317,6 +320,14 @@ function splitPieceStands(included: string, excluded: readonly string[], kind: G
   const trailingWords = /^[A-Za-z]/.test(included) && words;
   const sentenceEnd = /[.!?]$/.test(included) && words;
   return decimalAmount || container || date || trailingWords || sentenceEnd;
+}
+
+/** A decimal is its own amount only when the rest of the glued token is a known value, not an unresolved code. */
+function decimalBesideKnown(included: string, excluded: readonly string[]): boolean {
+  if (!/^\d[\d,]*\.\d+$/.test(included) || excluded.length === 0) return false;
+  if (excluded.every((part) => currencyCode(part) !== null)) return true;
+  if (!isUnreadable(parseContainer(excluded.join("")))) return true;
+  return excluded.every((part) => /[a-z]/.test(part));
 }
 
 /** Two currency markers in one window are not one amount. */
