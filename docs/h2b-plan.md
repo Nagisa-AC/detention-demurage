@@ -179,6 +179,8 @@ The approval audit guard admits an insert only when `current_user` is the owner 
 
 `EXECUTE` on every definer function is revoked from `PUBLIC` and granted only to `dd_app`.
 
+### Guarantees
+
 The database guarantees that an approval is inserted only by `approve_invoice`, and only when `invoice_review_ready` returns true. It cannot prove that a person looked at the PDF. Every staff member connects as `dd_app`, and the reviewer id is a value the application sends.
 
 ### Conflict picks

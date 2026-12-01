@@ -256,6 +256,7 @@ async function insertRead(
       unresolved: read.unresolved,
       extraction_record: extraction ?? null,
       element_conflicts: read.elementConflicts,
+      header_fields: read.headerFields,
       elements: read.elements.map((element) => ({
         key: element.key,
         state: element.state,
@@ -280,11 +281,15 @@ async function insertRead(
         currency: line.currency,
         grounded: line.grounded,
         container_page: line.containerPage,
+        charge_page: line.chargePage,
         from_page: line.fromPage,
         to_page: line.toPage,
         days_page: line.daysPage,
         rate_page: line.ratePage,
         amount_page: line.amountPage,
+        field_grounded: line.fieldGrounded,
+        occurrence_ids: line.occurrenceIds,
+        predecessor_line_ids: line.predecessorLineIds,
       })),
     }),
   ]);

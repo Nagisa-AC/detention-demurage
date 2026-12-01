@@ -8,6 +8,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   CustomerConfigError,
   DECIDED_FINDING_MISMATCH,
+  approvalPaused,
   ELEMENT_KEYS,
   carryDecisions,
   isConfirmedAbsent,
@@ -127,6 +128,7 @@ describe("database", () => {
     await owner.query(`TRUNCATE TABLE
       "InvoiceUnpaid", "InvoiceReissue", "DocumentConflict", "ContainerEvent", "EvidenceTrip", "Evidence",
       "ChargeAllocation", "ContainerTrip", "Shipment",
+      "FindingAuthorization", "PageAcknowledgement", "ElementConflictPick",
       "ReportExport", "Finding", "FindingStatus", "ProcessingRun",
       "ChargeLineVersion", "ChargeLineOrigin", "ElementValueVersion", "ElementValueOrigin",
       "ChargeLine", "ElementValue", "Invoice",
@@ -1746,12 +1748,19 @@ async function authorizeCurrent(seeded: { customerId: string; statusId: string }
   );
   const row = finding.rows[0];
   if (row === undefined) return;
+  const latest = await appQuery<{ id: string }>(
+    `SELECT id FROM "ProcessingRun"
+     WHERE customer_id = $1 AND kind = 'rules' AND finished_at IS NOT NULL
+     ORDER BY finished_at DESC, id DESC
+     LIMIT 1`,
+    [seeded.customerId],
+  );
   await appQuery(
     `SELECT set_finding_authorization($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6::numeric, $7, $8::jsonb)`,
     [
       seeded.customerId,
       seeded.statusId,
-      row.processing_run_id,
+      latest.rows[0]?.id ?? row.processing_run_id,
       row.id,
       convention,
       row.amount,
@@ -1770,7 +1779,7 @@ async function authorizeCurrent(seeded: { customerId: string; statusId: string }
 }
 
 async function send(seeded: { customerId: string; statusId: string }, today?: string): Promise<void> {
-  await authorizeCurrent(seeded);
+  if (!approvalPaused()) await authorizeCurrent(seeded);
   const submission = await appQuery<{ id: string }>(
     `INSERT INTO "Submission" (customer_id) VALUES ($1) RETURNING id`,
     [seeded.customerId],

@@ -32,6 +32,18 @@ export type SavedElement = {
   grounded: boolean | null;
 };
 
+export type LineFieldGrounding = {
+  container: boolean;
+  charge: boolean;
+  charged_from: boolean;
+  charged_to: boolean;
+  days: boolean;
+  rate: boolean;
+  amount: boolean;
+};
+
+export type HeaderFieldGrounding = { page: number; grounded: boolean };
+
 export type SavedLine = {
   lineId: string;
   container: string;
@@ -44,11 +56,15 @@ export type SavedLine = {
   currency: string;
   grounded: boolean;
   containerPage: number;
+  chargePage: number;
   fromPage: number;
   toPage: number;
   daysPage: number;
   ratePage: number;
   amountPage: number;
+  fieldGrounded: LineFieldGrounding;
+  occurrenceIds: string[];
+  predecessorLineIds: string[];
 };
 
 export type SavedRead = {
@@ -63,6 +79,7 @@ export type SavedRead = {
   lines: SavedLine[];
   unresolved: UnresolvedFragment[];
   elementConflicts: StitchedInvoice["conflicts"];
+  headerFields: Record<HeaderField, HeaderFieldGrounding>;
 };
 
 /**
@@ -86,6 +103,12 @@ export function assembleRead(pages: readonly PageExtraction[], pageTexts: readon
     lines: stitched.charge_lines.map((line) => savedLine(line, currency, pageTexts)),
     unresolved: stitched.unresolved,
     elementConflicts: stitched.conflicts,
+    headerFields: {
+      invoice_number: headerGrounding(stitched, "invoice_number", pageTexts),
+      billing_party: headerGrounding(stitched, "billing_party", pageTexts),
+      billed_party: headerGrounding(stitched, "billed_party", pageTexts),
+      currency: headerGrounding(stitched, "currency", pageTexts),
+    },
   };
 }
 
@@ -108,6 +131,15 @@ function requiredCurrency(invoice: StitchedInvoice): string {
 
 function headerText(invoice: StitchedInvoice, field: HeaderField): string | undefined {
   return invoice[field]?.text;
+}
+
+function headerGrounding(invoice: StitchedInvoice, field: HeaderField, pageTexts: readonly string[]): HeaderFieldGrounding {
+  const printed = invoice[field];
+  if (printed === undefined) throw new NormalizeError();
+  const grounded = groundValue(pageTexts[printed.page - 1] ?? "", printed.text, {
+    kind: field === "invoice_number" ? "identifier" : "text",
+  }) !== "miss";
+  return { page: printed.page, grounded };
 }
 
 function storedDate(element: ElementValue): string | null {
@@ -184,11 +216,14 @@ function savedLine(line: StitchedChargeLine, currency: string, pageTexts: readon
   if (charge !== "demurrage" && charge !== "detention") throw new NormalizeError();
   const container = line.container.text.trim();
   if (container.length === 0) throw new NormalizeError();
+  const printedCharge = line.charge;
+  if (printedCharge === undefined) throw new NormalizeError();
   const from = line.charged_from;
   const to = line.charged_to;
   const days = line.days;
   const rate = line.rate;
   if (from === undefined || to === undefined || days === undefined || rate === undefined) throw new NormalizeError();
+  const fieldGrounded = lineFieldGrounding(line, pageTexts, currency);
   return {
     lineId: line.id,
     container,
@@ -199,14 +234,35 @@ function savedLine(line: StitchedChargeLine, currency: string, pageTexts: readon
     rate: requiredMoney(rate.text, currency),
     amount: requiredMoney(line.amount.text, currency),
     currency,
-    grounded: lineGrounded(line, pageTexts, currency),
+    grounded: LINE_FIELDS.every((field) => fieldGrounded[field]),
     containerPage: requiredPage(line.container.page),
+    chargePage: requiredPage(printedCharge.page),
     fromPage: requiredPage(from.page),
     toPage: requiredPage(to.page),
     daysPage: requiredPage(days.page),
     ratePage: requiredPage(rate.page),
     amountPage: requiredPage(line.amount.page),
+    fieldGrounded,
+    occurrenceIds: [],
+    predecessorLineIds: [],
   };
+}
+
+function lineFieldGrounding(
+  line: StitchedChargeLine,
+  pageTexts: readonly string[],
+  currency: string,
+): LineFieldGrounding {
+  const grounded = {} as LineFieldGrounding;
+  for (const field of LINE_FIELDS) {
+    const printed = line[field];
+    if (printed === undefined) throw new NormalizeError();
+    grounded[field] = groundValue(pageTexts[printed.page - 1] ?? "", printed.text, {
+      kind: lineKind(field),
+      ...((field === "amount" || field === "rate") ? { currency } : {}),
+    }) !== "miss";
+  }
+  return grounded;
 }
 
 function requiredPage(page: number): number {
@@ -217,7 +273,7 @@ function requiredPage(page: number): number {
 export function lineGrounded(line: StitchedChargeLine, pageTexts: readonly string[], currency: string): boolean {
   for (const field of LINE_FIELDS) {
     const printed = line[field];
-    if (printed === undefined) continue;
+    if (printed === undefined) return false;
     if (groundValue(pageTexts[printed.page - 1] ?? "", printed.text, {
       kind: lineKind(field),
       ...((field === "amount" || field === "rate") ? { currency } : {}),

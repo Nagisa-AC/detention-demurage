@@ -691,6 +691,16 @@ async function storeInvoice(db: Client, world: { customerId: string; documentId:
         days_page: 1,
         rate_page: 1,
         amount_page: 1,
+        charge_page: 1,
+        field_grounded: {
+          container: true,
+          charge: true,
+          charged_from: true,
+          charged_to: true,
+          days: true,
+          rate: true,
+          amount: true,
+        },
       })),
     }),
   ]);
