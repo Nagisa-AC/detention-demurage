@@ -220,6 +220,15 @@ describe("processDocument", () => {
       readPages: async () => ["ONLYONPAGEONE", "nothing else"],
       extract: async () => [
         {
+          page: 1,
+          status: "ok",
+          attempts: 1,
+          model: "fake",
+          promptVersion: "1",
+          schemaVersion: "1",
+          values: [],
+        },
+        {
           page: 2,
           status: "ok",
           attempts: 1,

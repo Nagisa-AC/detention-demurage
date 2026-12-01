@@ -263,6 +263,46 @@ describe("review queue", () => {
       },
     ]);
 
+    const duplicatePages = manualEntries([
+      {
+        documentId: "doc-pages",
+        customer: "Harbor Home Goods",
+        receivedAt: "2026-11-05T00:00:00.000Z",
+        invoiceId: null,
+        finishedAt: "2026-11-05T01:00:00.000Z",
+        pageRecords: [{ page: 1, status: "failed", reason: "page_set", ungrounded: [], missing: [], duplicate: [1], out_of_range: [] }],
+      },
+    ]);
+    expect(duplicatePages).toEqual([
+      {
+        id: "doc-pages",
+        customer: "Harbor Home Goods",
+        receivedAt: "2026-11-05T00:00:00.000Z",
+        label: "The page set was refused",
+        note: "Duplicate pages: 1.",
+      },
+    ]);
+
+    const reread = manualEntries([
+      {
+        documentId: "doc-reread",
+        customer: "Harbor Home Goods",
+        receivedAt: "2026-11-06T00:00:00.000Z",
+        invoiceId: null,
+        finishedAt: "2026-11-06T01:00:00.000Z",
+        pageRecords: [{ page: 1, status: "failed", reason: "reread_refused", ungrounded: [] }],
+      },
+    ]);
+    expect(reread).toEqual([
+      {
+        id: "doc-reread",
+        customer: "Harbor Home Goods",
+        receivedAt: "2026-11-06T00:00:00.000Z",
+        label: "Re-reading is paused",
+        note: "Re-reading is paused until a later update.",
+      },
+    ]);
+
     const labels = [
       ["too_large", "This PDF is over 25 MB."],
       ["too_many_pages", "This PDF has more than 30 pages."],

@@ -1,5 +1,5 @@
-import { customerConfigSchema, ELEMENT_KEYS, savedDecisionSchema, type CustomerConfig, type ElementKey } from "dd-core";
-import { describe, expect, it } from "vitest";
+import { APPROVAL_PAUSED, customerConfigSchema, ELEMENT_KEYS, savedDecisionSchema, setApprovalPausedForTests, type CustomerConfig, type ElementKey } from "dd-core";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parseBillingParty } from "./billing-party";
 import { readBillingChoice, recordApproval, recordBillingParty, recordDecision, type ReviewSql } from "./review-data";
 import type { StoredElement } from "./review-view";
@@ -10,6 +10,22 @@ const HASH = "cd".repeat(32);
 const AT = "2026-11-17T20:00:00.000Z";
 
 describe("review decisions", () => {
+  beforeEach(() => setApprovalPausedForTests(false));
+  afterEach(() => setApprovalPausedForTests(true));
+
+  it("refuses to record an approval while approval is paused", async () => {
+    setApprovalPausedForTests(true);
+    const ready = fakeSql({ decided: true, settings: { version: 4, config: sampleConfig() }, parties: [party("sample_line", 1)] });
+    const approved = await recordApproval(ready, {
+      invoiceId: INVOICE,
+      actor: "Ibrahim",
+      at: AT,
+      acknowledgedPages: [1, 2],
+    });
+    expect(approved).toEqual({ ok: false, message: APPROVAL_PAUSED });
+    expect(ready.calls.some((call) => call.text.includes("INSERT"))).toBe(false);
+  });
+
   it("writes one audit event and does not change an element row", async () => {
     const sql = fakeSql();
     const result = await recordDecision(sql, {
@@ -72,8 +88,8 @@ describe("review decisions", () => {
       outcome: "approved",
       party_id: "sample_line",
       settings_version: 4,
-      review_policy: "review-v1",
     });
+    expect(payload.review_policy).toBeUndefined();
     expect(ready.calls.some((call) => call.text.trim().startsWith("UPDATE"))).toBe(false);
   });
 

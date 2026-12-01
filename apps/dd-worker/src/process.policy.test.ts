@@ -31,7 +31,10 @@ describe("extraction policy", () => {
     expect(missing.refusal).toBe("page_set");
     expect(missing.extraction).toBeUndefined();
     expect(missing.read).toBeUndefined();
-    expect(missing.pages.some((item) => item.reason === "page_set" && item.page === 2)).toBe(true);
+    expect(missing.pages).toEqual([
+      { page: 1, status: "failed", reason: "page_set", ungrounded: [], missing: [2], duplicate: [], out_of_range: [] },
+    ]);
+    expect(JSON.stringify(missing.pages)).not.toContain("SYN-1001");
 
     const failedPage = ground(page);
     delete failedPage.extraction;

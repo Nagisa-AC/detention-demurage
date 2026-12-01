@@ -176,6 +176,7 @@ export async function finishRun(
     } else if (input.finish === "ok" && input.read !== undefined && invoiceId !== null) {
       if (await hasStoredExtraction(client, invoiceId)) {
         pages = [{ page: 1, status: "failed", reason: "reread_refused", ungrounded: [] }];
+        invoiceId = null;
       }
     }
     const updated = await client.query(

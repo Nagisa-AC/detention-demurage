@@ -50,7 +50,7 @@ export type { DayConvention, FormatHint, Unreadable } from "./normalize/dates.js
 
 export { parseContainer } from "./normalize/container.js";
 
-export { parseMoney } from "./normalize/money.js";
+export { currencyCode, parseMoney } from "./normalize/money.js";
 export type { Money, MoneyHint } from "./normalize/money.js";
 
 export { ELEMENT_KEYS, ELEMENTS } from "./elements.js";
@@ -80,6 +80,7 @@ export {
   NO_PRINTED_TOTAL,
   APPROVAL_PAUSED,
   approvalPaused,
+  setApprovalPausedForTests,
   EXTRACTION_POLICY,
   FRAGMENTS_UNRESOLVED,
   MONEY_POLICY,

@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadCustomerConfig } from "dd-core";
+import { loadCustomerConfig, setApprovalPausedForTests } from "dd-core";
 import { Client, Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runReport } from "./run.js";
@@ -38,7 +38,8 @@ afterAll(async () => {
 });
 
 describe("report job", () => {
-  it("refuses a report job that was queued before the freeze and stores no PDF", async () => {
+  it("stores the PDF and CSV, the audit row, and the finished run in one transaction", async () => {
+    setApprovalPausedForTests(false);
     const fixture = new Uint8Array(fs.readFileSync(path.join(repoRoot, "fixtures/synthetic/clean.pdf")));
     const held = await seed("job_ok");
     const puts: { key: string; body: Uint8Array; type: string }[] = [];
@@ -47,6 +48,58 @@ describe("report job", () => {
         pool,
         claimed: held.claimed,
         download: async () => fixture,
+        put: async (key, body, type) => {
+          puts.push({ key, body, type });
+        },
+      });
+      expect(outcome).toBe("finished");
+      expect(puts.map((item) => item.type).sort()).toEqual(["application/pdf", "text/csv; charset=utf-8"]);
+      const pdf = puts.find((item) => item.type === "application/pdf");
+      expect(pdf?.body[0]).toBe(0x25);
+      const csv = puts.find((item) => item.type.startsWith("text/csv"));
+      expect(new TextDecoder().decode(csv?.body ?? new Uint8Array())).toContain("invoice,carrier,container,check");
+
+      const stored = await pool.query<{
+        report_number: string;
+        pdf_sha256: string;
+        csv_sha256: string;
+        convention: string;
+        finished_at: Date | null;
+        page_records: unknown;
+        payload: unknown;
+      }>(
+        `SELECT e.report_number, e.pdf_sha256, e.csv_sha256, e.convention, r.finished_at, r.page_records, a.payload
+         FROM "ReportExport" e
+         JOIN "ProcessingRun" r ON r.customer_id = e.customer_id AND r.kind = 'report'
+         JOIN "AuditEvent" a ON a.customer_id = e.customer_id AND a.action = 'report_exported'
+         WHERE e.customer_id = $1`,
+        [held.customerId],
+      );
+      const row = stored.rows[0];
+      expect(row?.finished_at).toBeInstanceOf(Date);
+      expect(row?.pdf_sha256).toBe(sha(pdf?.body ?? new Uint8Array()));
+      expect(row?.csv_sha256).toBe(sha(csv?.body ?? new Uint8Array()));
+      expect(row?.convention).toBe("day1");
+      expect(row?.payload).toMatchObject({
+        run_id: held.rulesRunId,
+        firm_profile_version: 1,
+        report_number: row?.report_number,
+      });
+      expect(row?.page_records).toMatchObject({ failed: false, rules_run_id: held.rulesRunId });
+    } finally {
+      setApprovalPausedForTests(true);
+      await clear(held.customerId);
+    }
+  }, 60_000);
+
+  it("refuses a report job that was queued before the freeze and stores no PDF", async () => {
+    const held = await seed("job_paused");
+    const puts: { key: string; body: Uint8Array; type: string }[] = [];
+    try {
+      const outcome = await runReport({
+        pool,
+        claimed: held.claimed,
+        download: async () => new Uint8Array(fs.readFileSync(path.join(repoRoot, "fixtures/synthetic/clean.pdf"))),
         put: async (key, body, type) => {
           puts.push({ key, body, type });
         },
@@ -68,9 +121,10 @@ describe("report job", () => {
     } finally {
       await clear(held.customerId);
     }
-  }, 60_000);
+  });
 
   it("refuses a new report for a pre-H1 rules run and leaves the existing report unchanged", async () => {
+    setApprovalPausedForTests(false);
     const fixture = new Uint8Array(fs.readFileSync(path.join(repoRoot, "fixtures/synthetic/clean.pdf")));
     const held = await seed("job_old_money");
     try {
@@ -120,6 +174,7 @@ describe("report job", () => {
       );
       expect(after.rows).toEqual(before.rows);
     } finally {
+      setApprovalPausedForTests(true);
       await clear(held.customerId);
     }
   }, 60_000);
@@ -170,8 +225,30 @@ describe("report job", () => {
     }
   });
 
-  it("refuses the queued report before it stores the PDF, even when storage would fail", async () => {
+  it("leaves the run unfinished when storage fails before the last attempt", async () => {
+    setApprovalPausedForTests(false);
     const held = await seed("job_store");
+    try {
+      const error = Object.assign(new Error("slow"), { name: "TimeoutError", $metadata: { httpStatusCode: 503 } });
+      expect(await runReport({
+        pool,
+        claimed: held.claimed,
+        download: async () => new Uint8Array(fs.readFileSync(path.join(repoRoot, "fixtures/synthetic/clean.pdf"))),
+        put: async () => { throw error; },
+      })).toBe("retry");
+      const row = await pool.query<{ finished_at: Date | null; lease_token: string | null }>(
+        `SELECT finished_at, lease_token FROM "ProcessingRun" WHERE id = $1`,
+        [held.claimed.id],
+      );
+      expect(row.rows[0]).toEqual({ finished_at: null, lease_token: null });
+    } finally {
+      setApprovalPausedForTests(true);
+      await clear(held.customerId);
+    }
+  });
+
+  it("refuses the queued report before it stores the PDF, even when storage would fail", async () => {
+    const held = await seed("job_store_paused");
     try {
       const error = Object.assign(new Error("slow"), { name: "TimeoutError", $metadata: { httpStatusCode: 503 } });
       expect(await runReport({
@@ -278,6 +355,10 @@ async function clear(customerId: string): Promise<void> {
   await owner.query(`DELETE FROM "Document" WHERE customer_id = $1`, [customerId]);
   await owner.query(`DELETE FROM "CustomerConfigVersion" WHERE customer_id = $1`, [customerId]);
   await owner.query(`DELETE FROM "Customer" WHERE id = $1`, [customerId]);
+}
+
+function sha(bytes: Uint8Array): string {
+  return createHash("sha256").update(bytes).digest("hex");
 }
 
 function required(value: string | undefined): string {

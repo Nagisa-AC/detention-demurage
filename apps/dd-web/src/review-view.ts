@@ -4,7 +4,6 @@ import {
   ELEMENTS,
   ReviewError,
   carryDecisions,
-  REVIEW_POLICY,
   decisionApproves,
   isConfirmedAbsent,
   savedDecisionSchema,
@@ -294,7 +293,7 @@ export function approvalDecision(input: {
   session.approveLines();
   const decision = taken(session);
   if (decision.outcome !== "approved") throw new ReviewError("The invoice was not approved.");
-  return { ...decision, review_policy: REVIEW_POLICY };
+  return decision;
 }
 
 export type QueueInvoice = {
@@ -389,6 +388,7 @@ const REFUSAL_REASONS = new Set([
   "malformed",
   "identity_conflict",
   "page_set",
+  "reread_refused",
 ]);
 
 export type FinishedRun = {
@@ -425,11 +425,42 @@ export function manualEntries(runs: readonly FinishedRun[]): ManualDocument[] {
       ...(reason === "identity_conflict"
         ? { note: "Split the PDF. Each invoice is its own file.", conflicts: run.conflicts ?? [] }
         : {}),
-      ...(reason === "page_set" ? { note: "The read did not cover every page of the PDF." } : {}),
+      ...(reason === "page_set" ? { note: pageSetNote(run.pageRecords) } : {}),
+      ...(reason === "reread_refused" ? { note: "Re-reading is paused until a later update." } : {}),
     });
   }
   documents.sort((left, right) => left.receivedAt.localeCompare(right.receivedAt) || left.id.localeCompare(right.id));
   return documents;
+}
+
+function pageSetNote(value: unknown): string {
+  const detail = pageSetDetail(value);
+  const parts: string[] = [];
+  if (detail.duplicate.length > 0) parts.push(`Duplicate pages: ${detail.duplicate.join(", ")}.`);
+  if (detail.missing.length > 0) parts.push(`Missing pages: ${detail.missing.join(", ")}.`);
+  if (detail.out_of_range.length > 0) parts.push(`Pages outside the PDF: ${detail.out_of_range.join(", ")}.`);
+  return parts.length === 0 ? "The page set does not match the PDF." : parts.join(" ");
+}
+
+function pageSetDetail(value: unknown): { missing: number[]; duplicate: number[]; out_of_range: number[] } {
+  const empty = { missing: [], duplicate: [], out_of_range: [] };
+  if (!Array.isArray(value)) return empty;
+  for (const item of value) {
+    if (item === null || typeof item !== "object") continue;
+    const record = item as { reason?: unknown; missing?: unknown; duplicate?: unknown; out_of_range?: unknown };
+    if (record.reason !== "page_set") continue;
+    return {
+      missing: numberList(record.missing),
+      duplicate: numberList(record.duplicate),
+      out_of_range: numberList(record.out_of_range),
+    };
+  }
+  return empty;
+}
+
+function numberList(value: unknown): number[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is number => typeof item === "number" && Number.isInteger(item));
 }
 
 function refusalReason(value: unknown): string | null {

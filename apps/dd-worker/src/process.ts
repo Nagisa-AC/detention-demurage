@@ -40,6 +40,10 @@ export type StoredPage = {
   ungrounded: string[];
   /** Field names only. Conflicting text is not stored here. */
   fields?: string[];
+  /** Present on a page-set refusal. Page numbers only, never invoice text. */
+  missing?: number[];
+  duplicate?: number[];
+  out_of_range?: number[];
 };
 
 export type PageSetResult = {
@@ -127,23 +131,11 @@ export async function processDocument(input: {
   const pageSet = pageSetOf(texts.length, [...stored.map((page) => page.page), ...extracted.map((page) => page.page)]);
   if (!pageSet.complete) {
     input.log?.("document page-set");
-    for (const page of extracted) {
-      if (page.page < 1 || page.page > texts.length) continue;
-      const pageText = texts[page.page - 1];
-      if (pageText === undefined) continue;
-      stored.push(storePage(page, pageText));
-    }
-    const have = new Set(stored.map((page) => page.page));
-    for (const page of pageSet.missing) {
-      if (!have.has(page)) stored.push({ page, status: "failed", reason: "page_set", ungrounded: [] });
-    }
-    for (const page of pageSet.out_of_range) stored.push({ page, status: "failed", reason: "page_set", ungrounded: [] });
-    stored.sort((left, right) => left.page - right.page);
     const version = extracted.find((page) => page.status === "ok") ?? extracted[0];
     return {
       finish: "failed",
       modelCalled: true,
-      pages: stored,
+      pages: [pageSetRecord(pageSet)],
       modelVersion: version?.model ?? null,
       promptVersion: version?.promptVersion ?? null,
       schemaVersion: version?.schemaVersion ?? null,
@@ -249,6 +241,18 @@ async function refuseReal(
   const reason = refusalForRealPdf({ byteSize: pdf.byteLength, read, limits });
   if (reason !== null) return skipped(reason, log);
   return null;
+}
+
+function pageSetRecord(pageSet: PageSetResult): StoredPage {
+  return {
+    page: 1,
+    status: "failed",
+    reason: "page_set",
+    ungrounded: [],
+    missing: pageSet.missing,
+    duplicate: pageSet.duplicate,
+    out_of_range: pageSet.out_of_range,
+  };
 }
 
 function skipped(

@@ -1,6 +1,8 @@
 import { Client } from "pg";
 import {
+  APPROVAL_PAUSED,
   UNCONFIGURED_BILLING_PARTY,
+  approvalPaused,
   billingPartyListed,
   customerConfigSchema,
   ReviewError,
@@ -251,6 +253,7 @@ export async function recordApproval(
   sql: ReviewSql,
   input: { invoiceId: string; actor: string; at: string; acknowledgedPages: readonly number[] },
 ): Promise<{ ok: true } | { ok: false; message: string }> {
+  if (approvalPaused()) return { ok: false, message: APPROVAL_PAUSED };
   try {
     await sql.query("BEGIN");
     const locked = await lockInvoice(sql, input.invoiceId);

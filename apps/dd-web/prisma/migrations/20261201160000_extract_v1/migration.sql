@@ -9,6 +9,14 @@ ALTER TABLE "Invoice" ADD CONSTRAINT "Invoice_extraction_record_check"
     "extraction_record" IS NULL
     OR (
       jsonb_typeof("extraction_record") = 'object'
+      AND "extraction_record" ? 'extraction_policy'
+      AND "extraction_record" ? 'extraction_id'
+      AND "extraction_record" ? 'page_set'
+      AND ("extraction_record"->'page_set') ? 'complete'
+      AND "extraction_record"->>'extraction_policy' IS NOT NULL
+      AND "extraction_record"->>'extraction_id' IS NOT NULL
+      AND "extraction_record"->'page_set' IS NOT NULL
+      AND ("extraction_record"->'page_set'->>'complete') IS NOT NULL
       AND "extraction_record"->>'extraction_policy' = 'extract-v1'
       AND "extraction_record"->>'extraction_id' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
       AND jsonb_typeof("extraction_record"->'page_set') = 'object'
@@ -69,6 +77,22 @@ CREATE TRIGGER document_conflict_guard
 REVOKE ALL ON TABLE "DocumentConflict" FROM PUBLIC;
 GRANT SELECT, INSERT ON TABLE "DocumentConflict" TO dd_app;
 REVOKE UPDATE, DELETE, TRUNCATE ON TABLE "DocumentConflict" FROM dd_app;
+
+CREATE FUNCTION review_v1_guard() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public
+AS $$
+BEGIN
+  IF NEW.action = 'review_decision' AND NEW.payload->>'review_policy' = 'review-v1' THEN
+    RAISE EXCEPTION 'A review-v1 approval cannot be recorded yet.';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER review_v1_guard
+  BEFORE INSERT ON "AuditEvent"
+  FOR EACH ROW EXECUTE FUNCTION review_v1_guard();
 
 CREATE OR REPLACE FUNCTION invoice_is_approved(customer uuid, invoice uuid) RETURNS boolean
 LANGUAGE sql

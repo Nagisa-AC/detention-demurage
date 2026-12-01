@@ -9,9 +9,18 @@ export const REVIEW_POLICY = "review-v1";
 
 export const APPROVAL_PAUSED = "Approval is paused while review checks are updated.";
 
-/** H2c sets this to false. Until then, approval and new money actions are refused. */
+/**
+ * Production stays paused until H2c.
+ * Tests call setApprovalPausedForTests; nothing else should.
+ */
+let approvalIsPaused = true;
+
 export function approvalPaused(): boolean {
-  return true;
+  return approvalIsPaused;
+}
+
+export function setApprovalPausedForTests(paused: boolean): void {
+  approvalIsPaused = paused;
 }
 
 export const SET_BILLER_KIND = "Set this billing party's kind in customer settings.";

@@ -10,7 +10,8 @@ export function rejectionLabel(reason: string): string {
   if (reason === "missing") return "The upload was not there to confirm.";
   if (reason === "copy") return "The file could not be stored.";
   if (reason === "identity_conflict") return "More than one invoice";
-  if (reason === "page_set") return "The page set is incomplete";
+  if (reason === "page_set") return "The page set was refused";
+  if (reason === "reread_refused") return "Re-reading is paused";
   return "This upload was not accepted.";
 }
 

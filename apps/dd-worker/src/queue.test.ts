@@ -443,6 +443,39 @@ describe("saved read", () => {
     expect(JSON.stringify(pageSet.rows[0]?.page_records)).not.toContain(secret);
   });
 
+  it("refuses a duplicate-only page set and shows the reason on the manual list", async () => {
+    const secret = "PAGE-TWO-SECRET";
+    const claimed = await seed("duplicate_pages", hash);
+    const pdf = new Uint8Array([9, 9]);
+    const fileHash = sha256Hex(pdf);
+    const result = await processDocument({
+      pdf,
+      declaredHash: fileHash,
+      allow: new Set([fileHash]),
+      readPages: async () => ["page one text", secret],
+      extract: async () => [
+        { page: 1, status: "ok", attempts: 1, model: "fake", promptVersion: "1", schemaVersion: "1", values: [] },
+        { page: 1, status: "ok", attempts: 1, model: "fake", promptVersion: "1", schemaVersion: "1", values: [{ field: "invoice_number", text: secret }] },
+        { page: 2, status: "ok", attempts: 1, model: "fake", promptVersion: "1", schemaVersion: "1", values: [] },
+      ],
+    });
+    expect(result).toMatchObject({ finish: "failed", refusal: "page_set" });
+    expect(result.extraction).toBeUndefined();
+    expect(result.read).toBeUndefined();
+    await finishRun(pool, claimed, { ...result, permanent: true });
+    const stored = await pool.query<{ page_records: unknown; invoice_id: string | null }>(
+      `SELECT page_records, invoice_id FROM "ProcessingRun" WHERE id = $1`,
+      [claimed.id],
+    );
+    expect(stored.rows[0]?.invoice_id).toBeNull();
+    expect(stored.rows[0]?.page_records).toEqual([
+      { page: 1, status: "failed", reason: "page_set", ungrounded: [], missing: [], duplicate: [1], out_of_range: [] },
+    ]);
+    expect(JSON.stringify(stored.rows[0]?.page_records)).not.toContain(secret);
+    const invoices = await pool.query<{ extraction_record: unknown }>(`SELECT extraction_record FROM "Invoice"`);
+    expect(invoices.rows).toEqual([]);
+  });
+
   it("does not save a second invoice when the run already has one", async () => {
     const claimed = await seed("save_once", hash);
     const result = await readFixture(pdf, hash, pagesFromFixture("clean"));
@@ -470,10 +503,11 @@ describe("saved read", () => {
       `SELECT container_page, amount_page FROM "ChargeLine"`,
     );
     expect(pages.rows).toEqual([{ container_page: null, amount_page: null }]);
-    const refused = await pool.query<{ page_records: { reason?: string }[] }>(
-      `SELECT page_records FROM "ProcessingRun" WHERE id = $1`,
+    const refused = await pool.query<{ invoice_id: string | null; page_records: { reason?: string }[] }>(
+      `SELECT invoice_id, page_records FROM "ProcessingRun" WHERE id = $1`,
       [again.id],
     );
+    expect(refused.rows[0]?.invoice_id).toBeNull();
     expect(refused.rows[0]?.page_records).toEqual([{ page: 1, status: "failed", reason: "reread_refused", ungrounded: [] }]);
     expect(JSON.stringify(refused.rows)).not.toContain("SYN-CHANGED");
     const stamp = await pool.query<{ extraction_record: { extraction_policy?: string } | null }>(

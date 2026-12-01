@@ -128,7 +128,7 @@ function savedElement(key: ElementKey, element: ElementValue, pageTexts: readonl
   };
 }
 
-function elementGrounded(key: ElementKey, element: ElementValue, pageTexts: readonly string[], currency: string): boolean | null {
+export function elementGrounded(key: ElementKey, element: ElementValue, pageTexts: readonly string[], currency: string): boolean | null {
   if (element.state === "suggested_absent" || element.state === "not_applicable") return null;
   if (element.text === undefined || element.page === null) return false;
   return groundValue(pageTexts[element.page - 1] ?? "", element.text, {
@@ -214,7 +214,7 @@ function requiredPage(page: number): number {
   return page;
 }
 
-function lineGrounded(line: StitchedChargeLine, pageTexts: readonly string[], currency: string): boolean {
+export function lineGrounded(line: StitchedChargeLine, pageTexts: readonly string[], currency: string): boolean {
   for (const field of LINE_FIELDS) {
     const printed = line[field];
     if (printed === undefined) continue;
