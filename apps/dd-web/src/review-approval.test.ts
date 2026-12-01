@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ELEMENT_KEYS } from "dd-core";
@@ -9,7 +10,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { appDatabaseUrl, testDatabaseUrl } from "./db/guard";
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./db/test-role";
 import { disputeFromSendGate, transitionFinding } from "./finding-status";
+import { readInvoice, readQueue } from "./review-data";
 import { invoiceReviewReady, type FieldCheck, type FieldSnapshot, type ReviewReadyInput } from "./review-ready";
+import { isApproved } from "./review-view";
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PAUSE = "Approval is paused while review checks are updated.";
@@ -190,7 +193,8 @@ describe("review approval", () => {
     );
     await owner.query(
       `UPDATE "ElementValue" e
-       SET verification_status = element_backfill_status(i.extraction_record->>'extraction_policy', e.grounded)
+       SET verification_status = element_backfill_status(i.extraction_record->>'extraction_policy', e.grounded),
+           since_revision = e.since_revision + 1
        FROM "Invoice" i
        WHERE i.id = e.invoice_id AND e.invoice_id = $1`,
       [invoiceId],
@@ -199,7 +203,8 @@ describe("review approval", () => {
       `UPDATE "ChargeLine" l
        SET field_verification = jsonb_build_object(
          'amount', field_verification(NULL, money_text(l.amount), l.amount_page, i.extraction_record->>'extraction_id')
-       )
+       ),
+           since_revision = l.since_revision + 1
        FROM "Invoice" i
        WHERE i.id = l.invoice_id AND l.invoice_id = $1`,
       [invoiceId],
@@ -370,7 +375,7 @@ describe("review approval", () => {
     await expectReady(wrongAck, REVIEWER, false);
   });
 
-  it("picks one of three stored candidates and refuses a sighting that is not stored", async () => {
+  it("refuses a conflict pick whose saved text and page are not that candidate", async () => {
     const world = await seedWorld("pick");
     const conflicts = [{
       key: "billed_party_basis",
@@ -387,13 +392,210 @@ describe("review approval", () => {
       `SELECT record_element_state($1::uuid, $2::uuid, 0, 'billed_party_basis', 'present', 'seen', 'seen', 1, 'Ada', '2026-12-01T12:00:00Z', $3::jsonb)`,
       [world.customerId, invoiceId, JSON.stringify({ page: 9, value: "notify" })],
     )).rejects.toThrow(/not on the invoice/);
-    await app.query(
+    await expect(app.query(
       `SELECT record_element_state($1::uuid, $2::uuid, 0, 'billed_party_basis', 'present', 'seen', 'seen', 1, 'Ada', '2026-12-01T12:00:00Z', $3::jsonb)`,
       [world.customerId, invoiceId, JSON.stringify({ page: 3, value: "notify" })],
-    );
-    await expectReady(invoiceId, REVIEWER, true);
+    )).rejects.toThrow(/saved text and page/);
+    await expectReady(invoiceId, REVIEWER, false);
     await expect(owner.query(`UPDATE "Invoice" SET element_conflicts = '[]'::jsonb WHERE id = $1`, [invoiceId]))
       .rejects.toThrow(/stored conflict cannot be changed/);
+    const stored = await owner.query<{ text: string; page: number; conflicts: unknown }>(
+      `SELECT e.text, e.page, i.element_conflicts AS conflicts
+       FROM "ElementValue" e JOIN "Invoice" i ON i.id = e.invoice_id
+       WHERE e.invoice_id = $1 AND e.element_key = 'billed_party_basis'`,
+      [invoiceId],
+    );
+    expect(stored.rows[0]?.text).toBe("seen");
+    expect(stored.rows[0]?.page).toBe(1);
+    expect(stored.rows[0]?.conflicts).toEqual(conflicts);
+  });
+
+  it("stops counting an approval after a correction until the revision is approved again", async () => {
+    const world = await seedWorld("current");
+    const invoiceId = await storeReady(app, world, extractionId(20), [1]);
+    await app.query(`SELECT acknowledge_invoice_page($1::uuid, $2::uuid, $3, 1)`, [world.customerId, invoiceId, REVIEWER]);
+    await approveInvoice(world.customerId, world.hash);
+    const eligibility = await owner.query<{ eligibility_revision: string }>(
+      `SELECT eligibility_revision::text AS eligibility_revision FROM "Customer" WHERE id = $1`,
+      [world.customerId],
+    );
+    const runId = await insertRun(
+      world.customerId,
+      [invoiceId],
+      { [invoiceId]: await revision(invoiceId) },
+      required(eligibility.rows[0]?.eligibility_revision),
+      false,
+    );
+    const sql = sqlOf(owner);
+    const before = await approvedNow(world.customerId, invoiceId, runId);
+    expect(before).toBe(true);
+    expect((await readInvoice(sql, invoiceId))?.approved).toBe(true);
+    const queuedBefore = await readQueue(sql);
+    expect(queuedBefore.invoices.some((invoice) => invoice.id === invoiceId)).toBe(false);
+
+    await app.query(
+      `SELECT record_element_state($1::uuid, $2::uuid, $3::bigint, 'bl_number', 'present', 'changed', 'changed', 1, 'Ada', '2026-12-01T12:00:00Z')`,
+      [world.customerId, invoiceId, await revision(invoiceId)],
+    );
+    const after = await approvedNow(world.customerId, invoiceId, runId);
+    expect(after).toBe(false);
+    const loaded = await readInvoice(sql, invoiceId);
+    expect(loaded?.approved).toBe(false);
+    expect(isApproved({
+      approvedRevision: "0",
+      reviewRevision: loaded?.reviewRevision ?? "",
+      decisions: loaded?.decisions ?? [],
+      invoiceId,
+    })).toBe(false);
+    const queued = await readQueue(sql);
+    expect(queued.invoices.some((invoice) => invoice.id === invoiceId)).toBe(true);
+
+    await owner.query(`UPDATE "Invoice" SET approved_revision = review_revision WHERE id = $1`, [invoiceId]);
+    expect(await approvedNow(world.customerId, invoiceId, runId)).toBe(false);
+    const fresh = await insertRun(
+      world.customerId,
+      [invoiceId],
+      { [invoiceId]: await revision(invoiceId) },
+      required((await owner.query<{ eligibility_revision: string }>(
+        `SELECT eligibility_revision::text AS eligibility_revision FROM "Customer" WHERE id = $1`,
+        [world.customerId],
+      )).rows[0]?.eligibility_revision),
+      false,
+    );
+    expect(await approvedNow(world.customerId, invoiceId, fresh)).toBe(true);
+    expect((await readInvoice(sql, invoiceId))?.approved).toBe(true);
+    expect((await readQueue(sql)).invoices.some((invoice) => invoice.id === invoiceId)).toBe(false);
+  });
+
+  it("fails closed on partial verification, zero live lines, currency, and unreadable text", async () => {
+    const world = await seedWorld("closed");
+    const invoiceId = await storeReady(app, world, extractionId(21), [1]);
+    await app.query(`SELECT acknowledge_invoice_page($1::uuid, $2::uuid, $3, 1)`, [world.customerId, invoiceId, REVIEWER]);
+    await expectReady(invoiceId, REVIEWER, true);
+
+    await owner.query(
+      `UPDATE "ElementValue"
+       SET verification_snapshot = verification_snapshot - 'page', since_revision = since_revision + 1
+       WHERE invoice_id = $1 AND element_key = 'invoice_date'`,
+      [invoiceId],
+    );
+    await expectReady(invoiceId, REVIEWER, false);
+
+    const bare = await storeReady(app, world, extractionId(22), [1]);
+    await app.query(`SELECT acknowledge_invoice_page($1::uuid, $2::uuid, $3, 1)`, [world.customerId, bare, REVIEWER]);
+    await owner.query(
+      `UPDATE "ElementValue" SET verification_snapshot = '{}'::jsonb, since_revision = since_revision + 1
+       WHERE invoice_id = $1 AND element_key = 'bl_number'`,
+      [bare],
+    );
+    await expectReady(bare, REVIEWER, false);
+
+    const typed = await storeReady(app, world, extractionId(23), [1]);
+    await app.query(`SELECT acknowledge_invoice_page($1::uuid, $2::uuid, $3, 1)`, [world.customerId, typed, REVIEWER]);
+    await owner.query(
+      `UPDATE "ElementValue"
+       SET verification_snapshot = jsonb_set(verification_snapshot, '{page}', '"1"'::jsonb),
+           since_revision = since_revision + 1
+       WHERE invoice_id = $1 AND element_key = 'total_due'`,
+      [typed],
+    );
+    await expectReady(typed, REVIEWER, false);
+
+    const empty = await storeReady(app, world, extractionId(24), [1], { lines: false });
+    await app.query(`SELECT acknowledge_invoice_page($1::uuid, $2::uuid, $3, 1)`, [world.customerId, empty, REVIEWER]);
+    await expectReady(empty, REVIEWER, false);
+
+    await expect(storeReady(app, world, extractionId(25), [1], { lineCurrency: "EUR" })).rejects.toThrow(/currency/);
+    const money = await storeReady(app, world, extractionId(26), [1]);
+    await app.query(`SELECT acknowledge_invoice_page($1::uuid, $2::uuid, $3, 1)`, [world.customerId, money, REVIEWER]);
+    await owner.query(
+      `UPDATE "ChargeLine" SET currency = 'EUR', since_revision = since_revision + 1 WHERE invoice_id = $1`,
+      [money],
+    );
+    await expectReady(money, REVIEWER, false);
+    await expect(app.query(
+      `SELECT apply_line_edits($1::uuid, $2::jsonb)`,
+      [world.customerId, JSON.stringify({
+        expected: [{ invoice_id: money, review_revision: Number(await revision(money)) }],
+        updates: [{ invoice_id: money, line_id: "ln_1", currency: "USD" }],
+        retire: [],
+        insert: [],
+      })],
+    )).resolves.toBeDefined();
+
+    const unread = await storeReady(app, world, extractionId(27), [1], { unreadable: true });
+    const unreadRow = await owner.query<{ status: string; grounded: boolean }>(
+      `SELECT verification_status AS status, grounded FROM "ElementValue"
+       WHERE invoice_id = $1 AND element_key = 'bl_number'`,
+      [unread],
+    );
+    expect(unreadRow.rows[0]).toEqual({ status: "needs_reground", grounded: true });
+    await app.query(`SELECT acknowledge_invoice_page($1::uuid, $2::uuid, $3, 1)`, [world.customerId, unread, REVIEWER]);
+    await expectReady(unread, REVIEWER, false);
+  });
+
+  it("requires the page list to be exactly 1 through page_count", async () => {
+    const world = await seedWorld("pages");
+    const invoiceId = await storeReady(app, world, extractionId(28), [1]);
+    await app.query(`SELECT acknowledge_invoice_page($1::uuid, $2::uuid, $3, 1)`, [world.customerId, invoiceId, REVIEWER]);
+    await expectReady(invoiceId, REVIEWER, true);
+    const cases: [string[], string][] = [
+      [["page_set", "pages"], "[1, 1]"],
+      [["page_set", "pages"], "[2]"],
+      [["page_set", "pages"], "[1, null]"],
+      [["page_set", "pdf_page_count"], "2"],
+    ];
+    for (const [path, value] of cases) {
+      await owner.query(
+        `UPDATE "Invoice" SET extraction_record = jsonb_set(extraction_record, $2::text[], $3::jsonb) WHERE id = $1`,
+        [invoiceId, path, value],
+      );
+      await expectReady(invoiceId, REVIEWER, false);
+      await owner.query(
+        `UPDATE "Invoice"
+         SET extraction_record = jsonb_set(
+           jsonb_set(extraction_record, '{page_set,pages}', '[1]'::jsonb),
+           '{page_set,pdf_page_count}',
+           '1'::jsonb
+         )
+         WHERE id = $1`,
+        [invoiceId],
+      );
+      await expectReady(invoiceId, REVIEWER, true);
+    }
+    await owner.query(
+      `UPDATE "ElementValue"
+       SET page = 2,
+           verification_snapshot = jsonb_set(verification_snapshot, '{page}', '2'::jsonb),
+           since_revision = since_revision + 1
+       WHERE invoice_id = $1 AND element_key = 'rates'`,
+      [invoiceId],
+    );
+    await expectReady(invoiceId, REVIEWER, false);
+  });
+
+  it("writes a version for a verification-only change and leaves unknown lineage null", async () => {
+    const world = await seedWorld("version");
+    const invoiceId = await storeReady(app, world, extractionId(29), [1]);
+    const before = await revision(invoiceId);
+    await owner.query(
+      `UPDATE "ElementValue"
+       SET verification_status = 'verified', since_revision = since_revision + 1
+       WHERE invoice_id = $1 AND element_key = 'dispute_contact'`,
+      [invoiceId],
+    );
+    expect(await revision(invoiceId)).not.toBe(before);
+    const version = await owner.query<{ status: string; field_version: string }>(
+      `SELECT verification_status AS status, field_version::text AS field_version
+       FROM "ElementValueVersion" WHERE invoice_id = $1 AND element_key = 'dispute_contact'`,
+      [invoiceId],
+    );
+    expect(version.rows[0]).toEqual({ status: "automatic", field_version: "1" });
+    const line = await owner.query<{ occurrence_ids: string[] | null; predecessor_line_ids: string[] | null }>(
+      `SELECT occurrence_ids, predecessor_line_ids FROM "ChargeLine" WHERE invoice_id = $1`,
+      [invoiceId],
+    );
+    expect(line.rows[0]).toEqual({ occurrence_ids: null, predecessor_line_ids: null });
   });
 
   it("pauses every approval, including one whose stored review would pass", async () => {
@@ -451,6 +653,7 @@ describe("review approval", () => {
           insert: [],
         }),
       ]);
+      await owner.query(`UPDATE "Invoice" SET approved_revision = review_revision WHERE id = $1`, [second]);
       const eligibility = await owner.query<{ eligibility: string }>(
         `SELECT eligibility_revision::text AS eligibility FROM "Customer" WHERE id = $1`,
         [world.customerId],
@@ -550,15 +753,17 @@ describe("review approval", () => {
   async function loadReady(invoiceId: string, reviewer: string): Promise<ReviewReadyInput> {
     const invoice = await owner.query<{
       unresolved: unknown;
-      extraction_record: { extraction_policy?: string; extraction_id?: string; page_set?: { complete?: boolean; pages?: unknown } } | null;
+      extraction_record: { extraction_policy?: string; extraction_id?: string; page_set?: { complete?: boolean; pages?: unknown; pdf_page_count?: unknown } } | null;
       header_verification: Record<string, unknown> | null;
       invoice_number: string;
       billing_party: string;
       billed_party: string;
       currency: string;
+      page_count: number;
       element_conflicts: { key: string; values: { page: number; text: string }[] }[] | null;
     }>(
-      `SELECT unresolved, extraction_record, header_verification, invoice_number, billing_party, billed_party, currency, element_conflicts
+      `SELECT unresolved, extraction_record, header_verification, invoice_number, billing_party, billed_party, currency,
+              page_count, element_conflicts
        FROM "Invoice" WHERE id = $1`,
       [invoiceId],
     );
@@ -587,6 +792,7 @@ describe("review approval", () => {
       days: string;
       rate: string;
       amount: string;
+      currency: string;
       container_page: number | null;
       charge_page: number | null;
       from_page: number | null;
@@ -597,7 +803,7 @@ describe("review approval", () => {
       field_verification: Record<string, { status?: string; field_version?: number; snapshot?: unknown }>;
     }>(
       `SELECT retired, container, charge, charged_from::text AS charged_from, charged_to::text AS charged_to,
-              days::text AS days, money_text(rate) AS rate, money_text(amount) AS amount,
+              days::text AS days, money_text(rate) AS rate, money_text(amount) AS amount, currency,
               container_page, charge_page, from_page, to_page, days_page, rate_page, amount_page, field_verification
        FROM "ChargeLine" WHERE invoice_id = $1`,
       [invoiceId],
@@ -622,7 +828,10 @@ describe("review approval", () => {
       extractionPolicy: record?.extraction_policy ?? null,
       extractionId: record?.extraction_id ?? null,
       pageSetComplete: record?.page_set?.complete === true,
+      pageCount: row.page_count,
+      pdfPageCount: record?.page_set?.pdf_page_count ?? null,
       pages: record?.page_set?.pages ?? null,
+      invoiceCurrency: row.currency,
       reviewerSub: reviewer,
       headers,
       elements: elements.rows.map((element) => ({
@@ -644,6 +853,7 @@ describe("review approval", () => {
         days: line.days,
         rate: line.rate,
         amount: line.amount,
+        currency: line.currency,
         containerPage: line.container_page,
         chargePage: line.charge_page,
         fromPage: line.from_page,
@@ -651,11 +861,7 @@ describe("review approval", () => {
         daysPage: line.days_page,
         ratePage: line.rate_page,
         amountPage: line.amount_page,
-        fields: Object.fromEntries(Object.entries(line.field_verification).map(([key, field]) => [key, {
-          status: field.status ?? "",
-          fieldVersion: Number(field.field_version),
-          snapshot: snapshotOf(field.snapshot),
-        }])),
+        fields: Object.fromEntries(Object.entries(line.field_verification).map(([key, field]) => [key, fieldCheck(field)])),
       })),
       conflicts: row.element_conflicts ?? [],
       picks: picks.rows.map((pick) => ({ key: pick.element_key, page: pick.page, value: pick.value })),
@@ -682,6 +888,15 @@ describe("review approval", () => {
     return { customerId, documentId: required(document.rows[0]?.id), hash };
   }
 
+  async function approvedNow(customerId: string, invoiceId: string, runId: string): Promise<boolean> {
+    const row = await owner.query<{ approved: boolean; fresh: boolean }>(
+      `SELECT invoice_is_approved($1::uuid, $2::uuid) AS approved,
+              rules_run_is_fresh($1::uuid, $3::uuid) AS fresh`,
+      [customerId, invoiceId, runId],
+    );
+    return row.rows[0]?.approved === true && row.rows[0]?.fresh === true;
+  }
+
   async function revision(invoiceId: string): Promise<string> {
     const row = await owner.query<{ review_revision: string }>(
       `SELECT review_revision::text AS review_revision FROM "Invoice" WHERE id = $1`,
@@ -705,7 +920,24 @@ describe("review approval", () => {
       await owner.query(
         `INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
          VALUES ($1, 'Ada', 'review_decision', $2::jsonb)`,
-        [customerId, JSON.stringify({ document_hash: hash, outcome: "approved", review_policy: "review-v1" })],
+        [customerId, JSON.stringify({
+          document_hash: hash,
+          element_key: "charge_lines",
+          extracted_text: null,
+          outcome: "approved",
+          page: null,
+          decided_by: "Ada",
+          decided_at: "2026-12-01T12:00:00.000Z",
+          review_policy: "review-v1",
+        })],
+      );
+      await owner.query(
+        `UPDATE "Invoice" i
+         SET approved_revision = i.review_revision
+         FROM "Document" d
+         WHERE d.id = i.document_id AND d.customer_id = i.customer_id
+           AND i.customer_id = $1 AND d.sha256 = $2`,
+        [customerId, hash],
       );
       await owner.query("COMMIT");
     } catch (error) {
@@ -796,24 +1028,38 @@ function snapshot(value: string, page: number | null, extraction: string): Recor
 function snapshotOf(value: unknown): FieldSnapshot | null {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
   const row = value as Record<string, unknown>;
+  if (typeof row.value !== "string") return null;
+  if (!("page" in row)) return null;
+  if (!(row.page === null || (typeof row.page === "number" && Number.isInteger(row.page)))) return null;
+  if (typeof row.field_version !== "number" || !Number.isInteger(row.field_version)) return null;
+  if (!("extraction_id" in row)) return null;
+  if (!(row.extraction_id === null || typeof row.extraction_id === "string")) return null;
   return {
-    value: typeof row.value === "string" ? row.value : "",
-    page: typeof row.page === "number" ? row.page : null,
-    fieldVersion: typeof row.field_version === "number" ? row.field_version : Number(row.field_version),
-    extractionId: typeof row.extraction_id === "string" ? row.extraction_id : null,
+    value: row.value,
+    page: row.page,
+    fieldVersion: row.field_version,
+    extractionId: row.extraction_id,
   };
+}
+
+function fieldCheck(field: { status?: unknown; field_version?: unknown; snapshot?: unknown } | null): {
+  status: string;
+  fieldVersion: number;
+  snapshot: FieldSnapshot | null;
+} | null {
+  if (field === null || typeof field.status !== "string") return null;
+  if (typeof field.field_version !== "number" || !Number.isInteger(field.field_version)) return null;
+  return { status: field.status, fieldVersion: field.field_version, snapshot: snapshotOf(field.snapshot) };
 }
 
 function headerField(raw: unknown, columnValue: string): FieldCheck | null {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
   const row = raw as Record<string, unknown>;
-  return {
-    status: typeof row.status === "string" ? row.status : "",
-    fieldVersion: typeof row.field_version === "number" ? row.field_version : Number(row.field_version),
-    page: typeof row.page === "number" ? row.page : null,
-    value: columnValue,
-    snapshot: snapshotOf(row.snapshot),
-  };
+  const field = fieldCheck({ status: row.status, field_version: row.field_version, snapshot: row.snapshot });
+  if (field === null) return null;
+  if (!("page" in row)) return null;
+  if (!(row.page === null || (typeof row.page === "number" && Number.isInteger(row.page)))) return null;
+  return { ...field, page: row.page, value: columnValue };
 }
 
 function headerVerification(extraction: string): Record<string, unknown> {
@@ -854,10 +1100,16 @@ async function storeReady(
     occurrenceIds?: string[];
     predecessorLineIds?: string[];
     conflicts?: { key: string; values: { text: string; page: number }[] }[];
+    lineCurrency?: string;
+    unreadable?: boolean;
+    lines?: boolean;
   } = {},
 ): Promise<string> {
   const elements = ELEMENT_KEYS.map((key) => {
     if (key === "earliest_return_date") return { key, state: "not_applicable", page: null, grounded: null };
+    if (options.unreadable === true && key === "bl_number") {
+      return { key, state: "unreadable", text: "seen", value: "seen", page: 1, grounded: true };
+    }
     return { key, state: "present", text: "seen", value: "seen", page: 1, grounded: true };
   });
   const stored = await db.query<{ id: string }>(`SELECT store_extraction($1::jsonb) AS id`, [
@@ -881,7 +1133,7 @@ async function storeReady(
         currency: { page: 1, grounded: true },
       },
       elements,
-      lines: [{
+      lines: options.lines === false ? [] : [{
         line_id: "ln_1",
         container: "SLLU0000027",
         charge: "demurrage",
@@ -890,7 +1142,7 @@ async function storeReady(
         days: 2,
         rate: "10.00",
         amount: "20.00",
-        currency: "USD",
+        currency: options.lineCurrency ?? "USD",
         grounded: options.lineGrounded ?? true,
         container_page: 1,
         charge_page: 1,
@@ -900,8 +1152,8 @@ async function storeReady(
         rate_page: 1,
         amount_page: 1,
         field_grounded: fieldGrounded(options.amountGrounded ?? true),
-        occurrence_ids: options.occurrenceIds ?? [],
-        predecessor_line_ids: options.predecessorLineIds ?? [],
+        occurrence_ids: options.occurrenceIds ?? null,
+        predecessor_line_ids: options.predecessorLineIds ?? null,
       }],
     }),
   ]);
@@ -984,4 +1236,108 @@ function quoteIdent(value: string): string {
 
 function duplicate(error: unknown): boolean {
   return typeof error === "object" && error !== null && "code" in error && error.code === "42P04";
+}
+
+describe("part 2 backfill migration", () => {
+  it("runs the migration on an extract-v1 element corrected after part 1", async () => {
+    const base = new URL(testDatabaseUrl());
+    base.pathname = "/dd_review_backfill_test";
+    const url = base.toString();
+    await dropDatabase(url);
+    await ensureDatabase(url);
+    await ensureAppRole(url);
+    await ensurePortalRoles(url);
+    const db = new Client({ connectionString: url });
+    await db.connect();
+    try {
+      await db.query(
+        `CREATE TABLE "_prisma_migrations" (
+           id varchar(36) PRIMARY KEY,
+           checksum varchar(64) NOT NULL,
+           finished_at timestamptz,
+           migration_name varchar(255) NOT NULL,
+           logs text,
+           rolled_back_at timestamptz,
+           started_at timestamptz NOT NULL DEFAULT now(),
+           applied_steps_count integer NOT NULL DEFAULT 0
+         )`,
+      );
+      const dir = path.join(webRoot, "prisma/migrations");
+      const names = fs.readdirSync(dir).filter((name) => fs.existsSync(path.join(dir, name, "migration.sql"))).sort();
+      const part2 = "20261202140000_review_approval";
+      for (const name of names) {
+        if (name === part2) continue;
+        await db.query(fs.readFileSync(path.join(dir, name, "migration.sql"), "utf8"));
+      }
+      const hash = (randomUUID().replace(/-/g, "") + randomUUID().replace(/-/g, "")).slice(0, 64);
+      const customer = await db.query<{ id: string }>(
+        `INSERT INTO "Customer" (config_id, display_name) VALUES ('cfg-backfill', 'Backfill') RETURNING id`,
+      );
+      const customerId = required(customer.rows[0]?.id);
+      const document = await db.query<{ id: string }>(
+        `INSERT INTO "Document" (customer_id, sha256, byte_size) VALUES ($1, $2, 32) RETURNING id`,
+        [customerId, hash],
+      );
+      const stored = await db.query<{ id: string }>(`SELECT store_extraction($1::jsonb) AS id`, [
+        JSON.stringify({
+          customer_id: customerId,
+          document_id: required(document.rows[0]?.id),
+          invoice_number: "SYN-BACKFILL",
+          billing_party: "Sample",
+          billed_party: "Buyer",
+          currency: "USD",
+          page_count: 1,
+          unresolved: [],
+          extraction_record: extractionRecord(extractionId(40), [1]),
+          elements: [
+            { key: "bl_number", state: "present", text: "ORIGIN", value: "ORIGIN", page: 1, grounded: true },
+            { key: "invoice_date", state: "present", text: "2026-02-25", value: "2026-02-25", page: 1, grounded: true },
+          ],
+          lines: [],
+        }),
+      ]);
+      const invoiceId = required(stored.rows[0]?.id);
+      await db.query(
+        `UPDATE "ElementValue"
+         SET text = 'CHANGED', value = 'CHANGED', since_revision = since_revision + 1
+         WHERE invoice_id = $1 AND element_key = 'bl_number'`,
+        [invoiceId],
+      );
+      await db.query(fs.readFileSync(path.join(dir, part2, "migration.sql"), "utf8"));
+      const rows = await db.query<{ element_key: string; status: string; grounded: boolean; text: string }>(
+        `SELECT element_key, verification_status AS status, grounded, text
+         FROM "ElementValue" WHERE invoice_id = $1 ORDER BY element_key`,
+        [invoiceId],
+      );
+      expect(rows.rows).toEqual([
+        { element_key: "bl_number", status: "needs_reground", grounded: true, text: "CHANGED" },
+        { element_key: "invoice_date", status: "automatic", grounded: true, text: "2026-02-25" },
+      ]);
+      const origin = await db.query<{ text: string; grounded: boolean }>(
+        `SELECT text, grounded FROM "ElementValueOrigin" WHERE invoice_id = $1 AND element_key = 'bl_number'`,
+        [invoiceId],
+      );
+      expect(origin.rows[0]).toEqual({ text: "ORIGIN", grounded: true });
+    } finally {
+      await db.end();
+    }
+  }, 180_000);
+});
+
+async function ensurePortalRoles(url: string): Promise<void> {
+  const admin = new Client({ connectionString: url });
+  await admin.connect();
+  try {
+    for (const statement of [
+      "CREATE ROLE dd_portal LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT",
+      "CREATE ROLE dd_portal_reader NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT",
+      "CREATE ROLE dd_portal_lookup NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT",
+    ]) {
+      await queryIgnoringDuplicateRole(admin, statement);
+    }
+    await admin.query("GRANT dd_portal_reader TO CURRENT_USER");
+    await admin.query("GRANT dd_portal_lookup TO CURRENT_USER");
+  } finally {
+    await admin.end();
+  }
 }

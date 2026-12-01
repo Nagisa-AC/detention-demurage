@@ -63,6 +63,7 @@ export const savedDecisionSchema = z.strictObject({
   party_id: z.string().min(1).exactOptional(),
   settings_version: z.int().positive().exactOptional(),
   review_policy: z.literal(REVIEW_POLICY).exactOptional(),
+  invoice_id: z.string().min(1).exactOptional(),
 });
 
 export type SavedDecision = z.infer<typeof savedDecisionSchema>;

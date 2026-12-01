@@ -111,8 +111,18 @@ export function readDecisions(payloads: readonly unknown[], documentHash: string
   return decisions;
 }
 
-export function isApproved(decisions: readonly SavedDecision[]): boolean {
-  return decisions.some((decision) => decisionApproves(decision));
+/** Current approval: the stored revision still matches, and a review-v1 event covers this invoice. */
+export function isApproved(input: {
+  approvedRevision: string | null;
+  reviewRevision: string;
+  decisions: readonly SavedDecision[];
+  invoiceId?: string;
+}): boolean {
+  if (input.approvedRevision === null || input.approvedRevision !== input.reviewRevision) return false;
+  return input.decisions.some((decision) => {
+    if (!decisionApproves(decision)) return false;
+    return decision.invoice_id === undefined || input.invoiceId === undefined || decision.invoice_id === input.invoiceId;
+  });
 }
 
 /**
@@ -200,11 +210,12 @@ export function buildDecision(input: {
   header: ReviewHeader;
   rows: readonly StoredElement[];
   prior: readonly SavedDecision[];
+  approved: boolean;
   actor: string;
   at: string;
   command: DecisionCommand;
 }): SavedDecision {
-  if (isApproved(input.prior)) throw new ReviewError("This invoice is already approved.");
+  if (input.approved) throw new ReviewError("This invoice is already approved.");
   const packed = elementRecord(input.rows);
   const row = packed.byKey.get(input.command.key);
   if (row === undefined) throw new ReviewError(`Missing ${input.command.key}.`);
@@ -252,11 +263,12 @@ export function approvalDecision(input: {
   header: ReviewHeader;
   rows: readonly StoredElement[];
   prior: readonly SavedDecision[];
+  approved: boolean;
   acknowledgedPages: readonly number[];
   actor: string;
   at: string;
 }): SavedDecision {
-  if (isApproved(input.prior)) throw new ReviewError("This invoice is already approved.");
+  if (input.approved) throw new ReviewError("This invoice is already approved.");
   if (!pagesCovered(input.acknowledgedPages, input.header.pageCount)) {
     throw new ReviewError("View every page before approving.");
   }
@@ -304,6 +316,8 @@ export type QueueSource = {
   documentHash: string;
   rows: readonly StoredElement[];
   decisions: readonly unknown[];
+  /** From invoice_is_approved. A review-v1 event alone is not a current approval. */
+  approved: boolean;
 };
 
 /** Invoices with no approval, oldest first, with the open-element count. */
@@ -312,7 +326,7 @@ export function reviewQueue(invoices: readonly QueueSource[], runs: readonly Fin
   const open: QueueInvoice[] = [];
   for (const invoice of invoices) {
     const decisions = readDecisions(invoice.decisions, invoice.documentHash);
-    if (isApproved(decisions)) continue;
+    if (invoice.approved) continue;
     let openCount: number = ELEMENT_KEYS.length;
     try {
       openCount = presentReview({

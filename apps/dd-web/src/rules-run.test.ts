@@ -553,6 +553,7 @@ function recording(
             sha256: invoice.hash,
             biller_id: invoice.billerId === undefined ? BILLER : invoice.billerId,
             review_revision: "0",
+            approved: invoice.decisions.some((decision) => decision.outcome === "approved" && decision.review_policy === "review-v1"),
           })) as unknown as T[],
         };
       }

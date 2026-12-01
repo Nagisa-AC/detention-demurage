@@ -63,8 +63,8 @@ export type SavedLine = {
   ratePage: number;
   amountPage: number;
   fieldGrounded: LineFieldGrounding;
-  occurrenceIds: string[];
-  predecessorLineIds: string[];
+  occurrenceIds: string[] | null;
+  predecessorLineIds: string[] | null;
 };
 
 export type SavedRead = {
@@ -243,8 +243,8 @@ function savedLine(line: StitchedChargeLine, currency: string, pageTexts: readon
     ratePage: requiredPage(rate.page),
     amountPage: requiredPage(line.amount.page),
     fieldGrounded,
-    occurrenceIds: [],
-    predecessorLineIds: [],
+    occurrenceIds: null,
+    predecessorLineIds: null,
   };
 }
 

@@ -1,7 +1,13 @@
--- H2b part 2. Stop the worker before applying this.
--- store_extraction now requires a grounding boolean for each printed line field.
--- After it is applied, merge and deploy the worker. The staff app does not need a deploy.
--- approve_invoice still refuses every approval with the pause sentence.
+-- H2b part 2. Approval stays paused. Rollout, by hand:
+-- 1. Stop the worker.
+-- 2. Close the staff app.
+-- 3. Apply this migration.
+-- 4. Merge, so the web app deploys.
+-- 5. Deploy the worker.
+-- 6. Confirm a fresh upload, a staff decision, approval still paused,
+--    and real per-field grounding values on the new invoice's lines.
+-- store_extraction requires a grounding boolean for each printed line field.
+-- A line currency that differs from the invoice currency is refused.
 
 -- ---------------------------------------------------------------------------
 -- Columns
@@ -29,8 +35,9 @@ ALTER TABLE "ChargeLine" ADD COLUMN to_grounded boolean;
 ALTER TABLE "ChargeLine" ADD COLUMN days_grounded boolean;
 ALTER TABLE "ChargeLine" ADD COLUMN rate_grounded boolean;
 ALTER TABLE "ChargeLine" ADD COLUMN amount_grounded boolean;
-ALTER TABLE "ChargeLine" ADD COLUMN occurrence_ids text[] NOT NULL DEFAULT ARRAY[]::text[];
-ALTER TABLE "ChargeLine" ADD COLUMN predecessor_line_ids text[] NOT NULL DEFAULT ARRAY[]::text[];
+-- Null lineage means the provenance is unknown. An empty array is a real claim that there were none.
+ALTER TABLE "ChargeLine" ADD COLUMN occurrence_ids text[];
+ALTER TABLE "ChargeLine" ADD COLUMN predecessor_line_ids text[];
 ALTER TABLE "ChargeLine" ADD COLUMN field_verification jsonb NOT NULL DEFAULT '{}'::jsonb;
 
 ALTER TABLE "ChargeLineOrigin" ADD COLUMN charge_page integer;
@@ -41,11 +48,15 @@ ALTER TABLE "ChargeLineOrigin" ADD COLUMN to_grounded boolean;
 ALTER TABLE "ChargeLineOrigin" ADD COLUMN days_grounded boolean;
 ALTER TABLE "ChargeLineOrigin" ADD COLUMN rate_grounded boolean;
 ALTER TABLE "ChargeLineOrigin" ADD COLUMN amount_grounded boolean;
-ALTER TABLE "ChargeLineOrigin" ADD COLUMN occurrence_ids text[] NOT NULL DEFAULT ARRAY[]::text[];
-ALTER TABLE "ChargeLineOrigin" ADD COLUMN predecessor_line_ids text[] NOT NULL DEFAULT ARRAY[]::text[];
+ALTER TABLE "ChargeLineOrigin" ADD COLUMN occurrence_ids text[];
+ALTER TABLE "ChargeLineOrigin" ADD COLUMN predecessor_line_ids text[];
 
 ALTER TABLE "ChargeLineVersion" ADD COLUMN charge_page integer;
 ALTER TABLE "ChargeLineVersion" ADD COLUMN field_verification jsonb NOT NULL DEFAULT '{}'::jsonb;
+
+ALTER TABLE "ElementValueVersion" ADD COLUMN verification_status text;
+ALTER TABLE "ElementValueVersion" ADD COLUMN field_version bigint;
+ALTER TABLE "ElementValueVersion" ADD COLUMN verification_snapshot jsonb;
 
 ALTER TABLE "FindingStatus" ADD COLUMN mismatch_note text;
 
@@ -115,9 +126,21 @@ IMMUTABLE
 AS $$
   SELECT CASE
     WHEN p_state = 'not_applicable' THEN 'not_applicable'
+    -- Printed text on an unreadable element is not a verification.
+    WHEN p_state = 'unreadable' THEN 'needs_reground'
     WHEN p_grounded IS TRUE THEN 'automatic'
     WHEN p_grounded IS FALSE THEN 'ungrounded'
     ELSE 'needs_reground'
+  END;
+$$;
+
+CREATE FUNCTION jsonb_integer(p_value jsonb) RETURNS integer
+LANGUAGE sql
+IMMUTABLE
+AS $$
+  SELECT CASE
+    WHEN p_value IS NULL OR jsonb_typeof(p_value) <> 'number' OR p_value::text !~ '^[0-9]+$' THEN NULL
+    ELSE (p_value::text)::integer
   END;
 $$;
 
@@ -131,47 +154,99 @@ CREATE FUNCTION field_snapshot_matches(
 LANGUAGE sql
 IMMUTABLE
 AS $$
-  SELECT p_snapshot IS NOT NULL
+  SELECT COALESCE(
+    p_snapshot IS NOT NULL
     AND jsonb_typeof(p_snapshot) = 'object'
-    AND p_snapshot->>'value' IS NOT DISTINCT FROM p_value
-    AND p_snapshot->'page' IS NOT DISTINCT FROM CASE WHEN p_page IS NULL THEN 'null'::jsonb ELSE to_jsonb(p_page) END
-    AND (p_snapshot->>'field_version')::bigint IS NOT DISTINCT FROM p_field_version
-    AND p_snapshot->>'extraction_id' IS NOT DISTINCT FROM p_extraction;
+    AND jsonb_typeof(p_snapshot->'value') = 'string'
+    AND p_snapshot->>'value' = p_value
+    AND (
+      (p_page IS NULL AND p_snapshot->'page' = 'null'::jsonb)
+      OR (p_page IS NOT NULL AND jsonb_integer(p_snapshot->'page') = p_page)
+    )
+    AND p_field_version IS NOT NULL
+    AND jsonb_integer(p_snapshot->'field_version') = p_field_version
+    AND (
+      (p_extraction IS NULL AND p_snapshot->'extraction_id' = 'null'::jsonb)
+      OR (p_extraction IS NOT NULL AND jsonb_typeof(p_snapshot->'extraction_id') = 'string' AND p_snapshot->>'extraction_id' = p_extraction)
+    ),
+    false
+  );
 $$;
 
 CREATE FUNCTION line_field_ready(
   p_field jsonb,
   p_value text,
   p_page integer,
-  p_extraction text
+  p_extraction text,
+  p_page_count integer
 ) RETURNS boolean
 LANGUAGE sql
 IMMUTABLE
 AS $$
-  SELECT p_field->>'status' IN ('automatic', 'verified', 'corrected')
+  SELECT COALESCE(
+    p_field IS NOT NULL
+    AND jsonb_typeof(p_field) = 'object'
+    AND jsonb_typeof(p_field->'status') = 'string'
+    AND p_field->>'status' IN ('automatic', 'verified', 'corrected')
+    AND jsonb_integer(p_field->'field_version') IS NOT NULL
     AND COALESCE(btrim(p_value), '') <> ''
+    AND p_page IS NOT NULL
+    AND p_page_count IS NOT NULL
+    AND p_page >= 1
+    AND p_page <= p_page_count
     AND field_snapshot_matches(
       p_field->'snapshot',
       p_value,
       p_page,
-      (p_field->>'field_version')::bigint,
+      jsonb_integer(p_field->'field_version')::bigint,
       p_extraction
-    );
+    ),
+    false
+  );
 $$;
 
-CREATE FUNCTION header_field_ready(p_field jsonb, p_value text, p_extraction text) RETURNS boolean
+CREATE FUNCTION header_field_ready(p_field jsonb, p_value text, p_extraction text, p_page_count integer) RETURNS boolean
 LANGUAGE sql
 IMMUTABLE
 AS $$
   SELECT line_field_ready(
     p_field,
     p_value,
-    CASE
-      WHEN p_field IS NULL OR p_field->'page' IS NULL OR p_field->'page' = 'null'::jsonb THEN NULL
-      ELSE (p_field->>'page')::integer
-    END,
-    p_extraction
+    jsonb_integer(p_field->'page'),
+    p_extraction,
+    p_page_count
   );
+$$;
+
+-- The page list is exactly 1..page_count, once each, and pdf_page_count agrees.
+CREATE FUNCTION page_set_is_exact(p_pages jsonb, p_page_count integer, p_pdf_count jsonb) RETURNS boolean
+LANGUAGE plpgsql
+IMMUTABLE
+AS $$
+DECLARE
+  v_item jsonb;
+  v_seen integer[] := ARRAY[]::integer[];
+  v_page integer;
+BEGIN
+  IF p_page_count IS NULL OR p_page_count < 1 THEN
+    RETURN false;
+  END IF;
+  IF jsonb_integer(p_pdf_count) IS DISTINCT FROM p_page_count THEN
+    RETURN false;
+  END IF;
+  IF p_pages IS NULL OR jsonb_typeof(p_pages) <> 'array' OR jsonb_array_length(p_pages) <> p_page_count THEN
+    RETURN false;
+  END IF;
+  FOR v_item IN SELECT value FROM jsonb_array_elements(p_pages)
+  LOOP
+    v_page := jsonb_integer(v_item);
+    IF v_page IS NULL OR v_page < 1 OR v_page > p_page_count OR v_page = ANY (v_seen) THEN
+      RETURN false;
+    END IF;
+    v_seen := array_append(v_seen, v_page);
+  END LOOP;
+  RETURN cardinality(v_seen) = p_page_count;
+END;
 $$;
 
 -- Every customer is an importer until a shipment says otherwise.
@@ -184,7 +259,8 @@ CREATE FUNCTION element_review_ready(
   p_status text,
   p_field_version bigint,
   p_snapshot jsonb,
-  p_extraction text
+  p_extraction text,
+  p_page_count integer
 ) RETURNS boolean
 LANGUAGE plpgsql
 IMMUTABLE
@@ -198,23 +274,31 @@ BEGIN
     WHEN p_state IN ('confirmed_absent', 'not_applicable', 'suggested_absent') THEN NULL
     ELSE p_page
   END;
-  IF NOT field_snapshot_matches(
+  IF field_snapshot_matches(
     p_snapshot,
     element_normalized_value(p_state, p_text, p_value),
     v_page,
     p_field_version,
     p_extraction
-  ) THEN
+  ) IS NOT TRUE THEN
     RETURN false;
   END IF;
   IF p_state = 'not_applicable' THEN
-    RETURN NOT v_applies AND p_status = 'not_applicable';
+    RETURN v_applies IS NOT TRUE AND p_status = 'not_applicable';
   END IF;
   IF p_state = 'confirmed_absent' THEN
-    RETURN v_applies AND p_status = 'confirmed_absent';
+    RETURN v_applies IS TRUE AND p_status = 'confirmed_absent';
   END IF;
-  IF p_state IN ('present', 'unreadable') THEN
-    RETURN v_applies AND p_status IN ('automatic', 'verified', 'corrected');
+  IF p_state = 'unreadable' THEN
+    RETURN false;
+  END IF;
+  IF p_state = 'present' THEN
+    RETURN v_applies IS TRUE
+      AND p_status IN ('automatic', 'verified', 'corrected')
+      AND p_page IS NOT NULL
+      AND p_page_count IS NOT NULL
+      AND p_page >= 1
+      AND p_page <= p_page_count;
   END IF;
   RETURN false;
 END;
@@ -246,23 +330,41 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION text_array_or_empty(p_value jsonb) RETURNS text[]
+-- Null means the lineage was not recorded. Never invent an empty list.
+CREATE FUNCTION text_array_or_unknown(p_value jsonb) RETURNS text[]
 LANGUAGE sql
 IMMUTABLE
 AS $$
   SELECT CASE
-    WHEN p_value IS NULL OR jsonb_typeof(p_value) <> 'array' THEN ARRAY[]::text[]
-    ELSE COALESCE(ARRAY(SELECT jsonb_array_elements_text(p_value)), ARRAY[]::text[])
+    WHEN p_value IS NULL OR jsonb_typeof(p_value) = 'null' OR jsonb_typeof(p_value) <> 'array' THEN NULL
+    ELSE ARRAY(SELECT jsonb_array_elements_text(p_value))
   END;
 $$;
 
 -- ---------------------------------------------------------------------------
--- Backfill. Line fields are needs_reground. Element grounding is used only
--- on an extract-v1 invoice. Grounded flags are not rewritten.
+-- Backfill. A status of automatic or ungrounded is used only when the current
+-- field still matches its ElementValueOrigin on an extract-v1 invoice.
+-- A field changed after that origin starts as needs_reground.
+-- An unreadable element is never automatic. Grounded flags are not rewritten.
+-- Line fields are needs_reground. The line-level grounded flag is not an input.
 -- ---------------------------------------------------------------------------
 
 UPDATE "ElementValue" e
-SET verification_status = element_backfill_status(i.extraction_record->>'extraction_policy', e.grounded),
+SET verification_status = CASE
+      WHEN e.state = 'unreadable' THEN 'needs_reground'
+      WHEN EXISTS (
+        SELECT 1
+        FROM "ElementValueOrigin" o
+        WHERE o.customer_id = e.customer_id
+          AND o.invoice_id = e.invoice_id
+          AND o.element_key = e.element_key
+          AND o.state IS NOT DISTINCT FROM e.state
+          AND o.text IS NOT DISTINCT FROM e.text
+          AND o.value IS NOT DISTINCT FROM e.value
+          AND o.page IS NOT DISTINCT FROM e.page
+      ) THEN element_backfill_status(i.extraction_record->>'extraction_policy', e.grounded)
+      ELSE 'needs_reground'
+    END,
     field_version = 1,
     verification_snapshot = jsonb_build_object(
       'value', element_normalized_value(e.state, e.text, e.value),
@@ -271,7 +373,8 @@ SET verification_status = element_backfill_status(i.extraction_record->>'extract
       'extraction_id', i.extraction_record->>'extraction_id'
     )
 FROM "Invoice" i
-WHERE i.id = e.invoice_id;
+WHERE i.id = e.invoice_id
+  AND i.customer_id = e.customer_id;
 
 UPDATE "ChargeLine" l
 SET field_verification = jsonb_build_object(
@@ -413,7 +516,10 @@ BEGIN
   IF NEW.state IS NOT DISTINCT FROM OLD.state
      AND NEW.text IS NOT DISTINCT FROM OLD.text
      AND NEW.value IS NOT DISTINCT FROM OLD.value
-     AND NEW.page IS NOT DISTINCT FROM OLD.page THEN
+     AND NEW.page IS NOT DISTINCT FROM OLD.page
+     AND NEW.verification_status IS NOT DISTINCT FROM OLD.verification_status
+     AND NEW.field_version IS NOT DISTINCT FROM OLD.field_version
+     AND NEW.verification_snapshot IS NOT DISTINCT FROM OLD.verification_snapshot THEN
     RETURN NEW;
   END IF;
   IF NEW.since_revision <= OLD.since_revision THEN
@@ -421,11 +527,18 @@ BEGIN
   END IF;
   INSERT INTO "ElementValueVersion" (
     element_value_id, customer_id, invoice_id, element_key, state, text, value, page, grounded,
-    region_x, region_y, region_w, region_h, effective_from, effective_to
+    region_x, region_y, region_w, region_h, effective_from, effective_to,
+    verification_status, field_version, verification_snapshot
   ) VALUES (
     OLD.id, OLD.customer_id, OLD.invoice_id, OLD.element_key, OLD.state, OLD.text, OLD.value, OLD.page, OLD.grounded,
-    OLD.region_x, OLD.region_y, OLD.region_w, OLD.region_h, OLD.since_revision, NEW.since_revision
+    OLD.region_x, OLD.region_y, OLD.region_w, OLD.region_h, OLD.since_revision, NEW.since_revision,
+    OLD.verification_status, OLD.field_version, OLD.verification_snapshot
   );
+  UPDATE "Invoice"
+  SET review_revision = NEW.since_revision
+  WHERE id = NEW.invoice_id
+    AND customer_id = NEW.customer_id
+    AND review_revision < NEW.since_revision;
   RETURN NEW;
 END;
 $$;
@@ -469,7 +582,8 @@ BEGIN
      AND NEW.to_page IS NOT DISTINCT FROM OLD.to_page
      AND NEW.days_page IS NOT DISTINCT FROM OLD.days_page
      AND NEW.rate_page IS NOT DISTINCT FROM OLD.rate_page
-     AND NEW.amount_page IS NOT DISTINCT FROM OLD.amount_page THEN
+     AND NEW.amount_page IS NOT DISTINCT FROM OLD.amount_page
+     AND NEW.field_verification IS NOT DISTINCT FROM OLD.field_verification THEN
     RETURN NEW;
   END IF;
   IF NEW.since_revision <= OLD.since_revision THEN
@@ -485,6 +599,11 @@ BEGIN
     OLD.days_page, OLD.rate_page, OLD.amount_page, OLD.retired, OLD.since_revision, NEW.since_revision,
     OLD.charge_page, OLD.field_verification
   );
+  UPDATE "Invoice"
+  SET review_revision = NEW.since_revision
+  WHERE id = NEW.invoice_id
+    AND customer_id = NEW.customer_id
+    AND review_revision < NEW.since_revision;
   RETURN NEW;
 END;
 $$;
@@ -636,6 +755,9 @@ BEGIN
        OR jsonb_typeof(v_item->'field_grounded'->'amount') IS DISTINCT FROM 'boolean' THEN
       RAISE EXCEPTION 'Each line field needs a grounding result.';
     END IF;
+    IF v_item->>'currency' IS DISTINCT FROM p_payload->>'currency' THEN
+      RAISE EXCEPTION 'A line currency has to match the invoice currency.';
+    END IF;
     INSERT INTO "ChargeLine" (
       customer_id, invoice_id, line_id, container, charge, charged_from, charged_to,
       days, rate, amount, currency, grounded, container_page, charge_page, from_page, to_page, days_page,
@@ -672,8 +794,8 @@ BEGIN
       (v_item->'field_grounded'->>'days')::boolean,
       (v_item->'field_grounded'->>'rate')::boolean,
       (v_item->'field_grounded'->>'amount')::boolean,
-      text_array_or_empty(v_item->'occurrence_ids'),
-      text_array_or_empty(v_item->'predecessor_line_ids'),
+      text_array_or_unknown(v_item->'occurrence_ids'),
+      text_array_or_unknown(v_item->'predecessor_line_ids'),
       jsonb_build_object(
         'container', field_verification((v_item->'field_grounded'->>'container')::boolean, v_item->>'container', NULLIF(v_item->>'container_page', '')::integer, v_extraction),
         'charge', field_verification((v_item->'field_grounded'->>'charge')::boolean, v_item->>'charge', NULLIF(v_item->>'charge_page', '')::integer, v_extraction),
@@ -764,6 +886,11 @@ BEGIN
   END IF;
   v_picked := p_pick IS NOT NULL AND p_pick <> 'null'::jsonb;
   IF v_picked THEN
+    IF jsonb_typeof(p_pick) IS DISTINCT FROM 'object'
+       OR jsonb_integer(p_pick->'page') IS NULL
+       OR jsonb_typeof(p_pick->'value') IS DISTINCT FROM 'string' THEN
+      RAISE EXCEPTION 'That conflict candidate is not on the invoice.';
+    END IF;
     IF NOT EXISTS (
       SELECT 1
       FROM "Invoice" i
@@ -771,10 +898,14 @@ BEGIN
       CROSS JOIN LATERAL jsonb_array_elements(conflict->'values') AS sighting
       WHERE i.id = p_invoice
         AND conflict->>'key' = p_key
-        AND (sighting->>'page')::integer = (p_pick->>'page')::integer
+        AND jsonb_integer(sighting->'page') = jsonb_integer(p_pick->'page')
         AND sighting->>'text' = p_pick->>'value'
     ) THEN
       RAISE EXCEPTION 'That conflict candidate is not on the invoice.';
+    END IF;
+    IF p_text IS DISTINCT FROM p_pick->>'value'
+       OR p_page IS DISTINCT FROM jsonb_integer(p_pick->'page') THEN
+      RAISE EXCEPTION 'A conflict pick has to be the saved text and page.';
     END IF;
     IF EXISTS (
       SELECT 1 FROM "ElementConflictPick"
@@ -956,7 +1087,9 @@ BEGIN
   FOR v_key, v_item IN SELECT key, value FROM jsonb_each(v_merged)
   LOOP
     v_invoice := (v_item->>'invoice_id')::uuid;
-    SELECT review_revision + 1 INTO v_next FROM "Invoice" WHERE id = v_invoice;
+    SELECT (item->>'review_revision')::bigint + 1 INTO v_next
+    FROM jsonb_array_elements(COALESCE(p_edits->'expected', '[]'::jsonb)) AS item
+    WHERE (item->>'invoice_id')::uuid = v_invoice;
     SELECT (
       (CASE WHEN v_item ? 'container' THEN v_item->>'container' ELSE container END) IS DISTINCT FROM container
       OR (CASE WHEN v_item ? 'charge' THEN v_item->>'charge' ELSE charge END) IS DISTINCT FROM charge
@@ -987,6 +1120,18 @@ BEGIN
       AND retired = false;
     IF NOT FOUND THEN
       RAISE EXCEPTION 'That charge line was not found.';
+    END IF;
+    IF (
+      SELECT (CASE WHEN v_item ? 'currency' THEN v_item->>'currency' ELSE l.currency END)
+             IS DISTINCT FROM i.currency
+      FROM "ChargeLine" l
+      JOIN "Invoice" i ON i.id = l.invoice_id AND i.customer_id = l.customer_id
+      WHERE l.customer_id = p_customer
+        AND l.invoice_id = v_invoice
+        AND l.line_id = v_item->>'line_id'
+        AND l.retired = false
+    ) IS NOT FALSE THEN
+      RAISE EXCEPTION 'A line currency has to match the invoice currency.';
     END IF;
     IF v_diff THEN
       UPDATE "ChargeLine"
@@ -1053,7 +1198,9 @@ BEGIN
   FOR v_item IN SELECT value FROM jsonb_array_elements(COALESCE(p_edits->'retire', '[]'::jsonb))
   LOOP
     v_invoice := (v_item->>'invoice_id')::uuid;
-    SELECT review_revision + 1 INTO v_next FROM "Invoice" WHERE id = v_invoice;
+    SELECT (item->>'review_revision')::bigint + 1 INTO v_next
+    FROM jsonb_array_elements(COALESCE(p_edits->'expected', '[]'::jsonb)) AS item
+    WHERE (item->>'invoice_id')::uuid = v_invoice;
     UPDATE "ChargeLine"
     SET retired = true, since_revision = v_next
     WHERE customer_id = p_customer
@@ -1077,8 +1224,15 @@ BEGIN
   FOR v_item IN SELECT value FROM jsonb_array_elements(COALESCE(p_edits->'insert', '[]'::jsonb))
   LOOP
     v_invoice := (v_item->>'invoice_id')::uuid;
-    SELECT review_revision + 1 INTO v_next FROM "Invoice" WHERE id = v_invoice;
+    SELECT (item->>'review_revision')::bigint + 1 INTO v_next
+    FROM jsonb_array_elements(COALESCE(p_edits->'expected', '[]'::jsonb)) AS item
+    WHERE (item->>'invoice_id')::uuid = v_invoice;
     SELECT extraction_record->>'extraction_id' INTO v_extraction FROM "Invoice" WHERE id = v_invoice;
+    IF v_item->>'currency' IS DISTINCT FROM (
+      SELECT currency FROM "Invoice" WHERE id = v_invoice AND customer_id = p_customer
+    ) THEN
+      RAISE EXCEPTION 'A line currency has to match the invoice currency.';
+    END IF;
     SELECT COALESCE(MAX(substring(line_id FROM '^ln_([0-9]+)$')::integer), 0)
       INTO v_suffix
     FROM "ChargeLine"
@@ -1110,8 +1264,8 @@ BEGIN
       NULLIF(v_item->>'amount_page', '')::integer,
       false,
       v_next,
-      text_array_or_empty(v_item->'occurrence_ids'),
-      text_array_or_empty(v_item->'predecessor_line_ids'),
+      text_array_or_unknown(v_item->'occurrence_ids'),
+      text_array_or_unknown(v_item->'predecessor_line_ids'),
       jsonb_build_object(
         'container', field_verification(NULL, v_item->>'container', NULLIF(v_item->>'container_page', '')::integer, v_extraction),
         'charge', field_verification(NULL, v_item->>'charge', NULLIF(v_item->>'charge_page', '')::integer, v_extraction),
@@ -1149,7 +1303,13 @@ BEGIN
   END IF;
 
   FOREACH v_invoice IN ARRAY v_changed LOOP
-    UPDATE "Invoice" SET review_revision = review_revision + 1 WHERE id = v_invoice AND customer_id = p_customer;
+    UPDATE "Invoice"
+    SET review_revision = (
+      SELECT (item->>'review_revision')::bigint + 1
+      FROM jsonb_array_elements(COALESCE(p_edits->'expected', '[]'::jsonb)) AS item
+      WHERE (item->>'invoice_id')::uuid = v_invoice
+    )
+    WHERE id = v_invoice AND customer_id = p_customer;
     INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
     VALUES (
       p_customer,
@@ -1305,6 +1465,7 @@ DECLARE
   v_key text;
   v_element "ElementValue"%ROWTYPE;
   v_line "ChargeLine"%ROWTYPE;
+  v_live integer := 0;
   v_keys text[] := ARRAY[
     'bl_number', 'container_number', 'port_of_discharge', 'billed_party_basis',
     'invoice_date', 'invoice_due_date', 'free_time_days', 'free_time_start', 'free_time_end',
@@ -1331,30 +1492,25 @@ BEGIN
     RETURN false;
   END IF;
   v_pages := v_invoice.extraction_record->'page_set'->'pages';
-  IF jsonb_typeof(v_pages) IS DISTINCT FROM 'array' OR jsonb_array_length(v_pages) < 1 THEN
+  IF page_set_is_exact(v_pages, v_invoice.page_count, v_invoice.extraction_record->'page_set'->'pdf_page_count') IS NOT TRUE THEN
     RETURN false;
   END IF;
   FOR v_page IN SELECT value FROM jsonb_array_elements(v_pages)
   LOOP
-    IF jsonb_typeof(v_page) IS DISTINCT FROM 'number'
-       OR (v_page::text)::numeric <> trunc((v_page::text)::numeric)
-       OR (v_page::text)::integer < 1 THEN
-      RETURN false;
-    END IF;
     IF NOT EXISTS (
       SELECT 1 FROM "PageAcknowledgement" a
       WHERE a.invoice_id = p_invoice
         AND a.extraction_id = v_extraction::uuid
         AND a.reviewer_sub = p_reviewer
-        AND a.page = (v_page::text)::integer
+        AND a.page = jsonb_integer(v_page)
     ) THEN
       RETURN false;
     END IF;
   END LOOP;
-  IF NOT header_field_ready(v_invoice.header_verification->'invoice_number', v_invoice.invoice_number, v_extraction)
-     OR NOT header_field_ready(v_invoice.header_verification->'billing_party', v_invoice.billing_party, v_extraction)
-     OR NOT header_field_ready(v_invoice.header_verification->'billed_party', v_invoice.billed_party, v_extraction)
-     OR NOT header_field_ready(v_invoice.header_verification->'currency', v_invoice.currency, v_extraction) THEN
+  IF header_field_ready(v_invoice.header_verification->'invoice_number', v_invoice.invoice_number, v_extraction, v_invoice.page_count) IS NOT TRUE
+     OR header_field_ready(v_invoice.header_verification->'billing_party', v_invoice.billing_party, v_extraction, v_invoice.page_count) IS NOT TRUE
+     OR header_field_ready(v_invoice.header_verification->'billed_party', v_invoice.billed_party, v_extraction, v_invoice.page_count) IS NOT TRUE
+     OR header_field_ready(v_invoice.header_verification->'currency', v_invoice.currency, v_extraction, v_invoice.page_count) IS NOT TRUE THEN
     RETURN false;
   END IF;
   FOREACH v_key IN ARRAY v_keys LOOP
@@ -1364,7 +1520,7 @@ BEGIN
     IF NOT FOUND THEN
       RETURN false;
     END IF;
-    IF NOT element_review_ready(
+    IF element_review_ready(
       v_element.element_key,
       v_element.state,
       v_element.text,
@@ -1373,8 +1529,9 @@ BEGIN
       v_element.verification_status,
       v_element.field_version,
       v_element.verification_snapshot,
-      v_extraction
-    ) THEN
+      v_extraction,
+      v_invoice.page_count
+    ) IS NOT TRUE THEN
       RETURN false;
     END IF;
   END LOOP;
@@ -1382,27 +1539,36 @@ BEGIN
     SELECT * FROM "ChargeLine"
     WHERE invoice_id = p_invoice AND retired = false
   LOOP
-    IF NOT line_field_ready(v_line.field_verification->'container', v_line.container, v_line.container_page, v_extraction)
-       OR NOT line_field_ready(v_line.field_verification->'charge', v_line.charge, v_line.charge_page, v_extraction)
-       OR NOT line_field_ready(v_line.field_verification->'charged_from', v_line.charged_from::text, v_line.from_page, v_extraction)
-       OR NOT line_field_ready(v_line.field_verification->'charged_to', v_line.charged_to::text, v_line.to_page, v_extraction)
-       OR NOT line_field_ready(v_line.field_verification->'days', v_line.days::text, v_line.days_page, v_extraction)
-       OR NOT line_field_ready(v_line.field_verification->'rate', money_text(v_line.rate), v_line.rate_page, v_extraction)
-       OR NOT line_field_ready(v_line.field_verification->'amount', money_text(v_line.amount), v_line.amount_page, v_extraction) THEN
+    v_live := v_live + 1;
+    IF v_line.currency IS DISTINCT FROM v_invoice.currency
+       OR line_field_ready(v_line.field_verification->'container', v_line.container, v_line.container_page, v_extraction, v_invoice.page_count) IS NOT TRUE
+       OR line_field_ready(v_line.field_verification->'charge', v_line.charge, v_line.charge_page, v_extraction, v_invoice.page_count) IS NOT TRUE
+       OR line_field_ready(v_line.field_verification->'charged_from', v_line.charged_from::text, v_line.from_page, v_extraction, v_invoice.page_count) IS NOT TRUE
+       OR line_field_ready(v_line.field_verification->'charged_to', v_line.charged_to::text, v_line.to_page, v_extraction, v_invoice.page_count) IS NOT TRUE
+       OR line_field_ready(v_line.field_verification->'days', v_line.days::text, v_line.days_page, v_extraction, v_invoice.page_count) IS NOT TRUE
+       OR line_field_ready(v_line.field_verification->'rate', money_text(v_line.rate), v_line.rate_page, v_extraction, v_invoice.page_count) IS NOT TRUE
+       OR line_field_ready(v_line.field_verification->'amount', money_text(v_line.amount), v_line.amount_page, v_extraction, v_invoice.page_count) IS NOT TRUE THEN
       RETURN false;
     END IF;
   END LOOP;
+  IF v_live < 1 THEN
+    RETURN false;
+  END IF;
   IF v_invoice.element_conflicts IS NOT NULL AND jsonb_typeof(v_invoice.element_conflicts) = 'array' THEN
     IF EXISTS (
       SELECT 1
       FROM jsonb_array_elements(v_invoice.element_conflicts) AS conflict
-      WHERE NOT EXISTS (
+      WHERE jsonb_typeof(conflict) IS DISTINCT FROM 'object'
+         OR jsonb_typeof(conflict->'values') IS DISTINCT FROM 'array'
+         OR NOT EXISTS (
         SELECT 1
         FROM "ElementConflictPick" pick
         CROSS JOIN LATERAL jsonb_array_elements(conflict->'values') AS sighting
         WHERE pick.invoice_id = p_invoice
           AND pick.element_key = conflict->>'key'
-          AND pick.page = (sighting->>'page')::integer
+          AND jsonb_typeof(sighting) = 'object'
+          AND pick.page = jsonb_integer(sighting->'page')
+          AND jsonb_typeof(sighting->'text') = 'string'
           AND pick.value = sighting->>'text'
       )
     ) THEN
@@ -1444,7 +1610,7 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION 'That invoice was not found.';
   END IF;
-  IF NOT invoice_review_ready(p_invoice, v_reviewer) THEN
+  IF invoice_review_ready(p_invoice, v_reviewer) IS NOT TRUE THEN
     RAISE EXCEPTION 'This invoice is not ready for approval.';
   END IF;
   UPDATE "Invoice"
@@ -1459,9 +1625,14 @@ BEGIN
     'review_decision',
     jsonb_build_object(
       'document_hash', v_hash,
-      'invoice_id', p_invoice,
+      'element_key', 'charge_lines',
+      'extracted_text', NULL,
       'outcome', 'approved',
-      'review_policy', 'review-v1'
+      'page', NULL,
+      'decided_by', v_reviewer,
+      'decided_at', to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+      'review_policy', 'review-v1',
+      'invoice_id', p_invoice
     )
   );
 END;
@@ -1469,6 +1640,37 @@ $$;
 
 COMMENT ON FUNCTION approve_invoice(uuid, uuid, text) IS
   'The database guarantees that an approval is inserted only by approve_invoice, and only when invoice_review_ready returns true. It cannot prove that a person looked at the PDF. Every staff member connects as dd_app, and the reviewer id is a value the application sends.';
+
+-- Current approval is the stored revision plus a review-v1 event. A later correction clears it.
+CREATE OR REPLACE FUNCTION invoice_is_approved(customer uuid, invoice uuid) RETURNS boolean
+LANGUAGE sql
+STABLE
+SET search_path = pg_catalog, public
+AS $$
+  SELECT EXISTS (
+    SELECT 1
+    FROM "Invoice" i
+    JOIN "Document" d ON d.id = i.document_id AND d.customer_id = i.customer_id
+    WHERE i.id = invoice
+      AND i.customer_id = customer
+      AND i.approved_revision IS NOT NULL
+      AND i.approved_revision = i.review_revision
+      AND EXISTS (
+        SELECT 1
+        FROM "AuditEvent" e
+        WHERE e.customer_id = i.customer_id
+          AND e.action = 'review_decision'
+          AND e.payload->>'document_hash' = d.sha256
+          AND e.payload->>'outcome' = 'approved'
+          AND e.payload->>'review_policy' = 'review-v1'
+          AND (
+            NOT (e.payload ? 'invoice_id')
+            OR e.payload->>'invoice_id' IS NULL
+            OR e.payload->>'invoice_id' = i.id::text
+          )
+      )
+  );
+$$;
 
 CREATE OR REPLACE FUNCTION review_v1_guard() RETURNS trigger
 LANGUAGE plpgsql
@@ -1512,12 +1714,15 @@ REVOKE ALL ON FUNCTION money_text(numeric) FROM PUBLIC;
 REVOKE ALL ON FUNCTION element_normalized_value(text, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION element_backfill_status(text, boolean) FROM PUBLIC;
 REVOKE ALL ON FUNCTION element_stored_status(text, boolean) FROM PUBLIC;
+REVOKE ALL ON FUNCTION jsonb_integer(jsonb) FROM PUBLIC;
 REVOKE ALL ON FUNCTION field_snapshot_matches(jsonb, text, integer, bigint, text) FROM PUBLIC;
-REVOKE ALL ON FUNCTION line_field_ready(jsonb, text, integer, text) FROM PUBLIC;
-REVOKE ALL ON FUNCTION header_field_ready(jsonb, text, text) FROM PUBLIC;
-REVOKE ALL ON FUNCTION element_review_ready(text, text, text, text, integer, text, bigint, jsonb, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION line_field_ready(jsonb, text, integer, text, integer) FROM PUBLIC;
+REVOKE ALL ON FUNCTION header_field_ready(jsonb, text, text, integer) FROM PUBLIC;
+REVOKE ALL ON FUNCTION page_set_is_exact(jsonb, integer, jsonb) FROM PUBLIC;
+REVOKE ALL ON FUNCTION element_review_ready(text, text, text, text, integer, text, bigint, jsonb, text, integer) FROM PUBLIC;
 REVOKE ALL ON FUNCTION bump_changed_fields(jsonb, text[]) FROM PUBLIC;
-REVOKE ALL ON FUNCTION text_array_or_empty(jsonb) FROM PUBLIC;
+REVOKE ALL ON FUNCTION text_array_or_unknown(jsonb) FROM PUBLIC;
+REVOKE ALL ON FUNCTION invoice_is_approved(uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION element_conflicts_immutable() FROM PUBLIC;
 REVOKE ALL ON FUNCTION conflict_pick_immutable() FROM PUBLIC;
 REVOKE ALL ON FUNCTION finding_authorization_immutable() FROM PUBLIC;
@@ -1531,12 +1736,15 @@ GRANT EXECUTE ON FUNCTION money_text(numeric) TO dd_app;
 GRANT EXECUTE ON FUNCTION element_normalized_value(text, text, text) TO dd_app;
 GRANT EXECUTE ON FUNCTION element_backfill_status(text, boolean) TO dd_app;
 GRANT EXECUTE ON FUNCTION element_stored_status(text, boolean) TO dd_app;
+GRANT EXECUTE ON FUNCTION jsonb_integer(jsonb) TO dd_app;
 GRANT EXECUTE ON FUNCTION field_snapshot_matches(jsonb, text, integer, bigint, text) TO dd_app;
-GRANT EXECUTE ON FUNCTION line_field_ready(jsonb, text, integer, text) TO dd_app;
-GRANT EXECUTE ON FUNCTION header_field_ready(jsonb, text, text) TO dd_app;
-GRANT EXECUTE ON FUNCTION element_review_ready(text, text, text, text, integer, text, bigint, jsonb, text) TO dd_app;
+GRANT EXECUTE ON FUNCTION line_field_ready(jsonb, text, integer, text, integer) TO dd_app;
+GRANT EXECUTE ON FUNCTION header_field_ready(jsonb, text, text, integer) TO dd_app;
+GRANT EXECUTE ON FUNCTION page_set_is_exact(jsonb, integer, jsonb) TO dd_app;
+GRANT EXECUTE ON FUNCTION element_review_ready(text, text, text, text, integer, text, bigint, jsonb, text, integer) TO dd_app;
 GRANT EXECUTE ON FUNCTION bump_changed_fields(jsonb, text[]) TO dd_app;
-GRANT EXECUTE ON FUNCTION text_array_or_empty(jsonb) TO dd_app;
+GRANT EXECUTE ON FUNCTION text_array_or_unknown(jsonb) TO dd_app;
+GRANT EXECUTE ON FUNCTION invoice_is_approved(uuid, uuid) TO dd_app;
 GRANT EXECUTE ON FUNCTION record_element_state(uuid, uuid, bigint, text, text, text, text, integer, text, text, jsonb) TO dd_app;
 GRANT EXECUTE ON FUNCTION acknowledge_invoice_page(uuid, uuid, text, integer) TO dd_app;
 GRANT EXECUTE ON FUNCTION invoice_review_ready(uuid, text) TO dd_app;

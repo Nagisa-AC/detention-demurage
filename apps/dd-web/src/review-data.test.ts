@@ -391,6 +391,7 @@ function fakeSql(options?: {
               invoice_date: "2026-02-25",
               page_count: 2,
               review_revision: "0",
+              approved: options?.approved === true,
               display_name: "Harbor Home Goods",
               sha256: HASH,
             },

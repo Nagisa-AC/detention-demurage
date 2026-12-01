@@ -341,8 +341,8 @@ describe("processDocument", () => {
           rate: true,
           amount: true,
         },
-        occurrenceIds: [],
-        predecessorLineIds: [],
+        occurrenceIds: null,
+        predecessorLineIds: null,
       },
     ]);
     expect(saved.unresolved).toEqual([]);

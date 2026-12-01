@@ -6,7 +6,6 @@ import {
   billingPartyListed,
   customerConfigSchema,
   ReviewError,
-  decisionApproves,
   savedDecisionSchema,
   type CustomerConfig,
   type SavedDecision,
@@ -85,6 +84,7 @@ type HeaderRow = {
   display_name: string;
   sha256: string;
   review_revision: string;
+  approved: boolean;
 };
 
 const NOT_FOUND = "That invoice was not found.";
@@ -139,9 +139,11 @@ export async function readQueue(
     created_at: string | Date;
     display_name: string;
     sha256: string;
+    approved: boolean;
   }>(
     `SELECT i.id, i.customer_id, i.invoice_number, i.billing_party, i.billed_party, i.currency,
-            i.page_count, i.created_at, c.display_name, d.sha256
+            i.page_count, i.created_at, c.display_name, d.sha256,
+            invoice_is_approved(i.customer_id, i.id) AS approved
      FROM "Invoice" i
      JOIN "Customer" c ON c.id = i.customer_id
      JOIN "Document" d ON d.id = i.document_id
@@ -165,6 +167,7 @@ export async function readQueue(
     documentHash: row.sha256,
     rows: (byInvoice.get(row.id) ?? []).map(storedElement),
     decisions: events.filter((event) => event.customer_id === row.customer_id).map((event) => event.payload),
+    approved: row.approved,
   }));
   const runs = await sql.query<{
     document_id: string;
@@ -212,7 +215,7 @@ export async function readQueue(
 export async function readInvoice(sql: ReviewSql, invoiceId: string): Promise<LoadedInvoice | null> {
   const header = await sql.query<HeaderRow>(
     `SELECT i.customer_id, i.invoice_number, i.billing_party, i.billed_party, i.currency,
-            i.invoice_date::text AS invoice_date, i.page_count, i.review_revision::text AS review_revision,
+            i.invoice_date::text AS invoice_date, i.page_count, i.review_revision::text AS review_revision, invoice_is_approved(i.customer_id, i.id) AS approved,
             c.display_name, d.sha256
      FROM "Invoice" i
      JOIN "Customer" c ON c.id = i.customer_id
@@ -236,7 +239,7 @@ export async function recordDecision(
     await sql.query("BEGIN");
     const header = await sql.query<HeaderRow>(
       `SELECT i.customer_id, i.invoice_number, i.billing_party, i.billed_party, i.currency,
-              i.invoice_date::text AS invoice_date, i.page_count, i.review_revision::text AS review_revision,
+              i.invoice_date::text AS invoice_date, i.page_count, i.review_revision::text AS review_revision, invoice_is_approved(i.customer_id, i.id) AS approved,
               c.display_name, d.sha256
        FROM "Invoice" i
        JOIN "Customer" c ON c.id = i.customer_id
@@ -255,6 +258,7 @@ export async function recordDecision(
       header: headerOf(body),
       rows: body.rows,
       prior: body.decisions,
+      approved: body.approved,
       actor: input.actor,
       at: input.at,
       command: input.command,
@@ -303,6 +307,7 @@ export async function recordApproval(
       header: headerOf(body),
       rows: body.rows,
       prior: body.decisions,
+      approved: body.approved,
       acknowledgedPages: input.acknowledgedPages,
       actor: input.actor,
       at: input.at,
@@ -408,7 +413,7 @@ function headerOf(invoice: LoadedInvoice) {
 async function lockInvoice(sql: ReviewSql, invoiceId: string): Promise<HeaderRow | null> {
   const header = await sql.query<HeaderRow>(
     `SELECT i.customer_id, i.invoice_number, i.billing_party, i.billed_party, i.currency,
-            i.invoice_date::text AS invoice_date, i.page_count, i.review_revision::text AS review_revision,
+            i.invoice_date::text AS invoice_date, i.page_count, i.review_revision::text AS review_revision, invoice_is_approved(i.customer_id, i.id) AS approved,
             c.display_name, d.sha256
      FROM "Invoice" i
      JOIN "Customer" c ON c.id = i.customer_id
@@ -481,7 +486,7 @@ async function loadBody(sql: ReviewSql, invoiceId: string, row: HeaderRow): Prom
       grounded: line.grounded,
     })),
     decisions,
-    approved: decisions.some((decision) => decisionApproves(decision)),
+    approved: row.approved === true,
   };
 }
 

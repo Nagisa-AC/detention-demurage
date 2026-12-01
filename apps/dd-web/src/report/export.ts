@@ -4,7 +4,6 @@ import { readLatestFirm, type FirmProfile } from "../firm";
 import { uploadConfig, webS3 } from "../intake/aws";
 import { isUuid } from "../intake/limits";
 import { withReviewDb, type ReviewSql } from "../review-data";
-import { readDecisions } from "../review-view";
 import { exportRefusal, type ExportGate } from "./gate";
 
 export type ReportStore = {
@@ -283,22 +282,16 @@ async function currentConfig(sql: ReviewSql, customerId: string): Promise<{ vers
 }
 
 async function loadInvoices(sql: ReviewSql, customerId: string): Promise<{ id: string; approved: boolean }[]> {
-  const headers = await sql.query<{ id: string; sha256: string }>(
-    `SELECT i.id, d.sha256
+  const headers = await sql.query<{ id: string; approved: boolean }>(
+    `SELECT i.id, invoice_is_approved(i.customer_id, i.id) AS approved
      FROM "Invoice" i
-     JOIN "Document" d ON d.id = i.document_id
      WHERE i.customer_id = $1::uuid
      ORDER BY i.invoice_number, i.id`,
     [customerId],
   );
-  const events = await sql.query<{ payload: unknown }>(
-    `SELECT payload FROM "AuditEvent" WHERE customer_id = $1::uuid AND action = 'review_decision' ORDER BY at, id`,
-    [customerId],
-  );
-  const payloads = events.rows.map((event) => event.payload);
   return headers.rows.map((header) => ({
     id: header.id,
-    approved: readDecisions(payloads, header.sha256).some((decision) => decision.outcome === "approved" && decision.review_policy === "review-v1"),
+    approved: header.approved === true,
   }));
 }
 

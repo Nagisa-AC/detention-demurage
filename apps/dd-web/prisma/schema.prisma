@@ -186,8 +186,9 @@ model ChargeLine {
   daysGrounded Boolean? @map("days_grounded")
   rateGrounded Boolean? @map("rate_grounded")
   amountGrounded Boolean? @map("amount_grounded")
-  occurrenceIds String[] @default([]) @map("occurrence_ids")
-  predecessorLineIds String[] @default([]) @map("predecessor_line_ids")
+  /// Null in the database means the lineage was not recorded. Prisma cannot model a nullable list.
+  occurrenceIds     Unsupported("text[]")? @map("occurrence_ids")
+  predecessorLineIds Unsupported("text[]")? @map("predecessor_line_ids")
   fieldVerification Json @default("{}") @map("field_verification") @db.JsonB
   retired       Boolean @default(false)
   sinceRevision BigInt @default(0) @map("since_revision")

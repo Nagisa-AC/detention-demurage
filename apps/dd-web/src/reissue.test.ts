@@ -826,6 +826,18 @@ async function insertCountingApproval(customerId: string, payload: unknown): Pro
       `INSERT INTO "AuditEvent" (customer_id, actor, action, payload) VALUES ($1, 'Ada', 'review_decision', $2::jsonb)`,
       [customerId, JSON.stringify(payload)],
     );
+    const body = payload as { document_hash?: string; invoice_id?: string };
+    if (typeof body.document_hash === "string") {
+      await owner.query(
+        `UPDATE "Invoice" i
+         SET approved_revision = i.review_revision
+         FROM "Document" d
+         WHERE d.id = i.document_id AND d.customer_id = i.customer_id
+           AND i.customer_id = $1 AND d.sha256 = $2
+           AND ($3::uuid IS NULL OR i.id = $3::uuid)`,
+        [customerId, body.document_hash, body.invoice_id ?? null],
+      );
+    }
     await owner.query("COMMIT");
   } catch (error) {
     await owner.query("ROLLBACK");
