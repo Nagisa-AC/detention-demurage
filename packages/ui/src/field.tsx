@@ -1,4 +1,4 @@
-import { useId, type ChangeEvent } from "react";
+import { useId, type InputHTMLAttributes, type SelectHTMLAttributes } from "react";
 import styles from "./styles";
 
 type Common = {
@@ -8,44 +8,50 @@ type Common = {
   error?: string;
 };
 
-type TextField = Common & {
-  kind: "text";
-  value?: string;
-  defaultValue?: string;
-  placeholder?: string;
-  onChange?: (value: string) => void;
-};
+/** The kit sets these itself. */
+type Owned = keyof Common | "type" | "children";
 
-type SelectField = Common & {
-  kind: "select";
-  value?: string;
-  defaultValue?: string;
-  options: readonly { value: string; label: string }[];
-  onChange?: (value: string) => void;
-};
+type TextField = Common &
+  Omit<InputHTMLAttributes<HTMLInputElement>, Owned> & {
+    kind: "text";
+  };
 
-type CheckField = Common & {
-  kind: "checkbox";
-  checked?: boolean;
-  defaultChecked?: boolean;
-  onChange?: (checked: boolean) => void;
-};
+type SelectField = Common &
+  Omit<SelectHTMLAttributes<HTMLSelectElement>, Owned | "multiple"> & {
+    kind: "select";
+    options: readonly { value: string; label: string }[];
+  };
+
+type CheckField = Common &
+  Omit<InputHTMLAttributes<HTMLInputElement>, Owned> & {
+    kind: "checkbox";
+  };
 
 export type FieldProps = TextField | SelectField | CheckField;
 
+/**
+ * A labelled text input, select, or checkbox. Native props (required, disabled, autoComplete,
+ * inputMode, aria-*, event handlers, and the rest) pass through to the control.
+ */
 export function Field(props: FieldProps) {
-  const id = useId();
+  const generatedId = useId();
+  const id = props.id ?? generatedId;
   const hintId = `${id}-hint`;
   const errorId = `${id}-error`;
-  const described = [props.hint === undefined ? null : hintId, props.error === undefined ? null : errorId]
-    .filter((item) => item !== null)
-    .join(" ");
-  const describedBy = described === "" ? undefined : described;
+  const describedBy =
+    [props["aria-describedby"], props.hint === undefined ? undefined : hintId, props.error === undefined ? undefined : errorId]
+      .filter((item) => item !== undefined && item !== "")
+      .join(" ") || undefined;
+  const control = {
+    id,
+    "aria-describedby": describedBy,
+    "aria-invalid": props.error === undefined ? props["aria-invalid"] : true,
+  };
   return (
     <div className={styles.field}>
       {props.kind === "checkbox" ? (
         <label className={styles.check} htmlFor={id}>
-          <CheckControl id={id} describedBy={describedBy} field={props} />
+          <CheckControl field={props} control={control} />
           <span className={styles.box} aria-hidden="true" />
           {props.label}
         </label>
@@ -54,8 +60,8 @@ export function Field(props: FieldProps) {
           <label className={styles.label} htmlFor={id}>
             {props.label}
           </label>
-          {props.kind === "text" ? <TextControl id={id} describedBy={describedBy} field={props} /> : null}
-          {props.kind === "select" ? <SelectControl id={id} describedBy={describedBy} field={props} /> : null}
+          {props.kind === "text" ? <TextControl field={props} control={control} /> : null}
+          {props.kind === "select" ? <SelectControl field={props} control={control} /> : null}
         </>
       )}
       {props.hint === undefined ? null : (
@@ -72,89 +78,48 @@ export function Field(props: FieldProps) {
   );
 }
 
-function aria(describedBy: string | undefined, error: string | undefined): {
-  "aria-invalid"?: true;
-  "aria-describedby"?: string;
-} {
-  return {
-    ...(describedBy === undefined ? {} : { "aria-describedby": describedBy }),
-    ...(error === undefined ? {} : { "aria-invalid": true as const }),
-  };
-}
-
-function TextControl({ id, describedBy, field }: { id: string; describedBy: string | undefined; field: TextField }) {
-  const shared = {
-    id,
-    name: field.name,
-    className: styles.input,
-    onChange:
-      field.onChange === undefined
-        ? undefined
-        : (event: ChangeEvent<HTMLInputElement>) => field.onChange?.(event.target.value),
-    ...aria(describedBy, field.error),
-    ...(field.placeholder === undefined ? {} : { placeholder: field.placeholder }),
-  };
-  if (field.value !== undefined) return <input {...shared} value={field.value} />;
-  return <input {...shared} defaultValue={field.defaultValue ?? ""} />;
-}
-
-function SelectControl({
-  id,
-  describedBy,
-  field,
-}: {
+type Control = {
   id: string;
-  describedBy: string | undefined;
-  field: SelectField;
-}) {
-  const shared = {
-    id,
-    name: field.name,
-    className: styles.select,
-    onChange:
-      field.onChange === undefined
-        ? undefined
-        : (event: ChangeEvent<HTMLSelectElement>) => field.onChange?.(event.target.value),
-    ...aria(describedBy, field.error),
-  };
-  const options = field.options.map((option) => (
-    <option key={option.value} value={option.value}>
-      {option.label}
-    </option>
-  ));
-  if (field.value !== undefined) {
-    return (
-      <select {...shared} value={field.value}>
-        {options}
-      </select>
-    );
-  }
+  "aria-describedby": string | undefined;
+  "aria-invalid": InputHTMLAttributes<HTMLInputElement>["aria-invalid"];
+};
+
+const kitKeys = ["kind", "label", "hint", "error"] as const;
+
+/** The field's props without the kit's own keys, for spreading onto the native control. */
+function nativeOf<T extends object>(field: T): Omit<T, (typeof kitKeys)[number]> {
+  const native: Record<string, unknown> = { ...(field as Record<string, unknown>) };
+  for (const key of kitKeys) delete native[key];
+  return native as Omit<T, (typeof kitKeys)[number]>;
+}
+
+function merge(kit: string | undefined, extra: string | undefined): string {
+  return [kit, extra].filter(Boolean).join(" ");
+}
+
+function TextControl({ field, control }: { field: TextField; control: Control }) {
+  const { className, ...native } = nativeOf(field);
+  const uncontrolled = native.value === undefined && native.defaultValue === undefined ? { defaultValue: "" } : {};
+  return <input {...uncontrolled} {...native} {...control} type="text" className={merge(styles.input, className)} />;
+}
+
+function SelectControl({ field, control }: { field: SelectField; control: Control }) {
+  const { options, className, ...native } = nativeOf(field);
+  const uncontrolled =
+    native.value === undefined && native.defaultValue === undefined ? { defaultValue: options[0]?.value ?? "" } : {};
   return (
-    <select {...shared} defaultValue={field.defaultValue ?? field.options[0]?.value ?? ""}>
-      {options}
+    <select {...uncontrolled} {...native} {...control} className={merge(styles.select, className)}>
+      {options.map((option) => (
+        <option key={option.value} value={option.value}>
+          {option.label}
+        </option>
+      ))}
     </select>
   );
 }
 
-function CheckControl({
-  id,
-  describedBy,
-  field,
-}: {
-  id: string;
-  describedBy: string | undefined;
-  field: CheckField;
-}) {
-  const shared = {
-    id,
-    name: field.name,
-    type: "checkbox" as const,
-    onChange:
-      field.onChange === undefined
-        ? undefined
-        : (event: ChangeEvent<HTMLInputElement>) => field.onChange?.(event.target.checked),
-    ...aria(describedBy, field.error),
-  };
-  if (field.checked !== undefined) return <input {...shared} checked={field.checked} />;
-  return <input {...shared} defaultChecked={field.defaultChecked ?? false} />;
+function CheckControl({ field, control }: { field: CheckField; control: Control }) {
+  const native = nativeOf(field);
+  const uncontrolled = native.checked === undefined && native.defaultChecked === undefined ? { defaultChecked: false } : {};
+  return <input {...uncontrolled} {...native} {...control} type="checkbox" />;
 }

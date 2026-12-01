@@ -32,7 +32,7 @@ The blocks below are what the screens were drawn with. The kit applies a differe
 | Portal good text | `#2C776D` | `#2F7F74` on `#E4F0EE` | The drawn teal on the green background is 4.08:1. |
 | Portal warn text | `#9B6211` | `#A86A12` on `#FBF1DE` | The drawn amber on the amber background is 3.96:1. |
 | Eyebrow | `#2D796E` | `#2F7F74` | Teal on cream is 4.16:1. Inter 600, 11px, letter-spacing 0.12em. |
-| Placeholder and helper text | `#67788D` | `#93A0B0` | Drawn dim is about 2.3:1 on white. `#67788D` is 4.52:1 on white. On cream it is 3.95:1 and on `#FAF7F1` it is 4.23:1, so this text sits on white. |
+| Placeholder and helper text | `#5F6E82` | `#93A0B0` | Drawn dim is 2.66:1 on white, 2.32:1 on cream and 2.49:1 on `#FAF7F1`. `#5F6E82` is 5.20:1 on white, 4.54:1 on cream and 4.86:1 on `#FAF7F1`, so this text can sit on any of the three. |
 | Empty-cell dash | `#93A0B0` | `#93A0B0` | Decorative. It stays the drawn dim. |
 | Card, panel, and divider line | `#DDD5C6` | `#DDD5C6` | Kept. It is not a control boundary. |
 | Control border | `#75869B` | none | Inputs, selects, checkboxes, and secondary buttons. Navy gray, the same hue family as mute `#5B6B7F`. 3.72:1 on white, 3.48:1 on `#FAF7F1`, 3.25:1 on cream. |

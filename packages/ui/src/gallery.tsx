@@ -1,5 +1,6 @@
 import { contrast, formatRatio, requiredRatio } from "./contrast";
-import { pairs } from "./tokens";
+import { brand, cssVarNames, pairs } from "./tokens";
+import type { CSSProperties, ReactNode } from "react";
 import { Button } from "./button";
 import { Card } from "./card";
 import { Chip } from "./chip";
@@ -29,6 +30,7 @@ export function Gallery() {
         <Specimens theme="portal" />
       </Tidemark>
       <Tidemark theme="internal">
+        <DrawnApplied />
         <ContrastTable />
       </Tidemark>
     </>
@@ -130,6 +132,58 @@ function Specimens({ theme }: { theme: ThemeName }) {
         </div>
       </section>
     </>
+  );
+}
+
+/** The two color changes a reader can see, as drawn on Nov 28 and as the kit applies them. */
+function DrawnApplied() {
+  const drawnDim = { [cssVarNames.dimReadable]: brand.dim } as CSSProperties;
+  const drawnBorder = { [cssVarNames.controlBorder]: brand.line } as CSSProperties;
+  return (
+    <section className={styles.block}>
+      <Eyebrow>Drawn and applied</Eyebrow>
+      <h1 className={styles.display}>What changed from the drawing</h1>
+      <p className={styles.lede}>Each pair shows the Nov 28 drawing on the left and the kit on the right.</p>
+      <h2 className={styles.compareTitle}>Placeholder and helper text</h2>
+      <div className={styles.compare}>
+        <Comparison label="drawn" value={brand.dim} style={drawnDim}>
+          <Field kind="text" label="Invoice number" name="drawn-dim" placeholder="As printed" hint="Shown on the letter" />
+        </Comparison>
+        <Comparison label="applied" value={brand.dimReadable}>
+          <Field kind="text" label="Invoice number" name="applied-dim" placeholder="As printed" hint="Shown on the letter" />
+        </Comparison>
+      </div>
+      <h2 className={styles.compareTitle}>Input border</h2>
+      <div className={styles.compare}>
+        <Comparison label="drawn" value={brand.line} style={drawnBorder}>
+          <Field kind="text" label="Container" name="drawn-border" defaultValue="SLLU0004417" />
+        </Comparison>
+        <Comparison label="applied" value={brand.controlBorder}>
+          <Field kind="text" label="Container" name="applied-border" defaultValue="SLLU0004417" />
+        </Comparison>
+      </div>
+    </section>
+  );
+}
+
+function Comparison({
+  label,
+  value,
+  style,
+  children,
+}: {
+  label: "drawn" | "applied";
+  value: string;
+  style?: CSSProperties;
+  children: ReactNode;
+}) {
+  return (
+    <figure className={styles.compareItem} style={style} data-compare={label}>
+      <figcaption className={styles.compareLabel}>
+        {label} <CodeText>{value}</CodeText>
+      </figcaption>
+      {children}
+    </figure>
   );
 }
 

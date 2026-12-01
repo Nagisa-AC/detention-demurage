@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ButtonHTMLAttributes } from "react";
 import styles from "./styles";
 
 export type ButtonVariant = "primary" | "secondary" | "quiet" | "destructive";
@@ -10,20 +10,12 @@ const variantClass: Record<ButtonVariant, string> = {
   destructive: styles.buttonDestructive ?? "",
 };
 
-export function Button({
-  variant,
-  children,
-  disabled = false,
-  type = "button",
-}: {
+export type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   variant: ButtonVariant;
-  children: ReactNode;
-  disabled?: boolean;
-  type?: "button" | "submit";
-}) {
-  return (
-    <button type={type} className={`${styles.button} ${variantClass[variant]}`} disabled={disabled}>
-      {children}
-    </button>
-  );
+};
+
+/** A native button. Every native prop passes through. A passed className is added after the kit's classes. */
+export function Button({ variant, className, type = "button", ...rest }: ButtonProps) {
+  const classes = [styles.button, variantClass[variant], className].filter(Boolean).join(" ");
+  return <button {...rest} type={type} className={classes} />;
 }

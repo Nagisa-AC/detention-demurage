@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { formatRatio, contrast } from "./contrast";
 import { Gallery } from "./gallery";
-import { pairs } from "./tokens";
+import { brand, pairs } from "./tokens";
 
 const css = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "kit.module.css"), "utf8");
 
@@ -33,6 +33,48 @@ describe("gallery", () => {
       expect(html).toContain(pair.name);
       expect(html).toContain(formatRatio(contrast(pair.fg, pair.bg)));
     }
+  });
+});
+
+describe("drawn and applied", () => {
+  const html = renderToStaticMarkup(createElement(Gallery));
+
+  it("shows the drawn and applied dim and input border side by side", () => {
+    const drawn = [...html.matchAll(/data-compare="drawn"/g)].length;
+    const applied = [...html.matchAll(/data-compare="applied"/g)].length;
+    expect(drawn).toBe(2);
+    expect(applied).toBe(2);
+    expect(html).toContain(`--tm-dim-readable:${brand.dim}`);
+    expect(html).toContain(`--tm-control-border:${brand.line}`);
+    for (const value of [brand.dim, brand.dimReadable, brand.line, brand.controlBorder]) {
+      expect(html).toContain(`>${value}<`);
+    }
+  });
+});
+
+describe("isolation from host styles", () => {
+  // The staff app's globals.css styles bare button, input, select, table, th, and td.
+  const properties = ["font", "color", "background", "border", "padding", "margin"];
+
+  function block(selector: RegExp): string {
+    const match = css.match(new RegExp(`${selector.source}\\s*\\{([^}]*)\\}`));
+    if (match?.[1] === undefined) throw new Error(`Missing rule ${selector.source}`);
+    return match[1];
+  }
+
+  function declares(body: string, property: string): boolean {
+    return new RegExp(`(^|[;\\s])${property}(-[a-z]+)?\\s*:`).test(body);
+  }
+
+  it.each([
+    ["button", /\.button/],
+    ["input and select", /\.input,\s*\.select/],
+    ["hidden checkbox", /\.check input/],
+    ["table", /\.ratios/],
+    ["table cells", /\.ratios > thead > tr > th,\s*\.ratios > tbody > tr > td/],
+  ])("sets every inherited property on the kit %s", (_name, selector) => {
+    const body = block(selector);
+    expect(properties.filter((property) => !declares(body, property))).toEqual([]);
   });
 });
 

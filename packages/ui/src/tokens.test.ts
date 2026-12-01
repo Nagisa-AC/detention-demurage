@@ -26,6 +26,24 @@ describe("contrast", () => {
     expect(contrast(dash.fg, dash.bg)).toBeLessThan(4.5);
   });
 
+  it("keeps readable dim at 4.5 on white, cream and panel 2", () => {
+    for (const [name, bg] of [
+      ["Readable dim on white", brand.white],
+      ["Readable dim on cream", brand.cream],
+      ["Readable dim on panel 2", brand.panel2],
+    ] as const) {
+      const pair = pairs.find((item) => item.name === name);
+      expect(pair, name).toMatchObject({ fg: brand.dimReadable, bg, kind: "text" });
+      expect(contrast(brand.dimReadable, bg), name).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it("lists the applied readable dim in the design README", () => {
+    const readme = readFileSync(path.join(root, "../../design/tidemark/README.md"), "utf8");
+    const row = readme.split("\n").find((line) => line.startsWith("| Placeholder and helper text |"));
+    expect(row).toContain(`| \`${brand.dimReadable}\` | \`${brand.dim}\` |`);
+  });
+
   it("pins the navy on white ratio", () => {
     const ratio = contrast(brand.navy, brand.white);
     expect(ratio).toBeGreaterThan(15.8);

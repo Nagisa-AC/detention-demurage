@@ -1,3 +1,10 @@
+.root,
+.root *,
+.root *::before,
+.root *::after {
+  box-sizing: border-box;
+}
+
 .root {
   background: var(--tm-bg);
   color: var(--tm-ink);
@@ -50,16 +57,26 @@
   align-items: start;
 }
 
+/*
+ * Kit controls set every property the apps' global stylesheet sets on bare
+ * button, input, select, and table elements (font, color, background, border,
+ * padding, margin), so nothing from the host page leaks in.
+ */
 .button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 7px;
   height: 36px;
+  margin: 0;
   padding: 0 16px;
   border-radius: 999px;
   border: 1px solid transparent;
+  background: transparent;
+  color: var(--tm-ink);
   font: 500 13px/1 var(--tm-font-sans), Inter, sans-serif;
+  letter-spacing: normal;
+  text-transform: none;
   white-space: nowrap;
   cursor: pointer;
 }
@@ -171,6 +188,7 @@
 .select {
   width: 100%;
   height: 42px;
+  margin: 0;
   border: 1px solid var(--tm-control-border);
   border-radius: 8px;
   background: var(--tm-panel);
@@ -195,6 +213,12 @@
   opacity: 0;
   width: 1px;
   height: 1px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--tm-ink);
+  font: 14px/1 var(--tm-font-sans), Inter, sans-serif;
 }
 
 .box {
@@ -300,19 +324,31 @@
 
 .ratios {
   width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
   border-collapse: collapse;
+  background: transparent;
+  color: var(--tm-ink);
+  font: 400 13px/1.45 var(--tm-font-sans), Inter, sans-serif;
 }
 
-.ratios th,
-.ratios td {
+/* Child selectors outrank the global `tr:last-child td`. */
+.ratios > thead > tr > th,
+.ratios > tbody > tr > td {
   text-align: left;
+  margin: 0;
   padding: 8px 12px;
+  border: 0;
   border-bottom: 1px solid var(--tm-line);
   vertical-align: middle;
-  font-size: 13px;
+  font: 400 13px/1.45 var(--tm-font-sans), Inter, sans-serif;
+  font-variant-numeric: normal;
+  color: var(--tm-ink);
+  background: transparent;
 }
 
-.ratios th {
+.ratios > thead > tr > th {
   font-weight: 500;
   color: var(--tm-mute);
   background: var(--tm-panel-2);
@@ -324,4 +360,31 @@
   padding: 6px 10px;
   border-radius: 6px;
   font-size: 13px;
+}
+
+.compareTitle {
+  margin: 18px 0 10px;
+  font: 600 13px/1.3 var(--tm-font-sans), Inter, sans-serif;
+  color: var(--tm-ink-2);
+}
+
+.compare {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  max-width: 640px;
+}
+
+.compareItem {
+  margin: 0;
+  min-width: 0;
+}
+
+.compareLabel {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 6px;
+  font: 600 12px/1.3 var(--tm-font-sans), Inter, sans-serif;
+  color: var(--tm-mute);
 }
