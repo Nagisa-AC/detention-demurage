@@ -1,0 +1,390 @@
+.root,
+.root *,
+.root *::before,
+.root *::after {
+  box-sizing: border-box;
+}
+
+.root {
+  background: var(--tm-bg);
+  color: var(--tm-ink);
+  font-family: var(--tm-font-sans), Inter, sans-serif;
+  font-size: 14px;
+  line-height: 1.45;
+  padding: 28px 32px 40px;
+  min-height: 100vh;
+}
+
+.display {
+  font-family: var(--tm-font-serif), Fraunces, serif;
+  font-weight: 400;
+  font-size: 30px;
+  letter-spacing: -0.01em;
+  margin: 4px 0 8px;
+}
+
+.eyebrow {
+  font-family: var(--tm-font-sans), Inter, sans-serif;
+  font-weight: 600;
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--tm-eyebrow);
+  margin: 0;
+}
+
+.lede {
+  color: var(--tm-mute);
+  max-width: 62ch;
+  margin: 0 0 22px;
+}
+
+.block {
+  margin: 0 0 28px;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+
+/*
+ * Kit controls set every property the apps' global stylesheet sets on bare
+ * button, input, select, and table elements (font, color, background, border,
+ * padding, margin), so nothing from the host page leaks in.
+ */
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 36px;
+  margin: 0;
+  padding: 0 16px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--tm-ink);
+  font: 500 13px/1 var(--tm-font-sans), Inter, sans-serif;
+  letter-spacing: normal;
+  text-transform: none;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.button:focus-visible,
+.input:focus-visible,
+.select:focus-visible,
+.check input:focus-visible + .box {
+  outline: 2px solid var(--tm-focus);
+  outline-offset: 2px;
+}
+
+.buttonPrimary:focus-visible {
+  outline-color: var(--tm-focus-on-accent);
+  outline-offset: -4px;
+}
+
+.buttonPrimary {
+  background: var(--tm-accent);
+  border-color: var(--tm-accent);
+  color: var(--tm-accent-ink);
+}
+
+.buttonSecondary {
+  background: var(--tm-panel);
+  border-color: var(--tm-control-border);
+  color: var(--tm-ink);
+}
+
+.buttonQuiet {
+  background: transparent;
+  color: var(--tm-ink);
+}
+
+.buttonDestructive {
+  background: var(--tm-bad);
+  border-color: var(--tm-control-border);
+  color: var(--tm-bad-ink);
+}
+
+.pill,
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 999px;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.pill {
+  padding: 3px 10px;
+  font-size: 12px;
+}
+
+.pillGood { background: var(--tm-good); color: var(--tm-good-ink); }
+.pillWarn { background: var(--tm-warn); color: var(--tm-warn-ink); }
+.pillBad { background: var(--tm-bad); color: var(--tm-bad-ink); }
+.pillNeutral { background: var(--tm-chip); color: var(--tm-neutral-ink); }
+
+.chip {
+  padding: 2px 8px;
+  font-size: 11px;
+}
+
+.chipCount { background: var(--tm-chip); color: var(--tm-neutral-ink); }
+.chipPremium {
+  background: var(--tm-teal);
+  color: var(--tm-accent-ink);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  font-weight: 600;
+}
+.chipTag { background: var(--tm-chip); color: var(--tm-neutral-ink); }
+.chipCarrier { background: var(--tm-blue-bg); color: var(--tm-carrier-ink); }
+.chipTerminal { background: var(--tm-warn); color: var(--tm-terminal-ink); }
+.chipTrucker { background: var(--tm-good); color: var(--tm-trucker-ink); }
+
+.field {
+  background: var(--tm-panel);
+  border-radius: 8px;
+  padding: 12px;
+}
+
+.label {
+  display: block;
+  margin: 0 0 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--tm-ink-2);
+}
+
+.hint,
+.error {
+  margin: 6px 0 0;
+  font-size: 12.5px;
+}
+
+.hint { color: var(--tm-dim-readable); }
+.error { color: var(--tm-bad-ink); }
+
+.input,
+.select {
+  width: 100%;
+  height: 42px;
+  margin: 0;
+  border: 1px solid var(--tm-control-border);
+  border-radius: 8px;
+  background: var(--tm-panel);
+  color: var(--tm-ink);
+  font: 14px/1 var(--tm-font-sans), Inter, sans-serif;
+  padding: 0 14px;
+}
+
+.input::placeholder { color: var(--tm-dim-readable); }
+
+.check {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--tm-ink);
+  font-size: 14px;
+}
+
+.check input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--tm-ink);
+  font: 14px/1 var(--tm-font-sans), Inter, sans-serif;
+}
+
+.box {
+  width: 16px;
+  height: 16px;
+  border: 1px solid var(--tm-control-border);
+  border-radius: 3px;
+  background: var(--tm-panel);
+  display: inline-block;
+  flex: none;
+}
+
+.check input:checked + .box {
+  background: var(--tm-accent);
+  border-color: var(--tm-accent);
+}
+
+.moneyBody { font-size: 14px; font-variant-numeric: tabular-nums; }
+.moneyHeadline {
+  font-family: var(--tm-font-serif), Fraunces, serif;
+  font-weight: 400;
+  font-size: 30px;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+}
+.moneyGood { color: var(--tm-good-ink); }
+.moneyBad { color: var(--tm-bad-ink); }
+.currency {
+  color: var(--tm-mute);
+  font-family: var(--tm-font-sans), Inter, sans-serif;
+  font-size: 16px;
+  font-weight: 400;
+  margin-left: 6px;
+}
+
+.code {
+  font-family: ui-monospace, monospace;
+  font-size: 12.5px;
+  color: var(--tm-ink);
+}
+
+.card,
+.panel {
+  background: var(--tm-panel);
+  border: 1px solid var(--tm-line);
+  box-shadow: var(--tm-shadow);
+  overflow: hidden;
+}
+
+.card { border-radius: 12px; }
+.panel { border-radius: 8px; }
+
+.cardTitle,
+.panelHead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 13px 18px;
+  border-bottom: 1px solid var(--tm-line-2);
+  font-weight: 600;
+}
+
+.panelHead h2 {
+  margin: 0;
+  font: 600 14px/1.3 var(--tm-font-sans), Inter, sans-serif;
+}
+
+.panelSide {
+  margin-left: auto;
+  color: var(--tm-mute);
+  font-size: 12.5px;
+  font-weight: 400;
+}
+
+.cardBody,
+.panelBody { padding: 16px 18px; }
+
+.logo {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.mark { width: 24px; height: 24px; display: block; }
+
+.wordmark {
+  font-family: var(--tm-font-serif), Fraunces, serif;
+  font-weight: 600;
+  font-size: 20px;
+  letter-spacing: -0.01em;
+}
+
+.logoLabel {
+  font: 500 11px/1 var(--tm-font-sans), Inter, sans-serif;
+  color: var(--tm-header-link);
+}
+
+.navyBand {
+  background: var(--tm-header);
+  border-radius: 12px;
+  padding: 16px 18px;
+}
+
+.ratios {
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-collapse: collapse;
+  background: transparent;
+  color: var(--tm-ink);
+  font: 400 13px/1.45 var(--tm-font-sans), Inter, sans-serif;
+}
+
+/* Child selectors outrank the global `tr:last-child td`. */
+.ratios > thead > tr > th,
+.ratios > tbody > tr > td {
+  text-align: left;
+  margin: 0;
+  padding: 8px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--tm-line);
+  vertical-align: middle;
+  font: 400 13px/1.45 var(--tm-font-sans), Inter, sans-serif;
+  font-variant-numeric: normal;
+  color: var(--tm-ink);
+  background: transparent;
+}
+
+.ratios > thead > tr > th {
+  font-weight: 500;
+  color: var(--tm-mute);
+  background: var(--tm-panel-2);
+}
+
+.swatch {
+  display: inline-block;
+  min-width: 148px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 13px;
+}
+
+.compareTitle {
+  margin: 18px 0 10px;
+  font: 600 13px/1.3 var(--tm-font-sans), Inter, sans-serif;
+  color: var(--tm-ink-2);
+}
+
+.compare {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  max-width: 640px;
+}
+
+.compareItem {
+  margin: 0;
+  min-width: 0;
+}
+
+.compareLabel {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 6px;
+  font: 600 12px/1.3 var(--tm-font-sans), Inter, sans-serif;
+  color: var(--tm-mute);
+}

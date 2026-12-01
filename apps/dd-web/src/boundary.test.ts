@@ -44,6 +44,7 @@ describe("dd-web boundary", () => {
       "(signed-in)/customers/[customerId]/settings/page.tsx",
       "(signed-in)/customers/[customerId]/trips/[tripId]/page.tsx",
       "(signed-in)/customers/page.tsx",
+      "(signed-in)/design/page.tsx",
       "(signed-in)/firm/page.tsx",
       "(signed-in)/page.tsx",
       "(signed-in)/review/[invoiceId]/page.tsx",

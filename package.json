@@ -25,6 +25,7 @@
     "@types/node": "^24.19.2",
     "esbuild": "0.28.2",
     "eslint": "^10.14.0",
+    "jsdom": "26.1.0",
     "pdfjs-dist": "^6.5.438",
     "playwright": "^1.65.0",
     "tsx": "4.23.15",
