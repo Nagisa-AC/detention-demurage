@@ -77,6 +77,10 @@ async function runCustomerReview(io: ReviewIo): Promise<number> {
   const pdf = fs.readFileSync(blob);
   if (sha256(pdf) !== hash) throw new CliError(`run ${run} document ${hash} does not match its bytes.`);
   const decisions = flags.get("--decisions");
+  const reviewPath = path.join(dir, "review.json");
+  if (decisions !== undefined && fs.existsSync(reviewPath)) {
+    throw new CliError("A decision file applies once, onto a fresh extraction.");
+  }
   const prior = decisions === undefined ? [] : readDecisions(decisions);
   io.opener(blob);
   const session = startReview({

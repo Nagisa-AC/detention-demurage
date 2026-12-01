@@ -87,8 +87,10 @@ export async function transitionFinding(
   }
   const step = input.step;
   await transaction(sql, async () => {
+    if (step.to === "accepted" && approvalPaused()) throw new FindingStatusError(APPROVAL_PAUSED);
+    const runId = step.to === "accepted" ? await freshRun(sql, input.customerId, RUN_AGAIN, input.findingStatusId) : null;
     const row = await lockStatus(sql, input.customerId, input.findingStatusId);
-    const planned = await planCommand(sql, input.customerId, row, step);
+    const planned = await planCommand(sql, input.customerId, row, step, runId);
     await applyWrite(sql, row.id, planned);
     await insertAudit(sql, {
       customerId: input.customerId,
@@ -105,9 +107,12 @@ export async function disputeFromSendGate(
   sql: Sql,
   input: { customerId: string; findingStatusId: string; actor: string; submissionId: string; today?: string },
 ): Promise<void> {
+  if (approvalPaused()) throw new FindingStatusError(APPROVAL_PAUSED);
   await transaction(sql, async () => {
+    const runId = await freshRun(sql, input.customerId, RUN_AGAIN, input.findingStatusId);
     const row = await lockStatus(sql, input.customerId, input.findingStatusId);
-    await assertSendable(sql, input.customerId, row.id, input.today ?? newYorkDate());
+    await assertSendable(sql, input.customerId, row.id, runId, input.today ?? newYorkDate());
+    await assertAuthorized(sql, input.customerId, row.id, runId, conventionOf(row.approved_convention));
     const planned = planSendTransition(asStatus(row.status));
     await sql.query(
       `UPDATE "FindingStatus" SET status = 'disputed', submission_id = $2::uuid WHERE id = $1::uuid`,
@@ -193,11 +198,19 @@ export async function readFindingMismatches(
   );
 }
 
-async function planCommand(sql: Sql, customerId: string, row: StatusRow, step: StaffStep | Extract<StaffCommand, { to: "accepted" }>): Promise<StatusWrite> {
+async function planCommand(
+  sql: Sql,
+  customerId: string,
+  row: StatusRow,
+  step: StaffStep | Extract<StaffCommand, { to: "accepted" }>,
+  runId: string | null,
+): Promise<StatusWrite> {
   if (step.to !== "accepted") return planStaffTransition(asStatus(row.status), step);
   if (approvalPaused()) throw new FindingStatusError(APPROVAL_PAUSED);
+  if (runId === null) throw new FindingStatusError(RUN_AGAIN);
   const convention = conventionOf(row.approved_convention);
-  const disputable = await conventionAmount(sql, customerId, row.id, convention);
+  await assertAuthorized(sql, customerId, row.id, runId, convention);
+  const disputable = await conventionAmount(sql, customerId, row.id, convention, runId);
   return planStaffTransition(asStatus(row.status), {
     ...step,
     disputableAmount: disputable.amount,
@@ -338,25 +351,124 @@ async function ledgerViews(sql: Sql, customerId: string, findingStatusId: string
   }));
 }
 
+const CLAIM_CHANGED = "This finding no longer matches the authorized claim.";
+
+async function freshRun(sql: Sql, customerId: string, sentence: string, findingStatusId: string): Promise<string> {
+  try {
+    const found = await sql.query<{ run_id: string }>(
+      `SELECT assert_fresh_rules_run($1::uuid, NULL, $2, $3::uuid) AS run_id`,
+      [customerId, sentence, findingStatusId],
+    );
+    const runId = found.rows[0]?.run_id;
+    if (runId === undefined) throw new FindingStatusError(sentence);
+    return runId;
+  } catch (error) {
+    if (error instanceof FindingStatusError) throw error;
+    const message = error instanceof Error ? error.message : sentence;
+    throw new FindingStatusError(message);
+  }
+}
+
 async function conventionAmount(
   sql: Sql,
   customerId: string,
   findingStatusId: string,
   convention: "day0" | "day1",
+  runId: string,
 ): Promise<{ amount: string; currency: string }> {
-  const found = await sql.query<{ amount: string; currency: string; money_policy: string | null }>(
-    `SELECT f.disputable_amount::text AS amount, f.currency, r.page_records->>'money_policy' AS money_policy
-     FROM "Finding" f
-     JOIN "ProcessingRun" r ON r.id = f.processing_run_id
-     WHERE f.customer_id = $1::uuid AND f.finding_status_id = $2::uuid AND f.convention = $3
-     ORDER BY r.finished_at DESC NULLS LAST, f.id DESC
-     LIMIT 1`,
-    [customerId, findingStatusId, convention],
+  const found = await sql.query<{ amount: string; currency: string }>(
+    `SELECT disputable_amount::text AS amount, currency
+     FROM "Finding"
+     WHERE customer_id = $1::uuid AND processing_run_id = $2::uuid
+       AND finding_status_id = $3::uuid AND convention = $4`,
+    [customerId, runId, findingStatusId, convention],
   );
   const row = found.rows[0];
-  if (row === undefined) throw new FindingStatusError("That convention has no finding for this status.");
-  if (row.money_policy !== MONEY_POLICY) throw new FindingStatusError(RUN_CHECKS_FOR_MONEY);
+  if (row === undefined) throw new FindingStatusError(NOT_IN_LATEST);
   return { amount: row.amount, currency: row.currency };
+}
+
+type ClaimRow = {
+  line_ids: unknown;
+  evidence: unknown;
+  expected: string;
+  actual: string;
+  contract_version_id: string | null;
+  time_limit: string | null;
+  file_by: string | null;
+  amount: string;
+  currency: string;
+  convention: string | null;
+};
+
+function claimOf(row: ClaimRow): Record<string, unknown> {
+  return {
+    line_ids: row.line_ids,
+    evidence: row.evidence,
+    expected: row.expected,
+    actual: row.actual,
+    contract_version_id: row.contract_version_id,
+    time_limit: row.time_limit,
+    file_by: row.file_by,
+  };
+}
+
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map((item) => stableJson(item)).join(",")}]`;
+  if (typeof value === "object" && value !== null) {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${stableJson(record[key])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+async function assertAuthorized(
+  sql: Sql,
+  customerId: string,
+  findingStatusId: string,
+  runId: string,
+  convention: "day0" | "day1",
+): Promise<void> {
+  const status = await sql.query<{
+    authorized_run_id: string | null;
+    authorized_finding_id: string | null;
+    authorized_convention: string | null;
+    authorized_amount: string | null;
+    authorized_currency: string | null;
+    authorized_claim: unknown;
+  }>(
+    `SELECT authorized_run_id, authorized_finding_id, authorized_convention,
+            authorized_amount::text AS authorized_amount, authorized_currency, authorized_claim
+     FROM "FindingStatus"
+     WHERE id = $1::uuid AND customer_id = $2::uuid`,
+    [findingStatusId, customerId],
+  );
+  const stored = status.rows[0];
+  const finding = await sql.query<ClaimRow>(
+    `SELECT line_ids, evidence, expected, actual, contract_version_id, time_limit, file_by::text AS file_by,
+            disputable_amount::text AS amount, currency, convention
+     FROM "Finding"
+     WHERE customer_id = $1::uuid AND processing_run_id = $2::uuid
+       AND finding_status_id = $3::uuid AND convention = $4`,
+    [customerId, runId, findingStatusId, convention],
+  );
+  const current = finding.rows[0];
+  if (
+    stored === undefined ||
+    current === undefined ||
+    stored.authorized_amount === null ||
+    stored.authorized_currency === null ||
+    stored.authorized_convention !== convention ||
+    stored.authorized_claim === null ||
+    stored.authorized_amount !== current.amount ||
+    stored.authorized_currency !== current.currency ||
+    stableJson(stored.authorized_claim) !== stableJson(claimOf(current))
+  ) {
+    throw new FindingStatusError(CLAIM_CHANGED);
+  }
 }
 
 function conventionOf(value: string | null): "day0" | "day1" {
@@ -371,28 +483,12 @@ const FILE_BY_MISSING = "Estimated file-by is missing.";
 const REPLACED = "That invoice was replaced.";
 const DO_NOT_PURSUE = "That invoice is do not pursue.";
 
-async function assertSendable(sql: Sql, customerId: string, findingStatusId: string, today: string): Promise<void> {
-  if (approvalPaused()) throw new FindingStatusError(APPROVAL_PAUSED);
-  const locked = await sql.query<{ eligibility_revision: string }>(
-    `SELECT eligibility_revision::text AS eligibility_revision
-     FROM "Customer"
-     WHERE id = $1
-     FOR UPDATE`,
-    [customerId],
+async function assertSendable(sql: Sql, customerId: string, findingStatusId: string, runId: string, today: string): Promise<void> {
+  const latest = await sql.query<{ page_records: unknown }>(
+    `SELECT page_records FROM "ProcessingRun" WHERE id = $1::uuid AND customer_id = $2::uuid`,
+    [runId, customerId],
   );
-  const currentRevision = locked.rows[0]?.eligibility_revision;
-  const latest = await sql.query<{ id: string; page_records: unknown }>(
-    `SELECT id, page_records
-     FROM "ProcessingRun"
-     WHERE customer_id = $1 AND kind = 'rules' AND finished_at IS NOT NULL
-     ORDER BY finished_at DESC, id DESC
-     LIMIT 1`,
-    [customerId],
-  );
-  const run = latest.rows[0];
-  const records = isRecord(run?.page_records) ? run.page_records : {};
-  if (run === undefined || records.failed === true || currentRevision === undefined) throw new FindingStatusError(RUN_AGAIN);
-  if (revisionOf(records) !== currentRevision) throw new FindingStatusError(RUN_AGAIN);
+  const records = isRecord(latest.rows[0]?.page_records) ? latest.rows[0].page_records : {};
   const findings = await sql.query<{
     invoice_id: string;
     time_limit: string | null;
@@ -403,7 +499,7 @@ async function assertSendable(sql: Sql, customerId: string, findingStatusId: str
     `SELECT invoice_id, time_limit, file_by::text AS file_by, defense_only, party_kind
      FROM "Finding"
      WHERE customer_id = $1 AND processing_run_id = $2 AND finding_status_id = $3`,
-    [customerId, run.id, findingStatusId],
+    [customerId, runId, findingStatusId],
   );
   if (findings.rows.length === 0) throw new FindingStatusError(NOT_IN_LATEST);
   if (records.money_policy !== MONEY_POLICY) throw new FindingStatusError(RUN_CHECKS_FOR_MONEY);
@@ -417,13 +513,6 @@ async function assertSendable(sql: Sql, customerId: string, findingStatusId: str
     const excluded = invoiceExclusion(records, finding.invoice_id);
     if (excluded !== null) throw new FindingStatusError(excluded);
   }
-}
-
-function revisionOf(records: Record<string, unknown>): string | null {
-  const value = records.eligibility_revision;
-  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return String(value);
-  if (typeof value === "string" && /^\d+$/.test(value)) return value;
-  return null;
 }
 
 function invoiceExclusion(records: Record<string, unknown>, invoiceId: string): string | null {

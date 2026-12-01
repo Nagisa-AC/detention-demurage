@@ -16,6 +16,17 @@ import { APPROVAL_PAUSED, MONEY_POLICY, RUN_CHECKS_FOR_MONEY } from "dd-core";
 import { setApprovalPausedForTests } from "dd-core/testing";
 import { publishState, recordPublication } from "../publish";
 
+function currentRun(): Record<string, unknown> {
+  return {
+    failed: false,
+    money_policy: MONEY_POLICY,
+    review_policy: "review-v1",
+    eligibility_revision: "0",
+    invoice_ids: [],
+    invoice_revisions: {},
+  };
+}
+
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
 describe("portal database", () => {
@@ -61,7 +72,9 @@ describe("portal database", () => {
     await owner.query(`TRUNCATE TABLE
       "InvoiceUnpaid", "InvoiceReissue", "DocumentConflict", "ContainerEvent", "EvidenceTrip", "Evidence",
       "ChargeAllocation", "ContainerTrip", "Shipment",
-      "ReportExport", "Finding", "FindingStatus", "ProcessingRun", "ChargeLine", "ElementValue", "Invoice",
+      "ReportExport", "Finding", "FindingStatus", "ProcessingRun",
+      "ChargeLineVersion", "ChargeLineOrigin", "ElementValueVersion", "ElementValueOrigin",
+      "ChargeLine", "ElementValue", "Invoice",
       "ContractTerm", "ContractVersion", "Contract", "Biller", "Document",
       "CaseLine", "Case", "Submission", "LedgerEntry", "FeeInvoice", "AuditEvent", "PortalUser",
       "CustomerConfigVersion", "FirmProfileVersion", "Customer"`);
@@ -417,13 +430,13 @@ describe("portal database", () => {
       `INSERT INTO "ProcessingRun" (customer_id, kind, started_at, finished_at, page_records)
        VALUES ($1, 'rules', now() - interval '2 hours', now() - interval '1 hour', $2::jsonb)
        RETURNING id`,
-      [customerId, JSON.stringify({ failed: false, money_policy: MONEY_POLICY })],
+      [customerId, JSON.stringify(currentRun())],
     );
     const newer = await app.query<{ id: string }>(
       `INSERT INTO "ProcessingRun" (customer_id, kind, finished_at, page_records)
        VALUES ($1, 'rules', now(), $2::jsonb)
        RETURNING id`,
-      [customerId, JSON.stringify({ failed: false, money_policy: MONEY_POLICY })],
+      [customerId, JSON.stringify(currentRun())],
     );
     expect(await recordPublication(appSql(), customerId, "Reviewer")).toBe(true);
     const event = await app.query<{ run_id: string }>(
@@ -462,7 +475,7 @@ describe("portal database", () => {
     await app.query(
       `INSERT INTO "ProcessingRun" (customer_id, kind, started_at, finished_at, page_records)
        VALUES ($1, 'rules', now() - interval '2 hours', now() - interval '1 hour', $2::jsonb)`,
-      [customerId, JSON.stringify({ failed: false, money_policy: MONEY_POLICY })],
+      [customerId, JSON.stringify(currentRun())],
     );
     await app.query(
       `INSERT INTO "ProcessingRun" (customer_id, kind, finished_at, page_records)
@@ -484,7 +497,7 @@ describe("portal database", () => {
       `INSERT INTO "ProcessingRun" (customer_id, kind, finished_at, page_records)
        VALUES ($1, 'rules', now(), $2::jsonb)
        RETURNING id`,
-      [customerId, JSON.stringify({ failed: false, money_policy: MONEY_POLICY })],
+      [customerId, JSON.stringify(currentRun())],
     );
     expect(await publishState(appSql(), customerId)).toEqual({ state: "ready", reason: null });
     expect(await recordPublication(appSql(), customerId, "Reviewer")).toBe(true);
@@ -502,7 +515,7 @@ describe("portal database", () => {
       `INSERT INTO "ProcessingRun" (customer_id, kind, started_at, finished_at, page_records)
        VALUES ($1, 'rules', now() - interval '2 hours', now() - interval '1 hour', $2::jsonb)
        RETURNING id`,
-      [customerId, JSON.stringify({ failed: false, money_policy: MONEY_POLICY })],
+      [customerId, JSON.stringify(currentRun())],
     );
     expect(await recordPublication(appSql(), customerId, "Reviewer")).toBe(true);
     const before = await app.query(
@@ -727,9 +740,46 @@ describe("portal database", () => {
       do_not_pursue: !invoice.pursue,
       superseded_by: "",
     });
+    const revisions: Record<string, string> = {};
+    for (const invoice of invoices) {
+      revisions[invoice.id] = "0";
+      const document = await owner.query<{ sha256: string }>(
+        `SELECT d.sha256 FROM "Invoice" i JOIN "Document" d ON d.id = i.document_id WHERE i.id = $1`,
+        [invoice.id],
+      );
+      const hash = document.rows[0]?.sha256;
+      if (hash === undefined) throw new Error("missing document hash");
+      await owner.query("BEGIN");
+      try {
+        await owner.query("SET LOCAL session_replication_role = replica");
+        await owner.query(
+          `INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
+           VALUES ($1, 'Ada', 'review_decision', $2::jsonb)`,
+          [
+            customerId,
+            JSON.stringify({
+              document_hash: hash,
+              element_key: "charge_lines",
+              outcome: "approved",
+              review_policy: "review-v1",
+              page: null,
+              decided_by: "Ada",
+              decided_at: "2026-11-18T16:00:00.000Z",
+            }),
+          ],
+        );
+        await owner.query("COMMIT");
+      } catch (error) {
+        await owner.query("ROLLBACK");
+        throw error;
+      }
+    }
     const payload = {
       failed: false,
       money_policy: "money-v1",
+      review_policy: "review-v1",
+      eligibility_revision: "0",
+      invoice_revisions: revisions,
       settings_version: 1,
       invoice_ids: invoices.map((invoice) => invoice.id),
       total_disputable: {

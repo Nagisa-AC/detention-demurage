@@ -51,7 +51,9 @@ describe("container events", () => {
     await owner.query(`TRUNCATE TABLE
       "InvoiceUnpaid", "InvoiceReissue", "ContainerEvent", "EvidenceTrip", "Evidence",
       "ChargeAllocation", "ContainerTrip", "Shipment",
-      "ReportExport", "Finding", "FindingStatus", "ProcessingRun", "ChargeLine", "ElementValue", "Invoice",
+      "ReportExport", "Finding", "FindingStatus", "ProcessingRun",
+      "ChargeLineVersion", "ChargeLineOrigin", "ElementValueVersion", "ElementValueOrigin",
+      "ChargeLine", "ElementValue", "Invoice",
       "ContractTerm", "ContractVersion", "Contract", "Biller", "Document",
       "CaseLine", "Case", "Submission", "LedgerEntry", "FeeInvoice", "AuditEvent", "PortalUser",
       "CustomerConfigVersion", "FirmProfileVersion", "Customer" CASCADE`);
@@ -556,7 +558,7 @@ async function insertInvoice(
   invoiceNumber: string,
   pageCount: number,
 ): Promise<string> {
-  const inserted = await app.query<{ id: string }>(
+  const inserted = await owner.query<{ id: string }>(
     `INSERT INTO "Invoice" (
        customer_id, document_id, invoice_number, billing_party, billed_party, currency, page_count, biller_id
      ) VALUES ($1, $2, $3, 'Printed Name', 'Harbor', 'USD', $4, $5)
@@ -591,7 +593,7 @@ async function insertLine(
   lineId: string,
   match: "suggested" | "confirmed",
 ): Promise<void> {
-  const line = await app.query<{ id: string }>(
+  const line = await owner.query<{ id: string }>(
     `INSERT INTO "ChargeLine" (
        customer_id, invoice_id, line_id, container, charge, charged_from, charged_to, days, rate, amount, currency
      ) VALUES ($1, $2, $3, 'MSCU1234567', 'demurrage', DATE '2020-03-01', DATE '2020-03-08', 8, 100, 800, 'USD')

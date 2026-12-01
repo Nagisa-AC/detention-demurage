@@ -242,90 +242,54 @@ async function insertRead(
   read: SavedRead,
   extraction: ExtractionRecord | undefined,
 ): Promise<string> {
-  const invoice = await client.query<{ id: string }>(
-    `INSERT INTO "Invoice" (
-       customer_id, document_id, invoice_number, billing_party, billed_party,
-       currency, invoice_date, due_date, page_count, unresolved, extraction_record, element_conflicts
-     )
-     VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7::date, $8::date, $9, $10::jsonb, $11::jsonb, $12::jsonb)
-     RETURNING id`,
-    [
-      claimed.customerId,
-      claimed.documentId,
-      read.invoiceNumber,
-      read.billingParty,
-      read.billedParty,
-      read.currency,
-      read.invoiceDate,
-      read.dueDate,
-      read.pageCount,
-      JSON.stringify(read.unresolved),
-      extraction === undefined ? null : JSON.stringify(extraction),
-      read.elementConflicts.length === 0 ? null : JSON.stringify(read.elementConflicts),
-    ],
-  );
+  const invoice = await client.query<{ id: string }>(`SELECT store_extraction($1::jsonb) AS id`, [
+    JSON.stringify({
+      customer_id: claimed.customerId,
+      document_id: claimed.documentId,
+      invoice_number: read.invoiceNumber,
+      billing_party: read.billingParty,
+      billed_party: read.billedParty,
+      currency: read.currency,
+      invoice_date: read.invoiceDate,
+      due_date: read.dueDate,
+      page_count: read.pageCount,
+      unresolved: read.unresolved,
+      extraction_record: extraction ?? null,
+      element_conflicts: read.elementConflicts,
+      elements: read.elements.map((element) => ({
+        key: element.key,
+        state: element.state,
+        text: element.text ?? null,
+        value: element.value ?? null,
+        page: element.page,
+        grounded: element.grounded,
+        region_x: element.region?.x ?? null,
+        region_y: element.region?.y ?? null,
+        region_w: element.region?.w ?? null,
+        region_h: element.region?.h ?? null,
+      })),
+      lines: read.lines.map((line) => ({
+        line_id: line.lineId,
+        container: line.container,
+        charge: line.charge,
+        charged_from: line.chargedFrom,
+        charged_to: line.chargedTo,
+        days: line.days,
+        rate: line.rate,
+        amount: line.amount,
+        currency: line.currency,
+        grounded: line.grounded,
+        container_page: line.containerPage,
+        from_page: line.fromPage,
+        to_page: line.toPage,
+        days_page: line.daysPage,
+        rate_page: line.ratePage,
+        amount_page: line.amountPage,
+      })),
+    }),
+  ]);
   const invoiceId = invoice.rows[0]?.id;
   if (invoiceId === undefined) throw new Error("The invoice was not saved.");
-  for (const element of read.elements) {
-    await client.query(
-      `INSERT INTO "ElementValue" (
-         customer_id, invoice_id, element_key, state, text, value, page,
-         region_x, region_y, region_w, region_h, grounded
-       )
-       VALUES (
-         $1::uuid, $2::uuid, $3, $4, $5, $6, $7,
-         $8::numeric, $9::numeric, $10::numeric, $11::numeric, $12
-       )`,
-      [
-        claimed.customerId,
-        invoiceId,
-        element.key,
-        element.state,
-        element.text,
-        element.value,
-        element.page,
-        element.region?.x ?? null,
-        element.region?.y ?? null,
-        element.region?.w ?? null,
-        element.region?.h ?? null,
-        element.grounded,
-      ],
-    );
-  }
-  for (const line of read.lines) {
-    await client.query(
-      `INSERT INTO "ChargeLine" (
-         customer_id, invoice_id, line_id, container, charge,
-         charged_from, charged_to, days, rate, amount, currency, grounded,
-         container_page, from_page, to_page, days_page, rate_page, amount_page
-       )
-       VALUES (
-         $1::uuid, $2::uuid, $3, $4, $5,
-         $6::date, $7::date, $8, $9::numeric, $10::numeric, $11, $12,
-         $13, $14, $15, $16, $17, $18
-       )`,
-      [
-        claimed.customerId,
-        invoiceId,
-        line.lineId,
-        line.container,
-        line.charge,
-        line.chargedFrom,
-        line.chargedTo,
-        line.days,
-        line.rate,
-        line.amount,
-        line.currency,
-        line.grounded,
-        line.containerPage,
-        line.fromPage,
-        line.toPage,
-        line.daysPage,
-        line.ratePage,
-        line.amountPage,
-      ],
-    );
-  }
   return invoiceId;
 }
 

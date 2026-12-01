@@ -158,6 +158,7 @@ export type {
 
 export {
   carryDecisions,
+  confirmedAbsentFromStore,
   decisionApproves,
   isConfirmedAbsent,
   loadReview,

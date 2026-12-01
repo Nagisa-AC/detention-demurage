@@ -67,6 +67,7 @@ export type LoadedInvoice = {
   invoiceDate: string | null;
   pageCount: number;
   documentHash: string;
+  reviewRevision: string;
   rows: StoredElement[];
   lines: ChargeLineView[];
   decisions: SavedDecision[];
@@ -83,9 +84,11 @@ type HeaderRow = {
   page_count: number;
   display_name: string;
   sha256: string;
+  review_revision: string;
 };
 
 const NOT_FOUND = "That invoice was not found.";
+const STALE_INVOICE = "This invoice changed. Reload it and try again.";
 const NO_SETTINGS = "This customer has no settings.";
 const NO_PARTY = "Choose a billing party before approving.";
 const NOT_IN_SETTINGS = "That billing party is not in the current settings.";
@@ -209,7 +212,8 @@ export async function readQueue(
 export async function readInvoice(sql: ReviewSql, invoiceId: string): Promise<LoadedInvoice | null> {
   const header = await sql.query<HeaderRow>(
     `SELECT i.customer_id, i.invoice_number, i.billing_party, i.billed_party, i.currency,
-            i.invoice_date::text AS invoice_date, i.page_count, c.display_name, d.sha256
+            i.invoice_date::text AS invoice_date, i.page_count, i.review_revision::text AS review_revision,
+            c.display_name, d.sha256
      FROM "Invoice" i
      JOIN "Customer" c ON c.id = i.customer_id
      JOIN "Document" d ON d.id = i.document_id
@@ -223,16 +227,29 @@ export async function readInvoice(sql: ReviewSql, invoiceId: string): Promise<Lo
 
 export async function recordDecision(
   sql: ReviewSql,
-  input: { invoiceId: string; actor: string; at: string; command: DecisionCommand },
+  input: { invoiceId: string; actor: string; at: string; expectedRevision: number; command: DecisionCommand },
 ): Promise<{ ok: true } | { ok: false; message: string }> {
+  if (!Number.isInteger(input.expectedRevision) || input.expectedRevision < 0) {
+    return { ok: false, message: STALE_INVOICE };
+  }
   try {
     await sql.query("BEGIN");
-    const locked = await lockInvoice(sql, input.invoiceId);
-    if (locked === null) {
+    const header = await sql.query<HeaderRow>(
+      `SELECT i.customer_id, i.invoice_number, i.billing_party, i.billed_party, i.currency,
+              i.invoice_date::text AS invoice_date, i.page_count, i.review_revision::text AS review_revision,
+              c.display_name, d.sha256
+       FROM "Invoice" i
+       JOIN "Customer" c ON c.id = i.customer_id
+       JOIN "Document" d ON d.id = i.document_id
+       WHERE i.id = $1`,
+      [input.invoiceId],
+    );
+    const row = header.rows[0];
+    if (row === undefined) {
       await sql.query("ROLLBACK");
       return { ok: false, message: NOT_FOUND };
     }
-    const body = await loadBody(sql, input.invoiceId, locked);
+    const body = await loadBody(sql, input.invoiceId, row);
     const decision = buildDecision({
       documentHash: body.documentHash,
       header: headerOf(body),
@@ -242,12 +259,28 @@ export async function recordDecision(
       at: input.at,
       command: input.command,
     });
-    await insertDecision(sql, body.customerId, input.actor, input.at, decision);
+    const written = elementWrite(decision);
+    await sql.query(
+      `SELECT record_element_state($1::uuid, $2::uuid, $3::bigint, $4, $5, $6, $7, $8, $9, $10)`,
+      [
+        body.customerId,
+        input.invoiceId,
+        input.expectedRevision,
+        input.command.key,
+        written.state,
+        written.text,
+        written.value,
+        written.page,
+        input.actor,
+        input.at,
+      ],
+    );
     await sql.query("COMMIT");
     return { ok: true };
   } catch (error) {
     await rollback(sql);
-    if (error instanceof ReviewError) return { ok: false, message: error.message };
+    const message = decisionMessage(error);
+    if (message !== null) return { ok: false, message };
     throw error;
   }
 }
@@ -375,7 +408,8 @@ function headerOf(invoice: LoadedInvoice) {
 async function lockInvoice(sql: ReviewSql, invoiceId: string): Promise<HeaderRow | null> {
   const header = await sql.query<HeaderRow>(
     `SELECT i.customer_id, i.invoice_number, i.billing_party, i.billed_party, i.currency,
-            i.invoice_date::text AS invoice_date, i.page_count, c.display_name, d.sha256
+            i.invoice_date::text AS invoice_date, i.page_count, i.review_revision::text AS review_revision,
+            c.display_name, d.sha256
      FROM "Invoice" i
      JOIN "Customer" c ON c.id = i.customer_id
      JOIN "Document" d ON d.id = i.document_id
@@ -408,7 +442,7 @@ async function loadBody(sql: ReviewSql, invoiceId: string, row: HeaderRow): Prom
     `SELECT line_id, container, charged_from::text AS charged_from, charged_to::text AS charged_to,
             days, rate::text AS rate, amount::text AS amount, currency, grounded
      FROM "ChargeLine"
-     WHERE customer_id = $1 AND invoice_id = $2
+     WHERE customer_id = $1 AND invoice_id = $2 AND retired = false
      ORDER BY line_id`,
     [row.customer_id, invoiceId],
   );
@@ -433,6 +467,7 @@ async function loadBody(sql: ReviewSql, invoiceId: string, row: HeaderRow): Prom
     invoiceDate: row.invoice_date === null ? null : row.invoice_date.slice(0, 10),
     pageCount: row.page_count,
     documentHash: row.sha256,
+    reviewRevision: row.review_revision,
     rows: elements.rows.map(storedElement),
     lines: lines.rows.map((line) => ({
       id: line.line_id,
@@ -448,6 +483,27 @@ async function loadBody(sql: ReviewSql, invoiceId: string, row: HeaderRow): Prom
     decisions,
     approved: decisions.some((decision) => decisionApproves(decision)),
   };
+}
+
+function elementWrite(decision: SavedDecision): { state: string; text: string | null; value: string | null; page: number | null } {
+  if (decision.outcome === "confirmed_absent") {
+    return { state: "confirmed_absent", text: null, value: null, page: null };
+  }
+  if (decision.outcome === "present" || decision.outcome === "unreadable") {
+    return {
+      state: decision.outcome,
+      text: decision.text ?? null,
+      value: decision.value ?? null,
+      page: decision.page,
+    };
+  }
+  throw new ReviewError("That decision is not an element.");
+}
+
+function decisionMessage(error: unknown): string | null {
+  if (error instanceof ReviewError) return error.message;
+  if (error instanceof Error && error.message.includes(STALE_INVOICE)) return STALE_INVOICE;
+  return null;
 }
 
 async function insertDecision(

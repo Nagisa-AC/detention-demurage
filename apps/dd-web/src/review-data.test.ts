@@ -1,8 +1,16 @@
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { Client } from "pg";
 import { APPROVAL_PAUSED, customerConfigSchema, ELEMENT_KEYS, savedDecisionSchema, type CustomerConfig, type ElementKey } from "dd-core";
 import { setApprovalPausedForTests } from "dd-core/testing";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { parseBillingParty } from "./billing-party";
-import { readBillingChoice, recordApproval, recordBillingParty, recordDecision, type ReviewSql } from "./review-data";
+import { appDatabaseUrl, testDatabaseUrl } from "./db/guard";
+import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./db/test-role";
+import { readBillingChoice, readInvoice, recordApproval, recordBillingParty, recordDecision, type ReviewSql } from "./review-data";
 import type { StoredElement } from "./review-view";
 
 const INVOICE = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
@@ -27,31 +35,6 @@ describe("review decisions", () => {
     expect(ready.calls.some((call) => call.text.includes("INSERT"))).toBe(false);
   });
 
-  it("writes one audit event and does not change an element row", async () => {
-    const sql = fakeSql();
-    const result = await recordDecision(sql, {
-      invoiceId: INVOICE,
-      actor: "Ibrahim",
-      at: AT,
-      command: { kind: "confirm_missing", key: "dispute_contact" },
-    });
-    expect(result).toEqual({ ok: true });
-    const statements = sql.calls.map((call) => call.text.trim());
-    expect(statements.some((text) => text.startsWith("UPDATE") || text.startsWith("DELETE"))).toBe(false);
-    const inserts = sql.calls.filter((call) => call.text.includes('INSERT INTO "AuditEvent"'));
-    expect(inserts).toHaveLength(1);
-    expect(inserts[0]?.values.slice(0, 3)).toEqual([CUSTOMER, AT, "Ibrahim"]);
-    const payload = savedDecisionSchema.parse(JSON.parse(String(inserts[0]?.values[3])));
-    expect(payload).toMatchObject({
-      document_hash: HASH,
-      element_key: "dispute_contact",
-      outcome: "confirmed_absent",
-      page: null,
-      decided_by: "Ibrahim",
-      decided_at: AT,
-    });
-    expect(sql.elementRows.find((row) => row.elementKey === "dispute_contact")?.state).toBe("suggested_absent");
-  });
 
   it("refuses approval on the server when a page is unseen or a flag has no decision", async () => {
     const unseen = fakeSql();
@@ -282,6 +265,7 @@ function shell(approved: boolean) {
     invoiceDate: "2026-02-25",
     pageCount: 2,
     documentHash: HASH,
+    reviewRevision: "0",
     rows: [],
     lines: [],
     decisions: approved
@@ -340,7 +324,7 @@ function fakeSql(options?: {
   parties: { payload: unknown }[];
 } {
   const calls: { text: string; values: readonly unknown[] }[] = [];
-  const elementRows = ELEMENT_KEYS.map((key) => stored(key));
+  const elementRows = ELEMENT_KEYS.map((key) => stored(key, options?.decided === true));
   const parties = options?.parties ?? [];
   const decisions = [
     ...(options?.decided === true
@@ -406,6 +390,7 @@ function fakeSql(options?: {
               currency: "USD",
               invoice_date: "2026-02-25",
               page_count: 2,
+              review_revision: "0",
               display_name: "Harbor Home Goods",
               sha256: HASH,
             },
@@ -421,9 +406,11 @@ function fakeSql(options?: {
   };
 }
 
-function stored(key: ElementKey): StoredElement {
+function stored(key: ElementKey, decided: boolean): StoredElement {
   if (key === "dispute_contact") {
-    return { elementKey: key, state: "suggested_absent", text: null, value: null, page: null, grounded: null };
+    return decided
+      ? { elementKey: key, state: "confirmed_absent", text: null, value: null, page: null, grounded: null }
+      : { elementKey: key, state: "suggested_absent", text: null, value: null, page: null, grounded: null };
   }
   if (key === "earliest_return_date") {
     return { elementKey: key, state: "not_applicable", text: null, value: null, page: null, grounded: null };
@@ -440,4 +427,328 @@ function sqlElement(row: StoredElement) {
     page: row.page,
     grounded: row.grounded,
   };
+}
+
+const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const ACTOR = "Ibrahim";
+const DECIDED_AT = "2026-11-30T20:00:00.000Z";
+
+describe("staff review commands", () => {
+  let ownerUrl = "";
+  let owner: Client;
+  let app: Client;
+
+  beforeAll(async () => {
+    const base = new URL(testDatabaseUrl());
+    base.pathname = "/dd_review_decision_test";
+    ownerUrl = base.toString();
+    await dropDatabase(ownerUrl);
+    await ensureDatabase(ownerUrl);
+    await ensureAppRole(ownerUrl);
+    execFileSync("pnpm", ["exec", "prisma", "migrate", "deploy"], {
+      cwd: webRoot,
+      env: { ...process.env, DATABASE_URL: ownerUrl },
+      stdio: "inherit",
+    });
+    owner = new Client({ connectionString: ownerUrl });
+    await owner.connect();
+    await allowDdAppLogin(owner);
+    app = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
+    await app.connect();
+  }, 120_000);
+
+  afterAll(async () => {
+    await app?.end();
+    await owner?.end();
+  });
+
+  it("updates the current row through recordDecision and keeps the original grounding", async () => {
+    const world = await seedWorld(owner, "commands");
+    const invoiceId = await storeInvoice(app, world);
+    const probeId = await storeInvoice(app, world);
+    const probe = await owner.query<{ id: string }>(
+      `INSERT INTO "ElementValue" (customer_id, invoice_id, element_key, state, text, page, grounded)
+       VALUES ($1, $2, 'probe', 'present', 'typed', 1, NULL) RETURNING id`,
+      [world.customerId, probeId],
+    );
+    await expect(
+      owner.query(
+        `INSERT INTO "ElementValueOrigin" (
+           element_value_id, customer_id, invoice_id, element_key, state, text, page, grounded
+         ) VALUES ($1, $2, $3, 'probe', 'present', 'typed', 1, NULL)`,
+        [probe.rows[0]?.id, world.customerId, probeId],
+      ),
+    ).rejects.toMatchObject({ code: "23514" });
+
+    const sql = sqlOf(app);
+    const kept = await recordDecision(sql, {
+      invoiceId,
+      actor: ACTOR,
+      at: DECIDED_AT,
+      expectedRevision: 0,
+      command: { kind: "keep", key: "billed_party_basis" },
+    });
+    expect(kept).toEqual({ ok: true });
+    const afterKeep = await elementRow(owner, invoiceId, "billed_party_basis");
+    expect(afterKeep).toMatchObject({ state: "present", text: "shipper", grounded: false, since_revision: "0", versions: 0 });
+    expect(await reviewRevision(owner, invoiceId)).toBe("0");
+
+    const corrected = await recordDecision(sql, {
+      invoiceId,
+      actor: ACTOR,
+      at: DECIDED_AT,
+      expectedRevision: 0,
+      command: { kind: "correct", key: "billed_party_basis", text: "consignee" },
+    });
+    expect(corrected).toEqual({ ok: true });
+    const afterCorrect = await elementRow(owner, invoiceId, "billed_party_basis");
+    expect(afterCorrect).toMatchObject({
+      state: "present",
+      text: "consignee",
+      grounded: false,
+      since_revision: "1",
+      versions: 1,
+      effective_from: "0",
+      effective_to: "1",
+      old_text: "shipper",
+    });
+
+    const absent = await recordDecision(sql, {
+      invoiceId,
+      actor: ACTOR,
+      at: DECIDED_AT,
+      expectedRevision: 1,
+      command: { kind: "confirm_missing", key: "dispute_contact" },
+    });
+    expect(absent).toEqual({ ok: true });
+    const afterAbsent = await elementRow(owner, invoiceId, "dispute_contact");
+    expect(afterAbsent).toMatchObject({
+      state: "confirmed_absent",
+      text: null,
+      grounded: null,
+      origin_state: "suggested_absent",
+      origin_grounded: null,
+    });
+
+    const present = await recordDecision(sql, {
+      invoiceId,
+      actor: ACTOR,
+      at: DECIDED_AT,
+      expectedRevision: 2,
+      command: { kind: "mark_present", key: "dispute_info_link", page: 1, text: "https://carrier.example/dispute" },
+    });
+    expect(present).toEqual({ ok: true });
+    const afterPresent = await elementRow(owner, invoiceId, "dispute_info_link");
+    expect(afterPresent).toMatchObject({
+      state: "present",
+      text: "https://carrier.example/dispute",
+      page: 1,
+      grounded: null,
+      origin_state: "suggested_absent",
+      origin_grounded: null,
+    });
+
+    const reloaded = await readInvoice(sql, invoiceId);
+    expect(reloaded?.rows.find((row) => row.elementKey === "billed_party_basis")).toMatchObject({
+      state: "present",
+      text: "consignee",
+      grounded: false,
+    });
+    expect(reloaded?.rows.find((row) => row.elementKey === "dispute_contact")).toMatchObject({
+      state: "confirmed_absent",
+      text: null,
+      grounded: null,
+    });
+    expect(reloaded?.reviewRevision).toBe("3");
+
+    const stale = await recordDecision(sql, {
+      invoiceId,
+      actor: ACTOR,
+      at: DECIDED_AT,
+      expectedRevision: 0,
+      command: { kind: "correct", key: "billed_party_basis", text: "notify party" },
+    });
+    expect(stale).toEqual({ ok: false, message: "This invoice changed. Reload it and try again." });
+    expect((await elementRow(owner, invoiceId, "billed_party_basis")).text).toBe("consignee");
+    expect(await reviewRevision(owner, invoiceId)).toBe("3");
+
+    const origins = await owner.query<{ elements: number; lines: number }>(
+      `SELECT
+         (SELECT count(*)::int FROM "ElementValueOrigin" WHERE invoice_id = $1) AS elements,
+         (SELECT count(*)::int FROM "ChargeLineOrigin" WHERE invoice_id = $1) AS lines`,
+      [invoiceId],
+    );
+    expect(origins.rows[0]).toEqual({ elements: ELEMENT_KEYS.length, lines: 2 });
+
+    const audit = await owner.query<{ actor: string; payload: { document_hash: string; outcome: string; decided_by: string; decided_at: string } }>(
+      `SELECT actor, payload FROM "AuditEvent"
+       WHERE customer_id = $1 AND action = 'review_decision' AND payload->>'element_key' = 'dispute_contact'`,
+      [world.customerId],
+    );
+    expect(audit.rows[0]).toEqual({
+      actor: ACTOR,
+      payload: expect.objectContaining({
+        document_hash: world.hash,
+        outcome: "confirmed_absent",
+        decided_by: ACTOR,
+        decided_at: DECIDED_AT,
+      }),
+    });
+
+    await owner.query(
+      `UPDATE "ChargeLine" SET retired = true, since_revision = 1
+       WHERE invoice_id = $1 AND line_id = 'ln_2'`,
+      [invoiceId],
+    );
+    const withoutRetired = await readInvoice(sql, invoiceId);
+    expect(withoutRetired?.lines.map((line) => line.id)).toEqual(["ln_1"]);
+  }, 30_000);
+});
+
+async function elementRow(db: Client, invoiceId: string, key: string): Promise<Record<string, unknown>> {
+  const row = await db.query(
+    `SELECT e.state, e.text, e.page, e.grounded, e.since_revision::text AS since_revision,
+            o.state AS origin_state, o.grounded AS origin_grounded,
+            (SELECT count(*)::int FROM "ElementValueVersion" v WHERE v.element_value_id = e.id) AS versions,
+            (SELECT v.effective_from::text FROM "ElementValueVersion" v WHERE v.element_value_id = e.id LIMIT 1) AS effective_from,
+            (SELECT v.effective_to::text FROM "ElementValueVersion" v WHERE v.element_value_id = e.id LIMIT 1) AS effective_to,
+            (SELECT v.text FROM "ElementValueVersion" v WHERE v.element_value_id = e.id LIMIT 1) AS old_text
+     FROM "ElementValue" e
+     JOIN "ElementValueOrigin" o ON o.element_value_id = e.id
+     WHERE e.invoice_id = $1 AND e.element_key = $2`,
+    [invoiceId, key],
+  );
+  return row.rows[0] ?? {};
+}
+
+async function reviewRevision(db: Client, invoiceId: string): Promise<string> {
+  const row = await db.query<{ review_revision: string }>(
+    `SELECT review_revision::text AS review_revision FROM "Invoice" WHERE id = $1`,
+    [invoiceId],
+  );
+  return row.rows[0]?.review_revision ?? "";
+}
+
+async function seedWorld(db: Client, name: string): Promise<{ customerId: string; documentId: string; hash: string }> {
+  const hash = (randomUUID().replace(/-/g, "") + randomUUID().replace(/-/g, "")).slice(0, 64);
+  const customer = await db.query<{ id: string }>(
+    `INSERT INTO "Customer" (config_id, display_name) VALUES ($1, $2) RETURNING id`,
+    [`cfg-${name}-${hash.slice(0, 8)}`, name],
+  );
+  const customerId = customer.rows[0]?.id;
+  if (customerId === undefined) throw new Error("missing customer");
+  const document = await db.query<{ id: string }>(
+    `INSERT INTO "Document" (customer_id, sha256, byte_size) VALUES ($1, $2, 32) RETURNING id`,
+    [customerId, hash],
+  );
+  const documentId = document.rows[0]?.id;
+  if (documentId === undefined) throw new Error("missing document");
+  return { customerId, documentId, hash };
+}
+
+async function storeInvoice(db: Client, world: { customerId: string; documentId: string }): Promise<string> {
+  const elements = ELEMENT_KEYS.map((key) => {
+    if (key === "dispute_contact" || key === "dispute_info_link") {
+      return { key, state: "suggested_absent", page: null, grounded: null };
+    }
+    if (key === "earliest_return_date") {
+      return { key, state: "not_applicable", page: null, grounded: null };
+    }
+    if (key === "billed_party_basis") {
+      return { key, state: "present", text: "shipper", page: 1, grounded: false };
+    }
+    return { key, state: "present", text: "seen", value: "seen", page: 1, grounded: true };
+  });
+  const stored = await db.query<{ id: string }>(`SELECT store_extraction($1::jsonb) AS id`, [
+    JSON.stringify({
+      customer_id: world.customerId,
+      document_id: world.documentId,
+      invoice_number: `SYN-${randomUUID().slice(0, 8)}`,
+      billing_party: "Sample",
+      billed_party: "Buyer",
+      currency: "USD",
+      invoice_date: "2026-02-25",
+      due_date: null,
+      page_count: 1,
+      unresolved: [],
+      extraction_record: null,
+      element_conflicts: [],
+      elements,
+      lines: ["ln_1", "ln_2"].map((lineId) => ({
+        line_id: lineId,
+        container: "SLLU0000027",
+        charge: "demurrage",
+        charged_from: "2026-02-01",
+        charged_to: "2026-02-02",
+        days: 2,
+        rate: "10.00",
+        amount: "20.00",
+        currency: "USD",
+        grounded: true,
+        container_page: 1,
+        from_page: 1,
+        to_page: 1,
+        days_page: 1,
+        rate_page: 1,
+        amount_page: 1,
+      })),
+    }),
+  ]);
+  const id = stored.rows[0]?.id;
+  if (id === undefined) throw new Error("missing invoice");
+  return id;
+}
+
+function sqlOf(client: Client): ReviewSql {
+  return {
+    async query<T extends Record<string, unknown>>(text: string, values?: readonly unknown[]) {
+      const result = await client.query(text, values === undefined ? undefined : [...values]);
+      return { rows: result.rows as T[] };
+    },
+  };
+}
+
+async function ensureDatabase(url: string): Promise<void> {
+  const name = new URL(url).pathname.replace(/^\//, "");
+  const adminUrl = new URL(url);
+  adminUrl.pathname = "/postgres";
+  const client = new Client({ connectionString: adminUrl.toString() });
+  await client.connect();
+  try {
+    const existing = await client.query("SELECT 1 FROM pg_database WHERE datname = $1", [name]);
+    if (existing.rowCount === 0) await client.query(`CREATE DATABASE ${name}`);
+  } finally {
+    await client.end();
+  }
+}
+
+async function dropDatabase(url: string): Promise<void> {
+  const name = new URL(url).pathname.replace(/^\//, "");
+  const adminUrl = new URL(url);
+  adminUrl.pathname = "/postgres";
+  const client = new Client({ connectionString: adminUrl.toString() });
+  await client.connect();
+  try {
+    await client.query(
+      `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`,
+      [name],
+    );
+    await client.query(`DROP DATABASE IF EXISTS ${name}`);
+  } finally {
+    await client.end();
+  }
+}
+
+async function ensureAppRole(url: string): Promise<void> {
+  const client = new Client({ connectionString: url });
+  await client.connect();
+  try {
+    const existing = await client.query("SELECT 1 FROM pg_roles WHERE rolname = 'dd_app'");
+    if ((existing.rowCount ?? 0) === 0) {
+      await queryIgnoringDuplicateRole(client, fs.readFileSync(path.join(webRoot, "prisma/create-app-role.sql"), "utf8"));
+    }
+    await client.query("ALTER ROLE dd_app WITH LOGIN PASSWORD 'dd_app_test'");
+  } finally {
+    await client.end();
+  }
 }

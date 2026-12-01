@@ -9,6 +9,7 @@ export type PartyChoice = { id: string; label: string };
 
 export function DecisionBar({
   invoiceId,
+  reviewRevision,
   selected,
   pageCount,
   approved,
@@ -24,6 +25,7 @@ export function DecisionBar({
   partyNote,
 }: {
   invoiceId: string;
+  reviewRevision: string;
   selected: ScreenElement | null;
   pageCount: number;
   approved: boolean;
@@ -59,7 +61,7 @@ export function DecisionBar({
       {approved ? null : <span className="bar-message">{paused}</span>}
       {message === "" ? null : <span className="bar-message">{message}</span>}
       {showDecision && selected !== null ? (
-        <DecisionForm key={selected.key} invoiceId={invoiceId} selected={selected} onMessage={onMessage} />
+        <DecisionForm key={selected.key} invoiceId={invoiceId} reviewRevision={reviewRevision} selected={selected} onMessage={onMessage} />
       ) : null}
       <div className="bar-approve grow">
           <BillingParty
@@ -94,10 +96,12 @@ export function DecisionBar({
 
 function DecisionForm({
   invoiceId,
+  reviewRevision,
   selected,
   onMessage,
 }: {
   invoiceId: string;
+  reviewRevision: string;
   selected: ScreenElement;
   onMessage: (message: string) => void;
 }) {
@@ -114,6 +118,7 @@ function DecisionForm({
       }}
     >
       <input type="hidden" name="invoiceId" value={invoiceId} />
+      <input type="hidden" name="reviewRevision" value={reviewRevision} />
       <input type="hidden" name="elementKey" value={selected.key} />
       {absent && !marking ? (
         <>

@@ -49,6 +49,18 @@ async function finishReport(input: {
   const client = await input.pool.connect();
   try {
     await client.query("BEGIN");
+    if (approvalPaused()) throw new ReportJobError("paused");
+    try {
+      await client.query(`SELECT assert_fresh_rules_run($1::uuid, $2::uuid, $3, NULL)`, [
+        input.claimed.customerId,
+        request.rulesRunId,
+        "Checks have not run on every approved invoice. Run checks again.",
+      ]);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "";
+      if (message.includes("authorizing an amount")) throw new ReportJobError("money");
+      throw new ReportJobError("stale");
+    }
     const locked = await client.query<{ page_records: unknown }>(
       `SELECT page_records FROM "ProcessingRun"
        WHERE id = $1::uuid AND lease_token = $2::uuid AND kind = 'report' AND finished_at IS NULL
@@ -60,7 +72,6 @@ async function finishReport(input: {
     if (current === null || current.rulesRunId !== request.rulesRunId || current.firmVersion !== request.firmVersion || current.actor !== request.actor) {
       throw new LeaseLost();
     }
-    if (approvalPaused()) throw new ReportJobError("paused");
     await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`dd-report-${REPORT_SERIES}`]);
     const year = issuedYear(prepared.finishedAt);
     const sequence = await nextSequence(client, year);

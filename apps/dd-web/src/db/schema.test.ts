@@ -43,6 +43,8 @@ const customerTables = [
   "CaseLine",
   "ChargeAllocation",
   "ChargeLine",
+  "ChargeLineOrigin",
+  "ChargeLineVersion",
   "ContainerEvent",
   "ContainerTrip",
   "Contract",
@@ -53,6 +55,8 @@ const customerTables = [
   "Document",
   "DocumentConflict",
   "ElementValue",
+  "ElementValueOrigin",
+  "ElementValueVersion",
   "Evidence",
   "EvidenceTrip",
   "FeeInvoice",
@@ -123,7 +127,9 @@ describe("database", () => {
     await owner.query(`TRUNCATE TABLE
       "InvoiceUnpaid", "InvoiceReissue", "DocumentConflict", "ContainerEvent", "EvidenceTrip", "Evidence",
       "ChargeAllocation", "ContainerTrip", "Shipment",
-      "ReportExport", "Finding", "FindingStatus", "ProcessingRun", "ChargeLine", "ElementValue", "Invoice",
+      "ReportExport", "Finding", "FindingStatus", "ProcessingRun",
+      "ChargeLineVersion", "ChargeLineOrigin", "ElementValueVersion", "ElementValueOrigin",
+      "ChargeLine", "ElementValue", "Invoice",
       "ContractTerm", "ContractVersion", "Contract", "Biller", "Document",
       "CaseLine", "Case", "Submission", "LedgerEntry", "FeeInvoice", "AuditEvent", "PortalUser",
       "CustomerConfigVersion", "FirmProfileVersion", "Customer"`);
@@ -267,21 +273,23 @@ describe("database", () => {
     }
   });
 
-  it("rejects confirmed_absent as a stored element state", async () => {
+  it("stores a confirmed absence with the original grounding left null", async () => {
     const invoiceId = await insertInvoice();
-    await expectSqlState(
-      app.query(
-        `INSERT INTO "ElementValue" (customer_id, invoice_id, element_key, state, page)
-         SELECT customer_id, id, 'bl_number', 'confirmed_absent', NULL FROM "Invoice" WHERE id = $1`,
-        [invoiceId],
-      ),
-      "23514",
+    await owner.query(
+      `INSERT INTO "ElementValue" (customer_id, invoice_id, element_key, state, text, value, page)
+       SELECT customer_id, id, 'bl_number', 'confirmed_absent', NULL, NULL, NULL FROM "Invoice" WHERE id = $1`,
+      [invoiceId],
     );
+    const stored = await owner.query<{ state: string; grounded: boolean | null }>(
+      `SELECT state, grounded FROM "ElementValue" WHERE invoice_id = $1 AND element_key = 'bl_number'`,
+      [invoiceId],
+    );
+    expect(stored.rows[0]).toEqual({ state: "confirmed_absent", grounded: null });
   });
 
   it("stores money as an exact decimal and dates as calendar dates", async () => {
     const invoiceId = await insertInvoice();
-    await app.query(
+    await owner.query(
       `INSERT INTO "ChargeLine" (
          customer_id, invoice_id, line_id, container, charge,
          charged_from, charged_to, days, rate, amount, currency
@@ -291,8 +299,10 @@ describe("database", () => {
        FROM "Invoice" WHERE id = $1`,
       [invoiceId],
     );
-    const summed = await app.query<{ amount: string }>(
-      `UPDATE "ChargeLine" SET amount = amount + numeric '0.20' WHERE invoice_id = $1 RETURNING amount::text`,
+    const summed = await owner.query<{ amount: string }>(
+      `UPDATE "ChargeLine"
+       SET amount = amount + numeric '0.20', since_revision = since_revision + 1
+       WHERE invoice_id = $1 RETURNING amount::text`,
       [invoiceId],
     );
     expect(summed.rows[0]?.amount).toBe("1.30");
@@ -358,7 +368,7 @@ describe("database", () => {
 
     for (const key of ELEMENT_KEYS) {
       const suggested = key === "free_time_start" || key === "free_time_end";
-      await app.query(
+      await owner.query(
         `INSERT INTO "ElementValue" (customer_id, invoice_id, element_key, state, page)
          VALUES ($1, $2, $3, $4, NULL)`,
         [customerId, invoiceId, key, suggested ? "suggested_absent" : "not_applicable"],
@@ -558,7 +568,7 @@ describe("database", () => {
     expect(unresolved.rows).toEqual([{ is_nullable: "YES", column_default: null }]);
 
     const invoiceId = await insertInvoice();
-    await app.query(
+    await owner.query(
       `INSERT INTO "ChargeLine" (
          customer_id, invoice_id, line_id, container, charge,
          charged_from, charged_to, days, rate, amount, currency
@@ -580,7 +590,10 @@ describe("database", () => {
     );
     expect(stored.rows).toEqual([{ container_page: null, unresolved: null }]);
     await expectSqlState(
-      app.query(`UPDATE "ChargeLine" SET container_page = 0 WHERE invoice_id = $1`, [invoiceId]),
+      owner.query(
+        `UPDATE "ChargeLine" SET container_page = 0, since_revision = since_revision + 1 WHERE invoice_id = $1`,
+        [invoiceId],
+      ),
       "23514",
     );
   });
@@ -599,7 +612,7 @@ describe("database", () => {
       app.query(`UPDATE "Invoice" SET biller_id = $2 WHERE id = $1`, [left.invoiceId, right.billerId]),
       "23503",
     );
-    const extra = await app.query<{ id: string }>(
+    const extra = await owner.query<{ id: string }>(
       `INSERT INTO "ChargeLine" (
          customer_id, invoice_id, line_id, container, charge, charged_from, charged_to, days, rate, amount, currency
        ) VALUES (
@@ -858,6 +871,7 @@ describe("database", () => {
     const submissionId = requiredId(submission.rows[0]?.id, "submission");
     setApprovalPausedForTests(false);
     try {
+      await authorizeCurrent(second);
       await disputeFromSendGate(sql, {
         customerId: second.customerId,
         findingStatusId: second.statusId,
@@ -1148,7 +1162,7 @@ describe("database", () => {
       `INSERT INTO "Document" (customer_id, sha256, byte_size) VALUES ($1, $2, 8) RETURNING id`,
       [customerId, "b".repeat(64)],
     );
-    const invoice = await appQuery<{ id: string }>(
+    const invoice = await ownerQuery<{ id: string }>(
       `INSERT INTO "Invoice" (
          customer_id, document_id, invoice_number, billing_party, billed_party, currency, page_count
        ) VALUES ($1, $2, 'SYN-CHECK', 'A', 'B', 'USD', 1) RETURNING id`,
@@ -1172,11 +1186,11 @@ describe("database", () => {
     ];
     for (const record of malformed) {
       await expectSqlState(
-        appQuery(`UPDATE "Invoice" SET extraction_record = $2::jsonb WHERE id = $1`, [invoiceId, JSON.stringify(record)]),
+        ownerQuery(`UPDATE "Invoice" SET extraction_record = $2::jsonb WHERE id = $1`, [invoiceId, JSON.stringify(record)]),
         "23514",
       );
     }
-    await appQuery(`UPDATE "Invoice" SET extraction_record = $2::jsonb WHERE id = $1`, [invoiceId, JSON.stringify(valid)]);
+    await ownerQuery(`UPDATE "Invoice" SET extraction_record = $2::jsonb WHERE id = $1`, [invoiceId, JSON.stringify(valid)]);
     const stored = await appQuery<{ extraction_record: { extraction_policy?: string } }>(
       `SELECT extraction_record FROM "Invoice" WHERE id = $1`,
       [invoiceId],
@@ -1234,7 +1248,18 @@ describe("database", () => {
       await appQuery(
         `INSERT INTO "ProcessingRun" (customer_id, kind, finished_at, page_records)
          VALUES ($1, 'rules', clock_timestamp(), $2::jsonb)`,
-        [missing.customerId, JSON.stringify({ failed: false, inputs_loaded_at: new Date().toISOString(), eligibility_revision: "0" })],
+        [
+          missing.customerId,
+          JSON.stringify({
+            failed: false,
+            inputs_loaded_at: new Date().toISOString(),
+            eligibility_revision: "0",
+            money_policy: "money-v1",
+            review_policy: "review-v1",
+            invoice_ids: [],
+            invoice_revisions: {},
+          }),
+        ],
       );
       await expect(send(missing)).rejects.toThrow("not in the latest checks");
 
@@ -1623,7 +1648,7 @@ async function seedStatusFinding(day0Amount: string, day1Amount: string): Promis
     [customerId, createHash("sha256").update(`status-${findingSeq}`).digest("hex")],
   );
   const documentId = requiredId(document.rows[0]?.id, "document");
-  const invoice = await appQuery<{ id: string }>(
+  const invoice = await ownerQuery<{ id: string }>(
     `INSERT INTO "Invoice" (
        customer_id, document_id, invoice_number, billing_party, billed_party, currency, page_count
      ) VALUES ($1, $2, $3, 'Sample', 'Buyer', 'USD', 1) RETURNING id`,
@@ -1637,7 +1662,9 @@ async function seedStatusFinding(day0Amount: string, day1Amount: string): Promis
       customerId,
       JSON.stringify({
         failed: false,
-        invoice_ids: [invoiceId],
+        invoice_ids: [],
+        invoice_revisions: {},
+        review_policy: "review-v1",
         inputs_loaded_at: new Date().toISOString(),
         eligibility_revision: "0",
         money_policy: "money-v1",
@@ -1693,7 +1720,57 @@ async function reachApproved(seeded: { customerId: string; statusId: string }): 
   });
 }
 
+async function authorizeCurrent(seeded: { customerId: string; statusId: string }, convention = "day0"): Promise<void> {
+  const finding = await appQuery<{
+    id: string;
+    processing_run_id: string;
+    amount: string;
+    currency: string;
+    line_ids: unknown;
+    evidence: unknown;
+    expected: string;
+    actual: string;
+    contract_version_id: string | null;
+    time_limit: string | null;
+    file_by: string | null;
+  }>(
+    `SELECT f.id, f.processing_run_id, f.disputable_amount::text AS amount, f.currency,
+            f.line_ids, f.evidence, f.expected, f.actual, f.contract_version_id, f.time_limit,
+            f.file_by::text AS file_by
+     FROM "Finding" f
+     JOIN "ProcessingRun" r ON r.id = f.processing_run_id
+     WHERE f.customer_id = $1 AND f.finding_status_id = $2 AND f.convention = $3
+     ORDER BY r.finished_at DESC, r.id DESC
+     LIMIT 1`,
+    [seeded.customerId, seeded.statusId, convention],
+  );
+  const row = finding.rows[0];
+  if (row === undefined) return;
+  await appQuery(
+    `SELECT set_finding_authorization($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6::numeric, $7, $8::jsonb)`,
+    [
+      seeded.customerId,
+      seeded.statusId,
+      row.processing_run_id,
+      row.id,
+      convention,
+      row.amount,
+      row.currency,
+      JSON.stringify({
+        line_ids: row.line_ids,
+        evidence: row.evidence,
+        expected: row.expected,
+        actual: row.actual,
+        contract_version_id: row.contract_version_id,
+        time_limit: row.time_limit,
+        file_by: row.file_by,
+      }),
+    ],
+  );
+}
+
 async function send(seeded: { customerId: string; statusId: string }, today?: string): Promise<void> {
+  await authorizeCurrent(seeded);
   const submission = await appQuery<{ id: string }>(
     `INSERT INTO "Submission" (customer_id) VALUES ($1) RETURNING id`,
     [seeded.customerId],
@@ -1753,6 +1830,7 @@ async function reachAccepted(
       `INSERT INTO "Submission" (customer_id) VALUES ($1) RETURNING id`,
       [seeded.customerId],
     );
+    await authorizeCurrent(seeded);
     await disputeFromSendGate(sql, {
       customerId: seeded.customerId,
       findingStatusId: seeded.statusId,
@@ -1826,14 +1904,14 @@ async function insertPlainChargeLine(customerId: string): Promise<string> {
     [customerId, "b".repeat(64)],
   );
   const documentId = requiredId(document.rows[0]?.id, "document");
-  const invoice = await appQuery<{ id: string }>(
+  const invoice = await ownerQuery<{ id: string }>(
     `INSERT INTO "Invoice" (
        customer_id, document_id, invoice_number, billing_party, billed_party, currency, page_count
      ) VALUES ($1, $2, 'SYN-LEDGER', 'Sample', 'Buyer', 'USD', 1) RETURNING id`,
     [customerId, documentId],
   );
   const invoiceId = requiredId(invoice.rows[0]?.id, "invoice");
-  const charge = await appQuery<{ id: string }>(
+  const charge = await ownerQuery<{ id: string }>(
     `INSERT INTO "ChargeLine" (
        customer_id, invoice_id, line_id, container, charge, charged_from, charged_to, days, rate, amount, currency
      ) VALUES (
@@ -1865,7 +1943,7 @@ async function insertInvoice(): Promise<string> {
   );
   const documentId = document.rows[0]?.id;
   if (documentId === undefined) throw new Error("missing document id");
-  const invoice = await appQuery<{ id: string }>(
+  const invoice = await ownerQuery<{ id: string }>(
     `INSERT INTO "Invoice" (
        customer_id, document_id, invoice_number, billing_party, billed_party,
        currency, invoice_date, due_date, page_count
@@ -1884,6 +1962,11 @@ async function insertInvoice(): Promise<string> {
 function appQuery<T extends Record<string, unknown>>(text: string, values?: unknown[]) {
   if (sharedApp === undefined) throw new Error("app client is not connected");
   return sharedApp.query<T>(text, values);
+}
+
+function ownerQuery<T extends Record<string, unknown>>(text: string, values?: unknown[]) {
+  if (sharedOwner === undefined) throw new Error("owner client is not connected");
+  return sharedOwner.query<T>(text, values);
 }
 
 let sharedApp: Client | undefined;
@@ -1911,7 +1994,7 @@ async function seedLinkedCustomer(configId: string, name: string): Promise<{
     [customerId, createHash("sha256").update(configId).digest("hex")],
   );
   const documentId = requiredId(document.rows[0]?.id, "document");
-  const invoice = await appQuery<{ id: string }>(
+  const invoice = await ownerQuery<{ id: string }>(
     `INSERT INTO "Invoice" (
        customer_id, document_id, invoice_number, billing_party, billed_party, currency, page_count, biller_id
      ) VALUES ($1, $2, 'INV', 'Sample', 'Buyer', 'USD', 1, $3)
@@ -1919,7 +2002,7 @@ async function seedLinkedCustomer(configId: string, name: string): Promise<{
     [customerId, documentId, billerId],
   );
   const invoiceId = requiredId(invoice.rows[0]?.id, "invoice");
-  const charge = await appQuery<{ id: string }>(
+  const charge = await ownerQuery<{ id: string }>(
     `INSERT INTO "ChargeLine" (
        customer_id, invoice_id, line_id, container, charge, charged_from, charged_to, days, rate, amount, currency
      ) VALUES (
@@ -1952,7 +2035,7 @@ async function seedSendableInvoice(customerId: string): Promise<string> {
     [customerId, hash],
   );
   const documentId = requiredId(document.rows[0]?.id, "document");
-  const invoice = await appQuery<{ id: string }>(
+  const invoice = await ownerQuery<{ id: string }>(
     `INSERT INTO "Invoice" (
        customer_id, document_id, invoice_number, billing_party, billed_party, currency, page_count, unresolved
      ) VALUES ($1, $2, 'SYN-SEND', 'Sample Line Logistics', 'Harbor Home Goods', 'USD', 1, '[]'::jsonb)
@@ -1968,13 +2051,13 @@ async function seedSendableInvoice(customerId: string): Promise<string> {
   };
   for (const key of ELEMENT_KEYS) {
     const value = values[key] ?? "shown";
-    await appQuery(
+    await ownerQuery(
       `INSERT INTO "ElementValue" (customer_id, invoice_id, element_key, state, text, value, page, grounded)
        VALUES ($1, $2, $3, 'present', $4, $4, 1, true)`,
       [customerId, invoiceId, key, value],
     );
   }
-  await appQuery(
+  await ownerQuery(
     `INSERT INTO "ChargeLine" (
        customer_id, invoice_id, line_id, container, charge, charged_from, charged_to, days, rate, amount, currency,
        container_page, from_page, to_page, days_page, rate_page, amount_page
@@ -2014,7 +2097,7 @@ async function seedReviewedInvoice(
     [customerId, input.hash],
   );
   const documentId = requiredId(document.rows[0]?.id, "document");
-  const invoice = await appQuery<{ id: string }>(
+  const invoice = await ownerQuery<{ id: string }>(
     `INSERT INTO "Invoice" (
        customer_id, document_id, invoice_number, billing_party, billed_party, currency, page_count
      ) VALUES ($1, $2, $3, 'Sample Line Logistics', 'Harbor Home Goods', 'USD', 1)
@@ -2024,7 +2107,7 @@ async function seedReviewedInvoice(
   const invoiceId = requiredId(invoice.rows[0]?.id, "invoice");
   for (const key of ELEMENT_KEYS) {
     const present = key === "bl_number" && input.bl !== null;
-    await appQuery(
+    await ownerQuery(
       `INSERT INTO "ElementValue" (customer_id, invoice_id, element_key, state, text, page, grounded)
        VALUES ($1, $2, $3, $4, $5, $6, $7)`,
       [
@@ -2039,7 +2122,7 @@ async function seedReviewedInvoice(
     );
   }
   for (const line of input.lines) {
-    await appQuery(
+    await ownerQuery(
       `INSERT INTO "ChargeLine" (
          customer_id, invoice_id, line_id, container, charge, charged_from, charged_to, days, rate, amount, currency
        ) VALUES ($1, $2, $3, $4, $5, $6::date, $7::date, 1, 10, 10, 'USD')`,

@@ -89,7 +89,7 @@ describe("report job", () => {
       expect(row?.page_records).toMatchObject({ failed: false, rules_run_id: held.rulesRunId });
     } finally {
       setApprovalPausedForTests(true);
-      await clear(held.customerId);
+      await clear();
     }
   }, 60_000);
 
@@ -120,7 +120,36 @@ describe("report job", () => {
         rules_run_id: held.rulesRunId,
       });
     } finally {
-      await clear(held.customerId);
+      await clear();
+    }
+  });
+
+  it("refuses a queued report when the checks are stale and stores no export", async () => {
+    setApprovalPausedForTests(false);
+    const held = await seed("job_stale");
+    const puts: { key: string }[] = [];
+    try {
+      await pool.query(`UPDATE "Customer" SET eligibility_revision = eligibility_revision + 1 WHERE id = $1`, [held.customerId]);
+      const outcome = await runReport({
+        pool,
+        claimed: held.claimed,
+        download: async () => new Uint8Array(fs.readFileSync(path.join(repoRoot, "fixtures/synthetic/clean.pdf"))),
+        put: async (key) => {
+          puts.push({ key });
+        },
+      });
+      expect(outcome).toBe("finished");
+      expect(puts).toEqual([]);
+      const exports = await pool.query(`SELECT 1 FROM "ReportExport" WHERE customer_id = $1`, [held.customerId]);
+      expect(exports.rowCount).toBe(0);
+      const stored = await pool.query<{ page_records: { reason?: string; failed?: boolean } }>(
+        `SELECT page_records FROM "ProcessingRun" WHERE id = $1`,
+        [held.claimed.id],
+      );
+      expect(stored.rows[0]?.page_records).toMatchObject({ failed: true, reason: REPORT_FAILURES.stale });
+    } finally {
+      setApprovalPausedForTests(true);
+      await clear();
     }
   });
 
@@ -176,7 +205,7 @@ describe("report job", () => {
       expect(after.rows).toEqual(before.rows);
     } finally {
       setApprovalPausedForTests(true);
-      await clear(held.customerId);
+      await clear();
     }
   }, 60_000);
 
@@ -202,7 +231,7 @@ describe("report job", () => {
       const exports = await pool.query(`SELECT 1 FROM "ReportExport" WHERE customer_id = $1`, [missing.customerId]);
       expect(exports.rowCount).toBe(0);
     } finally {
-      await clear(missing.customerId);
+      await clear();
     }
 
     const large = await seed("job_large");
@@ -222,7 +251,7 @@ describe("report job", () => {
       );
       expect(failed.rows[0]?.page_records.reason).toBe(REPORT_FAILURES.large);
     } finally {
-      await clear(large.customerId);
+      await clear();
     }
   });
 
@@ -244,7 +273,7 @@ describe("report job", () => {
       expect(row.rows[0]).toEqual({ finished_at: null, lease_token: null });
     } finally {
       setApprovalPausedForTests(true);
-      await clear(held.customerId);
+      await clear();
     }
   });
 
@@ -267,7 +296,7 @@ describe("report job", () => {
       const exports = await pool.query(`SELECT 1 FROM "ReportExport" WHERE customer_id = $1`, [held.customerId]);
       expect(exports.rowCount).toBe(0);
     } finally {
-      await clear(held.customerId);
+      await clear();
     }
   });
 });
@@ -303,7 +332,7 @@ async function seed(configId: string): Promise<{ customerId: string; rulesRunId:
     [customerId, hash, `documents/${customerId}/${hash}.pdf`],
   );
   const documentId = required(document.rows[0]?.id);
-  const invoice = await pool.query<{ id: string }>(
+  const invoice = await owner.query<{ id: string }>(
     `INSERT INTO "Invoice" (customer_id, document_id, invoice_number, billing_party, billed_party, currency, page_count, unresolved)
      VALUES ($1, $2, 'SYN-1001', 'Sample Line Logistics', 'Harbor Home Goods', 'USD', 1, '[]'::jsonb)
      RETURNING id`,
@@ -313,6 +342,9 @@ async function seed(configId: string): Promise<{ customerId: string; rulesRunId:
   const summary = {
     failed: false,
     money_policy: "money-v1",
+    review_policy: "review-v1",
+    eligibility_revision: "0",
+    invoice_revisions: { [invoiceId]: "0" },
     settings_version: 1,
     invoice_ids: [invoiceId],
     total_disputable: {
@@ -324,6 +356,25 @@ async function seed(configId: string): Promise<{ customerId: string; rulesRunId:
       day1: [{ invoice_id: invoiceId, disputable: "0.00", do_not_pursue: false, superseded_by: "" }],
     },
   };
+  await owner.query("BEGIN");
+  await owner.query("SET LOCAL session_replication_role = replica");
+  await owner.query(
+    `INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
+     VALUES ($1, 'Ada', 'review_decision', $2::jsonb)`,
+    [
+      customerId,
+      JSON.stringify({
+        document_hash: hash,
+        element_key: "charge_lines",
+        outcome: "approved",
+        review_policy: "review-v1",
+        page: null,
+        decided_by: "Ada",
+        decided_at: "2026-11-18T16:00:00.000Z",
+      }),
+    ],
+  );
+  await owner.query("COMMIT");
   const rules = await pool.query<{ id: string }>(
     `INSERT INTO "ProcessingRun" (customer_id, kind, finished_at, page_records)
      VALUES ($1, 'rules', '2026-11-18T16:00:00Z', $2::jsonb) RETURNING id`,
@@ -345,17 +396,11 @@ async function seed(configId: string): Promise<{ customerId: string; rulesRunId:
   };
 }
 
-async function clear(customerId: string): Promise<void> {
-  await owner.query(`DELETE FROM "AuditEvent" WHERE customer_id = $1`, [customerId]);
-  await owner.query(`DELETE FROM "ReportExport" WHERE customer_id = $1`, [customerId]);
-  await owner.query(`DELETE FROM "Finding" WHERE customer_id = $1`, [customerId]);
-  await owner.query(`DELETE FROM "ChargeLine" WHERE customer_id = $1`, [customerId]);
-  await owner.query(`DELETE FROM "ElementValue" WHERE customer_id = $1`, [customerId]);
-  await owner.query(`DELETE FROM "ProcessingRun" WHERE customer_id = $1`, [customerId]);
-  await owner.query(`DELETE FROM "Invoice" WHERE customer_id = $1`, [customerId]);
-  await owner.query(`DELETE FROM "Document" WHERE customer_id = $1`, [customerId]);
-  await owner.query(`DELETE FROM "CustomerConfigVersion" WHERE customer_id = $1`, [customerId]);
-  await owner.query(`DELETE FROM "Customer" WHERE id = $1`, [customerId]);
+async function clear(): Promise<void> {
+  await owner.query(`TRUNCATE TABLE
+    "ChargeLineVersion", "ChargeLineOrigin", "ElementValueVersion", "ElementValueOrigin",
+    "AuditEvent", "ReportExport", "Finding", "ChargeLine", "ElementValue", "ProcessingRun",
+    "Invoice", "Document", "CustomerConfigVersion", "Customer" CASCADE`);
 }
 
 function sha(bytes: Uint8Array): string {

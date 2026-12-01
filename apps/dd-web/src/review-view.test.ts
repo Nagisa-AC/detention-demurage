@@ -83,7 +83,7 @@ describe("review pills", () => {
     expect(replay.openCount).toBe(3);
   });
 
-  it("keeps a grounded miss open until a decision is replayed, then shows Present", () => {
+  it("keeps a stored miss open when an old decision says it was kept", () => {
     const stored = rows({
       container_number: { state: "present", text: "SLLU0000027", page: 1, grounded: false },
     });
@@ -105,9 +105,9 @@ describe("review pills", () => {
       decisions: [kept],
     });
     const element = replay.elements.find((item) => item.key === "container_number");
-    expect(element?.pill).toBe("Present");
-    expect(element?.needsDecision).toBe(false);
-    expect(replay.elements[0]?.needsDecision).toBe(false);
+    expect(element?.pill).toBe("Not found on page, check it");
+    expect(element?.needsDecision).toBe(true);
+    expect(element?.text).toBe("SLLU0000027");
   });
 
   it("confirms a suggested absence without changing how the stored state is described to the rules", () => {
@@ -130,9 +130,54 @@ describe("review pills", () => {
       decisions: [decision],
     });
     const element = replay.elements.find((item) => item.key === "dispute_contact");
-    expect(element?.pill).toBe("Confirmed missing");
-    expect(element?.needsDecision).toBe(false);
+    expect(element?.pill).toBe("Suggested missing");
+    expect(element?.needsDecision).toBe(true);
     expect(stored.find((row) => row.elementKey === "dispute_contact")?.state).toBe("suggested_absent");
+    const confirmed = presentReview({
+      documentHash: HASH,
+      header: header(),
+      rows: rows({ dispute_contact: { state: "confirmed_absent" } }),
+      decisions: [],
+    });
+    expect(confirmed.elements.find((item) => item.key === "dispute_contact")?.pill).toBe("Confirmed missing");
+  });
+
+  it("decides a reset miss from the stored row when an old mark-present is still in the audit", () => {
+    const stored = rows({ dispute_contact: { state: "suggested_absent" } });
+    const legacy = {
+      document_hash: HASH,
+      element_key: "dispute_contact",
+      extracted_text: null,
+      outcome: "present" as const,
+      text: "old contact",
+      page: 1,
+      decided_by: "Ada",
+      decided_at: "2026-01-01T00:00:00.000Z",
+    };
+    const base = {
+      documentHash: HASH,
+      header: header(),
+      rows: stored,
+      prior: [legacy],
+      actor: "Ibrahim",
+      at: AT,
+    };
+    const confirmed = buildDecision({ ...base, command: { kind: "confirm_missing", key: "dispute_contact" } });
+    expect(confirmed).toMatchObject({ outcome: "confirmed_absent", page: null, decided_by: "Ibrahim", decided_at: AT });
+    const present = buildDecision({
+      ...base,
+      command: { kind: "mark_present", key: "dispute_contact", page: 1, text: "new contact" },
+    });
+    expect(present).toMatchObject({
+      outcome: "present",
+      text: "new contact",
+      page: 1,
+      extracted_text: null,
+      decided_by: "Ibrahim",
+      decided_at: AT,
+    });
+    expect(stored.find((row) => row.elementKey === "dispute_contact")?.state).toBe("suggested_absent");
+    expect(legacy).toMatchObject({ outcome: "present", text: "old contact", decided_by: "Ada" });
   });
 });
 
@@ -187,7 +232,13 @@ describe("approval", () => {
       prior: [],
       command: { kind: "confirm_missing", key: "dispute_contact" },
     });
-    const approved = approvalDecision({ ...base, prior: [decision], acknowledgedPages: [1, 2] });
+    expect(decision.outcome).toBe("confirmed_absent");
+    const approved = approvalDecision({
+      ...base,
+      rows: rows({ dispute_contact: { state: "confirmed_absent" } }),
+      prior: [],
+      acknowledgedPages: [1, 2],
+    });
     expect(approved.outcome).toBe("approved");
     expect(approved.element_key).toBe("charge_lines");
   });
@@ -331,6 +382,7 @@ describe("review queue", () => {
     const screen = renderToStaticMarkup(
       createElement(ReviewScreen, {
         invoiceId: "invoice-old",
+        reviewRevision: "0",
         customerId: "customer-1",
         customer: "Harbor Home Goods",
         invoiceNumber: "SYN-1002",
@@ -409,7 +461,7 @@ function rows(overrides: Partial<Record<ElementKey, Partial<StoredElement>>> = {
     const patch = overrides[key];
     if (patch === undefined) return base;
     const next: StoredElement = { ...base, ...patch, elementKey: key };
-    if (next.state === "suggested_absent" || next.state === "not_applicable") {
+    if (next.state === "suggested_absent" || next.state === "not_applicable" || next.state === "confirmed_absent") {
       next.text = null;
       next.value = null;
       next.page = null;
