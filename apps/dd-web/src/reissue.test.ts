@@ -621,6 +621,7 @@ describe("reissue links", () => {
        WHERE invoice_id = $1`,
       [invoice.invoiceId],
     );
+    await owner.query(`UPDATE "Invoice" SET approved_revision = review_revision WHERE id = $1`, [invoice.invoiceId]);
     const note = "Ada said the carrier portal still shows this invoice open";
     expect(await saveUnpaidMark(sqlOf(app), { invoiceId: invoice.invoiceId, note, actor: "Ada", withdraw: false })).toEqual({ ok: true });
     expect(await saveUnpaidMark(sqlOf(app), { invoiceId: invoice.invoiceId, note, actor: "Ada", withdraw: true })).toEqual({ ok: true });
