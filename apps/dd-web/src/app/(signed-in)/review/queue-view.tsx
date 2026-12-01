@@ -12,6 +12,7 @@ export type QueueRow = {
   total: string | null;
   openCount: number;
   received: string;
+  note: string | null;
 };
 
 export type ManualRow = {
@@ -31,6 +32,7 @@ export type ApprovedRow = {
   pageCount: number;
   total: string | null;
   received: string;
+  note: string | null;
 };
 
 type Tab = "waiting" | "manual" | "approved";
@@ -157,6 +159,7 @@ function WaitingTable({ rows }: { rows: QueueRow[] }) {
                     <span className="tag">Waiting</span>
                   </span>
                   <span className="sub">{row.billingParty}</span>
+                  {row.note === null ? null : <span className="sub">{row.note}</span>}
                 </span>
               </a>
             </td>
@@ -262,6 +265,7 @@ function ApprovedTable({ rows }: { rows: ApprovedRow[] }) {
                     <span className="tag">Approved</span>
                   </span>
                   <span className="sub">{row.billingParty}</span>
+                  {row.note === null ? null : <span className="sub">{row.note}</span>}
                 </span>
               </a>
             </td>

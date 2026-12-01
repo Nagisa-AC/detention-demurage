@@ -9,13 +9,13 @@ import {
   assignPresence,
   fixtureTruthSchema,
   parseCustomerConfig,
-  setApprovalPausedForTests,
   startReview,
   stitch,
   type ElementKey,
   type FixtureTruth,
   type SavedDecision,
 } from "dd-core";
+import { setApprovalPausedForTests } from "dd-core/testing";
 import { buildReport } from "../../dd-worker/src/report/model";
 import { prepareReport } from "../../dd-worker/src/report/load";
 import { assembleRead } from "../../dd-worker/src/read";

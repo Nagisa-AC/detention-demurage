@@ -80,7 +80,6 @@ export {
   NO_PRINTED_TOTAL,
   APPROVAL_PAUSED,
   approvalPaused,
-  setApprovalPausedForTests,
   EXTRACTION_POLICY,
   FRAGMENTS_UNRESOLVED,
   MONEY_POLICY,

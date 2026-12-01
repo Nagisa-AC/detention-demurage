@@ -1,7 +1,12 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { ELEMENT_KEYS, ELEMENTS, savedDecisionSchema, type ElementKey } from "dd-core";
+import { QueueView } from "./app/(signed-in)/review/queue-view";
+import { ReviewScreen } from "./app/(signed-in)/review/review-screen";
 import { elementStateSummary } from "./review-format";
 import { describe, expect, it } from "vitest";
 import {
+  REREAD_REFUSED_NOTE,
   approvalDecision,
   buildDecision,
   formatAmount,
@@ -10,6 +15,7 @@ import {
   pillFor,
   presentReview,
   reviewQueue,
+  type FinishedRun,
   type QueueSource,
   type StoredElement,
 } from "./review-view";
@@ -283,25 +289,70 @@ describe("review queue", () => {
       },
     ]);
 
-    const reread = manualEntries([
-      {
-        documentId: "doc-reread",
+    const rereadRun: FinishedRun = {
+      documentId: "doc-reread",
+      customer: "Harbor Home Goods",
+      receivedAt: "2026-11-06T00:00:00.000Z",
+      invoiceId: "invoice-old",
+      finishedAt: "2026-11-06T01:00:00.000Z",
+      pageRecords: [{ page: 1, status: "failed", reason: "reread_refused", ungrounded: [] }],
+    };
+    expect(manualEntries([rereadRun])).toEqual([]);
+    expect(manualEntries([{ ...rereadRun, invoiceId: null }])).toEqual([]);
+    const noted = reviewQueue([older], [rereadRun]);
+    expect(noted.find((invoice) => invoice.id === "invoice-old")?.note).toBe(REREAD_REFUSED_NOTE);
+    const refusedStatus: FinishedRun = {
+      ...rereadRun,
+      pageRecords: [{ page: 1, status: "refused", reason: "reread_refused", ungrounded: [] }],
+    };
+    expect(reviewQueue([older], [refusedStatus])[0]?.note).toBe(REREAD_REFUSED_NOTE);
+    const html = renderToStaticMarkup(
+      createElement(QueueView, {
+        waiting: [
+          {
+            id: "invoice-old",
+            customer: "Harbor Home Goods",
+            invoiceNumber: "SYN-1002",
+            billingParty: "Sample Line Logistics",
+            pageCount: 2,
+            total: null,
+            openCount: 0,
+            received: "Nov 1, 2026",
+            note: REREAD_REFUSED_NOTE,
+          },
+        ],
+        manual: [],
+        approved: [],
+      }),
+    );
+    expect(html).toContain(REREAD_REFUSED_NOTE);
+    expect(html).toContain("SYN-1002");
+    expect(html).not.toContain("doc-reread");
+    const screen = renderToStaticMarkup(
+      createElement(ReviewScreen, {
+        invoiceId: "invoice-old",
+        customerId: "customer-1",
         customer: "Harbor Home Goods",
-        receivedAt: "2026-11-06T00:00:00.000Z",
-        invoiceId: null,
-        finishedAt: "2026-11-06T01:00:00.000Z",
-        pageRecords: [{ page: 1, status: "failed", reason: "reread_refused", ungrounded: [] }],
-      },
-    ]);
-    expect(reread).toEqual([
-      {
-        id: "doc-reread",
-        customer: "Harbor Home Goods",
-        receivedAt: "2026-11-06T00:00:00.000Z",
-        label: "Re-reading is paused",
-        note: "Re-reading is paused until a later update.",
-      },
-    ]);
+        invoiceNumber: "SYN-1002",
+        billingParty: "Sample Line Logistics",
+        pageCount: 2,
+        invoiceDate: null,
+        total: null,
+        currency: "USD",
+        position: "1 of 1",
+        openCount: 0,
+        elements: [],
+        lines: [],
+        approved: false,
+        partyOptions: [],
+        chosenPartyId: null,
+        canBackfill: false,
+        partyNote: null,
+        reissue: null,
+        rereadNote: REREAD_REFUSED_NOTE,
+      }),
+    );
+    expect(screen).toContain(REREAD_REFUSED_NOTE);
 
     const labels = [
       ["too_large", "This PDF is over 25 MB."],

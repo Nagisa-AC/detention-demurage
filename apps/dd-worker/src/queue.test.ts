@@ -486,6 +486,7 @@ describe("saved read", () => {
            days_page = NULL, rate_page = NULL, amount_page = NULL`,
     );
     await pool.query(`UPDATE "Invoice" SET unresolved = NULL`);
+    const before = await storedRead();
     expect(await requeueRun(pool, claimed.id)).toBe(true);
     const again = await claimNext(pool, 3600);
     if (again === null || again.kind !== "extract") throw new Error("missing reclaim");
@@ -507,13 +508,10 @@ describe("saved read", () => {
       `SELECT invoice_id, page_records FROM "ProcessingRun" WHERE id = $1`,
       [again.id],
     );
-    expect(refused.rows[0]?.invoice_id).toBeNull();
+    expect(refused.rows[0]?.invoice_id).toBe(before.invoiceId);
     expect(refused.rows[0]?.page_records).toEqual([{ page: 1, status: "failed", reason: "reread_refused", ungrounded: [] }]);
     expect(JSON.stringify(refused.rows)).not.toContain("SYN-CHANGED");
-    const stamp = await pool.query<{ extraction_record: { extraction_policy?: string } | null }>(
-      `SELECT extraction_record FROM "Invoice"`,
-    );
-    expect(stamp.rows[0]?.extraction_record?.extraction_policy).toBe("extract-v1");
+    expect(await storedRead()).toEqual(before);
     expect(await counts()).toEqual({ invoices: 1, elements: 20, lines: 1 });
   });
 
@@ -597,6 +595,34 @@ function okPage(extraction: PageExtraction): GroundPage {
     schemaVersion: "1",
     values: extractionValues(extraction),
     extraction,
+  };
+}
+
+async function storedRead(): Promise<{
+  invoiceId: string;
+  extractionRecord: unknown;
+  elements: unknown[];
+  lines: unknown[];
+}> {
+  const invoice = await pool.query<{ id: string; extraction_record: unknown }>(
+    `SELECT id, extraction_record FROM "Invoice" ORDER BY id`,
+  );
+  const elements = await pool.query(
+    `SELECT element_key, state, text, value, page, grounded
+     FROM "ElementValue" ORDER BY element_key`,
+  );
+  const lines = await pool.query(
+    `SELECT line_id, container, charge, charged_from::text, charged_to::text, days, rate::text, amount::text, currency,
+            container_page, from_page, to_page, days_page, rate_page, amount_page, grounded
+     FROM "ChargeLine" ORDER BY line_id`,
+  );
+  const row = invoice.rows[0];
+  if (row === undefined) throw new Error("missing invoice");
+  return {
+    invoiceId: row.id,
+    extractionRecord: row.extraction_record,
+    elements: elements.rows,
+    lines: lines.rows,
   };
 }
 

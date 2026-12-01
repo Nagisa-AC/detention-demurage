@@ -11,7 +11,8 @@ export const APPROVAL_PAUSED = "Approval is paused while review checks are updat
 
 /**
  * Production stays paused until H2c.
- * Tests call setApprovalPausedForTests; nothing else should.
+ * The only way to change this is setApprovalPausedForTests, and that function
+ * is exported only from the test entry. Nothing here reads the environment.
  */
 let approvalIsPaused = true;
 
@@ -19,6 +20,7 @@ export function approvalPaused(): boolean {
   return approvalIsPaused;
 }
 
+/** Test-only. Production source must not call this. */
 export function setApprovalPausedForTests(paused: boolean): void {
   approvalIsPaused = paused;
 }

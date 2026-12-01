@@ -25,6 +25,7 @@ import {
   buildDecision,
   manualEntries,
   readDecisions,
+  rereadNotes,
   reviewQueue,
   type DecisionCommand,
   type FinishedRun,
@@ -122,6 +123,7 @@ export async function readQueue(
   invoices: QueueInvoice[];
   manual: ManualDocument[];
   mismatches: { customerId: string; invoiceId: string; message: string }[];
+  rereadNotes: Record<string, string>;
 }> {
   const invoices = await sql.query<{
     id: string;
@@ -197,9 +199,10 @@ export async function readQueue(
     };
   });
   return {
-    invoices: reviewQueue(sources),
+    invoices: reviewQueue(sources, finished),
     manual: manualEntries(finished),
     mismatches: await readFindingMismatches(sql),
+    rereadNotes: rereadNotes(finished),
   };
 }
 

@@ -12,7 +12,8 @@ import { allowDdAppLogin } from "./test-role";
 import { lookupPortalCustomer, resolvePortalCustomer, withPortalQuery } from "portal";
 import { loadHome, loadInvoice } from "../../../dd-portal/src/model";
 import { HomeView, InvoiceDetailView, MissingInvoice } from "../../../dd-portal/src/views";
-import { APPROVAL_PAUSED, MONEY_POLICY, RUN_CHECKS_FOR_MONEY, setApprovalPausedForTests } from "dd-core";
+import { APPROVAL_PAUSED, MONEY_POLICY, RUN_CHECKS_FOR_MONEY } from "dd-core";
+import { setApprovalPausedForTests } from "dd-core/testing";
 import { publishState, recordPublication } from "../publish";
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");

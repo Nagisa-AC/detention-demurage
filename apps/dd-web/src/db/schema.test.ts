@@ -11,12 +11,12 @@ import {
   ELEMENT_KEYS,
   carryDecisions,
   isConfirmedAbsent,
-  setApprovalPausedForTests,
   parseCustomerConfig,
   realizedNet,
   savedDecisionSchema,
   type ElementRecord,
 } from "dd-core";
+import { setApprovalPausedForTests } from "dd-core/testing";
 import { disputeFromSendGate, linkFinding, recordLedgerEntry, transitionFinding } from "../finding-status";
 import { readQueue } from "../review-data";
 import type { PrismaClient } from "@prisma/client";

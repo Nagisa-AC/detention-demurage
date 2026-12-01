@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { setApprovalPausedForTests } from "dd-core";
+import { setApprovalPausedForTests } from "dd-core/testing";
 import type { ReviewSql } from "../review-data";
 import { enqueueReport, knownFailure } from "./export";
 import { exportRefusal, type ExportGate } from "./gate";

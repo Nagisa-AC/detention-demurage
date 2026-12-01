@@ -306,6 +306,8 @@ export type QueueInvoice = {
   createdAt: string;
   documentHash: string;
   openCount: number;
+  /** Set when a later read of this invoice was refused. Null otherwise. */
+  note: string | null;
 };
 
 export type QueueSource = {
@@ -324,7 +326,8 @@ export type QueueSource = {
 };
 
 /** Invoices with no approval, oldest first, with the open-element count. */
-export function reviewQueue(invoices: readonly QueueSource[]): QueueInvoice[] {
+export function reviewQueue(invoices: readonly QueueSource[], runs: readonly FinishedRun[] = []): QueueInvoice[] {
+  const notes = rereadNotes(runs);
   const open: QueueInvoice[] = [];
   for (const invoice of invoices) {
     const decisions = readDecisions(invoice.decisions, invoice.documentHash);
@@ -356,6 +359,7 @@ export function reviewQueue(invoices: readonly QueueSource[]): QueueInvoice[] {
       createdAt: invoice.createdAt,
       documentHash: invoice.documentHash,
       openCount,
+      note: notes[invoice.id] ?? null,
     });
   }
   open.sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id));
@@ -388,7 +392,6 @@ const REFUSAL_REASONS = new Set([
   "malformed",
   "identity_conflict",
   "page_set",
-  "reread_refused",
 ]);
 
 export type FinishedRun = {
@@ -426,11 +429,33 @@ export function manualEntries(runs: readonly FinishedRun[]): ManualDocument[] {
         ? { note: "Split the PDF. Each invoice is its own file.", conflicts: run.conflicts ?? [] }
         : {}),
       ...(reason === "page_set" ? { note: pageSetNote(run.pageRecords) } : {}),
-      ...(reason === "reread_refused" ? { note: "Re-reading is paused until a later update." } : {}),
     });
   }
   documents.sort((left, right) => left.receivedAt.localeCompare(right.receivedAt) || left.id.localeCompare(right.id));
   return documents;
+}
+
+export const REREAD_REFUSED_NOTE =
+  "A re-read was refused. Re-reading is paused until a later update. The existing read is unchanged.";
+
+/** Invoice id to the refusal sentence, for a run that stayed linked to that invoice. */
+export function rereadNotes(runs: readonly FinishedRun[]): Record<string, string> {
+  const notes: Record<string, string> = {};
+  for (const run of runs) {
+    if (run.invoiceId === null || !isRereadRefusal(run.pageRecords)) continue;
+    notes[run.invoiceId] = REREAD_REFUSED_NOTE;
+  }
+  return notes;
+}
+
+function isRereadRefusal(value: unknown): boolean {
+  if (!Array.isArray(value)) return false;
+  return value.some((item) => {
+    if (item === null || typeof item !== "object") return false;
+    const record = item as { status?: unknown; reason?: unknown };
+    const status = record.status;
+    return record.reason === "reread_refused" && (status === "failed" || status === "refused");
+  });
 }
 
 function pageSetNote(value: unknown): string {

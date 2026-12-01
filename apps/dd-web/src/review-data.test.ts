@@ -1,4 +1,5 @@
-import { APPROVAL_PAUSED, customerConfigSchema, ELEMENT_KEYS, savedDecisionSchema, setApprovalPausedForTests, type CustomerConfig, type ElementKey } from "dd-core";
+import { APPROVAL_PAUSED, customerConfigSchema, ELEMENT_KEYS, savedDecisionSchema, type CustomerConfig, type ElementKey } from "dd-core";
+import { setApprovalPausedForTests } from "dd-core/testing";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parseBillingParty } from "./billing-party";
 import { readBillingChoice, recordApproval, recordBillingParty, recordDecision, type ReviewSql } from "./review-data";

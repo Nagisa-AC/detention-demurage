@@ -83,6 +83,7 @@ export default async function InvoiceReviewPage({ params }: { params: Promise<{ 
         canBackfill={billing.canBackfill}
         partyNote={billing.partyNote}
         reissue={reissue}
+        rereadNote={queue.rereadNotes[invoice.id] ?? null}
       />
     </Shell>
   );
