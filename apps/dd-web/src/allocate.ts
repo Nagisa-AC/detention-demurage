@@ -17,7 +17,8 @@ import type { BillerSql } from "./billers";
 import { syncBillers } from "./billers";
 import { shownPartyId } from "./billing-party";
 import type { ReviewSql } from "./review-data";
-import { readDecisions, replayedElements, type ReviewHeader, type StoredElement } from "./review-view";
+import { elementsFromRows, readDecisions, type StoredElement } from "./review-view";
+import type { SavedDecision } from "dd-core";
 
 export type AllocateCounts = {
   suggested: number;
@@ -230,7 +231,7 @@ async function loadCustomer(sql: ReviewSql, customerId: string): Promise<Loaded>
   const lines = await sql.query<LineRow>(
     `SELECT id, invoice_id, container, charged_from::text AS charged_from, charged_to::text AS charged_to
      FROM "ChargeLine"
-     WHERE customer_id = $1::uuid
+     WHERE customer_id = $1::uuid AND retired = false
      ORDER BY invoice_id, line_id`,
     [customerId],
   );
@@ -262,7 +263,7 @@ async function loadCustomer(sql: ReviewSql, customerId: string): Promise<Loaded>
     `SELECT a.charge_line_id, a.trip_id, l.charged_from::text AS charged_from, l.charged_to::text AS charged_to
      FROM "ChargeAllocation" a
      JOIN "ChargeLine" l ON l.id = a.charge_line_id AND l.customer_id = a.customer_id
-     WHERE a.customer_id = $1::uuid`,
+     WHERE a.customer_id = $1::uuid AND a.stale = false AND l.retired = false`,
     [customerId],
   );
 
@@ -326,17 +327,11 @@ async function loadCustomer(sql: ReviewSql, customerId: string): Promise<Loaded>
 function readReviewed(
   invoice: InvoiceHeader,
   rows: readonly StoredElement[],
-  decisions: Parameters<typeof replayedElements>[0]["decisions"],
+  _decisions: readonly SavedDecision[],
 ): ReviewedInvoice {
-  const header: ReviewHeader = {
-    invoiceNumber: invoice.invoice_number,
-    billingParty: invoice.billing_party,
-    billedParty: invoice.billed_party,
-    currency: invoice.currency,
-    pageCount: invoice.page_count,
-  };
   try {
-    const elements = replayedElements({ documentHash: invoice.sha256, header, rows, decisions });
+    void _decisions;
+    const elements = elementsFromRows(rows);
     const bl = presentText(elements.bl_number);
     const port = presentText(elements.port_of_discharge);
     return {

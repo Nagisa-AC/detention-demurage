@@ -256,7 +256,7 @@ async function loadInvoices(sql: Sql, customerId: string): Promise<LoadedInvoice
   }>(
     `SELECT invoice_id, line_id, container, charged_from::text AS charged_from, charged_to::text AS charged_to,
             days, rate::text AS rate, amount::text AS amount
-     FROM "ChargeLine" WHERE customer_id = $1::uuid
+     FROM "ChargeLine" WHERE customer_id = $1::uuid AND retired = false
      ORDER BY invoice_id, line_id`,
     [customerId],
   );

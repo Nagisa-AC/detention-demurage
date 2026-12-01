@@ -2,6 +2,7 @@ import { Client } from "pg";
 import {
   DATE_BASIS,
   ReviewError,
+  REVIEW_POLICY,
   decisionApproves,
   MONEY_POLICY,
   TIME_LIMIT_POLICY,
@@ -41,6 +42,9 @@ export type RulesSummary = {
   run_date: string;
   time_limit_policy: string;
   money_policy: string;
+  review_policy: string;
+  /** Invoice id to review_revision, read with the other inputs and checked again before the run is stored. */
+  invoice_revisions: Record<string, string>;
   date_basis: typeof DATE_BASIS;
   /** clock_timestamp() taken before settings, invoices, links, unpaid marks, or contracts were read. Display only. */
   inputs_loaded_at: string;
@@ -57,6 +61,7 @@ export type RulesFailure = {
 
 export type LatestChecks =
   | { status: "failed"; message: string }
+  | { status: "stale"; message: string }
   | {
       status: "ok";
       ranAt: string;
@@ -65,6 +70,8 @@ export type LatestChecks =
       day0: string;
       day1: string;
     };
+
+const OUT_OF_DATE = "These checks are out of date. Run them again.";
 
 type Prepared = {
   summary: RulesSummary;
@@ -108,14 +115,17 @@ export async function readLatestChecks(): Promise<Map<string, LatestChecks>> {
   await client.connect();
   try {
     const result = await client.query<{
+      id: string;
       customer_id: string;
       finished_at: Date;
       page_records: unknown;
       day0_findings: number;
       day1_findings: number;
+      fresh: boolean;
     }>(
       `SELECT DISTINCT ON (r.customer_id)
-              r.customer_id, r.finished_at, r.page_records,
+              r.id, r.customer_id, r.finished_at, r.page_records,
+              (rules_run_is_fresh(r.customer_id, r.id) AND r.page_records->>'money_policy' = 'money-v1') AS fresh,
               (SELECT count(*)::int FROM "Finding" f
                 WHERE f.processing_run_id = r.id AND f.convention = 'day0') AS day0_findings,
               (SELECT count(*)::int FROM "Finding" f
@@ -125,10 +135,8 @@ export async function readLatestChecks(): Promise<Map<string, LatestChecks>> {
        ORDER BY r.customer_id, r.finished_at DESC, r.id DESC`,
     );
     for (const row of result.rows) {
-      checks.set(
-        row.customer_id,
-        presentChecks(row.page_records, row.finished_at, countOf(row.day0_findings), countOf(row.day1_findings)),
-      );
+      const shown = presentChecks(row.page_records, row.finished_at, countOf(row.day0_findings), countOf(row.day1_findings));
+      checks.set(row.customer_id, shown.status === "ok" && row.fresh !== true ? { status: "stale", message: OUT_OF_DATE } : shown);
     }
     return checks;
   } finally {
@@ -172,7 +180,12 @@ async function prepareChecks(sql: ReviewSql, customerId: string): Promise<Prepar
     if (invoice.partyId === null) throw new RulesInputError(NO_PARTY);
     parties[invoice.id] = invoice.partyId;
     const run = buildRunInvoice(invoice.stored);
-    return { id: invoice.id, number: invoice.invoiceNumber, run: { ...run, invoice_number: invoice.id } };
+    return {
+      id: invoice.id,
+      number: invoice.invoiceNumber,
+      reviewRevision: invoice.reviewRevision,
+      run: { ...run, invoice_number: invoice.id },
+    };
   });
   const printed = new Map(built.map((invoice) => [invoice.id, invoice.number]));
   const reissues = links.map((link) => ({ invoice_number: link.reissueInvoiceId, reissue_of: link.originalInvoiceId }));
@@ -202,6 +215,8 @@ async function prepareChecks(sql: ReviewSql, customerId: string): Promise<Prepar
       run_date: runDate,
       time_limit_policy: TIME_LIMIT_POLICY,
       money_policy: MONEY_POLICY,
+      review_policy: REVIEW_POLICY,
+      invoice_revisions: Object.fromEntries(built.map((invoice) => [invoice.id, invoice.reviewRevision])),
       date_basis: DATE_BASIS,
       inputs_loaded_at: inputsLoadedAt,
       eligibility_revision: eligibilityRevision,
@@ -292,13 +307,37 @@ function versionUsed(
 async function writeSuccess(sql: ReviewSql, customerId: string, prepared: Prepared): Promise<void> {
   await sql.query("BEGIN");
   try {
-    const runId = await insertRun(sql, customerId, prepared.summary);
+    const summary = await recheckedSummary(sql, customerId, prepared.summary);
+    const runId = await insertRun(sql, customerId, summary);
     for (const row of prepared.findings) await insertFinding(sql, customerId, runId, row);
     await sql.query("COMMIT");
   } catch (error) {
     await rollback(sql);
     throw error;
   }
+}
+
+/** Customer lock first, then invoices in id order. Store the run only when the re-read matches the prepared snapshot. */
+async function recheckedSummary(sql: ReviewSql, customerId: string, prepared: RulesSummary): Promise<RulesSummary> {
+  const locked = await sql.query<{ eligibility_revision: string }>(
+    `SELECT eligibility_revision::text AS eligibility_revision FROM "Customer" WHERE id = $1::uuid FOR UPDATE`,
+    [customerId],
+  );
+  const eligibility = locked.rows[0]?.eligibility_revision;
+  const live = await approvedInvoices(sql, customerId);
+  const ids = [...live.map((invoice) => invoice.id), ...prepared.invoice_ids].sort();
+  if (ids.length > 0) {
+    await sql.query(`SELECT id FROM "Invoice" WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE`, [ids]);
+  }
+  const again = await approvedInvoices(sql, customerId);
+  const revisions = Object.fromEntries(again.map((invoice) => [invoice.id, invoice.reviewRevision]));
+  const sameIds =
+    again.map((invoice) => invoice.id).sort().join() === [...prepared.invoice_ids].sort().join();
+  const sameRevisions = JSON.stringify(revisions) === JSON.stringify(prepared.invoice_revisions);
+  if (eligibility === undefined || eligibility !== prepared.eligibility_revision || !sameIds || !sameRevisions) {
+    throw new RulesInputError("The invoices changed while the checks were running.");
+  }
+  return { ...prepared, eligibility_revision: eligibility, invoice_revisions: revisions, review_policy: REVIEW_POLICY };
 }
 
 async function writeFailure(sql: ReviewSql, customerId: string, message: string): Promise<void> {
@@ -383,6 +422,7 @@ async function insertFinding(
 type Approved = {
   id: string;
   invoiceNumber: string;
+  reviewRevision: string;
   billerId: string | null;
   partyId: string | null;
   stored: StoredRulesInvoice;
@@ -399,9 +439,10 @@ async function approvedInvoices(sql: ReviewSql, customerId: string): Promise<App
     unresolved: unknown;
     sha256: string;
     biller_id: string | null;
+    review_revision: string;
   }>(
     `SELECT i.id, i.invoice_number, i.billing_party, i.billed_party, i.currency,
-            i.page_count, i.unresolved, d.sha256, i.biller_id
+            i.page_count, i.unresolved, d.sha256, i.biller_id, i.review_revision::text AS review_revision
      FROM "Invoice" i
      JOIN "Document" d ON d.id = i.document_id
      WHERE i.customer_id = $1
@@ -421,7 +462,7 @@ async function approvedInvoices(sql: ReviewSql, customerId: string): Promise<App
             days, rate::text AS rate, amount::text AS amount,
             container_page, from_page, to_page, days_page, rate_page, amount_page
      FROM "ChargeLine"
-     WHERE customer_id = $1
+     WHERE customer_id = $1 AND retired = false
      ORDER BY invoice_id, line_id`,
     [customerId],
   );
@@ -449,6 +490,7 @@ async function approvedInvoices(sql: ReviewSql, customerId: string): Promise<App
     approved.push({
       id: header.id,
       invoiceNumber: header.invoice_number,
+      reviewRevision: header.review_revision,
       billerId: header.biller_id,
       partyId: shownPartyId(header.id, saved, parties.rows),
       stored: {

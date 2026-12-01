@@ -168,8 +168,7 @@ async function loadGate(sql: ReviewSql, customerId: string): Promise<Loaded> {
   const run = await latestRulesRun(sql, customerId);
   const invoices = await loadInvoices(sql, customerId);
   const pending = await pendingDocuments(sql, customerId);
-  const approved = invoices.filter((invoice) => invoice.approved);
-  const gate = gateOf({ firm, settings, run, invoices, pending, approvedIds: approved.map((invoice) => invoice.id) });
+  const gate = gateOf({ firm, settings, run, invoices, pending });
   if (exportRefusal(gate) !== null || firm === null || settings === null || run === null || run.summary === null) {
     return { kind: "blocked", gate };
   }
@@ -182,17 +181,14 @@ function gateOf(input: {
   run: RulesRun | null;
   invoices: readonly { id: string; approved: boolean }[];
   pending: number;
-  approvedIds: readonly string[];
 }): ExportGate {
   const recorded = input.run?.summary !== null && input.run?.summary !== undefined;
-  const runIds = input.run?.summary?.invoice_ids ?? [];
-  const checksCurrent = sameIds(runIds, input.approvedIds);
   return {
     firmReady: input.firm !== null,
     hasSettings: input.settings !== null,
     checks: input.run === null ? "missing" : input.run.state,
     recorded: input.run?.state === "ok" && recorded,
-    checksCurrent: input.run?.state === "ok" && recorded && checksCurrent,
+    checksCurrent: input.run?.state === "ok" && recorded && input.run.fresh,
     moneyCurrent: input.run?.state === "ok" && input.run.moneyPolicy === MONEY_POLICY,
     invoiceCount: input.invoices.length,
     unapproved: input.invoices.filter((invoice) => !invoice.approved).length,
@@ -237,6 +233,7 @@ type RulesRun = {
   state: "running" | "failed" | "ok";
   summary: Summary | null;
   moneyPolicy: string | null;
+  fresh: boolean;
 };
 
 type Summary = {
@@ -249,22 +246,28 @@ type Summary = {
 type AmountRow = { invoice_id: string; disputable: string; do_not_pursue: boolean; superseded_by: string };
 
 async function latestRulesRun(sql: ReviewSql, customerId: string): Promise<RulesRun | null> {
-  const result = await sql.query<{ id: string; finished_at: Date | null; page_records: unknown }>(
-    `SELECT id, finished_at, page_records
+  const result = await sql.query<{ id: string; finished_at: Date; page_records: unknown; fresh: boolean }>(
+    `SELECT id, finished_at, page_records, rules_run_is_fresh(customer_id, id) AS fresh
      FROM "ProcessingRun"
-     WHERE customer_id = $1::uuid AND kind = 'rules'
-     ORDER BY started_at DESC, id DESC
+     WHERE customer_id = $1::uuid AND kind = 'rules' AND finished_at IS NOT NULL
+     ORDER BY finished_at DESC, id DESC
      LIMIT 1`,
     [customerId],
   );
   const row = result.rows[0];
   if (row === undefined) return null;
   const moneyPolicy = isRecord(row.page_records) && typeof row.page_records.money_policy === "string" ? row.page_records.money_policy : null;
-  if (row.finished_at === null) return { id: row.id, finishedAt: new Date(0), state: "running", summary: null, moneyPolicy };
   if (isRecord(row.page_records) && row.page_records.failed === true) {
-    return { id: row.id, finishedAt: row.finished_at, state: "failed", summary: null, moneyPolicy };
+    return { id: row.id, finishedAt: row.finished_at, state: "failed", summary: null, moneyPolicy, fresh: false };
   }
-  return { id: row.id, finishedAt: row.finished_at, state: "ok", summary: parseSummary(row.page_records), moneyPolicy };
+  return {
+    id: row.id,
+    finishedAt: row.finished_at,
+    state: "ok",
+    summary: parseSummary(row.page_records),
+    moneyPolicy,
+    fresh: row.fresh === true,
+  };
 }
 
 async function currentConfig(sql: ReviewSql, customerId: string): Promise<{ version: number; config: CustomerConfig } | null> {
@@ -352,12 +355,6 @@ function parseAmounts(value: unknown): AmountRow[] | null {
     });
   }
   return rows;
-}
-
-function sameIds(left: readonly string[], right: readonly string[]): boolean {
-  const a = [...left].sort();
-  const b = [...right].sort();
-  return a.length === b.length && a.every((id, index) => id === b[index]);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

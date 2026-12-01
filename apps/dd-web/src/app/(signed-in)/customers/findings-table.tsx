@@ -57,8 +57,8 @@ export function FindingsTable({
       <section className="stats">
         <div className="stat">
           <div className="k mono">Disputable</div>
-          <StatMoney total={total} />
-          <div className="s">{dayNote(convention, total, other)}</div>
+          {board.outOfDate ? <div className="v word">Out of date</div> : <StatMoney total={total} />}
+          {board.outOfDate ? <div className="s">These checks are out of date. Run them again.</div> : <div className="s">{dayNote(convention, total, other)}</div>}
           <div className="s">
             {deadlines.soon} within 60 days · {deadlines.past} past the estimated file-by
           </div>

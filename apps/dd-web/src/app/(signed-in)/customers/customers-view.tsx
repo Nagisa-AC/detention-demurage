@@ -171,6 +171,7 @@ function settingsCell(row: CustomerListRow) {
 }
 
 function disputableCell(checks: LatestChecks | null) {
+  if (checks?.status === "stale") return <span className="st warn">Out of date</span>;
   if (checks === null || checks.status !== "ok") return <span className="none">—</span>;
   if (checks.day1 === "none") return <span className="none">—</span>;
   const differs = checks.day1Findings !== checks.day0Findings || checks.day1 !== checks.day0;

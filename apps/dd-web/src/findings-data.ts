@@ -78,6 +78,7 @@ export type FindingsBoard = {
   day1Defense?: MoneyTotal | null;
   approved: number;
   waiting: number;
+  outOfDate?: boolean;
   rows: FindingsTableRow[];
 };
 
@@ -137,6 +138,7 @@ const LINE_LABELS: Record<string, string> = {
 export async function readFindingsBoard(customerId: string): Promise<FindingsBoard | null> {
   return withReviewDb(async (sql) => {
     const run = await latestRun(sql, customerId);
+    const fresh = run === null ? true : await runIsFresh(sql, customerId, run.id);
     const invoices = await loadInvoices(sql, customerId);
     const refused = await refusedParties(sql, customerId, run?.settingsVersion ?? null);
     const listed = await listedParties(sql, customerId);
@@ -156,6 +158,7 @@ export async function readFindingsBoard(customerId: string): Promise<FindingsBoa
       day1Defense: run?.day1Defense ?? null,
       approved: approved.length,
       waiting: invoices.length - approved.length,
+      outOfDate: run !== null && !fresh,
       rows: approved.map((invoice) =>
         toRow(
           invoice,
@@ -345,6 +348,16 @@ type RunFacts = {
   day0Invoices: Map<string, StoredInvoiceAmount> | null;
   day1Invoices: Map<string, StoredInvoiceAmount> | null;
 };
+
+async function runIsFresh(sql: ReviewSql, customerId: string, runId: string): Promise<boolean> {
+  const result = await sql.query<{ fresh: boolean }>(
+    `SELECT rules_run_is_fresh($1::uuid, $2::uuid)
+        AND page_records->>'money_policy' = 'money-v1' AS fresh
+     FROM "ProcessingRun" WHERE id = $2::uuid AND customer_id = $1::uuid`,
+    [customerId, runId],
+  );
+  return result.rows[0]?.fresh === true;
+}
 
 async function latestRun(sql: ReviewSql, customerId: string): Promise<RunFacts | null> {
   const result = await sql.query<{ id: string; finished_at: Date; page_records: unknown }>(

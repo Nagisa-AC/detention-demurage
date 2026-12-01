@@ -93,6 +93,8 @@ model Invoice {
   elementConflicts Json? @map("element_conflicts") @db.JsonB
   /// Null when the billing party is not in this customer's config.
   billerId      String?   @map("biller_id") @db.Uuid
+  /// Starts at 0. A review function increments it once per invoice it changes.
+  reviewRevision BigInt @default(0) @map("review_revision")
   createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
 
   customer      Customer       @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
@@ -115,8 +117,8 @@ model Invoice {
   @@map("Invoice")
 }
 
-/// state is present, unreadable, suggested_absent, or not_applicable.
-/// confirmed_absent is rejected by ElementValue_state_check in the migration.
+/// state is present, unreadable, suggested_absent, not_applicable, or confirmed_absent.
+/// A confirmed absence is the current row. Readers brand it before the rules see it.
 model ElementValue {
   id         String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   customerId String  @map("customer_id") @db.Uuid
@@ -132,6 +134,7 @@ model ElementValue {
   regionY    Decimal? @map("region_y") @db.Decimal(10, 8)
   regionW    Decimal? @map("region_w") @db.Decimal(10, 8)
   regionH    Decimal? @map("region_h") @db.Decimal(10, 8)
+  sinceRevision BigInt @default(0) @map("since_revision")
 
   customer Customer @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   invoice  Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Restrict, onUpdate: Restrict)
@@ -163,10 +166,13 @@ model ChargeLine {
   daysPage      Int? @map("days_page")
   ratePage      Int? @map("rate_page")
   amountPage    Int? @map("amount_page")
+  retired       Boolean @default(false)
+  sinceRevision BigInt @default(0) @map("since_revision")
 
   customer    Customer           @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   invoice     Invoice            @relation(fields: [invoiceId], references: [id], onDelete: Restrict, onUpdate: Restrict)
-  allocation    ChargeAllocation?
+  /// Current and historical allocations. At most one has stale = false.
+  allocations   ChargeAllocation[]
   ledgerEntries LedgerEntry[]
 
   @@unique([invoiceId, lineId])
@@ -386,25 +392,26 @@ model ContainerEvent {
   @@map("ContainerEvent")
 }
 
-/// One charge line, one trip. suggested until a person confirms it. This table never confirms a link.
+/// One charge line, one trip, while stale is false. A later allocation may follow a stale row.
 model ChargeAllocation {
   id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   customerId   String    @map("customer_id") @db.Uuid
-  chargeLineId String    @unique @map("charge_line_id") @db.Uuid
+  chargeLineId String    @map("charge_line_id") @db.Uuid
   tripId       String    @map("trip_id") @db.Uuid
   match        String
   confirmedBy  String?   @map("confirmed_by")
   confirmedAt  DateTime? @map("confirmed_at") @db.Timestamptz(6)
   createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  stale        Boolean   @default(false)
 
   customer   Customer      @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   chargeLine ChargeLine    @relation(fields: [chargeLineId, customerId], references: [id, customerId], onDelete: Restrict, onUpdate: Restrict)
   trip       ContainerTrip @relation(fields: [tripId, customerId], references: [id, customerId], onDelete: Restrict, onUpdate: Restrict)
 
   @@unique([id, customerId])
-  @@unique([chargeLineId, customerId])
   @@index([customerId])
   @@index([tripId])
+  @@index([chargeLineId])
   @@map("ChargeAllocation")
 }
 
@@ -524,6 +531,12 @@ model FindingStatus {
   agreedAmount       Decimal? @map("agreed_amount") @db.Decimal(12, 2)
   agreedCurrency     String?  @map("agreed_currency") @db.VarChar(3)
   dropReason         String?  @map("drop_reason")
+  authorizedRunId    String?  @map("authorized_run_id") @db.Uuid
+  authorizedFindingId String? @map("authorized_finding_id") @db.Uuid
+  authorizedConvention String? @map("authorized_convention")
+  authorizedAmount   Decimal? @map("authorized_amount") @db.Decimal(12, 2)
+  authorizedCurrency String?  @map("authorized_currency") @db.VarChar(3)
+  authorizedClaim    Json?    @map("authorized_claim") @db.JsonB
   createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   customer      Customer      @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)

@@ -1,5 +1,5 @@
 import { unresolvedFragmentSchema, type RunInvoice, type RunLine, type SavedDecision } from "dd-core";
-import { replayedElements, type ReviewHeader, type StoredElement } from "./review-view";
+import { elementsFromRows, type StoredElement } from "./review-view";
 
 export class RulesInputError extends Error {
   constructor(message: string) {
@@ -38,31 +38,16 @@ export type StoredRulesInvoice = {
   decisions: readonly SavedDecision[];
 };
 
-const LINE_EDITS = new Set(["edited", "joined", "split", "dismissed"]);
 const PAGES_MISSING = "Charge line pages were not saved. Requeue the invoice.";
 const FRAGMENTS_MISSING = "Unresolved fragments were not saved. Requeue the invoice.";
 
-/** Saved rows plus the review screen's replay. Missing pages and fragments are refused. */
+/** Current non-retired rows. Decisions are not replayed onto them. */
 export function buildRunInvoice(input: StoredRulesInvoice): RunInvoice {
-  if (input.decisions.some((decision) => LINE_EDITS.has(decision.outcome))) {
-    throw new RulesInputError("A line edit is not on the saved invoice.");
-  }
-  const header: ReviewHeader = {
-    invoiceNumber: input.invoiceNumber,
-    billingParty: input.billingParty,
-    billedParty: input.billedParty,
-    currency: input.currency,
-    pageCount: input.pageCount,
-  };
+  void input.decisions;
   return {
     invoice_number: input.invoiceNumber,
     currency: input.currency,
-    elements: replayedElements({
-      documentHash: input.documentHash,
-      header,
-      rows: input.elements,
-      decisions: input.decisions,
-    }),
+    elements: elementsFromRows(input.elements),
     lines: input.lines.map(toRunLine),
     unresolved: fragmentsOf(input.unresolved),
   };

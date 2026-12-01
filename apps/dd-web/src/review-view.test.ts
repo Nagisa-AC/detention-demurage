@@ -83,7 +83,7 @@ describe("review pills", () => {
     expect(replay.openCount).toBe(3);
   });
 
-  it("keeps a grounded miss open until a decision is replayed, then shows Present", () => {
+  it("keeps a stored miss open when an old decision says it was kept", () => {
     const stored = rows({
       container_number: { state: "present", text: "SLLU0000027", page: 1, grounded: false },
     });
@@ -105,9 +105,9 @@ describe("review pills", () => {
       decisions: [kept],
     });
     const element = replay.elements.find((item) => item.key === "container_number");
-    expect(element?.pill).toBe("Present");
-    expect(element?.needsDecision).toBe(false);
-    expect(replay.elements[0]?.needsDecision).toBe(false);
+    expect(element?.pill).toBe("Not found on page, check it");
+    expect(element?.needsDecision).toBe(true);
+    expect(element?.text).toBe("SLLU0000027");
   });
 
   it("confirms a suggested absence without changing how the stored state is described to the rules", () => {
@@ -130,9 +130,16 @@ describe("review pills", () => {
       decisions: [decision],
     });
     const element = replay.elements.find((item) => item.key === "dispute_contact");
-    expect(element?.pill).toBe("Confirmed missing");
-    expect(element?.needsDecision).toBe(false);
+    expect(element?.pill).toBe("Suggested missing");
+    expect(element?.needsDecision).toBe(true);
     expect(stored.find((row) => row.elementKey === "dispute_contact")?.state).toBe("suggested_absent");
+    const confirmed = presentReview({
+      documentHash: HASH,
+      header: header(),
+      rows: rows({ dispute_contact: { state: "confirmed_absent" } }),
+      decisions: [],
+    });
+    expect(confirmed.elements.find((item) => item.key === "dispute_contact")?.pill).toBe("Confirmed missing");
   });
 });
 

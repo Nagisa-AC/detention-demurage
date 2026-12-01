@@ -177,14 +177,9 @@ describe("saved read", () => {
   const hash = sha256Hex(pdf);
 
   beforeEach(async () => {
-    await owner.query(`DELETE FROM "DocumentConflict"`);
-    await pool.query(`DELETE FROM "ChargeLine"`);
-    await pool.query(`DELETE FROM "ElementValue"`);
-    await pool.query(`DELETE FROM "Finding"`);
-    await pool.query(`DELETE FROM "ProcessingRun"`);
-    await pool.query(`DELETE FROM "Invoice"`);
-    await pool.query(`DELETE FROM "Document"`);
-    await pool.query(`DELETE FROM "Customer"`);
+    await owner.query(`TRUNCATE TABLE
+      "DocumentConflict", "ChargeLineVersion", "ChargeLineOrigin", "ElementValueVersion", "ElementValueOrigin",
+      "Finding", "ProcessingRun", "ChargeLine", "ElementValue", "Invoice", "Document", "Customer" CASCADE`);
   });
 
   it("writes the clean fixture in one transaction and links the run", async () => {
@@ -480,12 +475,13 @@ describe("saved read", () => {
     const claimed = await seed("save_once", hash);
     const result = await readFixture(pdf, hash, pagesFromFixture("clean"));
     await finishRun(pool, claimed, { ...result, permanent: true });
-    await pool.query(
+    await owner.query(
       `UPDATE "ChargeLine"
        SET container_page = NULL, from_page = NULL, to_page = NULL,
-           days_page = NULL, rate_page = NULL, amount_page = NULL`,
+           days_page = NULL, rate_page = NULL, amount_page = NULL,
+           since_revision = since_revision + 1`,
     );
-    await pool.query(`UPDATE "Invoice" SET unresolved = NULL`);
+    await owner.query(`UPDATE "Invoice" SET unresolved = NULL`);
     const before = await storedRead();
     await pool.query(
       `UPDATE "ProcessingRun"
@@ -678,14 +674,9 @@ async function counts(): Promise<{ invoices: number; elements: number; lines: nu
 }
 
 async function clearSaved(): Promise<void> {
-  await owner.query(`DELETE FROM "DocumentConflict"`);
-  await pool.query(`DELETE FROM "ChargeLine"`);
-  await pool.query(`DELETE FROM "ElementValue"`);
-  await pool.query(`DELETE FROM "Finding"`);
-  await pool.query(`DELETE FROM "ProcessingRun"`);
-  await pool.query(`DELETE FROM "Invoice"`);
-  await pool.query(`DELETE FROM "Document"`);
-  await pool.query(`DELETE FROM "Customer"`);
+  await owner.query(`TRUNCATE TABLE
+    "DocumentConflict", "ChargeLineVersion", "ChargeLineOrigin", "ElementValueVersion", "ElementValueOrigin",
+    "Finding", "ProcessingRun", "ChargeLine", "ElementValue", "Invoice", "Document", "Customer" CASCADE`);
 }
 
 function requiredId(value: string | undefined): string {

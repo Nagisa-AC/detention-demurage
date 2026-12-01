@@ -511,6 +511,11 @@ function confirmAbsent(input: { decided_by: string; decided_at: string }): Confi
   };
 }
 
+/** The stored row state, branded so the rules see the same absence they always have. */
+export function confirmedAbsentFromStore(): ConfirmedAbsent {
+  return { [confirmedAbsentBrand]: true, state: "confirmed_absent", page: null };
+}
+
 function presentElement(
   parsed: { text: string; value?: string },
   page: number,

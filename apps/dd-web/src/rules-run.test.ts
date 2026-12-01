@@ -345,14 +345,7 @@ function reviewFixture(id: FixtureId): {
       currency: read.currency,
       pageCount: read.pageCount,
       documentHash: hash,
-      elements: read.elements.map((element) => ({
-        elementKey: element.key,
-        state: element.state,
-        text: element.text,
-        value: element.value,
-        page: element.page,
-        grounded: element.grounded,
-      })),
+      elements: read.elements.map((element) => storedElement(element, review.decisions)),
       lines: read.lines.map((line) => ({
         lineId: line.lineId,
         container: line.container,
@@ -496,15 +489,18 @@ function recording(
       if (text.includes('FROM "ElementValue"')) {
         return {
           rows: invoices.flatMap((invoice) =>
-            invoice.elements.map((element) => ({
-              invoice_id: invoice.id,
-              element_key: element.key,
-              state: element.state,
-              text: element.text,
-              value: element.value,
-              page: element.page,
-              grounded: element.grounded,
-            })),
+            invoice.elements.map((element) => {
+              const stored = storedElement(element, invoice.decisions);
+              return {
+                invoice_id: invoice.id,
+                element_key: stored.elementKey,
+                state: stored.state,
+                text: stored.text,
+                value: stored.value,
+                page: stored.page,
+                grounded: stored.grounded,
+              };
+            }),
           ) as unknown as T[],
         };
       }
@@ -539,6 +535,9 @@ function recording(
       if (text.includes("clock_timestamp")) {
         return { rows: [{ loaded_at: new Date("2026-11-30T16:00:00.000Z"), eligibility_revision: "0" } as unknown as T] };
       }
+      if (text.includes('FROM "Customer"')) {
+        return { rows: [{ eligibility_revision: "0" } as unknown as T] };
+      }
       if (text.includes('"InvoiceUnpaid"')) return { rows: [] as T[] };
       if (text.includes('"InvoiceReissue"')) return { rows: links.map((link) => ({ ...link })) as unknown as T[] };
       if (text.includes('FROM "Invoice"')) {
@@ -553,6 +552,7 @@ function recording(
             unresolved: invoice.unresolved,
             sha256: invoice.hash,
             biller_id: invoice.billerId === undefined ? BILLER : invoice.billerId,
+            review_revision: "0",
           })) as unknown as T[],
         };
       }
@@ -566,6 +566,24 @@ function recording(
       return { summary, findings };
     },
   };
+}
+
+function storedElement(
+  element: { key: string; state: string; text: string | null; value: string | null; page: number | null; grounded: boolean | null },
+  decisions: readonly SavedDecision[],
+): { elementKey: string; state: string; text: string | null; value: string | null; page: number | null; grounded: boolean | null } {
+  const confirmed = decisions.some((decision) => decision.element_key === element.key && decision.outcome === "confirmed_absent");
+  if (!confirmed) {
+    return {
+      elementKey: element.key,
+      state: element.state,
+      text: element.text,
+      value: element.value,
+      page: element.page,
+      grounded: element.grounded,
+    };
+  }
+  return { elementKey: element.key, state: "confirmed_absent", text: null, value: null, page: null, grounded: null };
 }
 
 function withParty(invoice: Stored, partyId: string): void {
