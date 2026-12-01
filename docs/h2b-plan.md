@@ -59,7 +59,7 @@ Uploads keep working through every migration. The controlled extraction path exi
 
 Part 1 ships `20261202120000_review_storage`. The revoke migration is a follow-up pull, opened only after this one is deployed and confirmed. It carries the permission tests. Creating each function revokes `EXECUTE` from `PUBLIC` and grants it to `dd_app`. The storage migration does not revoke direct `INSERT` or `UPDATE`.
 
-The hand rollout for the storage migration is: stop the worker, close the staff app, apply `20261202120000_review_storage`, merge, deploy the worker, then confirm. Confirmation is a newly read invoice with an origin row for every stored element and every charge line, and a staff correction that is still on the row after reload.
+The hand rollout for the storage migration is: stop the worker, close the staff app, apply `20261202120000_review_storage`, merge, deploy the new web application and the worker, then confirm and reopen staff access. Both deploys finish before staff access reopens. Confirmation is a newly read invoice with an origin row for every stored element and every charge line, and a staff correction that is still on the row after reload. The follow-up permission revoke has to be completed before the controlled-write guarantees are fully enforced.
 
 ## 4. Existing review decisions
 

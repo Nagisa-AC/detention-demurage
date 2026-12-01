@@ -217,7 +217,7 @@ export function buildDecision(input: {
   }
 
   if (input.command.kind === "confirm_missing") {
-    const session = openSession({ ...input, elements: packed.record });
+    const session = openSession(storedSession(input, packed.record));
     for (let page = 1; page <= input.header.pageCount; page += 1) session.acknowledge(page);
     session.confirmAbsent(input.command.key);
     const decision = taken(session);
@@ -230,7 +230,7 @@ export function buildDecision(input: {
   if (input.command.kind === "mark_present") {
     const text = cleanText(input.command.text);
     if (!Number.isInteger(input.command.page)) throw new ReviewError("That page is not in this invoice.");
-    const session = openSession({ ...input, elements: packed.record });
+    const session = openSession(storedSession(input, packed.record));
     session.found(input.command.key, input.command.page, text);
     const decision = taken(session);
     assertCarried(input, packed.record, invoice, decision, "present");
@@ -540,6 +540,20 @@ function toElement(row: StoredElement): ElementValue {
     return { state: row.state, page: null };
   }
   throw new ReviewError("That element state is not stored.");
+}
+
+/** The current stored rows. Historical audit decisions stay in the log and are not replayed. */
+function storedSession(
+  input: { documentHash: string; header: ReviewHeader; actor: string; at: string },
+  elements: ElementRecord,
+): { documentHash: string; header: ReviewHeader; elements: ElementRecord; actor: string; at: string } {
+  return {
+    documentHash: input.documentHash,
+    header: input.header,
+    elements,
+    actor: input.actor,
+    at: input.at,
+  };
 }
 
 function openSession(input: {

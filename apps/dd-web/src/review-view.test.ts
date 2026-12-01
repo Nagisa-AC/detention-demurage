@@ -141,6 +141,44 @@ describe("review pills", () => {
     });
     expect(confirmed.elements.find((item) => item.key === "dispute_contact")?.pill).toBe("Confirmed missing");
   });
+
+  it("decides a reset miss from the stored row when an old mark-present is still in the audit", () => {
+    const stored = rows({ dispute_contact: { state: "suggested_absent" } });
+    const legacy = {
+      document_hash: HASH,
+      element_key: "dispute_contact",
+      extracted_text: null,
+      outcome: "present" as const,
+      text: "old contact",
+      page: 1,
+      decided_by: "Ada",
+      decided_at: "2026-01-01T00:00:00.000Z",
+    };
+    const base = {
+      documentHash: HASH,
+      header: header(),
+      rows: stored,
+      prior: [legacy],
+      actor: "Ibrahim",
+      at: AT,
+    };
+    const confirmed = buildDecision({ ...base, command: { kind: "confirm_missing", key: "dispute_contact" } });
+    expect(confirmed).toMatchObject({ outcome: "confirmed_absent", page: null, decided_by: "Ibrahim", decided_at: AT });
+    const present = buildDecision({
+      ...base,
+      command: { kind: "mark_present", key: "dispute_contact", page: 1, text: "new contact" },
+    });
+    expect(present).toMatchObject({
+      outcome: "present",
+      text: "new contact",
+      page: 1,
+      extracted_text: null,
+      decided_by: "Ibrahim",
+      decided_at: AT,
+    });
+    expect(stored.find((row) => row.elementKey === "dispute_contact")?.state).toBe("suggested_absent");
+    expect(legacy).toMatchObject({ outcome: "present", text: "old contact", decided_by: "Ada" });
+  });
 });
 
 describe("review labels", () => {
