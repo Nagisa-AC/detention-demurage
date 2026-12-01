@@ -7,8 +7,18 @@ export default defineConfig({
     {
       name: "dd-tsx",
       enforce: "pre",
+      load(id) {
+        const file = id.split("?")[0] ?? id;
+        if (!file.endsWith(".module.css")) return null;
+        return "const styles = new Proxy({}, { get: (_, key) => String(key) }); export default styles;";
+      },
       transform(code, id) {
         const file = id.split("?")[0] ?? id;
+        if (file.endsWith(".module.css")) {
+          return {
+            code: "const styles = new Proxy({}, { get: (_, key) => String(key) }); export default styles;\n",
+          };
+        }
         if (!file.endsWith(".tsx")) return null;
         const result = transformSync(code, {
           loader: "tsx",

@@ -18,9 +18,26 @@ Screen prefixes: `S` public site, `O` onboarding, `P` customer portal, `R` Prote
 | Codes: container numbers, invoice numbers, ids | monospace (`ui-monospace, monospace`) | 400 |
 
 - Headings: Fraunces 400, letter-spacing -0.01em. The logo wordmark is Fraunces 600, 20px.
-- Eyebrow labels (small caps above a section): Inter 600, 9–11px, uppercase, letter-spacing 0.12em, teal `#2F7F74`.
+- Eyebrow labels (small caps above a section): Inter 600, 11px, uppercase, letter-spacing 0.12em. The kit uses teal `#2D796E`. Drawn as `#2F7F74`.
 
 ## Color
+
+The blocks below are what the screens were drawn with. The kit applies a different value where the drawn pair misses WCAG AA. Each applied value is listed as "applied", with the drawn value beside it.
+
+### Applied in the kit
+
+| Use | Applied | Drawn as | Why |
+|---|---|---|---|
+| Neutral pill and chip text | `#59687C` | `#5B6B7F` on `#ECE5D8` | The drawn mute on the chip background is 4.35:1. |
+| Portal good text | `#2C776D` | `#2F7F74` on `#E4F0EE` | The drawn teal on the green background is 4.08:1. |
+| Portal warn text | `#9B6211` | `#A86A12` on `#FBF1DE` | The drawn amber on the amber background is 3.96:1. |
+| Eyebrow | `#2D796E` | `#2F7F74` | Teal on cream is 4.16:1. Inter 600, 11px, letter-spacing 0.12em. |
+| Placeholder and helper text | `#67788D` | `#93A0B0` | Drawn dim is about 2.3:1 on white. `#67788D` is 4.52:1 on white. On cream it is 3.95:1 and on `#FAF7F1` it is 4.23:1, so this text sits on white. |
+| Empty-cell dash | `#93A0B0` | `#93A0B0` | Decorative. It stays the drawn dim. |
+| Card, panel, and divider line | `#DDD5C6` | `#DDD5C6` | Kept. It is not a control boundary. |
+| Control border | `#75869B` | none | Inputs, selects, checkboxes, and secondary buttons. Navy gray, the same hue family as mute `#5B6B7F`. 3.72:1 on white, 3.48:1 on `#FAF7F1`, 3.25:1 on cream. |
+
+Internal good text stays `#1F5F56` on `#E4F0EE`. Internal warn text stays `#8A5A0B` on `#FBF1DE`. Internal bad text stays `#9A3A26` on `#FBEDE8`. Portal bad text stays `#B8472F` on `#FBEDE8`. Those drawn pairs already pass. The destructive button uses the internal bad pair, with the control border for its edge. A selected table row, when the table is built, uses the light panel `#FAF7F1` with a navy inset.
 
 ### Brand
 

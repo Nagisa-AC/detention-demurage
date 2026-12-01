@@ -29,7 +29,7 @@ const securityHeaders = [
 
 const nextConfig: NextConfig = {
   agentRules: false,
-  transpilePackages: ["portal"],
+  transpilePackages: ["portal", "ui"],
   serverExternalPackages: ["pg"],
   poweredByHeader: false,
   async headers() {
