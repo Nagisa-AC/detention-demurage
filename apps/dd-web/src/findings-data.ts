@@ -2,7 +2,6 @@ import {
   AMOUNT_UNDETERMINED,
   customerConfigSchema,
   dayCount,
-  decisionApproves,
   ELEMENTS,
   isRuleSetId,
   ruleSetLabel,
@@ -272,8 +271,12 @@ export async function readFindingDetail(customerId: string, findingId: string): 
       [customerId],
     );
     const decisions = readDecisions(events.rows.map((event) => event.payload), row.sha256);
-    const approved = decisions.some((decision) => decisionApproves(decision));
-    const linesApproved = decisions.some((decision) => decision.element_key === "charge_lines" && decisionApproves(decision));
+    const approval = await sql.query<{ approved: boolean }>(
+      `SELECT invoice_is_approved($1::uuid, $2::uuid) AS approved`,
+      [customerId, row.invoice_id],
+    );
+    const approved = approval.rows[0]?.approved === true;
+    const linesApproved = approved;
     const inputs = inputsOf(finding, elements.rows, lines.rows, decisions, approved, linesApproved);
     const page = citedPage(finding, row.page_count);
     const run = parseRun(row.page_records);
@@ -415,8 +418,10 @@ async function loadInvoices(sql: ReviewSql, customerId: string): Promise<Invoice
     page_count: number;
     sha256: string;
     invoice_date: string | null;
+    approved: boolean;
   }>(
-    `SELECT i.id, i.invoice_number, i.billing_party, i.currency, i.page_count, d.sha256, i.invoice_date::text AS invoice_date
+    `SELECT i.id, i.invoice_number, i.billing_party, i.currency, i.page_count, d.sha256, i.invoice_date::text AS invoice_date,
+            invoice_is_approved(i.customer_id, i.id) AS approved
      FROM "Invoice" i
      JOIN "Document" d ON d.id = i.document_id
      WHERE i.customer_id = $1
@@ -452,7 +457,7 @@ async function loadInvoices(sql: ReviewSql, customerId: string): Promise<Invoice
   return headers.rows.map((header) => {
     const saved = readDecisions(payloads, header.sha256);
     const stored = byInvoice.get(header.id) ?? [];
-    const approved = saved.some((decision) => decisionApproves(decision));
+    const approved = header.approved === true;
     let partyId: string | null = null;
     for (const decision of saved) {
       if (decision.outcome === "approved" && decision.party_id !== undefined) partyId = decision.party_id;

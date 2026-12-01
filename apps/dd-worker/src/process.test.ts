@@ -326,11 +326,23 @@ describe("processDocument", () => {
         currency: "USD",
         grounded: true,
         containerPage: 1,
+        chargePage: 1,
         fromPage: 1,
         toPage: 1,
         daysPage: 1,
         ratePage: 1,
         amountPage: 1,
+        fieldGrounded: {
+          container: true,
+          charge: true,
+          charged_from: true,
+          charged_to: true,
+          days: true,
+          rate: true,
+          amount: true,
+        },
+        occurrenceIds: null,
+        predecessorLineIds: null,
       },
     ]);
     expect(saved.unresolved).toEqual([]);

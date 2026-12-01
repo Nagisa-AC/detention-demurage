@@ -374,6 +374,7 @@ async function seed(configId: string): Promise<{ customerId: string; rulesRunId:
       }),
     ],
   );
+  await owner.query(`UPDATE "Invoice" SET approved_revision = review_revision WHERE id = $1`, [invoiceId]);
   await owner.query("COMMIT");
   const rules = await pool.query<{ id: string }>(
     `INSERT INTO "ProcessingRun" (customer_id, kind, finished_at, page_records)

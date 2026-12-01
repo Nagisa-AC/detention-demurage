@@ -91,6 +91,12 @@ model Invoice {
   extractionRecord Json? @map("extraction_record") @db.JsonB
   /// Non-identity element conflicts. Each value and its page. Null when there is no conflict.
   elementConflicts Json? @map("element_conflicts") @db.JsonB
+  /// The review revision that approve_invoice accepted. Null until an approval is stored.
+  approvedRevision BigInt? @map("approved_revision")
+  approvedBy    String?   @map("approved_by")
+  approvedAt    DateTime? @map("approved_at") @db.Timestamptz(6)
+  /// Verification of invoice number, billing party, billed party, and currency.
+  headerVerification Json @default("{}") @map("header_verification") @db.JsonB
   /// Null when the billing party is not in this customer's config.
   billerId      String?   @map("biller_id") @db.Uuid
   /// Starts at 0. A review function increments it once per invoice it changes.
@@ -102,6 +108,8 @@ model Invoice {
   biller        Biller?        @relation(fields: [billerId, customerId], references: [id, customerId], onDelete: Restrict, onUpdate: Restrict)
   elementValues ElementValue[]
   chargeLines   ChargeLine[]
+  conflictPicks ElementConflictPick[]
+  pageAcknowledgements PageAcknowledgement[]
   runs          ProcessingRun[]
   findings        Finding[]
   findingStatuses FindingStatus[]
@@ -135,6 +143,10 @@ model ElementValue {
   regionW    Decimal? @map("region_w") @db.Decimal(10, 8)
   regionH    Decimal? @map("region_h") @db.Decimal(10, 8)
   sinceRevision BigInt @default(0) @map("since_revision")
+  /// automatic, verified, corrected, confirmed_absent, not_applicable, ungrounded, or needs_reground.
+  verificationStatus String @default("needs_reground") @map("verification_status")
+  fieldVersion BigInt @default(1) @map("field_version")
+  verificationSnapshot Json @default("{}") @map("verification_snapshot") @db.JsonB
 
   customer Customer @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   invoice  Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Restrict, onUpdate: Restrict)
@@ -166,6 +178,18 @@ model ChargeLine {
   daysPage      Int? @map("days_page")
   ratePage      Int? @map("rate_page")
   amountPage    Int? @map("amount_page")
+  chargePage    Int? @map("charge_page")
+  containerGrounded Boolean? @map("container_grounded")
+  chargeGrounded Boolean? @map("charge_grounded")
+  fromGrounded Boolean? @map("from_grounded")
+  toGrounded Boolean? @map("to_grounded")
+  daysGrounded Boolean? @map("days_grounded")
+  rateGrounded Boolean? @map("rate_grounded")
+  amountGrounded Boolean? @map("amount_grounded")
+  /// Null in the database means the lineage was not recorded. Prisma cannot model a nullable list.
+  occurrenceIds     Unsupported("text[]")? @map("occurrence_ids")
+  predecessorLineIds Unsupported("text[]")? @map("predecessor_line_ids")
+  fieldVerification Json @default("{}") @map("field_verification") @db.JsonB
   retired       Boolean @default(false)
   sinceRevision BigInt @default(0) @map("since_revision")
 
@@ -537,6 +561,8 @@ model FindingStatus {
   authorizedAmount   Decimal? @map("authorized_amount") @db.Decimal(12, 2)
   authorizedCurrency String?  @map("authorized_currency") @db.VarChar(3)
   authorizedClaim    Json?    @map("authorized_claim") @db.JsonB
+  /// Display aid written when a named line's amount, dates, or rate change after identification.
+  mismatchNote       String?  @map("mismatch_note")
   createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   customer      Customer      @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
@@ -544,6 +570,7 @@ model FindingStatus {
   submission    Submission?   @relation(fields: [submissionId, customerId], references: [id, customerId], onDelete: Restrict, onUpdate: Restrict)
   findings      Finding[]
   ledgerEntries LedgerEntry[]
+  authorizations FindingAuthorization[]
 
   @@unique([id, customerId])
   @@unique([customerId, invoiceId, rule, ground, part, lineKey])
@@ -775,4 +802,59 @@ model PortalUser {
 
   @@index([customerId])
   @@map("PortalUser")
+}
+
+/// One staff choice among a stored conflict's sightings. The conflict itself stays unchanged.
+model ElementConflictPick {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId String   @map("customer_id") @db.Uuid
+  invoiceId  String   @map("invoice_id") @db.Uuid
+  elementKey String   @map("element_key")
+  page       Int
+  value      String
+  pickedAt   DateTime @default(now()) @map("picked_at") @db.Timestamptz(6)
+
+  invoice Invoice @relation(fields: [invoiceId, customerId], references: [id, customerId], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([invoiceId, elementKey])
+  @@index([customerId])
+  @@map("ElementConflictPick")
+}
+
+/// One reviewer acknowledgement of one extraction page. Written by acknowledge_invoice_page.
+model PageAcknowledgement {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId   String   @map("customer_id") @db.Uuid
+  invoiceId    String   @map("invoice_id") @db.Uuid
+  extractionId String   @map("extraction_id") @db.Uuid
+  reviewerSub  String   @map("reviewer_sub")
+  page         Int
+  acknowledgedAt DateTime @default(now()) @map("acknowledged_at") @db.Timestamptz(6)
+
+  invoice Invoice @relation(fields: [invoiceId, customerId], references: [id, customerId], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([extractionId, reviewerSub, page])
+  @@index([customerId])
+  @@index([invoiceId])
+  @@map("PageAcknowledgement")
+}
+
+/// One authorization decision. Later decisions append. The latest values also sit on FindingStatus.
+model FindingAuthorization {
+  id                   String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId           String   @map("customer_id") @db.Uuid
+  findingStatusId      String   @map("finding_status_id") @db.Uuid
+  authorizedRunId      String   @map("authorized_run_id") @db.Uuid
+  authorizedFindingId  String   @map("authorized_finding_id") @db.Uuid
+  authorizedConvention String   @map("authorized_convention")
+  authorizedAmount     Decimal? @map("authorized_amount") @db.Decimal(12, 2)
+  authorizedCurrency   String?  @map("authorized_currency") @db.VarChar(3)
+  authorizedClaim      Json     @map("authorized_claim") @db.JsonB
+  createdAt            DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  findingStatus FindingStatus @relation(fields: [findingStatusId, customerId], references: [id, customerId], onDelete: Restrict, onUpdate: Restrict)
+
+  @@index([customerId])
+  @@index([findingStatusId])
+  @@map("FindingAuthorization")
 }

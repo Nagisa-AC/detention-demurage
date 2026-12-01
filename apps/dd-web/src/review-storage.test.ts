@@ -518,6 +518,16 @@ async function storeOne(db: Client, world: World, number: string): Promise<strin
           days_page: 1,
           rate_page: 1,
           amount_page: 1,
+          charge_page: 1,
+          field_grounded: {
+            container: true,
+            charge: true,
+            charged_from: true,
+            charged_to: true,
+            days: true,
+            rate: true,
+            amount: true,
+          },
         },
       ],
     }),
@@ -659,7 +669,23 @@ async function readyClaim(db: Client, name: string): Promise<{ customerId: strin
     await ownerDb.query("SET LOCAL session_replication_role = replica");
     await ownerDb.query(
       `INSERT INTO "AuditEvent" (customer_id, actor, action, payload) VALUES ($1, 'Ada', 'review_decision', $2::jsonb)`,
-      [world.customerId, JSON.stringify({ document_hash: world.hash, outcome: "approved", review_policy: "review-v1" })],
+      [world.customerId, JSON.stringify({
+        document_hash: world.hash,
+        element_key: "charge_lines",
+        extracted_text: null,
+        outcome: "approved",
+        page: null,
+        decided_by: "Ada",
+        decided_at: "2026-12-01T12:00:00.000Z",
+        review_policy: "review-v1",
+      })],
+    );
+    await ownerDb.query(
+      `UPDATE "Invoice" i
+       SET approved_revision = i.review_revision
+       FROM "Document" d
+       WHERE d.id = i.document_id AND i.customer_id = $1 AND d.sha256 = $2`,
+      [world.customerId, world.hash],
     );
     await ownerDb.query("COMMIT");
   } catch (error) {

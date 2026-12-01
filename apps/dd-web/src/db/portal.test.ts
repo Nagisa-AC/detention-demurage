@@ -72,6 +72,7 @@ describe("portal database", () => {
     await owner.query(`TRUNCATE TABLE
       "InvoiceUnpaid", "InvoiceReissue", "DocumentConflict", "ContainerEvent", "EvidenceTrip", "Evidence",
       "ChargeAllocation", "ContainerTrip", "Shipment",
+      "FindingAuthorization", "PageAcknowledgement", "ElementConflictPick",
       "ReportExport", "Finding", "FindingStatus", "ProcessingRun",
       "ChargeLineVersion", "ChargeLineOrigin", "ElementValueVersion", "ElementValueOrigin",
       "ChargeLine", "ElementValue", "Invoice",
@@ -760,6 +761,7 @@ describe("portal database", () => {
             JSON.stringify({
               document_hash: hash,
               element_key: "charge_lines",
+              extracted_text: null,
               outcome: "approved",
               review_policy: "review-v1",
               page: null,
@@ -767,6 +769,10 @@ describe("portal database", () => {
               decided_at: "2026-11-18T16:00:00.000Z",
             }),
           ],
+        );
+        await owner.query(
+          `UPDATE "Invoice" SET approved_revision = review_revision WHERE id = $1`,
+          [invoice.id],
         );
         await owner.query("COMMIT");
       } catch (error) {

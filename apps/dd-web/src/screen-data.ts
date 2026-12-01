@@ -34,9 +34,10 @@ export async function listInvoices(): Promise<ListedInvoice[] | null> {
       created_at: Date;
       sha256: string;
       total: string | null;
+      approved: boolean;
     }>(
       `SELECT i.id, i.customer_id, c.display_name, i.invoice_number, i.billing_party, i.page_count, i.currency,
-              i.created_at, d.sha256, ev.value AS total
+              i.created_at, d.sha256, ev.value AS total, invoice_is_approved(i.customer_id, i.id) AS approved
        FROM "Invoice" i
        JOIN "Customer" c ON c.id = i.customer_id
        JOIN "Document" d ON d.id = i.document_id
@@ -57,8 +58,10 @@ export async function listInvoices(): Promise<ListedInvoice[] | null> {
     return invoices.rows.map((row) => {
       const saved = readDecisions(byCustomer.get(row.customer_id) ?? [], row.sha256);
       let approvedAt: string | null = null;
-      for (const decision of saved) {
-        if (decisionApproves(decision)) approvedAt = decision.decided_at;
+      if (row.approved === true) {
+        for (const decision of saved) {
+          if (decisionApproves(decision)) approvedAt = decision.decided_at;
+        }
       }
       return {
         id: row.id,
@@ -70,7 +73,7 @@ export async function listInvoices(): Promise<ListedInvoice[] | null> {
         currency: row.currency,
         receivedAt: row.created_at.toISOString(),
         total: row.total,
-        approved: approvedAt !== null,
+        approved: row.approved === true,
         approvedAt,
       };
     });

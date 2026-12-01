@@ -179,6 +179,8 @@ The approval audit guard admits an insert only when `current_user` is the owner 
 
 `EXECUTE` on every definer function is revoked from `PUBLIC` and granted only to `dd_app`.
 
+### Guarantees
+
 The database guarantees that an approval is inserted only by `approve_invoice`, and only when `invoice_review_ready` returns true. It cannot prove that a person looked at the PDF. Every staff member connects as `dd_app`, and the reviewer id is a value the application sends.
 
 ### Conflict picks
@@ -205,6 +207,34 @@ These stay in part 2. Part 1 does not implement them.
 - `set_finding_authorization` validates the fresh run and the finding, takes the amount and the claim from stored data rather than from caller values, and keeps each authorization decision in history.
 - The origin tables gain the charge-type source page and the fragment and predecessor lineage for joined and split lines.
 - The approval freeze stays until H2c.
+
+### Corrections from the part 2 review
+
+These replace the earlier sentences in this section where they differ.
+
+Current approval is `approved_revision` not null, equal to `review_revision`, and a review-v1 approval event for that document. An event that names an `invoice_id` counts only for that invoice. A correction that advances `review_revision` clears the approval until `approve_invoice` runs again. Rules runs, freshness, the review screens, allocation, findings, the invoice list, and report export all read `invoice_is_approved`.
+
+Approval checks fail closed. A helper result of null is a refusal. A partially filled verification object is a refusal. An invoice with no live charge line is a refusal.
+
+A line currency that differs from the invoice currency is refused. Currency stays the verified header field. An unreadable element is never verified present because its printed text was grounded.
+
+The page list has to be exactly the unique pages 1 through `page_count`, and `pdf_page_count` has to agree. A source page used by a verified field has to be in that set.
+
+A conflict pick is accepted only when the saved text and page are the picked candidate's. Saving a different value is a correction with its own verification record. The original conflict evidence stays.
+
+The element backfill sets `automatic` or `ungrounded` only when the current field still matches `ElementValueOrigin` on an extract-v1 invoice. A changed field starts as `needs_reground`. The original grounding is not rewritten.
+
+`ElementValueVersion` stores the verification status, field version, and snapshot. A verification-only change writes a version and bumps `review_revision`. Lineage that was not recorded is null. An empty array is not used as a stand-in for unknown provenance.
+
+### Notes for H2c
+
+These are not implemented in part 2.
+
+- Approval carries the expected review revision, and an older form cannot approve a newer review.
+- Authorization history records the approving actor and a timestamp.
+- The real approve command calls `approve_invoice` before the freeze lifts.
+- Acknowledgements stay scoped to the extraction, with the final approval attesting the exact revision.
+- Approval refuses an invoice with no live lines.
 
 ## 11. Tests
 

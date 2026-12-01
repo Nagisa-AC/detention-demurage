@@ -8,6 +8,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   CustomerConfigError,
   DECIDED_FINDING_MISMATCH,
+  approvalPaused,
   ELEMENT_KEYS,
   carryDecisions,
   isConfirmedAbsent,
@@ -127,6 +128,7 @@ describe("database", () => {
     await owner.query(`TRUNCATE TABLE
       "InvoiceUnpaid", "InvoiceReissue", "DocumentConflict", "ContainerEvent", "EvidenceTrip", "Evidence",
       "ChargeAllocation", "ContainerTrip", "Shipment",
+      "FindingAuthorization", "PageAcknowledgement", "ElementConflictPick",
       "ReportExport", "Finding", "FindingStatus", "ProcessingRun",
       "ChargeLineVersion", "ChargeLineOrigin", "ElementValueVersion", "ElementValueOrigin",
       "ChargeLine", "ElementValue", "Invoice",
@@ -1746,12 +1748,19 @@ async function authorizeCurrent(seeded: { customerId: string; statusId: string }
   );
   const row = finding.rows[0];
   if (row === undefined) return;
+  const latest = await appQuery<{ id: string }>(
+    `SELECT id FROM "ProcessingRun"
+     WHERE customer_id = $1 AND kind = 'rules' AND finished_at IS NOT NULL
+     ORDER BY finished_at DESC, id DESC
+     LIMIT 1`,
+    [seeded.customerId],
+  );
   await appQuery(
     `SELECT set_finding_authorization($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6::numeric, $7, $8::jsonb)`,
     [
       seeded.customerId,
       seeded.statusId,
-      row.processing_run_id,
+      latest.rows[0]?.id ?? row.processing_run_id,
       row.id,
       convention,
       row.amount,
@@ -1770,7 +1779,7 @@ async function authorizeCurrent(seeded: { customerId: string; statusId: string }
 }
 
 async function send(seeded: { customerId: string; statusId: string }, today?: string): Promise<void> {
-  await authorizeCurrent(seeded);
+  if (!approvalPaused()) await authorizeCurrent(seeded);
   const submission = await appQuery<{ id: string }>(
     `INSERT INTO "Submission" (customer_id) VALUES ($1) RETURNING id`,
     [seeded.customerId],
@@ -1856,6 +1865,18 @@ async function insertCountingApproval(customerId: string, payload: unknown): Pro
       `INSERT INTO "AuditEvent" (customer_id, actor, action, payload) VALUES ($1, 'Ada', 'review_decision', $2::jsonb)`,
       [customerId, JSON.stringify(payload)],
     );
+    const body = payload as { document_hash?: string; invoice_id?: string };
+    if (typeof body.document_hash === "string") {
+      await sharedOwner.query(
+        `UPDATE "Invoice" i
+         SET approved_revision = i.review_revision
+         FROM "Document" d
+         WHERE d.id = i.document_id AND d.customer_id = i.customer_id
+           AND i.customer_id = $1 AND d.sha256 = $2
+           AND ($3::uuid IS NULL OR i.id = $3::uuid)`,
+        [customerId, body.document_hash, body.invoice_id ?? null],
+      );
+    }
     await sharedOwner.query("COMMIT");
   } catch (error) {
     await sharedOwner.query("ROLLBACK");

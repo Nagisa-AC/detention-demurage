@@ -3,7 +3,6 @@ import {
   DATE_BASIS,
   ReviewError,
   REVIEW_POLICY,
-  decisionApproves,
   MONEY_POLICY,
   TIME_LIMIT_POLICY,
   customerConfigSchema,
@@ -440,9 +439,11 @@ async function approvedInvoices(sql: ReviewSql, customerId: string): Promise<App
     sha256: string;
     biller_id: string | null;
     review_revision: string;
+    approved: boolean;
   }>(
     `SELECT i.id, i.invoice_number, i.billing_party, i.billed_party, i.currency,
-            i.page_count, i.unresolved, d.sha256, i.biller_id, i.review_revision::text AS review_revision
+            i.page_count, i.unresolved, d.sha256, i.biller_id, i.review_revision::text AS review_revision,
+            invoice_is_approved(i.customer_id, i.id) AS approved
      FROM "Invoice" i
      JOIN "Document" d ON d.id = i.document_id
      WHERE i.customer_id = $1
@@ -486,7 +487,7 @@ async function approvedInvoices(sql: ReviewSql, customerId: string): Promise<App
       decisions.rows.map((row) => row.payload),
       header.sha256,
     );
-    if (!saved.some((decision) => decisionApproves(decision))) continue;
+    if (header.approved !== true) continue;
     approved.push({
       id: header.id,
       invoiceNumber: header.invoice_number,

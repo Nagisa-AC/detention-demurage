@@ -1,7 +1,6 @@
 import {
   ReviewError,
   blKey,
-  decisionApproves,
   blText,
   billingPartyListed,
   containerKey,
@@ -34,6 +33,7 @@ type InvoiceHeader = {
   page_count: number;
   sha256: string;
   biller_id: string | null;
+  approved: boolean;
 };
 
 type LineRow = {
@@ -206,7 +206,7 @@ type Loaded = {
 async function loadCustomer(sql: ReviewSql, customerId: string): Promise<Loaded> {
   const invoices = await sql.query<InvoiceHeader>(
     `SELECT i.id, i.invoice_number, i.billing_party, i.billed_party, i.currency,
-            i.page_count, i.biller_id, d.sha256
+            i.page_count, i.biller_id, d.sha256, invoice_is_approved(i.customer_id, i.id) AS approved
      FROM "Invoice" i
      JOIN "Document" d ON d.id = i.document_id AND d.customer_id = i.customer_id
      WHERE i.customer_id = $1::uuid
@@ -291,7 +291,7 @@ async function loadCustomer(sql: ReviewSql, customerId: string): Promise<Loaded>
   const payloads = decisions.rows.map((row) => row.payload);
   for (const invoice of invoices.rows) {
     const saved = readDecisions(payloads, invoice.sha256);
-    if (!saved.some((decision) => decisionApproves(decision))) continue;
+    if (invoice.approved !== true) continue;
     approvedIds.add(invoice.id);
     const partyId = shownPartyId(invoice.id, saved, partyEvents.rows);
     if (partyId !== null) parties.set(invoice.id, partyId);

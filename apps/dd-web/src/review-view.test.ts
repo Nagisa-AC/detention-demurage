@@ -92,6 +92,7 @@ describe("review pills", () => {
       header: header(),
       rows: stored,
       prior: [],
+      approved: false,
       actor: "Ibrahim",
       at: AT,
       command: { kind: "keep", key: "container_number" },
@@ -117,6 +118,7 @@ describe("review pills", () => {
       header: header(),
       rows: stored,
       prior: [],
+      approved: false,
       actor: "Ibrahim",
       at: AT,
       command: { kind: "confirm_missing", key: "dispute_contact" },
@@ -159,6 +161,7 @@ describe("review pills", () => {
       header: header(),
       rows: stored,
       prior: [legacy],
+      approved: false,
       actor: "Ibrahim",
       at: AT,
     };
@@ -219,6 +222,7 @@ describe("approval", () => {
       header: header(),
       rows: stored,
       prior: [] as const,
+      approved: false,
       actor: "Ibrahim",
       at: AT,
     };
@@ -261,8 +265,11 @@ describe("review queue", () => {
         decided_at: AT,
       },
     ];
-    const queue = reviewQueue([newer, approved, older]);
-    expect(queue.map((invoice) => invoice.id)).toEqual(["invoice-old", "invoice-new"]);
+    approved.approved = true;
+    const stale = source("2026-10-02T00:00:00.000Z", "invoice-stale");
+    stale.decisions = approved.decisions;
+    const queue = reviewQueue([newer, approved, stale, older]);
+    expect(queue.map((invoice) => invoice.id)).toEqual(["invoice-stale", "invoice-old", "invoice-new"]);
     expect(queue[0]?.customer).toBe("Harbor Home Goods");
     expect(queue[0]?.invoiceNumber).toBe("SYN-1002");
     expect(queue[0]?.billingParty).toBe("Sample Line Logistics");
@@ -485,5 +492,6 @@ function source(createdAt: string, id: string): QueueSource {
     documentHash: `${id}${"0".repeat(64)}`.slice(0, 64),
     rows: rows(),
     decisions: [],
+    approved: false,
   };
 }
