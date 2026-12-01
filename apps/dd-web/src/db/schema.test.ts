@@ -1531,17 +1531,6 @@ async function send(seeded: { customerId: string; statusId: string }, today?: st
   });
 }
 
-async function setInvoiceAmounts(
-  seeded: { runId: string; invoiceId: string },
-  amount: { superseded_by: string; do_not_pursue: boolean },
-): Promise<void> {
-  const row = { invoice_id: seeded.invoiceId, disputable: "300.00", ...amount };
-  await appQuery(
-    `UPDATE "ProcessingRun" SET page_records = page_records || $2::jsonb WHERE id = $1`,
-    [seeded.runId, JSON.stringify({ invoices: { day0: [row], day1: [row] } })],
-  );
-}
-
 async function setLimit(
   seeded: { customerId: string; statusId: string },
   timeLimit: string | null,

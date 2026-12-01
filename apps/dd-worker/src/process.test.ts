@@ -1,6 +1,6 @@
 import { ELEMENT_KEYS, pageExtractionSchema, parseContainer, type PageExtraction } from "dd-core";
 import { describe, expect, it } from "vitest";
-import { NormalizeError, StitchFailure } from "./errors.js";
+import { NormalizeError } from "./errors.js";
 import { extractionValues } from "./model.js";
 import { processDocument, sha256Hex, type GroundPage } from "./process.js";
 import { pagesFromFixture, textOf } from "./synthetic-pages.js";

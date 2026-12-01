@@ -182,15 +182,18 @@ export async function readQueue(
     list.push({ field: conflict.field, page: conflict.page, text: conflict.value });
     conflictsByDocument.set(conflict.document_id, list);
   }
-  const finished: FinishedRun[] = runs.rows.map((row) => ({
-    documentId: row.document_id,
-    customer: row.display_name,
-    receivedAt: instant(row.received_at),
-    invoiceId: row.invoice_id,
-    finishedAt: instant(row.finished_at),
-    pageRecords: row.page_records,
-    ...(conflictsByDocument.has(row.document_id) ? { conflicts: conflictsByDocument.get(row.document_id) } : {}),
-  }));
+  const finished: FinishedRun[] = runs.rows.map((row) => {
+    const found = conflictsByDocument.get(row.document_id);
+    return {
+      documentId: row.document_id,
+      customer: row.display_name,
+      receivedAt: instant(row.received_at),
+      invoiceId: row.invoice_id,
+      finishedAt: instant(row.finished_at),
+      pageRecords: row.page_records,
+      ...(found === undefined ? {} : { conflicts: found }),
+    };
+  });
   return {
     invoices: reviewQueue(sources),
     manual: manualEntries(finished),

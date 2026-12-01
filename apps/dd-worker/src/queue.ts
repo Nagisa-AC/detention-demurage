@@ -145,7 +145,7 @@ export async function finishRun(
     pages: StoredPage[];
     read?: SavedRead;
     extraction?: ExtractionRecord;
-    identityConflicts?: { field: string; page: number; text: string }[];
+    identityConflicts?: readonly { field: string; page: number; text: string }[];
     modelVersion: string | null;
     promptVersion: string | null;
     schemaVersion: string | null;

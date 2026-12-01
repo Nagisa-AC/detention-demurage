@@ -33,10 +33,9 @@ describe("extraction policy", () => {
     expect(missing.read).toBeUndefined();
     expect(missing.pages.some((item) => item.reason === "page_set" && item.page === 2)).toBe(true);
 
-    const failed = await run(
-      [textOf(page)],
-      [{ ...ground(page), status: "failed", reason: "The model stopped.", extraction: undefined }],
-    );
+    const failedPage = ground(page);
+    delete failedPage.extraction;
+    const failed = await run([textOf(page)], [{ ...failedPage, status: "failed", reason: "The model stopped." }]);
     expect(failed.extraction).toBeUndefined();
     expect(failed.refusal).toBeUndefined();
   });

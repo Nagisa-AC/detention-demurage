@@ -68,7 +68,7 @@ export type ProcessResult = {
   /** Present only when this read passed every H2a check. Failures and the manual list get none. */
   extraction?: ExtractionRecord;
   /** Staff-only. Never copied into page_records or logs. */
-  identityConflicts?: { field: string; page: number; text: string }[];
+  identityConflicts?: readonly { field: string; page: number; text: string }[];
   /** A structural refusal is permanent. The model is not asked again. */
   refusal?: "identity_conflict" | "page_set";
 };
@@ -183,7 +183,6 @@ export async function processDocument(input: {
       return {
         ...result,
         finish: "failed",
-        read: undefined,
         refusal: "identity_conflict",
         identityConflicts: error.values,
         pages: [
