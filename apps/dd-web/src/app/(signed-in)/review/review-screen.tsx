@@ -45,6 +45,7 @@ export type ScreenLine = {
 
 export function ReviewScreen({
   invoiceId,
+  reviewRevision,
   customerId,
   customer,
   invoiceNumber,
@@ -66,6 +67,7 @@ export function ReviewScreen({
   rereadNote,
 }: {
   invoiceId: string;
+  reviewRevision: string;
   customerId: string;
   customer: string;
   invoiceNumber: string;
@@ -195,6 +197,7 @@ export function ReviewScreen({
       </div>
       <DecisionBar
         invoiceId={invoiceId}
+        reviewRevision={reviewRevision}
         selected={selected}
         pageCount={pageCount}
         approved={approved}

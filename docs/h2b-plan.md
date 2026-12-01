@@ -57,13 +57,9 @@ A statement that fails inside the function rolls the transaction back. The test 
 
 Uploads keep working through every migration. The controlled extraction path exists and is in use before any migration revokes direct `INSERT`.
 
-Part 1 ships two migrations, applied by hand in this order, with a deploy between them:
+Part 1 ships `20261202120000_review_storage`. The revoke migration is a follow-up pull, opened only after this one is deployed and confirmed. It carries the permission tests. Creating each function revokes `EXECUTE` from `PUBLIC` and grants it to `dd_app`. The storage migration does not revoke direct `INSERT` or `UPDATE`.
 
-1. `20261202120000_review_storage` creates the tables, `store_extraction`, `record_element_state`, and `apply_line_edits`. Creating each function revokes `EXECUTE` from `PUBLIC` and grants it to `dd_app`. The migration does not revoke direct `INSERT` or `UPDATE`.
-2. Deploy the worker and the web app. `finishRun` in `apps/dd-worker/src/queue.ts` calls `store_extraction` and no longer inserts those tables itself. Review commands call the review functions.
-3. `20261202120100_review_storage_revoke` revokes direct `INSERT` and `UPDATE` from `dd_app` on the tables in this section.
-
-A test applies only the first migration and runs an upload and extraction through `store_extraction`. A second test applies the revoke and runs an upload and extraction again. Direct `INSERT` fails only after the revoke.
+The hand rollout for the storage migration is: stop the worker, close the staff app, apply `20261202120000_review_storage`, merge, deploy the worker, then confirm. Confirmation is a newly read invoice with an origin row for every stored element and every charge line, and a staff correction that is still on the row after reload.
 
 ## 4. Existing review decisions
 
@@ -201,9 +197,20 @@ Part 2 adds `FindingStatus.mismatch_note` and replaces `apply_line_edits` with t
 
 `PageAcknowledgement` is created in part 2, empty. Columns: customer, invoice, extraction id, reviewer sub, page, and a server timestamp. Unique on extraction id, reviewer sub, and page. Part 2 does not add a staff control that writes it. Writing a row does not increment `review_revision`.
 
+### Notes recorded while part 1 was in review
+
+These stay in part 2. Part 1 does not implement them.
+
+- `FindingStatus.authorized_run_id`, `authorized_finding_id`, `authorized_convention`, `authorized_amount`, `authorized_currency`, and `authorized_claim` are protected from direct `INSERT` and `UPDATE`.
+- `set_finding_authorization` validates the fresh run and the finding, takes the amount and the claim from stored data rather than from caller values, and keeps each authorization decision in history.
+- The origin tables gain the charge-type source page and the fragment and predecessor lineage for joined and split lines.
+- The approval freeze stays until H2c.
+
 ## 11. Tests
 
 Part 1:
+
+The permission tests move with the revoke migration into the follow-up pull. They are not part of this pull.
 
 - Direct `UPDATE` and `INSERT` as `dd_app` on the review tables are refused after the revoke migration.
 - An upload and an extraction succeed after the first migration and again after the revoke.
@@ -233,7 +240,7 @@ Part 2, in addition:
 
 ## 12. Pulls
 
-Part 1 is items 1–6 of the review notes, as sections 2–8 here, plus the upload order and the no-fallback rule. It includes the two migrations, the worker switch, the freshness check, the authorization columns, and the allocation index. `review_v1_guard` stays, so a `review-v1` approval still cannot be inserted.
+Part 1 is items 1–6 of the review notes, as sections 2–8 here, plus the upload order and the no-fallback rule. It includes the storage migration, the worker switch, the freshness check, the authorization columns, and the allocation index. The revoke migration is the follow-up described in the deploy order. `review_v1_guard` stays, so a `review-v1` approval still cannot be inserted.
 
 Part 2 is the approval function, the grants, the verification columns and backfill, the conflict-pick storage, the mismatch-note column, the replacement of `apply_line_edits` that sets that note, and the empty acknowledgement table. The function still refuses every approval with the pause sentence.
 

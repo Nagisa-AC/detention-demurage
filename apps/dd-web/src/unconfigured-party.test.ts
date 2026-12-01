@@ -62,6 +62,7 @@ describe("unconfigured billing party", () => {
     const review = renderToStaticMarkup(
       createElement(DecisionBar, {
         invoiceId: "inv",
+        reviewRevision: "0",
         selected: null,
         pageCount: 1,
         approved: true,

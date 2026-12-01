@@ -16,8 +16,6 @@ let ownerDb!: Client;
 let appDb!: Client;
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const FIRST = "20261202120000_review_storage";
-const REVOKE = "20261202120100_review_storage_revoke";
 
 describe("review storage", () => {
   let ownerUrl = "";
@@ -49,36 +47,27 @@ describe("review storage", () => {
     await owner?.end();
   });
 
-  it("refuses a direct review write and stores an extraction through the function", async () => {
+  it("stores an origin row for every element and every charge line", async () => {
     const world = await seedWorld("direct");
-    await expectSqlState(
-      app.query(
-        `INSERT INTO "Invoice" (customer_id, document_id, invoice_number, billing_party, billed_party, currency, page_count)
-         VALUES ($1, $2, 'NO', 'A', 'B', 'USD', 1)`,
-        [world.customerId, world.documentId],
-      ),
-      "42501",
-    );
     const invoiceId = await storeOne(app, world, "SYN-1");
-    const origin = await app.query<{ n: number }>(
-      `SELECT count(*)::int AS n FROM "ChargeLineOrigin" WHERE invoice_id = $1`,
+    const origins = await app.query<{ elements: number; lines: number; stored_elements: number; stored_lines: number }>(
+      `SELECT
+         (SELECT count(*)::int FROM "ElementValueOrigin" WHERE invoice_id = $1) AS elements,
+         (SELECT count(*)::int FROM "ChargeLineOrigin" WHERE invoice_id = $1) AS lines,
+         (SELECT count(*)::int FROM "ElementValue" WHERE invoice_id = $1) AS stored_elements,
+         (SELECT count(*)::int FROM "ChargeLine" WHERE invoice_id = $1) AS stored_lines`,
       [invoiceId],
     );
-    expect(origin.rows[0]?.n).toBe(1);
+    expect(origins.rows[0]?.elements).toBe(origins.rows[0]?.stored_elements);
+    expect(origins.rows[0]?.lines).toBe(origins.rows[0]?.stored_lines);
+    expect(origins.rows[0]?.elements).toBeGreaterThan(0);
+    expect(origins.rows[0]?.lines).toBeGreaterThan(0);
     const revision = await app.query<{ review_revision: string; eligibility_revision: string }>(
       `SELECT i.review_revision::text AS review_revision, c.eligibility_revision::text AS eligibility_revision
        FROM "Invoice" i JOIN "Customer" c ON c.id = i.customer_id WHERE i.id = $1`,
       [invoiceId],
     );
     expect(revision.rows[0]).toEqual({ review_revision: "0", eligibility_revision: "0" });
-    await expectSqlState(
-      app.query(`UPDATE "ChargeLine" SET amount = 1 WHERE invoice_id = $1`, [invoiceId]),
-      "42501",
-    );
-    await expectSqlState(
-      app.query(`UPDATE "ElementValue" SET text = 'x' WHERE invoice_id = $1`, [invoiceId]),
-      "42501",
-    );
   });
 
   it("bumps both invoices once, writes one version for two edits, and ignores a setting that tries to skip the bump", async () => {
@@ -430,97 +419,28 @@ describe("review storage", () => {
     }
   }, 30_000);
 
-  it("refuses a direct write while a review function holds the customer lock, in either order", async () => {
-    const world = await seedWorld("direct-race");
-    const invoiceId = await storeOne(app, world, "DR");
-    const editor = await connectedApp(ownerUrl);
-    try {
-      await editor.query("BEGIN");
-      await editor.query(`SELECT apply_line_edits($1::uuid, $2::jsonb)`, [world.customerId, lineEdit(invoiceId, 0, "6.00")]);
-      const direct = caught(app.query(`UPDATE "ChargeLine" SET amount = 1 WHERE invoice_id = $1`, [invoiceId]));
-      const error = await direct;
-      expect(error).toMatchObject({ code: "42501" });
-      await editor.query("COMMIT");
-      expect(await revisionOf(invoiceId)).toBe("1");
-
-      const again = caught(app.query(`UPDATE "ChargeLine" SET amount = 1 WHERE invoice_id = $1`, [invoiceId]));
-      expect(await again).toMatchObject({ code: "42501" });
-      await app.query(`SELECT apply_line_edits($1::uuid, $2::jsonb)`, [world.customerId, lineEdit(invoiceId, 1, "5.00")]);
-      expect(await revisionOf(invoiceId)).toBe("2");
-    } finally {
-      await editor.query("ROLLBACK").catch(() => undefined);
-      await editor.end();
-    }
-  }, 20_000);
-
-  it("keeps uploads working after the first migration and only then refuses a direct insert", async () => {
-    const scratch = new URL(ownerUrl);
-    scratch.pathname = "/dd_h2b_order";
-    const url = scratch.toString();
-    await dropDatabase(url);
-    await ensureDatabase(url);
-    await ensureAppRole(url);
-    const admin = new Client({ connectionString: url });
-    await admin.connect();
-    try {
-      await allowDdAppLogin(admin);
-      await admin.query(`CREATE TABLE IF NOT EXISTS "_prisma_migrations" (
-        id VARCHAR(36) PRIMARY KEY,
-        checksum VARCHAR(64) NOT NULL,
-        finished_at TIMESTAMPTZ,
-        migration_name VARCHAR(255) NOT NULL,
-        logs TEXT,
-        rolled_back_at TIMESTAMPTZ,
-        started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-        applied_steps_count INTEGER NOT NULL DEFAULT 0
-      )`);
-      for (const folder of migrationFolders()) {
-        if (folder > FIRST) break;
-        await admin.query(fs.readFileSync(path.join(webRoot, "prisma/migrations", folder, "migration.sql"), "utf8"));
-      }
-      const role = new Client({ connectionString: appDatabaseUrl(url) });
-      await role.connect();
-      try {
-        const world = await seedWorldOn(admin, "order");
-        const invoiceId = await storeOne(role, world, "ORD");
-        const origin = await role.query<{ n: number }>(
-          `SELECT count(*)::int AS n FROM "ChargeLineOrigin" WHERE invoice_id = $1`,
-          [invoiceId],
-        );
-        expect(origin.rows[0]?.n).toBe(1);
-        const direct = await role.query<{ id: string }>(
-          `INSERT INTO "Invoice" (customer_id, document_id, invoice_number, billing_party, billed_party, currency, page_count)
-           VALUES ($1, $2, 'DIR', 'A', 'B', 'USD', 1) RETURNING id`,
-          [world.customerId, world.documentId],
-        );
-        const bare = await role.query<{ n: number }>(
-          `SELECT count(*)::int AS n FROM "ChargeLineOrigin" WHERE invoice_id = $1`,
-          [direct.rows[0]?.id],
-        );
-        expect(bare.rows[0]?.n).toBe(0);
-        await admin.query(fs.readFileSync(path.join(webRoot, "prisma/migrations", REVOKE, "migration.sql"), "utf8"));
-        const again = await storeOne(role, world, "ORD2");
-        const kept = await role.query<{ n: number }>(
-          `SELECT count(*)::int AS n FROM "ElementValueOrigin" WHERE invoice_id = $1`,
-          [again],
-        );
-        expect(kept.rows[0]?.n).toBeGreaterThan(0);
-        await expectSqlState(
-          role.query(
-            `INSERT INTO "Invoice" (customer_id, document_id, invoice_number, billing_party, billed_party, currency, page_count)
-             VALUES ($1, $2, 'NO2', 'A', 'B', 'USD', 1)`,
-            [world.customerId, world.documentId],
-          ),
-          "42501",
-        );
-      } finally {
-        await role.end();
-      }
-    } finally {
-      await admin.end();
-      await dropDatabase(url);
-    }
-  }, 120_000);
+  it("leaves the historical range intact when an unchanged line write is followed by a correction", async () => {
+    const world = await seedWorld("unchanged-line");
+    const invoiceId = await storeOne(app, world, "UL");
+    await app.query(`SELECT apply_line_edits($1::uuid, $2::jsonb)`, [world.customerId, lineEdit(invoiceId, 0, "20.00")]);
+    const untouched = await app.query<{ since_revision: string; versions: number; review_revision: string }>(
+      `SELECT l.since_revision::text AS since_revision, i.review_revision::text AS review_revision,
+              (SELECT count(*)::int FROM "ChargeLineVersion" v WHERE v.charge_line_id = l.id) AS versions
+       FROM "ChargeLine" l JOIN "Invoice" i ON i.id = l.invoice_id
+       WHERE l.invoice_id = $1`,
+      [invoiceId],
+    );
+    expect(untouched.rows[0]).toEqual({ since_revision: "0", review_revision: "0", versions: 0 });
+    await app.query(`SELECT apply_line_edits($1::uuid, $2::jsonb)`, [world.customerId, lineEdit(invoiceId, 0, "8.00")]);
+    const corrected = await app.query<{ since_revision: string; effective_from: string; effective_to: string; amount: string }>(
+      `SELECT l.since_revision::text AS since_revision, v.effective_from::text AS effective_from,
+              v.effective_to::text AS effective_to, v.amount::text AS amount
+       FROM "ChargeLine" l JOIN "ChargeLineVersion" v ON v.charge_line_id = l.id
+       WHERE l.invoice_id = $1`,
+      [invoiceId],
+    );
+    expect(corrected.rows).toEqual([{ since_revision: "1", effective_from: "0", effective_to: "1", amount: "20.00" }]);
+  });
 
   async function eligibility(customerId: string): Promise<string> {
     const row = await app.query<{ eligibility_revision: string }>(
@@ -800,13 +720,6 @@ async function expectSqlState(pending: Promise<unknown>, code: string): Promise<
   throw new Error(`expected SQLSTATE ${code}`);
 }
 
-function migrationFolders(): string[] {
-  return fs
-    .readdirSync(path.join(webRoot, "prisma/migrations"))
-    .filter((name) => fs.existsSync(path.join(webRoot, "prisma/migrations", name, "migration.sql")))
-    .sort();
-}
-
 async function ensureDatabase(url: string): Promise<void> {
   const name = new URL(url).pathname.replace(/^\//, "");
   const adminUrl = new URL(url);
@@ -816,23 +729,6 @@ async function ensureDatabase(url: string): Promise<void> {
   try {
     const existing = await client.query("SELECT 1 FROM pg_database WHERE datname = $1", [name]);
     if (existing.rowCount === 0) await client.query(`CREATE DATABASE ${name}`);
-  } finally {
-    await client.end();
-  }
-}
-
-async function dropDatabase(url: string): Promise<void> {
-  const name = new URL(url).pathname.replace(/^\//, "");
-  const adminUrl = new URL(url);
-  adminUrl.pathname = "/postgres";
-  const client = new Client({ connectionString: adminUrl.toString() });
-  await client.connect();
-  try {
-    await client.query(
-      `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`,
-      [name],
-    );
-    await client.query(`DROP DATABASE IF EXISTS ${name}`);
   } finally {
     await client.end();
   }

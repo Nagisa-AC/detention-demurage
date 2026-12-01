@@ -65,6 +65,7 @@ export default async function InvoiceReviewPage({ params }: { params: Promise<{ 
     <Shell session={session} active="review" theme={frame.theme} waiting={frame.waiting}>
       <ReviewScreen
         invoiceId={invoice.id}
+        reviewRevision={invoice.reviewRevision}
         customerId={invoice.customerId}
         customer={invoice.customer}
         invoiceNumber={invoice.invoiceNumber}

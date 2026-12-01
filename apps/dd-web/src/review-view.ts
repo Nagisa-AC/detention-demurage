@@ -116,54 +116,6 @@ export function isApproved(decisions: readonly SavedDecision[]): boolean {
 }
 
 /**
- * Decisions made in this sitting, before they are written onto the stored rows.
- * The saved invoice page uses presentReview and does not call this.
- */
-function sessionReview(input: {
-  documentHash: string;
-  header: ReviewHeader;
-  rows: readonly StoredElement[];
-  decisions: readonly SavedDecision[];
-}): { elements: ReviewElement[]; openCount: number } {
-  const packed = elementRecord(input.rows);
-  const session = openSession({
-    documentHash: input.documentHash,
-    header: input.header,
-    elements: packed.record,
-    actor: "replay",
-    at: "2026-01-01T00:00:00.000Z",
-    prior: input.decisions,
-  });
-  const view = session.view();
-  const elements = ELEMENT_KEYS.map((key) => {
-    const stored = packed.byKey.get(key);
-    if (stored === undefined) throw new ReviewError(`Missing ${key}.`);
-    const replayed = view.elements[key];
-    const latest = latestDecision(input.decisions, input.documentHash, key);
-    const decided = decisionApplied(replayed, latest);
-    const confirmed = latest?.outcome === "confirmed_absent" || isConfirmedAbsent(replayed);
-    const state = confirmed ? "confirmed_absent" : replayed.state;
-    const pill = pillFor({ state, grounded: stored.grounded, decided });
-    return {
-      key,
-      label: reviewLabel(key),
-      pill: pill.label,
-      tone: pill.tone,
-      needsDecision: !decided && isFlagged(stored.state, stored.grounded),
-      text: confirmed ? null : (replayed.text ?? null),
-      page: confirmed ? null : replayed.page,
-      storedState: stored.state,
-      grounded: stored.grounded,
-    };
-  });
-  elements.sort((left, right) => {
-    if (left.needsDecision !== right.needsDecision) return left.needsDecision ? -1 : 1;
-    return ELEMENT_KEYS.indexOf(left.key) - ELEMENT_KEYS.indexOf(right.key);
-  });
-  return { elements, openCount: elements.filter((element) => element.needsDecision).length };
-}
-
-/**
  * The current stored rows. An old audit decision is not laid on top of them.
  * A confirmed absence is the row's own state.
  */
@@ -256,20 +208,7 @@ export function buildDecision(input: {
   const packed = elementRecord(input.rows);
   const row = packed.byKey.get(input.command.key);
   if (row === undefined) throw new ReviewError(`Missing ${input.command.key}.`);
-  const replay = sessionReview({
-    documentHash: input.documentHash,
-    header: input.header,
-    rows: input.rows,
-    decisions: input.prior,
-  });
-  const current = replay.elements.find((element) => element.key === input.command.key);
-  if (current?.needsDecision !== true) {
-    throw new ReviewError(
-      current !== undefined && !isFlagged(row.state, row.grounded)
-        ? "That element does not need a decision."
-        : "That element already has a decision.",
-    );
-  }
+  if (!isFlagged(row.state, row.grounded)) throw new ReviewError("That element does not need a decision.");
   const invoice = stitchedHeader(input.header);
   if (input.command.kind === "confirm_missing" || input.command.kind === "mark_present") {
     if (row.state !== "suggested_absent") throw new ReviewError(`${input.command.key} is not suggested absent.`);
@@ -321,13 +260,13 @@ export function approvalDecision(input: {
   if (!pagesCovered(input.acknowledgedPages, input.header.pageCount)) {
     throw new ReviewError("View every page before approving.");
   }
-  const replay = sessionReview({
+  const current = presentReview({
     documentHash: input.documentHash,
     header: input.header,
     rows: input.rows,
-    decisions: input.prior,
+    decisions: [],
   });
-  if (replay.elements.some((element) => element.needsDecision)) {
+  if (current.elements.some((element) => element.needsDecision)) {
     throw new ReviewError("Every flagged element needs a decision.");
   }
   const packed = elementRecord(input.rows);
@@ -549,31 +488,6 @@ function hasNoTextLayer(value: unknown): boolean {
   });
 }
 
-function latestDecision(
-  decisions: readonly SavedDecision[],
-  documentHash: string,
-  key: ElementKey,
-): SavedDecision | undefined {
-  let found: SavedDecision | undefined;
-  for (const decision of decisions) {
-    if (decision.document_hash !== documentHash || decision.element_key !== key) continue;
-    if (decision.outcome === "confirmed_absent" || decision.outcome === "present" || decision.outcome === "unreadable") {
-      found = decision;
-    }
-  }
-  return found;
-}
-
-function decisionApplied(replayed: ReviewedElement, latest: SavedDecision | undefined): boolean {
-  if (latest === undefined) return false;
-  if (latest.outcome === "confirmed_absent") return true;
-  if (isConfirmedAbsent(replayed)) return false;
-  if (replayed.decided_by === undefined) return false;
-  if (latest.outcome === "present") return replayed.state === "present" && replayed.text === latest.text;
-  if (latest.outcome === "unreadable") return replayed.state === "unreadable" && replayed.text === latest.text;
-  return false;
-}
-
 function rowsByKey(rows: readonly StoredElement[]): Map<ElementKey, StoredElement> {
   const byKey = new Map<ElementKey, StoredElement>();
   for (const row of rows) {
@@ -610,7 +524,7 @@ function elementRecord(rows: readonly StoredElement[]): { record: ElementRecord;
   for (const key of ELEMENT_KEYS) {
     const row = byKey.get(key);
     if (row === undefined) throw new ReviewError(`Missing ${key}.`);
-    record[key] = toElement(row);
+    record[key] = row.state === "confirmed_absent" ? (confirmedAbsentFromStore() as unknown as ElementValue) : toElement(row);
   }
   return { record, byKey };
 }

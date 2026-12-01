@@ -74,6 +74,7 @@ describe("reaching an approved invoice", () => {
     const review = renderToStaticMarkup(
       createElement(ReviewScreen, {
         invoiceId,
+        reviewRevision: "0",
         customerId,
         customer: "Harbor",
         invoiceNumber: "SYN-1006",

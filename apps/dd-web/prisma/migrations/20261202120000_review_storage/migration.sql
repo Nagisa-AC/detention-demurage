@@ -1,10 +1,8 @@
--- Part 1 storage. Apply this migration first.
+-- Part 1 storage. Apply this while the worker is stopped and the staff app is closed.
 -- It creates the origin and version tables, the controlled functions, and the
 -- allocation index. It does not revoke direct INSERT or UPDATE.
--- Deploy the worker and the web app that call these functions before applying
--- 20261202120100_review_storage_revoke.
--- A new invoice with a ChargeLineOrigin row was written by store_extraction.
--- A direct insert does not write an origin row.
+-- After it is applied, merge and deploy the worker. A newly read invoice has an
+-- origin row for every stored element and every charge line.
 
 ALTER TABLE "Invoice" ADD COLUMN review_revision bigint NOT NULL DEFAULT 0;
 
@@ -27,12 +25,9 @@ ALTER TABLE "ElementValue" ADD CONSTRAINT "ElementValue_page_check"
 ALTER TABLE "ElementValue" ADD CONSTRAINT "ElementValue_confirmed_check"
   CHECK (state <> 'confirmed_absent' OR (text IS NULL AND value IS NULL));
 
+-- Grounding records the original extraction. A later review can change the state
+-- without supplying a new grounded value, so this check lives on the origin row.
 ALTER TABLE "ElementValue" DROP CONSTRAINT "ElementValue_grounded_check";
-ALTER TABLE "ElementValue" ADD CONSTRAINT "ElementValue_grounded_check"
-  CHECK (
-    (state IN ('suggested_absent', 'not_applicable', 'confirmed_absent') AND grounded IS NULL)
-    OR (state IN ('present', 'unreadable') AND grounded IS NOT NULL)
-  );
 
 ALTER TABLE "ChargeAllocation" ADD COLUMN stale boolean NOT NULL DEFAULT false;
 DROP INDEX "ChargeAllocation_charge_line_id_key";
@@ -62,7 +57,11 @@ CREATE TABLE "ElementValueOrigin" (
   region_x numeric(10, 8),
   region_y numeric(10, 8),
   region_w numeric(10, 8),
-  region_h numeric(10, 8)
+  region_h numeric(10, 8),
+  CONSTRAINT "ElementValueOrigin_grounded_check" CHECK (
+    (state IN ('suggested_absent', 'not_applicable', 'confirmed_absent') AND grounded IS NULL)
+    OR (state IN ('present', 'unreadable') AND grounded IS NOT NULL)
+  )
 );
 
 CREATE TABLE "ElementValueVersion" (
@@ -453,7 +452,8 @@ CREATE FUNCTION record_element_state(
   p_text text,
   p_value text,
   p_page integer,
-  p_actor text
+  p_actor text,
+  p_at text
 ) RETURNS void
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -462,47 +462,75 @@ AS $$
 DECLARE
   v_revision bigint;
   v_next bigint;
+  v_hash text;
+  v_actor text;
+  v_old_state text;
+  v_old_text text;
+  v_old_value text;
+  v_old_page integer;
+  v_changed boolean;
+  v_payload jsonb;
 BEGIN
   PERFORM 1 FROM "Customer" WHERE id = p_customer FOR UPDATE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'That customer was not found.';
   END IF;
-  SELECT review_revision INTO v_revision
-  FROM "Invoice"
-  WHERE id = p_invoice AND customer_id = p_customer
-  FOR UPDATE;
+  SELECT i.review_revision, d.sha256 INTO v_revision, v_hash
+  FROM "Invoice" i
+  JOIN "Document" d ON d.id = i.document_id AND d.customer_id = i.customer_id
+  WHERE i.id = p_invoice AND i.customer_id = p_customer
+  FOR UPDATE OF i;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'That invoice was not found.';
   END IF;
   IF v_revision IS DISTINCT FROM p_expected THEN
     RAISE EXCEPTION 'This invoice changed. Reload it and try again.';
   END IF;
-  v_next := v_revision + 1;
-  UPDATE "ElementValue"
-  SET state = p_state,
-      text = p_text,
-      value = p_value,
-      page = p_page,
-      since_revision = v_next
-  WHERE invoice_id = p_invoice AND customer_id = p_customer AND element_key = p_key;
+  v_actor := btrim(p_actor);
+  IF v_actor IS NULL OR v_actor = '' THEN
+    RAISE EXCEPTION 'A review needs a name.';
+  END IF;
+  SELECT state, text, value, page
+    INTO v_old_state, v_old_text, v_old_value, v_old_page
+  FROM "ElementValue"
+  WHERE invoice_id = p_invoice AND customer_id = p_customer AND element_key = p_key
+  FOR UPDATE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'That element was not found.';
   END IF;
-  UPDATE "Invoice" SET review_revision = v_next WHERE id = p_invoice;
-  UPDATE "Customer" SET eligibility_revision = eligibility_revision + 1 WHERE id = p_customer;
-  INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
-  VALUES (
-    p_customer,
-    COALESCE(NULLIF(btrim(p_actor), ''), 'review'),
-    'review_decision',
-    jsonb_build_object(
-      'invoice_id', p_invoice,
-      'element_key', p_key,
-      'outcome', p_state,
-      'text', p_text,
-      'page', p_page
-    )
+  v_changed := v_old_state IS DISTINCT FROM p_state
+    OR v_old_text IS DISTINCT FROM p_text
+    OR v_old_value IS DISTINCT FROM p_value
+    OR v_old_page IS DISTINCT FROM p_page;
+  v_next := v_revision + 1;
+  IF v_changed THEN
+    UPDATE "ElementValue"
+    SET state = p_state,
+        text = p_text,
+        value = p_value,
+        page = p_page,
+        since_revision = v_next
+    WHERE invoice_id = p_invoice AND customer_id = p_customer AND element_key = p_key;
+    UPDATE "Invoice" SET review_revision = v_next WHERE id = p_invoice;
+    UPDATE "Customer" SET eligibility_revision = eligibility_revision + 1 WHERE id = p_customer;
+  END IF;
+  v_payload := jsonb_build_object(
+    'document_hash', v_hash,
+    'element_key', p_key,
+    'extracted_text', v_old_text,
+    'outcome', p_state,
+    'page', p_page,
+    'decided_by', v_actor,
+    'decided_at', p_at
   );
+  IF p_text IS NOT NULL AND btrim(p_text) <> '' THEN
+    v_payload := v_payload || jsonb_build_object('text', p_text);
+  END IF;
+  IF p_value IS NOT NULL AND btrim(p_value) <> '' THEN
+    v_payload := v_payload || jsonb_build_object('value', p_value);
+  END IF;
+  INSERT INTO "AuditEvent" (customer_id, at, actor, action, payload)
+  VALUES (p_customer, p_at::timestamptz, v_actor, 'review_decision', v_payload);
 END;
 $$;
 
@@ -522,7 +550,10 @@ DECLARE
   v_suffix integer;
   v_new_id text;
   v_affected uuid[] := ARRAY[]::uuid[];
+  v_changed uuid[] := ARRAY[]::uuid[];
   v_id uuid;
+  v_diff boolean;
+  v_stale boolean;
   v_seen boolean;
 BEGIN
   IF p_edits IS NULL OR jsonb_typeof(p_edits) <> 'object' THEN
@@ -608,16 +639,24 @@ BEGIN
   LOOP
     v_invoice := (v_item->>'invoice_id')::uuid;
     SELECT review_revision + 1 INTO v_next FROM "Invoice" WHERE id = v_invoice;
-    UPDATE "ChargeLine"
-    SET container = CASE WHEN v_item ? 'container' THEN v_item->>'container' ELSE container END,
-        charge = CASE WHEN v_item ? 'charge' THEN v_item->>'charge' ELSE charge END,
-        charged_from = CASE WHEN v_item ? 'charged_from' THEN (v_item->>'charged_from')::date ELSE charged_from END,
-        charged_to = CASE WHEN v_item ? 'charged_to' THEN (v_item->>'charged_to')::date ELSE charged_to END,
-        days = CASE WHEN v_item ? 'days' THEN (v_item->>'days')::integer ELSE days END,
-        rate = CASE WHEN v_item ? 'rate' THEN (v_item->>'rate')::numeric ELSE rate END,
-        amount = CASE WHEN v_item ? 'amount' THEN (v_item->>'amount')::numeric ELSE amount END,
-        currency = CASE WHEN v_item ? 'currency' THEN v_item->>'currency' ELSE currency END,
-        since_revision = v_next
+    SELECT (
+      (CASE WHEN v_item ? 'container' THEN v_item->>'container' ELSE container END) IS DISTINCT FROM container
+      OR (CASE WHEN v_item ? 'charge' THEN v_item->>'charge' ELSE charge END) IS DISTINCT FROM charge
+      OR (CASE WHEN v_item ? 'charged_from' THEN (v_item->>'charged_from')::date ELSE charged_from END) IS DISTINCT FROM charged_from
+      OR (CASE WHEN v_item ? 'charged_to' THEN (v_item->>'charged_to')::date ELSE charged_to END) IS DISTINCT FROM charged_to
+      OR (CASE WHEN v_item ? 'days' THEN (v_item->>'days')::integer ELSE days END) IS DISTINCT FROM days
+      OR (CASE WHEN v_item ? 'rate' THEN (v_item->>'rate')::numeric ELSE rate END) IS DISTINCT FROM rate
+      OR (CASE WHEN v_item ? 'amount' THEN (v_item->>'amount')::numeric ELSE amount END) IS DISTINCT FROM amount
+      OR (CASE WHEN v_item ? 'currency' THEN v_item->>'currency' ELSE currency END) IS DISTINCT FROM currency
+    ),
+    (
+      (v_item ? 'container' AND (v_item->>'container') IS DISTINCT FROM container)
+      OR (v_item ? 'charge' AND (v_item->>'charge') IS DISTINCT FROM charge)
+      OR (v_item ? 'charged_from' AND (v_item->>'charged_from')::date IS DISTINCT FROM charged_from)
+      OR (v_item ? 'charged_to' AND (v_item->>'charged_to')::date IS DISTINCT FROM charged_to)
+    )
+    INTO v_diff, v_stale
+    FROM "ChargeLine"
     WHERE customer_id = p_customer
       AND invoice_id = v_invoice
       AND line_id = v_item->>'line_id'
@@ -625,15 +664,40 @@ BEGIN
     IF NOT FOUND THEN
       RAISE EXCEPTION 'That charge line was not found.';
     END IF;
-    IF v_item ? 'container' OR v_item ? 'charge' OR v_item ? 'charged_from' OR v_item ? 'charged_to' THEN
-      UPDATE "ChargeAllocation" a
-      SET stale = true
-      FROM "ChargeLine" l
-      WHERE a.charge_line_id = l.id
-        AND a.customer_id = p_customer
-        AND l.invoice_id = v_invoice
-        AND l.line_id = v_item->>'line_id'
-        AND a.stale = false;
+    IF v_diff THEN
+      UPDATE "ChargeLine"
+      SET container = CASE WHEN v_item ? 'container' THEN v_item->>'container' ELSE container END,
+          charge = CASE WHEN v_item ? 'charge' THEN v_item->>'charge' ELSE charge END,
+          charged_from = CASE WHEN v_item ? 'charged_from' THEN (v_item->>'charged_from')::date ELSE charged_from END,
+          charged_to = CASE WHEN v_item ? 'charged_to' THEN (v_item->>'charged_to')::date ELSE charged_to END,
+          days = CASE WHEN v_item ? 'days' THEN (v_item->>'days')::integer ELSE days END,
+          rate = CASE WHEN v_item ? 'rate' THEN (v_item->>'rate')::numeric ELSE rate END,
+          amount = CASE WHEN v_item ? 'amount' THEN (v_item->>'amount')::numeric ELSE amount END,
+          currency = CASE WHEN v_item ? 'currency' THEN v_item->>'currency' ELSE currency END,
+          since_revision = v_next
+      WHERE customer_id = p_customer
+        AND invoice_id = v_invoice
+        AND line_id = v_item->>'line_id'
+        AND retired = false;
+      IF v_stale THEN
+        UPDATE "ChargeAllocation" a
+        SET stale = true
+        FROM "ChargeLine" l
+        WHERE a.charge_line_id = l.id
+          AND a.customer_id = p_customer
+          AND l.invoice_id = v_invoice
+          AND l.line_id = v_item->>'line_id'
+          AND a.stale = false;
+      END IF;
+      v_seen := false;
+      FOREACH v_id IN ARRAY v_changed LOOP
+        IF v_id = v_invoice THEN
+          v_seen := true;
+        END IF;
+      END LOOP;
+      IF NOT v_seen THEN
+        v_changed := array_append(v_changed, v_invoice);
+      END IF;
     END IF;
   END LOOP;
 
@@ -649,6 +713,15 @@ BEGIN
       AND retired = false;
     IF NOT FOUND THEN
       RAISE EXCEPTION 'That charge line was not found.';
+    END IF;
+    v_seen := false;
+    FOREACH v_id IN ARRAY v_changed LOOP
+      IF v_id = v_invoice THEN
+        v_seen := true;
+      END IF;
+    END LOOP;
+    IF NOT v_seen THEN
+      v_changed := array_append(v_changed, v_invoice);
     END IF;
   END LOOP;
 
@@ -696,9 +769,22 @@ BEGIN
            days, rate, amount, currency, grounded, container_page, from_page, to_page, days_page,
            rate_page, amount_page, retired
     FROM "ChargeLine" WHERE id = v_id;
+    v_seen := false;
+    FOREACH v_id IN ARRAY v_changed LOOP
+      IF v_id = v_invoice THEN
+        v_seen := true;
+      END IF;
+    END LOOP;
+    IF NOT v_seen THEN
+      v_changed := array_append(v_changed, v_invoice);
+    END IF;
   END LOOP;
 
-  FOREACH v_invoice IN ARRAY v_affected LOOP
+  IF cardinality(v_changed) = 0 THEN
+    RETURN;
+  END IF;
+
+  FOREACH v_invoice IN ARRAY v_changed LOOP
     UPDATE "Invoice" SET review_revision = review_revision + 1 WHERE id = v_invoice AND customer_id = p_customer;
     INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
     VALUES (
@@ -886,14 +972,14 @@ REVOKE ALL ON FUNCTION origin_immutable() FROM PUBLIC;
 REVOKE ALL ON FUNCTION charge_allocation_before_update() FROM PUBLIC;
 REVOKE ALL ON FUNCTION charge_allocation_before_delete() FROM PUBLIC;
 REVOKE ALL ON FUNCTION store_extraction(jsonb) FROM PUBLIC;
-REVOKE ALL ON FUNCTION record_element_state(uuid, uuid, bigint, text, text, text, text, integer, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION record_element_state(uuid, uuid, bigint, text, text, text, text, integer, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION apply_line_edits(uuid, jsonb) FROM PUBLIC;
 REVOKE ALL ON FUNCTION set_finding_authorization(uuid, uuid, uuid, uuid, text, numeric, text, jsonb) FROM PUBLIC;
 REVOKE ALL ON FUNCTION rules_run_is_fresh(uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION assert_fresh_rules_run(uuid, uuid, text, uuid) FROM PUBLIC;
 
 GRANT EXECUTE ON FUNCTION store_extraction(jsonb) TO dd_app;
-GRANT EXECUTE ON FUNCTION record_element_state(uuid, uuid, bigint, text, text, text, text, integer, text) TO dd_app;
+GRANT EXECUTE ON FUNCTION record_element_state(uuid, uuid, bigint, text, text, text, text, integer, text, text) TO dd_app;
 GRANT EXECUTE ON FUNCTION apply_line_edits(uuid, jsonb) TO dd_app;
 GRANT EXECUTE ON FUNCTION set_finding_authorization(uuid, uuid, uuid, uuid, text, numeric, text, jsonb) TO dd_app;
 GRANT EXECUTE ON FUNCTION rules_run_is_fresh(uuid, uuid) TO dd_app;

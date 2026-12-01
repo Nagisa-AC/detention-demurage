@@ -273,26 +273,18 @@ describe("database", () => {
     }
   });
 
-  it("stores a confirmed absence and refuses a direct element insert from the app role", async () => {
+  it("stores a confirmed absence with the original grounding left null", async () => {
     const invoiceId = await insertInvoice();
     await owner.query(
       `INSERT INTO "ElementValue" (customer_id, invoice_id, element_key, state, text, value, page)
        SELECT customer_id, id, 'bl_number', 'confirmed_absent', NULL, NULL, NULL FROM "Invoice" WHERE id = $1`,
       [invoiceId],
     );
-    const stored = await owner.query<{ state: string }>(
-      `SELECT state FROM "ElementValue" WHERE invoice_id = $1 AND element_key = 'bl_number'`,
+    const stored = await owner.query<{ state: string; grounded: boolean | null }>(
+      `SELECT state, grounded FROM "ElementValue" WHERE invoice_id = $1 AND element_key = 'bl_number'`,
       [invoiceId],
     );
-    expect(stored.rows[0]?.state).toBe("confirmed_absent");
-    await expectSqlState(
-      app.query(
-        `INSERT INTO "ElementValue" (customer_id, invoice_id, element_key, state, page)
-         SELECT customer_id, id, 'booking_number', 'suggested_absent', NULL FROM "Invoice" WHERE id = $1`,
-        [invoiceId],
-      ),
-      "42501",
-    );
+    expect(stored.rows[0]).toEqual({ state: "confirmed_absent", grounded: null });
   });
 
   it("stores money as an exact decimal and dates as calendar dates", async () => {

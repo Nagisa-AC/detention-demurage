@@ -194,7 +194,13 @@ describe("approval", () => {
       prior: [],
       command: { kind: "confirm_missing", key: "dispute_contact" },
     });
-    const approved = approvalDecision({ ...base, prior: [decision], acknowledgedPages: [1, 2] });
+    expect(decision.outcome).toBe("confirmed_absent");
+    const approved = approvalDecision({
+      ...base,
+      rows: rows({ dispute_contact: { state: "confirmed_absent" } }),
+      prior: [],
+      acknowledgedPages: [1, 2],
+    });
     expect(approved.outcome).toBe("approved");
     expect(approved.element_key).toBe("charge_lines");
   });
@@ -338,6 +344,7 @@ describe("review queue", () => {
     const screen = renderToStaticMarkup(
       createElement(ReviewScreen, {
         invoiceId: "invoice-old",
+        reviewRevision: "0",
         customerId: "customer-1",
         customer: "Harbor Home Goods",
         invoiceNumber: "SYN-1002",
@@ -416,7 +423,7 @@ function rows(overrides: Partial<Record<ElementKey, Partial<StoredElement>>> = {
     const patch = overrides[key];
     if (patch === undefined) return base;
     const next: StoredElement = { ...base, ...patch, elementKey: key };
-    if (next.state === "suggested_absent" || next.state === "not_applicable") {
+    if (next.state === "suggested_absent" || next.state === "not_applicable" || next.state === "confirmed_absent") {
       next.text = null;
       next.value = null;
       next.page = null;

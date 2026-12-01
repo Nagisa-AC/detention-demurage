@@ -23,10 +23,14 @@ export async function decideElement(
   const invoiceId = text(formData, "invoiceId");
   const command = commandOf(formData);
   if (command === null) return { message: "That element is not on the invoice." };
+  const expectedRevision = Number(text(formData, "reviewRevision"));
+  if (!Number.isInteger(expectedRevision) || expectedRevision < 0) {
+    return { message: "This invoice changed. Reload it and try again." };
+  }
   const at = new Date().toISOString();
   try {
     const result = await withReviewDb((sql) =>
-      recordDecision(sql, { invoiceId, actor: session.name, at, command }),
+      recordDecision(sql, { invoiceId, actor: session.name, at, expectedRevision, command }),
     );
     if (result === null) return { message: NOT_CONFIGURED };
     if (!result.ok) return { message: result.message };
