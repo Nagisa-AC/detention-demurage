@@ -2,7 +2,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { setApprovalPausedForTests } from "dd-core/testing";
 import type { ReviewSql } from "../review-data";
 import { enqueueReport, knownFailure } from "./export";
 import { exportRefusal, type ExportGate } from "./gate";
@@ -36,32 +35,16 @@ describe("report export", () => {
     expect(exportRefusal({ ...open, pendingDocuments: 1 })).toBe("An upload is waiting for review.");
     expect(exportRefusal(open)).toBeNull();
 
-    const texts: string[] = [];
-    const result = await enqueueReport(
+    const openTexts: string[] = [];
+    const openResult = await enqueueReport(
       fakeSql((text) => {
-        texts.push(text);
+        openTexts.push(text);
         return text.includes("display_name") ? [{ display_name: "Harbor Home Goods" }] : [];
       }),
       { customerId: "f3b01b7d-8f7a-493a-99ad-a39cb704db3a", actor: "Ada" },
     );
-    expect(result).toEqual({ ok: false, reason: "Approval is paused while review checks are updated." });
-    expect(texts.some((text) => text.startsWith("INSERT"))).toBe(false);
-
-    setApprovalPausedForTests(false);
-    try {
-      const openTexts: string[] = [];
-      const openResult = await enqueueReport(
-        fakeSql((text) => {
-          openTexts.push(text);
-          return text.includes("display_name") ? [{ display_name: "Harbor Home Goods" }] : [];
-        }),
-        { customerId: "f3b01b7d-8f7a-493a-99ad-a39cb704db3a", actor: "Ada" },
-      );
-      expect(openResult).toEqual({ ok: false, reason: "The firm profile is not set." });
-      expect(openTexts.some((text) => text.startsWith("INSERT"))).toBe(false);
-    } finally {
-      setApprovalPausedForTests(true);
-    }
+    expect(openResult).toEqual({ ok: false, reason: "The firm profile is not set." });
+    expect(openTexts.some((text) => text.startsWith("INSERT"))).toBe(false);
   });
 
   it("shows only a fixed failure sentence", () => {
@@ -69,7 +52,8 @@ describe("report export", () => {
     expect(knownFailure("The report could not be stored.")).toBe("The report could not be stored.");
     expect(knownFailure("This report is too large to build at once.")).toBe("This report is too large to build at once.");
     expect(knownFailure("Run the checks again before authorizing an amount.")).toBe("Run the checks again before authorizing an amount.");
-    expect(knownFailure("Approval is paused while review checks are updated.")).toBe("Approval is paused while review checks are updated.");
+    // A failed run stored while approval was paused shows the generic sentence now.
+    expect(knownFailure("Approval is paused while review checks are updated.")).toBe("The report could not be built.");
     const web = fs.readFileSync(path.join(repoRoot, "apps/dd-web/src/report/export.ts"), "utf8");
     expect(web).not.toContain("@react-pdf/renderer");
     expect(web).not.toContain("pdf-lib");

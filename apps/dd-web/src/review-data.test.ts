@@ -4,9 +4,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "pg";
-import { APPROVAL_PAUSED, customerConfigSchema, ELEMENT_KEYS, type CustomerConfig, type ElementKey } from "dd-core";
-import { setApprovalPausedForTests } from "dd-core/testing";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { customerConfigSchema, ELEMENT_KEYS, type CustomerConfig, type ElementKey } from "dd-core";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parseBillingParty } from "./billing-party";
 import { appDatabaseUrl, testDatabaseUrl } from "./db/guard";
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./db/test-role";
@@ -20,17 +19,6 @@ const HASH = "cd".repeat(32);
 const AT = "2026-11-17T20:00:00.000Z";
 
 describe("review decisions", () => {
-  beforeEach(() => setApprovalPausedForTests(false));
-  afterEach(() => setApprovalPausedForTests(true));
-
-  it("refuses to record an approval while approval is paused, before any query", async () => {
-    setApprovalPausedForTests(true);
-    const ready = fakeSql({ decided: true, settings: { version: 4, config: sampleConfig() }, parties: [party("sample_line", 1)] });
-    const approved = await recordApproval(ready, approval("sample_line", 4));
-    expect(approved).toEqual({ ok: false, message: APPROVAL_PAUSED });
-    expect(ready.calls).toEqual([]);
-  });
-
   it("sends the form's revision, reviewer, party, and settings version to approve_invoice", async () => {
     const ready = fakeSql({ decided: true, settings: { version: 4, config: sampleConfig() }, parties: [party("sample_line", 1)] });
     expect(await recordApproval(ready, approval("sample_line", 4))).toEqual({ ok: true });

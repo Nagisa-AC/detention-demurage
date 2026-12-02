@@ -5,7 +5,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { setApprovalPausedForTests } from "dd-core/testing";
 import { appDatabaseUrl, testDatabaseUrl } from "./db/guard";
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./db/test-role";
 import { seedApproval } from "./db/test-approval";
@@ -231,201 +230,181 @@ describe("review storage", () => {
   });
 
   it("refuses send, acceptance, and publish when the latest rules run failed", async () => {
-    setApprovalPausedForTests(false);
-    try {
-      const world = await seedWorld("failed-run");
-      const invoiceId = await storeOne(app, world, "FL");
-      const older = await insertRun(world.customerId, false);
-      const statusId = await insertStatus(world.customerId, invoiceId, older);
-      await insertFinding(world.customerId, invoiceId, older, statusId, "10.00");
-      await authorize(world.customerId, statusId, older);
-      await insertRun(world.customerId, true);
-      const sql = sqlOf(app);
-      await expect(
-        disputeFromSendGate(sql, {
-          customerId: world.customerId,
-          findingStatusId: statusId,
-          actor: "Ada",
-          sub: "sub-send-gate",
-          submissionId: await submission(world.customerId),
-        }),
-      ).rejects.toThrow("Run the checks again first");
-      await expect(
-        transitionFinding(sql, {
-          customerId: world.customerId,
-          findingStatusId: statusId,
-          step: { to: "accepted", actor: "Ada", sub: "sub-ada", findingSubmissionId: await latestSend(statusId), replyRef: "reply", agreedAmount: "1.00" },
-        }),
-      ).rejects.toThrow("Run the checks again first");
-      expect(await recordPublication(sql, world.customerId, "Ada")).toBe(false);
-      const status = await app.query<{ status: string }>(`SELECT status FROM "FindingStatus" WHERE id = $1`, [statusId]);
-      expect(status.rows[0]?.status).toBe("approved");
-    } finally {
-      setApprovalPausedForTests(true);
-    }
+    const world = await seedWorld("failed-run");
+    const invoiceId = await storeOne(app, world, "FL");
+    const older = await insertRun(world.customerId, false);
+    const statusId = await insertStatus(world.customerId, invoiceId, older);
+    await insertFinding(world.customerId, invoiceId, older, statusId, "10.00");
+    await authorize(world.customerId, statusId, older);
+    await insertRun(world.customerId, true);
+    const sql = sqlOf(app);
+    await expect(
+      disputeFromSendGate(sql, {
+        customerId: world.customerId,
+        findingStatusId: statusId,
+        actor: "Ada",
+        sub: "sub-send-gate",
+        submissionId: await submission(world.customerId),
+      }),
+    ).rejects.toThrow("Run the checks again first");
+    await expect(
+      transitionFinding(sql, {
+        customerId: world.customerId,
+        findingStatusId: statusId,
+        step: { to: "accepted", actor: "Ada", sub: "sub-ada", findingSubmissionId: await latestSend(statusId), replyRef: "reply", agreedAmount: "1.00" },
+      }),
+    ).rejects.toThrow("Run the checks again first");
+    expect(await recordPublication(sql, world.customerId, "Ada")).toBe(false);
+    const status = await app.query<{ status: string }>(`SELECT status FROM "FindingStatus" WHERE id = $1`, [statusId]);
+    expect(status.rows[0]?.status).toBe("approved");
   });
 
   it("refuses acceptance when the finding is not on the latest run", async () => {
-    setApprovalPausedForTests(false);
-    try {
-      const world = await seedWorld("missing-finding");
-      const invoiceId = await storeOne(app, world, "MF");
-      const older = await insertRun(world.customerId, false);
-      const statusId = await insertStatus(world.customerId, invoiceId, older);
-      await insertFinding(world.customerId, invoiceId, older, statusId, "10.00");
-      await authorize(world.customerId, statusId, older);
-      await owner.query(
-        `INSERT INTO "ProcessingRun" (customer_id, kind, finished_at, page_records)
-         VALUES ($1, 'rules', clock_timestamp(), $2::jsonb)`,
-        [world.customerId, JSON.stringify(freshRecords())],
-      );
-      await expect(
-        transitionFinding(sqlOf(app), {
-          customerId: world.customerId,
-          findingStatusId: statusId,
-          step: { to: "accepted", actor: "Ada", sub: "sub-ada", findingSubmissionId: await latestSend(statusId), replyRef: "reply", agreedAmount: "1.00" },
-        }),
-      ).rejects.toThrow("That finding is not in the latest checks.");
-    } finally {
-      setApprovalPausedForTests(true);
-    }
+    const world = await seedWorld("missing-finding");
+    const invoiceId = await storeOne(app, world, "MF");
+    const older = await insertRun(world.customerId, false);
+    const statusId = await insertStatus(world.customerId, invoiceId, older);
+    await insertFinding(world.customerId, invoiceId, older, statusId, "10.00");
+    await authorize(world.customerId, statusId, older);
+    await owner.query(
+      `INSERT INTO "ProcessingRun" (customer_id, kind, finished_at, page_records)
+       VALUES ($1, 'rules', clock_timestamp(), $2::jsonb)`,
+      [world.customerId, JSON.stringify(freshRecords())],
+    );
+    await expect(
+      transitionFinding(sqlOf(app), {
+        customerId: world.customerId,
+        findingStatusId: statusId,
+        step: { to: "accepted", actor: "Ada", sub: "sub-ada", findingSubmissionId: await latestSend(statusId), replyRef: "reply", agreedAmount: "1.00" },
+      }),
+    ).rejects.toThrow("That finding is not in the latest checks.");
   });
 
   it("does not deadlock a review against a send, in either order", async () => {
-    setApprovalPausedForTests(false);
+    const first = await readyClaim(app, "send-review-first");
+    const firstSubmission = await submission(first.customerId);
+    const editor = await connectedApp(ownerUrl);
     try {
-      const first = await readyClaim(app, "send-review-first");
-      const firstSubmission = await submission(first.customerId);
-      const editor = await connectedApp(ownerUrl);
-      try {
-        await editor.query("BEGIN");
-        await editor.query(`SELECT apply_line_edits($1::uuid, $2::jsonb)`, [first.customerId, lineEdit(first.invoiceId, 0, "8.00")]);
-        const sending = caught(
-          disputeFromSendGate(sqlOf(app), {
-            customerId: first.customerId,
-            findingStatusId: first.statusId,
-            actor: "Send gate",
-            sub: "sub-send-gate",
-            submissionId: firstSubmission,
-          }),
-        );
-        await waitForLock("assert_fresh_rules_run");
-        await editor.query("COMMIT");
-        expect(String(await sending)).toMatch(/Run the checks again first/);
-        expect(await statusOf(first.statusId)).toBe("approved");
-      } finally {
-        await editor.query("ROLLBACK").catch(() => undefined);
-        await editor.end();
-      }
-
-      const second = await readyClaim(app, "send-first");
-      const secondSubmission = await submission(second.customerId);
-      const holder = await connectedApp(ownerUrl);
-      const reviewer = await connectedApp(ownerUrl);
-      try {
-        await holder.query("BEGIN");
-        await holder.query(`SELECT id FROM "FindingStatus" WHERE id = $1 FOR UPDATE`, [second.statusId]);
-        const sending = caught(
-          disputeFromSendGate(sqlOf(app), {
-            customerId: second.customerId,
-            findingStatusId: second.statusId,
-            actor: "Send gate",
-            sub: "sub-send-gate",
-            submissionId: secondSubmission,
-          }),
-        );
-        await waitForLock("FindingStatus");
-        const editing = reviewer.query(`SELECT apply_line_edits($1::uuid, $2::jsonb)`, [
-          second.customerId,
-          lineEdit(second.invoiceId, 0, "8.00"),
-        ]);
-        await waitForLock("apply_line_edits");
-        await holder.query("COMMIT");
-        expect(await sending).toBeUndefined();
-        await editing;
-        expect(await statusOf(second.statusId)).toBe("disputed");
-        expect(await revisionOf(second.invoiceId)).toBe("1");
-      } finally {
-        await holder.query("ROLLBACK").catch(() => undefined);
-        await reviewer.query("ROLLBACK").catch(() => undefined);
-        await holder.end();
-        await reviewer.end();
-      }
+      await editor.query("BEGIN");
+      await editor.query(`SELECT apply_line_edits($1::uuid, $2::jsonb)`, [first.customerId, lineEdit(first.invoiceId, 0, "8.00")]);
+      const sending = caught(
+        disputeFromSendGate(sqlOf(app), {
+          customerId: first.customerId,
+          findingStatusId: first.statusId,
+          actor: "Send gate",
+          sub: "sub-send-gate",
+          submissionId: firstSubmission,
+        }),
+      );
+      await waitForLock("assert_fresh_rules_run");
+      await editor.query("COMMIT");
+      expect(String(await sending)).toMatch(/Run the checks again first/);
+      expect(await statusOf(first.statusId)).toBe("approved");
     } finally {
-      setApprovalPausedForTests(true);
+      await editor.query("ROLLBACK").catch(() => undefined);
+      await editor.end();
+    }
+
+    const second = await readyClaim(app, "send-first");
+    const secondSubmission = await submission(second.customerId);
+    const holder = await connectedApp(ownerUrl);
+    const reviewer = await connectedApp(ownerUrl);
+    try {
+      await holder.query("BEGIN");
+      await holder.query(`SELECT id FROM "FindingStatus" WHERE id = $1 FOR UPDATE`, [second.statusId]);
+      const sending = caught(
+        disputeFromSendGate(sqlOf(app), {
+          customerId: second.customerId,
+          findingStatusId: second.statusId,
+          actor: "Send gate",
+          sub: "sub-send-gate",
+          submissionId: secondSubmission,
+        }),
+      );
+      await waitForLock("FindingStatus");
+      const editing = reviewer.query(`SELECT apply_line_edits($1::uuid, $2::jsonb)`, [
+        second.customerId,
+        lineEdit(second.invoiceId, 0, "8.00"),
+      ]);
+      await waitForLock("apply_line_edits");
+      await holder.query("COMMIT");
+      expect(await sending).toBeUndefined();
+      await editing;
+      expect(await statusOf(second.statusId)).toBe("disputed");
+      expect(await revisionOf(second.invoiceId)).toBe("1");
+    } finally {
+      await holder.query("ROLLBACK").catch(() => undefined);
+      await reviewer.query("ROLLBACK").catch(() => undefined);
+      await holder.end();
+      await reviewer.end();
     }
   }, 30_000);
 
   it("does not deadlock a review against an acceptance, in either order", async () => {
-    setApprovalPausedForTests(false);
+    const first = await readyClaim(app, "accept-review-first");
+    await disputeFromSendGate(sqlOf(app), {
+      customerId: first.customerId,
+      findingStatusId: first.statusId,
+      actor: "Send gate",
+      sub: "sub-send-gate",
+      submissionId: await submission(first.customerId),
+    });
+    const editor = await connectedApp(ownerUrl);
     try {
-      const first = await readyClaim(app, "accept-review-first");
-      await disputeFromSendGate(sqlOf(app), {
-        customerId: first.customerId,
-        findingStatusId: first.statusId,
-        actor: "Send gate",
-        sub: "sub-send-gate",
-        submissionId: await submission(first.customerId),
-      });
-      const editor = await connectedApp(ownerUrl);
-      try {
-        await editor.query("BEGIN");
-        await editor.query(`SELECT apply_line_edits($1::uuid, $2::jsonb)`, [first.customerId, lineEdit(first.invoiceId, 0, "9.00")]);
-        const accepting = caught(
-          transitionFinding(sqlOf(app), {
-            customerId: first.customerId,
-            findingStatusId: first.statusId,
-            step: { to: "accepted", actor: "Ada", sub: "sub-ada", findingSubmissionId: await latestSend(first.statusId), replyRef: "reply", agreedAmount: "20.00" },
-          }),
-        );
-        await waitForLock("assert_fresh_rules_run");
-        await editor.query("COMMIT");
-        expect(String(await accepting)).toMatch(/Run the checks again first/);
-        expect(await statusOf(first.statusId)).toBe("disputed");
-      } finally {
-        await editor.query("ROLLBACK").catch(() => undefined);
-        await editor.end();
-      }
-
-      const second = await readyClaim(app, "accept-first");
-      await disputeFromSendGate(sqlOf(app), {
-        customerId: second.customerId,
-        findingStatusId: second.statusId,
-        actor: "Send gate",
-        sub: "sub-send-gate",
-        submissionId: await submission(second.customerId),
-      });
-      const holder = await connectedApp(ownerUrl);
-      const reviewer = await connectedApp(ownerUrl);
-      try {
-        await holder.query("BEGIN");
-        await holder.query(`SELECT id FROM "FindingStatus" WHERE id = $1 FOR UPDATE`, [second.statusId]);
-        const accepting = caught(
-          transitionFinding(sqlOf(app), {
-            customerId: second.customerId,
-            findingStatusId: second.statusId,
-            step: { to: "accepted", actor: "Ada", sub: "sub-ada", findingSubmissionId: await latestSend(second.statusId), replyRef: "reply", agreedAmount: "20.00" },
-          }),
-        );
-        await waitForLock("FindingStatus");
-        const editing = reviewer.query(`SELECT apply_line_edits($1::uuid, $2::jsonb)`, [
-          second.customerId,
-          lineEdit(second.invoiceId, 0, "9.00"),
-        ]);
-        await waitForLock("apply_line_edits");
-        await holder.query("COMMIT");
-        expect(await accepting).toBeUndefined();
-        await editing;
-        expect(await statusOf(second.statusId)).toBe("accepted");
-        expect(await revisionOf(second.invoiceId)).toBe("1");
-      } finally {
-        await holder.query("ROLLBACK").catch(() => undefined);
-        await reviewer.query("ROLLBACK").catch(() => undefined);
-        await holder.end();
-        await reviewer.end();
-      }
+      await editor.query("BEGIN");
+      await editor.query(`SELECT apply_line_edits($1::uuid, $2::jsonb)`, [first.customerId, lineEdit(first.invoiceId, 0, "9.00")]);
+      const accepting = caught(
+        transitionFinding(sqlOf(app), {
+          customerId: first.customerId,
+          findingStatusId: first.statusId,
+          step: { to: "accepted", actor: "Ada", sub: "sub-ada", findingSubmissionId: await latestSend(first.statusId), replyRef: "reply", agreedAmount: "20.00" },
+        }),
+      );
+      await waitForLock("assert_fresh_rules_run");
+      await editor.query("COMMIT");
+      expect(String(await accepting)).toMatch(/Run the checks again first/);
+      expect(await statusOf(first.statusId)).toBe("disputed");
     } finally {
-      setApprovalPausedForTests(true);
+      await editor.query("ROLLBACK").catch(() => undefined);
+      await editor.end();
+    }
+
+    const second = await readyClaim(app, "accept-first");
+    await disputeFromSendGate(sqlOf(app), {
+      customerId: second.customerId,
+      findingStatusId: second.statusId,
+      actor: "Send gate",
+      sub: "sub-send-gate",
+      submissionId: await submission(second.customerId),
+    });
+    const holder = await connectedApp(ownerUrl);
+    const reviewer = await connectedApp(ownerUrl);
+    try {
+      await holder.query("BEGIN");
+      await holder.query(`SELECT id FROM "FindingStatus" WHERE id = $1 FOR UPDATE`, [second.statusId]);
+      const accepting = caught(
+        transitionFinding(sqlOf(app), {
+          customerId: second.customerId,
+          findingStatusId: second.statusId,
+          step: { to: "accepted", actor: "Ada", sub: "sub-ada", findingSubmissionId: await latestSend(second.statusId), replyRef: "reply", agreedAmount: "20.00" },
+        }),
+      );
+      await waitForLock("FindingStatus");
+      const editing = reviewer.query(`SELECT apply_line_edits($1::uuid, $2::jsonb)`, [
+        second.customerId,
+        lineEdit(second.invoiceId, 0, "9.00"),
+      ]);
+      await waitForLock("apply_line_edits");
+      await holder.query("COMMIT");
+      expect(await accepting).toBeUndefined();
+      await editing;
+      expect(await statusOf(second.statusId)).toBe("accepted");
+      expect(await revisionOf(second.invoiceId)).toBe("1");
+    } finally {
+      await holder.query("ROLLBACK").catch(() => undefined);
+      await reviewer.query("ROLLBACK").catch(() => undefined);
+      await holder.end();
+      await reviewer.end();
     }
   }, 30_000);
 

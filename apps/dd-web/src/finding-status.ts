@@ -1,11 +1,9 @@
 import {
-  APPROVAL_PAUSED,
   CHECKS_WAITING,
   FINDING_STATUSES,
   FindingStatusError,
   MONEY_POLICY,
   RUN_CHECKS_FOR_MONEY,
-  approvalPaused,
   newYorkDate,
   LEDGER_KINDS,
   findingIdentity,
@@ -100,7 +98,6 @@ export async function transitionFinding(
   }
   const step = input.step;
   await transaction(sql, async () => {
-    if (step.to === "accepted" && approvalPaused()) throw new FindingStatusError(APPROVAL_PAUSED);
     // Lock order is customer, invoice, finding status.
     if (step.to === "accepted") await freshRun(sql, input.customerId, RUN_AGAIN, input.findingStatusId);
     else await lockCustomer(sql, input.customerId, input.findingStatusId);
@@ -183,7 +180,6 @@ export async function disputeFromSendGate(
     today?: string;
   },
 ): Promise<void> {
-  if (approvalPaused()) throw new FindingStatusError(APPROVAL_PAUSED);
   await transaction(sql, async () => {
     const runId = await freshRun(sql, input.customerId, RUN_AGAIN, input.findingStatusId);
     const row = await lockStatus(sql, input.customerId, input.findingStatusId);
@@ -476,7 +472,6 @@ async function planCommand(
     if (state !== "not_found") throw new FindingStatusError(DROP_ONLY_NOT_FOUND);
   }
   if (step.to !== "accepted") return planStaffTransition(asStatus(row.status), step);
-  if (approvalPaused()) throw new FindingStatusError(APPROVAL_PAUSED);
   // acceptance_cap: the answered send's amount, or the lower amount after a same-basis re-authorization.
   const found = await dbCall<{ cap: unknown }>(sql, `SELECT acceptance_cap($1::uuid, $2::uuid, $3::uuid) AS cap`, [
     customerId,

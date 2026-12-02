@@ -6,15 +6,14 @@ import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Client } from "pg";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { appDatabaseUrl, testDatabaseUrl } from "./guard";
 import { allowDdAppLogin } from "./test-role";
 import { seedApproval } from "./test-approval";
 import { lookupPortalCustomer, resolvePortalCustomer, withPortalQuery } from "portal";
 import { loadHome, loadInvoice } from "../../../dd-portal/src/model";
 import { HomeView, InvoiceDetailView, MissingInvoice } from "../../../dd-portal/src/views";
-import { APPROVAL_PAUSED, MONEY_POLICY, RUN_CHECKS_FOR_MONEY } from "dd-core";
-import { setApprovalPausedForTests } from "dd-core/testing";
+import { MONEY_POLICY, RUN_CHECKS_FOR_MONEY } from "dd-core";
 import { publishState, recordPublication } from "../publish";
 
 function currentRun(): Record<string, unknown> {
@@ -58,10 +57,6 @@ describe("portal database", () => {
     process.env.PORTAL_DATABASE_URL = portalDatabaseUrl(ownerUrl);
   }, 60_000);
 
-  afterEach(() => {
-    setApprovalPausedForTests(true);
-  });
-
   afterAll(async () => {
     await portal?.end();
     await app?.end();
@@ -69,7 +64,6 @@ describe("portal database", () => {
   });
 
   beforeEach(async () => {
-    setApprovalPausedForTests(false);
     await owner.query(`TRUNCATE TABLE
       "InvoiceUnpaid", "InvoiceReissue", "DocumentConflict", "ContainerEvent", "EvidenceTrip", "Evidence",
       "ChargeAllocation", "ContainerTrip", "Shipment",
@@ -194,16 +188,16 @@ describe("portal database", () => {
     expect(skipped.map((row) => row.plain_text)).not.toContain("Day zero only.");
   });
 
-  it("refuses to publish while approval is paused", async () => {
-    setApprovalPausedForTests(true);
+  it("shows publish as ready for the latest fresh run, then as published", async () => {
     const world = await seed();
-    expect(await recordPublication(appSql(), world.b, "Reviewer")).toBe(false);
-    expect(await publishState(appSql(), world.b)).toEqual({ state: "blocked", reason: APPROVAL_PAUSED });
+    expect(await publishState(appSql(), world.b)).toEqual({ state: "ready", reason: null });
+    expect(await recordPublication(appSql(), world.b, "Reviewer")).toBe(true);
+    expect(await publishState(appSql(), world.b)).toEqual({ state: "published", reason: null });
     const event = await app.query(
       `SELECT 1 FROM "AuditEvent" WHERE customer_id = $1 AND action = 'results_published'`,
       [world.b],
     );
-    expect(event.rowCount).toBe(0);
+    expect(event.rowCount).toBe(1);
   });
 
   it("shows only open and contract findings when the published run recorded a policy", async () => {

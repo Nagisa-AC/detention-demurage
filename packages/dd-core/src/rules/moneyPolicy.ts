@@ -4,26 +4,8 @@ export const MONEY_POLICY = "money-v1";
 /** Stamped on an extraction that passed the H2a checks. Older rows have no record. */
 export const EXTRACTION_POLICY = "extract-v1";
 
-/** The only approval marker that counts. It is not written during the review freeze. */
+/** The only approval marker that counts. */
 export const REVIEW_POLICY = "review-v1";
-
-export const APPROVAL_PAUSED = "Approval is paused while review checks are updated.";
-
-/**
- * Production stays paused until H2c.
- * The only way to change this is setApprovalPausedForTests, and that function
- * is exported only from the test entry. Nothing here reads the environment.
- */
-let approvalIsPaused = true;
-
-export function approvalPaused(): boolean {
-  return approvalIsPaused;
-}
-
-/** Test-only. Production source must not call this. */
-export function setApprovalPausedForTests(paused: boolean): void {
-  approvalIsPaused = paused;
-}
 
 export const SET_BILLER_KIND = "Set this billing party's kind in customer settings.";
 

@@ -1,8 +1,6 @@
 import { Client } from "pg";
 import {
-  APPROVAL_PAUSED,
   UNCONFIGURED_BILLING_PARTY,
-  approvalPaused,
   billingPartyListed,
   customerConfigSchema,
   type CustomerConfig,
@@ -241,7 +239,6 @@ export async function recordApproval(
   sql: ReviewSql,
   input: { invoiceId: string; reviewer: Reviewer; expectedRevision: number; partyId: string; settingsVersion: number },
 ): Promise<{ ok: true } | { ok: false; message: string }> {
-  if (approvalPaused()) return { ok: false, message: APPROVAL_PAUSED };
   const partyId = input.partyId.trim();
   if (partyId === "") return { ok: false, message: NO_PARTY };
   const found = await sql.query<{ customer_id: string }>(`SELECT customer_id FROM "Invoice" WHERE id = $1::uuid`, [

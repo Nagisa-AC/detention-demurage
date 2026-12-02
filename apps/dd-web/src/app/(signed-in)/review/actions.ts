@@ -1,7 +1,6 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { APPROVAL_PAUSED, approvalPaused } from "dd-core";
 import { allocateInvoice } from "../../../allocate";
 import { logAllocateFailure } from "../../../log";
 import { saveReissueChoice } from "../../../reissue";
@@ -72,7 +71,6 @@ export async function approveInvoice(
   partyId: string,
   settingsVersion: number,
 ): Promise<ReviewActionState> {
-  if (approvalPaused()) return { message: APPROVAL_PAUSED };
   const reviewer = await reviewerFor("/review/approve");
   if (reviewer === null) return { message: SIGN_IN_AGAIN };
   const expectedRevision = Number(reviewRevision);

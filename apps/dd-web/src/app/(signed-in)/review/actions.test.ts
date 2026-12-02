@@ -35,9 +35,10 @@ function oldCookie(): string {
 }
 
 describe("approveInvoice", () => {
-  it("refuses approval on the server while review checks are updated", async () => {
+  it("asks to sign in again before approving when the session has no reviewer id", async () => {
+    setCookieReader(async () => oldCookie());
     const result = await approveInvoice(INVOICE, "0", "sample_line", 1);
-    expect(result).toEqual({ message: "Approval is paused while review checks are updated." });
+    expect(result).toEqual({ message: SIGN_IN_AGAIN });
   });
 });
 

@@ -17,7 +17,6 @@ import {
   savedDecisionSchema,
   type ElementRecord,
 } from "dd-core";
-import { setApprovalPausedForTests } from "dd-core/testing";
 import { disputeFromSendGate, linkFinding, recordLedgerEntry, transitionFinding } from "../finding-status";
 import { readQueue } from "../review-data";
 import type { PrismaClient } from "@prisma/client";
@@ -888,42 +887,37 @@ describe("database", () => {
       [second.customerId],
     );
     const submissionId = requiredId(submission.rows[0]?.id, "submission");
-    setApprovalPausedForTests(false);
-    try {
-      await disputeFromSendGate(sql, {
+    await disputeFromSendGate(sql, {
+      customerId: second.customerId,
+      findingStatusId: second.statusId,
+      actor: "Send gate",
+      sub: "sub-send-gate",
+      submissionId,
+    });
+    await expect(
+      transitionFinding(sql, {
         customerId: second.customerId,
         findingStatusId: second.statusId,
-        actor: "Send gate",
-        sub: "sub-send-gate",
-        submissionId,
-      });
-      await expect(
-        transitionFinding(sql, {
-          customerId: second.customerId,
-          findingStatusId: second.statusId,
-          step: { to: "accepted", actor: "Ada", sub: "sub-ada", findingSubmissionId: await latestSend(second.statusId), replyRef: "reply-1", agreedAmount: "350.00" },
-        }),
-      ).rejects.toThrow("The agreed amount cannot exceed the disputable amount.");
-      await transitionFinding(sql, {
-        customerId: second.customerId,
-        findingStatusId: second.statusId,
-        step: { to: "rejected", actor: "Ada", sub: "sub-ada", findingSubmissionId: await latestSend(second.statusId), replyRef: "reply-2" },
-      });
-      await disputeFromSendGate(sql, {
-        customerId: second.customerId,
-        findingStatusId: second.statusId,
-        actor: "Send gate",
-        sub: "sub-send-gate",
-        submissionId,
-      });
-      await transitionFinding(sql, {
-        customerId: second.customerId,
-        findingStatusId: second.statusId,
-        step: { to: "accepted", actor: "Ada", sub: "sub-ada", findingSubmissionId: await latestSend(second.statusId), replyRef: "reply-3", agreedAmount: "300.00" },
-      });
-    } finally {
-      setApprovalPausedForTests(true);
-    }
+        step: { to: "accepted", actor: "Ada", sub: "sub-ada", findingSubmissionId: await latestSend(second.statusId), replyRef: "reply-1", agreedAmount: "350.00" },
+      }),
+    ).rejects.toThrow("The agreed amount cannot exceed the disputable amount.");
+    await transitionFinding(sql, {
+      customerId: second.customerId,
+      findingStatusId: second.statusId,
+      step: { to: "rejected", actor: "Ada", sub: "sub-ada", findingSubmissionId: await latestSend(second.statusId), replyRef: "reply-2" },
+    });
+    await disputeFromSendGate(sql, {
+      customerId: second.customerId,
+      findingStatusId: second.statusId,
+      actor: "Send gate",
+      sub: "sub-send-gate",
+      submissionId,
+    });
+    await transitionFinding(sql, {
+      customerId: second.customerId,
+      findingStatusId: second.statusId,
+      step: { to: "accepted", actor: "Ada", sub: "sub-ada", findingSubmissionId: await latestSend(second.statusId), replyRef: "reply-3", agreedAmount: "300.00" },
+    });
     await transitionFinding(sql, {
       customerId: second.customerId,
       findingStatusId: second.statusId,
@@ -1232,107 +1226,101 @@ describe("database", () => {
   });
 
   it("refuses a send unless the latest checks still leave the finding open", async () => {
-    setApprovalPausedForTests(false);
-    try {
-      const seeded = await seedStatusFinding("300.00", "300.00");
-      await reachApproved(seeded);
-      await setLimit(seeded, "expired", false, null, null);
-      await expect(send(seeded)).rejects.toThrow("outside the time limit");
-      await setLimit(seeded, "straddles", false, null, null);
-      await expect(send(seeded)).rejects.toThrow("both sides of a boundary");
-      await setLimit(seeded, "unknown", false, null, null);
-      await expect(send(seeded)).rejects.toThrow("could not be checked");
-      await setLimit(seeded, "contract", false, null, null);
-      await expect(send(seeded)).rejects.toThrow("FMC eligibility not assessed");
-      await setLimit(seeded, "expired", true, null, null);
-      await expect(send(seeded)).rejects.toThrow("Defense only — for review.");
-      await setLimit(seeded, null, false, null, null);
-      await expect(send(seeded)).rejects.toThrow("Not checked.");
-      await setLimit(seeded, "open", false, "terminal", null);
-      await expect(send(seeded, "2026-11-30")).rejects.toThrow("Estimated file-by is missing.");
-      await setLimit(seeded, "open", false, "terminal", "2026-11-29");
-      await expect(send(seeded, "2026-11-30")).rejects.toThrow("Estimated deadline passed.");
-
-      const failed = await seedStatusFinding("300.00", "300.00");
-      await reachApproved(failed);
-      await appQuery(
-        `INSERT INTO "ProcessingRun" (customer_id, kind, finished_at, page_records)
-         VALUES ($1, 'rules', clock_timestamp(), '{"failed":true}'::jsonb)`,
-        [failed.customerId],
-      );
-      await expect(send(failed)).rejects.toThrow("Run the checks again first");
-
-      const approvedLater = await seedStatusFinding("300.00", "300.00");
-      await reachApproved(approvedLater);
-      await appQuery(
-        `UPDATE "ProcessingRun" SET page_records = jsonb_set(page_records, '{inputs_loaded_at}', '"2000-01-01T00:00:00.000Z"')
-         WHERE id = $1`,
-        [approvedLater.runId],
-      );
-      await appQuery(
-        `INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
-         VALUES ($1, 'Ada', 'review_decision', '{"outcome":"approved","document_hash":"abc"}'::jsonb)`,
-        [approvedLater.customerId],
-      );
-      await expect(send(approvedLater)).rejects.toThrow("Run the checks again first");
-
-      const missing = await seedStatusFinding("300.00", "300.00");
-      await reachApproved(missing);
-      await appQuery(
-        `INSERT INTO "ProcessingRun" (customer_id, kind, finished_at, page_records)
-         VALUES ($1, 'rules', clock_timestamp(), $2::jsonb)`,
-        // A fresh run over the approved invoice that no longer produces this finding.
-        [missing.customerId, JSON.stringify(freshRecords([missing.invoiceId]))],
-      );
-      await expect(send(missing)).rejects.toThrow("not in the latest checks");
-
-      const replaced = await seedStatusFinding("300.00", "300.00");
-      await reachApproved(replaced);
-      await setInvoiceAmounts(replaced, { superseded_by: "SYN-9", do_not_pursue: false });
-      await expect(send(replaced)).rejects.toThrow("That invoice was replaced.");
-
-      const refusedParty = await seedStatusFinding("300.00", "300.00");
-      await reachApproved(refusedParty);
-      await setInvoiceAmounts(refusedParty, { superseded_by: "", do_not_pursue: true });
-      await expect(send(refusedParty)).rejects.toThrow("That invoice is do not pursue.");
-
-      const onTime = await seedStatusFinding("300.00", "300.00");
-      // The time limit is part of the authorized claim, so it is set before approval.
-      // The deadline day is still allowed. record_finding_send reads the date from the database, in New York.
-      const today = await appQuery<{ day: string }>(`SELECT ((now() AT TIME ZONE 'America/New_York')::date)::text AS day`);
-      const day = requiredId(today.rows[0]?.day, "today");
-      await setLimit(onTime, "open", false, "terminal", day);
-      await reachApproved(onTime);
-      await send(onTime, day);
-      const status = await appQuery<{ status: string }>(`SELECT status FROM "FindingStatus" WHERE id = $1`, [onTime.statusId]);
-      expect(status.rows[0]?.status).toBe("disputed");
-    } finally {
-      setApprovalPausedForTests(true);
-    }
-  });
-
-  it("refuses send while approval is paused and leaves the finding approved", async () => {
-    const paused = "Approval is paused while review checks are updated.";
     const seeded = await seedStatusFinding("300.00", "300.00");
     await reachApproved(seeded);
     await setLimit(seeded, "expired", false, null, null);
-    await expect(send(seeded)).rejects.toThrow(paused);
+    await expect(send(seeded)).rejects.toThrow("outside the time limit");
+    await setLimit(seeded, "straddles", false, null, null);
+    await expect(send(seeded)).rejects.toThrow("both sides of a boundary");
+    await setLimit(seeded, "unknown", false, null, null);
+    await expect(send(seeded)).rejects.toThrow("could not be checked");
+    await setLimit(seeded, "contract", false, null, null);
+    await expect(send(seeded)).rejects.toThrow("FMC eligibility not assessed");
+    await setLimit(seeded, "expired", true, null, null);
+    await expect(send(seeded)).rejects.toThrow("Defense only — for review.");
+    await setLimit(seeded, null, false, null, null);
+    await expect(send(seeded)).rejects.toThrow("Not checked.");
+    await setLimit(seeded, "open", false, "terminal", null);
+    await expect(send(seeded, "2026-11-30")).rejects.toThrow("Estimated file-by is missing.");
+    await setLimit(seeded, "open", false, "terminal", "2026-11-29");
+    await expect(send(seeded, "2026-11-30")).rejects.toThrow("Estimated deadline passed.");
+
+    const failed = await seedStatusFinding("300.00", "300.00");
+    await reachApproved(failed);
+    await appQuery(
+      `INSERT INTO "ProcessingRun" (customer_id, kind, finished_at, page_records)
+       VALUES ($1, 'rules', clock_timestamp(), '{"failed":true}'::jsonb)`,
+      [failed.customerId],
+    );
+    await expect(send(failed)).rejects.toThrow("Run the checks again first");
+
+    const approvedLater = await seedStatusFinding("300.00", "300.00");
+    await reachApproved(approvedLater);
+    await appQuery(
+      `UPDATE "ProcessingRun" SET page_records = jsonb_set(page_records, '{inputs_loaded_at}', '"2000-01-01T00:00:00.000Z"')
+       WHERE id = $1`,
+      [approvedLater.runId],
+    );
+    await appQuery(
+      `INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
+       VALUES ($1, 'Ada', 'review_decision', '{"outcome":"approved","document_hash":"abc"}'::jsonb)`,
+      [approvedLater.customerId],
+    );
+    await expect(send(approvedLater)).rejects.toThrow("Run the checks again first");
+
+    const missing = await seedStatusFinding("300.00", "300.00");
+    await reachApproved(missing);
+    await appQuery(
+      `INSERT INTO "ProcessingRun" (customer_id, kind, finished_at, page_records)
+       VALUES ($1, 'rules', clock_timestamp(), $2::jsonb)`,
+      // A fresh run over the approved invoice that no longer produces this finding.
+      [missing.customerId, JSON.stringify(freshRecords([missing.invoiceId]))],
+    );
+    await expect(send(missing)).rejects.toThrow("not in the latest checks");
+
+    const replaced = await seedStatusFinding("300.00", "300.00");
+    await reachApproved(replaced);
+    await setInvoiceAmounts(replaced, { superseded_by: "SYN-9", do_not_pursue: false });
+    await expect(send(replaced)).rejects.toThrow("That invoice was replaced.");
+
+    const refusedParty = await seedStatusFinding("300.00", "300.00");
+    await reachApproved(refusedParty);
+    await setInvoiceAmounts(refusedParty, { superseded_by: "", do_not_pursue: true });
+    await expect(send(refusedParty)).rejects.toThrow("That invoice is do not pursue.");
+
+    const onTime = await seedStatusFinding("300.00", "300.00");
+    // The time limit is part of the authorized claim, so it is set before approval.
+    // The deadline day is still allowed. record_finding_send reads the date from the database, in New York.
+    const today = await appQuery<{ day: string }>(`SELECT ((now() AT TIME ZONE 'America/New_York')::date)::text AS day`);
+    const day = requiredId(today.rows[0]?.day, "today");
+    await setLimit(onTime, "open", false, "terminal", day);
+    await reachApproved(onTime);
+    await send(onTime, day);
+    const status = await appQuery<{ status: string }>(`SELECT status FROM "FindingStatus" WHERE id = $1`, [onTime.statusId]);
+    expect(status.rows[0]?.status).toBe("disputed");
+  });
+
+  it("refuses send outside the time limit or on a changed claim, refuses acceptance before a send, and leaves the finding approved", async () => {
+    const seeded = await seedStatusFinding("300.00", "300.00");
+    await reachApproved(seeded);
+    await setLimit(seeded, "expired", false, null, null);
+    await expect(send(seeded)).rejects.toThrow("That finding is outside the time limit.");
+    // The early check passes for its own date. The database finds the time limit differs from the authorized claim.
     await setLimit(seeded, "open", false, "terminal", "2026-11-30");
-    await expect(send(seeded, "2026-11-30")).rejects.toThrow(paused);
+    await expect(send(seeded, "2026-11-30")).rejects.toThrow("This finding no longer matches the authorized claim.");
+    await setLimit(seeded, "open", false, "ocean_carrier", null);
     const status = await appQuery<{ status: string }>(`SELECT status FROM "FindingStatus" WHERE id = $1`, [seeded.statusId]);
     expect(status.rows[0]?.status).toBe("approved");
     await expect(
       transitionFinding(appSql(), {
         customerId: seeded.customerId,
         findingStatusId: seeded.statusId,
-        step: { to: "accepted", actor: "Ada", sub: "sub-ada", findingSubmissionId: await latestSend(seeded.statusId), replyRef: "reply-paused", agreedAmount: "100.00" },
+        step: { to: "accepted", actor: "Ada", sub: "sub-ada", findingSubmissionId: await latestSend(seeded.statusId), replyRef: "reply-unsent", agreedAmount: "100.00" },
       }),
-    ).rejects.toThrow(paused);
+    ).rejects.toThrow("That reply does not answer a send of this finding.");
   });
 
   it("refuses a pre-H1 run for send and acceptance, and still records a payment", async () => {
-    setApprovalPausedForTests(false);
-    try {
     const seeded = await seedStatusFinding("300.00", "300.00");
     // Approval authorizes from a money-v1 run. The run loses its money policy after that.
     await reachApproved(seeded);
@@ -1340,60 +1328,57 @@ describe("database", () => {
     const before = await appQuery<{ page_records: unknown }>(`SELECT page_records FROM "ProcessingRun" WHERE id = $1`, [seeded.runId]);
     await expect(send(seeded)).rejects.toThrow("Run the checks again before authorizing an amount.");
     await expect(
-      transitionFinding(appSql(), {
-        customerId: seeded.customerId,
-        findingStatusId: seeded.statusId,
-        step: { to: "accepted", actor: "Ada", sub: "sub-ada", findingSubmissionId: await latestSend(seeded.statusId), replyRef: "reply-old", agreedAmount: "100.00" },
-      }),
+    transitionFinding(appSql(), {
+      customerId: seeded.customerId,
+      findingStatusId: seeded.statusId,
+      step: { to: "accepted", actor: "Ada", sub: "sub-ada", findingSubmissionId: await latestSend(seeded.statusId), replyRef: "reply-old", agreedAmount: "100.00" },
+    }),
     ).rejects.toThrow("Run the checks again before authorizing an amount.");
 
     // An acceptance recorded before H1, written as the owner: dd_app cannot set a money status directly.
     await ownerQuery(
-      `UPDATE "FindingStatus" SET status = 'accepted', reply_ref = 'already', agreed_amount = 100, agreed_currency = 'USD' WHERE id = $1`,
-      [seeded.statusId],
+    `UPDATE "FindingStatus" SET status = 'accepted', reply_ref = 'already', agreed_amount = 100, agreed_currency = 'USD' WHERE id = $1`,
+    [seeded.statusId],
     );
     const entryId = await recordLedgerEntry(appSql(), {
-      customerId: seeded.customerId,
-      findingStatusId: seeded.statusId,
-      amount: "40.00",
-      currency: "USD",
-      kind: "credit_issued",
-      recordedBy: "Ada",
-      proofRef: "old-credit",
+    customerId: seeded.customerId,
+    findingStatusId: seeded.statusId,
+    amount: "40.00",
+    currency: "USD",
+    kind: "credit_issued",
+    recordedBy: "Ada",
+    proofRef: "old-credit",
     });
     const after = await appQuery<{ page_records: unknown }>(`SELECT page_records FROM "ProcessingRun" WHERE id = $1`, [seeded.runId]);
     expect(after.rows[0]?.page_records).toEqual(before.rows[0]?.page_records);
     expect(JSON.stringify(after.rows[0]?.page_records)).not.toContain("money-v1");
     const ledger = await appQuery<{ id: string; amount: string }>(
-      `SELECT id, amount::text AS amount FROM "LedgerEntry" WHERE id = $1`,
-      [entryId],
+    `SELECT id, amount::text AS amount FROM "LedgerEntry" WHERE id = $1`,
+    [entryId],
     );
     expect(ledger.rows[0]).toEqual({ id: entryId, amount: "40.00" });
 
     await appQuery(
-      `UPDATE "ProcessingRun" SET page_records = jsonb_set(page_records, '{money_policy}', '"money-v0"') WHERE id = $1`,
-      [seeded.runId],
+    `UPDATE "ProcessingRun" SET page_records = jsonb_set(page_records, '{money_policy}', '"money-v0"') WHERE id = $1`,
+    [seeded.runId],
     );
     await ownerQuery(`UPDATE "FindingStatus" SET status = 'approved' WHERE id = $1`, [seeded.statusId]);
     await expect(send(seeded)).rejects.toThrow("Run the checks again before authorizing an amount.");
 
     await appQuery(
-      `UPDATE "ProcessingRun" SET page_records = jsonb_set(page_records, '{money_policy}', '"money-v1"') WHERE id = $1`,
-      [seeded.runId],
+    `UPDATE "ProcessingRun" SET page_records = jsonb_set(page_records, '{money_policy}', '"money-v1"') WHERE id = $1`,
+    [seeded.runId],
     );
     await send(seeded);
     const restored = await appQuery<{ status: string }>(`SELECT status FROM "FindingStatus" WHERE id = $1`, [seeded.statusId]);
     expect(restored.rows[0]?.status).toBe("disputed");
-    } finally {
-      setApprovalPausedForTests(true);
-    }
   });
 
-  it("refuses a pre-H1 send while approval is paused and still records a payment", async () => {
+  it("refuses a pre-H1 send and still records a payment", async () => {
     const seeded = await seedStatusFinding("300.00", "300.00");
     await reachApproved(seeded);
     await appQuery(`UPDATE "ProcessingRun" SET page_records = page_records - 'money_policy' WHERE id = $1`, [seeded.runId]);
-    await expect(send(seeded)).rejects.toThrow("Approval is paused while review checks are updated.");
+    await expect(send(seeded)).rejects.toThrow("Run the checks again before authorizing an amount.");
     // An acceptance recorded before H1, written as the owner: dd_app cannot set a money status directly.
     await ownerQuery(
       `UPDATE "FindingStatus" SET status = 'accepted', reply_ref = 'already', agreed_amount = 100, agreed_currency = 'USD' WHERE id = $1`,
@@ -1406,7 +1391,7 @@ describe("database", () => {
       currency: "USD",
       kind: "credit_issued",
       recordedBy: "Ada",
-      proofRef: "paused-credit",
+      proofRef: "pre-h1-credit",
     });
     const ledger = await appQuery<{ amount: string }>(`SELECT amount::text AS amount FROM "LedgerEntry" WHERE id = $1`, [entryId]);
     expect(ledger.rows[0]?.amount).toBe("40.00");
@@ -1451,26 +1436,21 @@ describe("database", () => {
     const statusId = requiredId(status.rows[0]?.id, "status");
     expect(Number(status.rows[0]?.amount)).toBeGreaterThan(0);
     const seeded = { customerId, statusId };
-    setApprovalPausedForTests(false);
-    try {
-      await reachApproved(seeded);
-      await send(seeded);
-      await transitionFinding(appSql(), {
-        customerId,
-        findingStatusId: statusId,
-        step: { to: "accepted", actor: "Ada", sub: "sub-ada", findingSubmissionId: await latestSend(statusId), replyRef: "reply-new", agreedAmount: "1.00" },
-      });
-      const accepted = await appQuery<{ status: string }>(`SELECT status FROM "FindingStatus" WHERE id = $1`, [statusId]);
-      expect(accepted.rows[0]?.status).toBe("accepted");
-    } finally {
-      setApprovalPausedForTests(true);
-    }
+    await reachApproved(seeded);
+    await send(seeded);
+    await transitionFinding(appSql(), {
+      customerId,
+      findingStatusId: statusId,
+      step: { to: "accepted", actor: "Ada", sub: "sub-ada", findingSubmissionId: await latestSend(statusId), replyRef: "reply-new", agreedAmount: "1.00" },
+    });
+    const accepted = await appQuery<{ status: string }>(`SELECT status FROM "FindingStatus" WHERE id = $1`, [statusId]);
+    expect(accepted.rows[0]?.status).toBe("accepted");
     const after = await appQuery(`SELECT id, kind, page_records, finished_at FROM "ProcessingRun" WHERE id = $1`, [oldId]);
     expect(after.rows).toEqual(before.rows);
     expect(JSON.stringify(after.rows[0]?.page_records)).not.toContain("money-v1");
   });
 
-  it("refuses to send a new rules run while approval is paused", async () => {
+  it("sends a new rules run once its invoice is approved", async () => {
     const customerId = await insertHarbor();
     const yaml = withRecordedKinds(fs.readFileSync(path.resolve(webRoot, "../../fixtures/config/harbor_home.yaml"), "utf8"));
     const saved = await insertSettingsVersion(settingsSql(), { customerId, yaml, actor: "Ada" });
@@ -1483,9 +1463,9 @@ describe("database", () => {
     );
     const statusId = requiredId(status.rows[0]?.id, "status");
     await reachApproved({ customerId, statusId });
-    await expect(send({ customerId, statusId })).rejects.toThrow("Approval is paused while review checks are updated.");
+    await send({ customerId, statusId });
     const row = await appQuery<{ status: string }>(`SELECT status FROM "FindingStatus" WHERE id = $1`, [statusId]);
-    expect(row.rows[0]?.status).toBe("approved");
+    expect(row.rows[0]?.status).toBe("disputed");
   });
 
   it("keeps an unpaid mark append-only, id-only in the audit, and one withdrawal", async () => {
@@ -1841,46 +1821,41 @@ async function reachAccepted(
   seeded: { customerId: string; statusId: string },
   agreed: string,
 ): Promise<void> {
-  setApprovalPausedForTests(false);
-  try {
-    const sql = appSql();
-    await transitionFinding(sql, {
-      customerId: seeded.customerId,
-      findingStatusId: seeded.statusId,
-      step: { to: "validated", actor: "Ada" },
-    });
-    await transitionFinding(sql, {
-      customerId: seeded.customerId,
-      findingStatusId: seeded.statusId,
-      step: {
-      to: "approved",
-      actor: "Ada",
-      sub: "sub-ada",
-      runId: await latestRulesRun(seeded.customerId),
-      source: "customer",
-      convention: "day0",
-      instructionNote: "Email from Harbor",
-    },
-    });
-    const submission = await appQuery<{ id: string }>(
-      `INSERT INTO "Submission" (customer_id) VALUES ($1) RETURNING id`,
-      [seeded.customerId],
-    );
-    await disputeFromSendGate(sql, {
-      customerId: seeded.customerId,
-      findingStatusId: seeded.statusId,
-      actor: "Send gate",
-      sub: "sub-send-gate",
-      submissionId: requiredId(submission.rows[0]?.id, "submission"),
-    });
-    await transitionFinding(sql, {
-      customerId: seeded.customerId,
-      findingStatusId: seeded.statusId,
-      step: { to: "accepted", actor: "Ada", sub: "sub-ada", findingSubmissionId: await latestSend(seeded.statusId), replyRef: "reply", agreedAmount: agreed },
-    });
-  } finally {
-    setApprovalPausedForTests(true);
-  }
+  const sql = appSql();
+  await transitionFinding(sql, {
+    customerId: seeded.customerId,
+    findingStatusId: seeded.statusId,
+    step: { to: "validated", actor: "Ada" },
+  });
+  await transitionFinding(sql, {
+    customerId: seeded.customerId,
+    findingStatusId: seeded.statusId,
+    step: {
+    to: "approved",
+    actor: "Ada",
+    sub: "sub-ada",
+    runId: await latestRulesRun(seeded.customerId),
+    source: "customer",
+    convention: "day0",
+    instructionNote: "Email from Harbor",
+  },
+  });
+  const submission = await appQuery<{ id: string }>(
+    `INSERT INTO "Submission" (customer_id) VALUES ($1) RETURNING id`,
+    [seeded.customerId],
+  );
+  await disputeFromSendGate(sql, {
+    customerId: seeded.customerId,
+    findingStatusId: seeded.statusId,
+    actor: "Send gate",
+    sub: "sub-send-gate",
+    submissionId: requiredId(submission.rows[0]?.id, "submission"),
+  });
+  await transitionFinding(sql, {
+    customerId: seeded.customerId,
+    findingStatusId: seeded.statusId,
+    step: { to: "accepted", actor: "Ada", sub: "sub-ada", findingSubmissionId: await latestSend(seeded.statusId), replyRef: "reply", agreedAmount: agreed },
+  });
 }
 
 async function insertCountingApproval(customerId: string, payload: unknown): Promise<void> {
