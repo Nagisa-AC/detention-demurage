@@ -8,7 +8,14 @@ import { formatSavedAt } from "../../../../../../settings";
 import { shellFrame } from "../../../../../../shell-frame";
 import { Shell } from "../../../../../../shell";
 import { FindingPdf } from "../../../finding-pdf";
-import { DropFindingForm, ReauthorizeForm } from "../../../finding-status-forms";
+import {
+  ApproveFindingForm,
+  DropFindingForm,
+  ReauthorizeForm,
+  RecordReplyForm,
+  SendFindingForm,
+  ValidateFindingForm,
+} from "../../../finding-status-forms";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -101,7 +108,7 @@ export default async function FindingDetailPage({ params }: { params: Promise<{ 
               </tbody>
             </table>
           </section>
-          <AuthorizationPanel customerId={customerId} finding={finding} />
+          <StatusPanel customerId={customerId} finding={finding} />
           {finding.staffLines.length === 0 && finding.dismissedPieces.length === 0 ? null : (
             <section className="panel">
               <div className="ph">
@@ -161,8 +168,22 @@ export default async function FindingDetailPage({ params }: { params: Promise<{ 
   );
 }
 
-/** The status's authorization against the latest finished run. Nothing shows until a finding is approved. */
-function AuthorizationPanel({
+const STATUS_LABELS: Record<string, string> = {
+  identified: "Identified",
+  validated: "Validated",
+  approved: "Approved",
+  disputed: "Sent",
+  accepted: "Accepted",
+  rejected: "Rejected",
+  realized: "Realized",
+  dropped: "Dropped",
+};
+
+/**
+ * The finding's status, its authorization against the latest finished run, and the next staff step.
+ * Each button goes through its server action, and the database function decides.
+ */
+function StatusPanel({
   customerId,
   finding,
 }: {
@@ -170,13 +191,26 @@ function AuthorizationPanel({
   finding: NonNullable<Awaited<ReturnType<typeof readFindingDetail>>>;
 }) {
   const view = finding.authorization;
-  if (view === null || view.state === "none" || finding.findingStatusId === null) return null;
+  const findingStatusId = finding.findingStatusId;
+  if (view === null || findingStatusId === null) return null;
+  const ids = { customerId, findingStatusId };
+  const status = view.status;
   const authorized = view.authorized;
-  const amount = (value: string | null) => (value === null ? "no amount" : `${formatAmount(value)} ${authorized?.currency ?? finding.currency}`);
+  const amount = (value: string | null, currency?: string) =>
+    value === null ? "no amount" : `${formatAmount(value)} ${currency ?? authorized?.currency ?? finding.currency}`;
+  // Send needs a current authorization. Send again from disputed needs one newer than the last send.
+  const canSend =
+    view.state === "current" &&
+    (status === "approved" || status === "rejected" || (status === "disputed" && !view.sentIsCurrent));
+  const sends = view.sends.map((send) => ({
+    id: send.id,
+    label: `${amount(send.amount, send.currency)}, sent ${formatSavedAt(send.at)} by ${send.byName}`,
+  }));
   return (
     <section className="panel">
       <div className="ph">
-        <h2>Authorization</h2>
+        <h2>Status</h2>
+        <div className="side">{STATUS_LABELS[status] ?? status}</div>
       </div>
       {authorized === null ? null : (
         <p className="why-body">
@@ -187,11 +221,20 @@ function AuthorizationPanel({
       {view.state === "changed" && view.latestAmount !== null ? (
         <p className="why-body">The latest checks find {amount(view.latestAmount)}.</p>
       ) : null}
-      {view.state === "changed" && view.latestRunId !== null && ["approved", "disputed", "rejected"].includes(view.status) ? (
-        <ReauthorizeForm customerId={customerId} findingStatusId={finding.findingStatusId} runId={view.latestRunId} />
+      {sends.map((send) => (
+        <p key={send.id} className="why-body">
+          {send.label}.
+        </p>
+      ))}
+      {status === "identified" ? <ValidateFindingForm {...ids} /> : null}
+      {status === "validated" ? <ApproveFindingForm {...ids} runId={finding.runId} convention={finding.convention} /> : null}
+      {canSend ? <SendFindingForm {...ids} again={status === "disputed"} /> : null}
+      {status === "disputed" && sends.length > 0 ? <RecordReplyForm {...ids} sends={sends} /> : null}
+      {view.state === "changed" && view.latestRunId !== null && ["approved", "disputed", "rejected"].includes(status) ? (
+        <ReauthorizeForm customerId={customerId} findingStatusId={findingStatusId} runId={view.latestRunId} />
       ) : null}
-      {view.state === "not_found" && view.status === "approved" ? (
-        <DropFindingForm customerId={customerId} findingStatusId={finding.findingStatusId} />
+      {view.state === "not_found" && status === "approved" ? (
+        <DropFindingForm customerId={customerId} findingStatusId={findingStatusId} />
       ) : null}
     </section>
   );

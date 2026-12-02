@@ -1,7 +1,15 @@
 "use client";
 
 import { useActionState } from "react";
-import { dropFindingAction, reauthorizeAction, type FindingStatusFormState } from "./finding-status-actions";
+import {
+  approveFindingAction,
+  dropFindingAction,
+  reauthorizeAction,
+  recordReplyAction,
+  sendFindingAction,
+  validateFindingAction,
+  type FindingStatusFormState,
+} from "./finding-status-actions";
 
 const initial: FindingStatusFormState = { message: "" };
 
@@ -53,6 +61,127 @@ export function DropFindingForm({ customerId, findingStatusId }: { customerId: s
       </div>
       <button type="submit" className="btn" disabled={pending}>
         Drop
+      </button>
+      {state.message === "" ? null : <p role="status">{state.message}</p>}
+    </form>
+  );
+}
+
+type StatusIds = { customerId: string; findingStatusId: string };
+
+function Ids({ customerId, findingStatusId }: StatusIds) {
+  return (
+    <>
+      <input type="hidden" name="customerId" value={customerId} />
+      <input type="hidden" name="findingStatusId" value={findingStatusId} />
+    </>
+  );
+}
+
+/** One button for a step that needs nothing but the finding: Mark validated, Send, Send again. */
+function StepButton({
+  ids,
+  action: run,
+  label,
+  primary,
+}: {
+  ids: StatusIds;
+  action: typeof validateFindingAction;
+  label: string;
+  primary: boolean;
+}) {
+  const [state, action, pending] = useActionState(run, initial);
+  return (
+    <form className="firm-form" action={action}>
+      <Ids {...ids} />
+      <button type="submit" className={primary ? "btn primary" : "btn"} disabled={pending}>
+        {label}
+      </button>
+      {state.message === "" ? null : <p role="status">{state.message}</p>}
+    </form>
+  );
+}
+
+export function ValidateFindingForm(ids: StatusIds) {
+  return <StepButton ids={ids} action={validateFindingAction} label="Mark validated" primary={false} />;
+}
+
+/** Send from approved or rejected. Send again from disputed, after the finding was authorized again. */
+export function SendFindingForm({ again, ...ids }: StatusIds & { again: boolean }) {
+  return <StepButton ids={ids} action={sendFindingAction} label={again ? "Send again" : "Send"} primary />;
+}
+
+/** Approves from the run this page shows, for the convention it shows. */
+export function ApproveFindingForm({
+  runId,
+  convention,
+  ...ids
+}: StatusIds & { runId: string; convention: "day0" | "day1" }) {
+  const [state, action, pending] = useActionState(approveFindingAction, initial);
+  return (
+    <form className="firm-form" action={action}>
+      <Ids {...ids} />
+      <input type="hidden" name="runId" value={runId} />
+      <input type="hidden" name="convention" value={convention} />
+      <div className="fld">
+        <label htmlFor="approve-source">Instruction from</label>
+        <select id="approve-source" name="source" defaultValue="">
+          <option value="">Choose who gave the instruction</option>
+          <option value="customer">The customer</option>
+          <option value="staff">Staff</option>
+        </select>
+      </div>
+      <div className="fld">
+        <label htmlFor="approve-reference">Reference</label>
+        <input id="approve-reference" name="reference" maxLength={2000} required />
+        <p className="help">Where the instruction came from, for example the email or call.</p>
+      </div>
+      <button type="submit" className="btn primary" disabled={pending}>
+        Approve finding
+      </button>
+      {state.message === "" ? null : <p role="status">{state.message}</p>}
+    </form>
+  );
+}
+
+export type SendChoice = { id: string; label: string };
+
+/** The reply names the send it answers. The newest send is listed first. */
+export function RecordReplyForm({ sends, ...ids }: StatusIds & { sends: readonly SendChoice[] }) {
+  const [state, action, pending] = useActionState(recordReplyAction, initial);
+  return (
+    <form className="firm-form" action={action}>
+      <Ids {...ids} />
+      <div className="fld">
+        <label htmlFor="reply-send">Reply to</label>
+        <select id="reply-send" name="findingSubmissionId" defaultValue="">
+          <option value="">Choose the send this reply answers</option>
+          {sends.map((send) => (
+            <option key={send.id} value={send.id}>
+              {send.label}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div className="fld">
+        <label htmlFor="reply-outcome">The carrier</label>
+        <select id="reply-outcome" name="outcome" defaultValue="">
+          <option value="">Choose the answer</option>
+          <option value="accepted">Accepted</option>
+          <option value="rejected">Rejected</option>
+        </select>
+      </div>
+      <div className="fld">
+        <label htmlFor="reply-amount">Agreed amount</label>
+        <input id="reply-amount" name="agreedAmount" inputMode="decimal" placeholder="125.00" />
+        <p className="help">Only for an acceptance. It cannot be more than the amount that send claimed.</p>
+      </div>
+      <div className="fld">
+        <label htmlFor="reply-ref">Reply reference</label>
+        <input id="reply-ref" name="replyRef" maxLength={2000} required />
+      </div>
+      <button type="submit" className="btn primary" disabled={pending}>
+        Record reply
       </button>
       {state.message === "" ? null : <p role="status">{state.message}</p>}
     </form>

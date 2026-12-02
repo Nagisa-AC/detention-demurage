@@ -254,7 +254,7 @@ describe("review storage", () => {
         transitionFinding(sql, {
           customerId: world.customerId,
           findingStatusId: statusId,
-          step: { to: "accepted", actor: "Ada", replyRef: "reply", agreedAmount: "1.00" },
+          step: { to: "accepted", actor: "Ada", sub: "sub-ada", findingSubmissionId: await latestSend(statusId), replyRef: "reply", agreedAmount: "1.00" },
         }),
       ).rejects.toThrow("Run the checks again first");
       expect(await recordPublication(sql, world.customerId, "Ada")).toBe(false);
@@ -283,7 +283,7 @@ describe("review storage", () => {
         transitionFinding(sqlOf(app), {
           customerId: world.customerId,
           findingStatusId: statusId,
-          step: { to: "accepted", actor: "Ada", replyRef: "reply", agreedAmount: "1.00" },
+          step: { to: "accepted", actor: "Ada", sub: "sub-ada", findingSubmissionId: await latestSend(statusId), replyRef: "reply", agreedAmount: "1.00" },
         }),
       ).rejects.toThrow("That finding is not in the latest checks.");
     } finally {
@@ -375,7 +375,7 @@ describe("review storage", () => {
           transitionFinding(sqlOf(app), {
             customerId: first.customerId,
             findingStatusId: first.statusId,
-            step: { to: "accepted", actor: "Ada", replyRef: "reply", agreedAmount: "20.00" },
+            step: { to: "accepted", actor: "Ada", sub: "sub-ada", findingSubmissionId: await latestSend(first.statusId), replyRef: "reply", agreedAmount: "20.00" },
           }),
         );
         await waitForLock("assert_fresh_rules_run");
@@ -404,7 +404,7 @@ describe("review storage", () => {
           transitionFinding(sqlOf(app), {
             customerId: second.customerId,
             findingStatusId: second.statusId,
-            step: { to: "accepted", actor: "Ada", replyRef: "reply", agreedAmount: "20.00" },
+            step: { to: "accepted", actor: "Ada", sub: "sub-ada", findingSubmissionId: await latestSend(second.statusId), replyRef: "reply", agreedAmount: "20.00" },
           }),
         );
         await waitForLock("FindingStatus");
@@ -662,6 +662,12 @@ async function connectedApp(url: string): Promise<Client> {
 async function readyClaim(db: Client, name: string): Promise<{ customerId: string; invoiceId: string; statusId: string }> {
   const world = await seedWorldOn(ownerDb, name);
   const invoiceId = await storeOne(db, world, name);
+  // record_finding_send needs the approved carrier in the current settings' pursue list.
+  await ownerQuery(
+    `INSERT INTO "CustomerConfigVersion" (customer_id, version, config, created_by)
+     VALUES ($1, 1, '{"billing_parties":{"pursue":["sample_line"],"do_not_pursue":[]}}'::jsonb, 'seed')`,
+    [world.customerId],
+  );
   await seedApproval(ownerDb, world.customerId, {
     document_hash: world.hash,
     element_key: "charge_lines",
@@ -671,6 +677,7 @@ async function readyClaim(db: Client, name: string): Promise<{ customerId: strin
     decided_by: "Ada",
     decided_at: "2026-12-01T12:00:00.000Z",
     review_policy: "review-v1",
+    party_id: "sample_line",
   });
   const runId = await insertFresh(world.customerId, invoiceId);
   const statusId = await insertStatus(world.customerId, invoiceId, runId);
@@ -752,4 +759,13 @@ async function ensureAppRole(url: string): Promise<void> {
   } finally {
     await client.end();
   }
+}
+
+/** The finding's latest send. A random id when it was never sent, so the refusal comes from an earlier check. */
+async function latestSend(statusId: string): Promise<string> {
+  const rows = await ownerQuery<{ id: string }>(
+    `SELECT id FROM "FindingSubmission" WHERE finding_status_id = $1 ORDER BY sent_at DESC, id DESC LIMIT 1`,
+    [statusId],
+  );
+  return rows.rows[0]?.id ?? randomUUID();
 }

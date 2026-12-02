@@ -300,9 +300,24 @@ function BillingParty({
   const missing = partyNote === null ? null : <span>{partyNote}</span>;
   const known = partyOptions.find((option) => option.id === chosenPartyId);
   if (approved && !canBackfill) {
+    // Another carrier moves the review revision, which clears the approval. Approve again to record it.
     return (
       <div className="billing-party">
-        <span>Carrier: {known?.label ?? chosenPartyId ?? "not set"}</span>
+        <label>
+          Carrier
+          {partyOptions.length === 0 || known === undefined ? (
+            <span> {chosenPartyId ?? "not set"}</span>
+          ) : (
+            <PartySelect
+              invoiceId={invoiceId}
+              reviewRevision={reviewRevision}
+              partyOptions={partyOptions}
+              chosenPartyId={chosenPartyId ?? ""}
+              onMessage={onMessage}
+            />
+          )}
+        </label>
+        <span className="bar-note">Choosing another carrier clears the approval.</span>
         {missing}
         {printed}
       </div>

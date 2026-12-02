@@ -729,7 +729,7 @@ describe("review approval", () => {
       await expect(transitionFinding(sqlOf(app), {
         customerId: world.customerId,
         findingStatusId: statusId,
-        step: { to: "accepted", actor: "Ada", replyRef: "reply", agreedAmount: "20.00" },
+        step: { to: "accepted", actor: "Ada", sub: "sub-ada", findingSubmissionId: randomUUID(), replyRef: "reply", agreedAmount: "20.00" },
       })).rejects.toThrow("This finding no longer matches the authorized claim.");
       const kept = await owner.query<{ amount: string }>(
         `SELECT authorized_amount::text AS amount FROM "FindingStatus" WHERE id = $1`,

@@ -8,7 +8,13 @@ import { setApprovalPausedForTests } from "dd-core/testing";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { prepareReport } from "../../dd-worker/src/report/load";
-import { approveInvoice } from "./app/(signed-in)/review/actions";
+import {
+  approveFindingAction,
+  recordReplyAction,
+  sendFindingAction,
+  validateFindingAction,
+} from "./app/(signed-in)/customers/finding-status-actions";
+import { approveInvoice, reviewAction, setBillingParty } from "./app/(signed-in)/review/actions";
 import { appDatabaseUrl, testDatabaseUrl } from "./db/guard";
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./db/test-role";
 import {
@@ -43,6 +49,14 @@ const CHANGED_AFTER_SEND = "This finding changed after it was sent. Send it agai
 const NO_MATCH = "This finding no longer matches the authorized claim.";
 
 type World = { customerId: string; configId: string; documentId: string; invoiceId: string; version: number };
+/** What the rules run stores for a finding's time limit. The defaults are an open carrier finding. */
+type FindingFields = { timeLimit?: string; defenseOnly?: boolean; partyKind?: string; fileBy?: string; convention?: "day0" | "day1" };
+
+function form(values: Record<string, string>): FormData {
+  const data = new FormData();
+  for (const [key, value] of Object.entries(values)) data.set(key, value);
+  return data;
+}
 
 describe("approve command", () => {
   let ownerUrl = "";
@@ -541,6 +555,383 @@ describe("approve command", () => {
         "A dismissed line piece on page 1 carried 12.50 USD. It was dismissed by Ada and is not in this finding.",
       ]);
     });
+
+    // -------------------------------------------------------------------------
+    // H2c-3a: send rules, the reply's send, carrier changes, and the staff entry points
+    // -------------------------------------------------------------------------
+
+    it("refuses each send rule in record_finding_send itself, called as dd_app, with no change and no send row", async () => {
+      const nyToday = await owner.query<{ day: string }>(`SELECT ((now() AT TIME ZONE 'America/New_York')::date)::text AS day`);
+      const yesterday = await owner.query<{ day: string }>(
+        `SELECT ((now() AT TIME ZONE 'America/New_York')::date - 1)::text AS day`,
+      );
+      const cases: { name: string; finding: FindingFields; refusal: string; party?: string; after?: (world: World) => Promise<void> }[] = [
+        { name: "send-expired", finding: { timeLimit: "expired" }, refusal: "That finding is outside the time limit." },
+        { name: "send-defense", finding: { defenseOnly: true }, refusal: "Defense only — for review." },
+        {
+          name: "send-terminal",
+          finding: { partyKind: "terminal", fileBy: required(yesterday.rows[0]?.day) },
+          refusal: "Estimated deadline passed.",
+        },
+        { name: "send-dnp", finding: {}, refusal: "That invoice is do not pursue.", party: "northbay_line" },
+        {
+          name: "send-replaced-run",
+          finding: {},
+          refusal: "That invoice was replaced.",
+          after: async (world) => {
+            await owner.query(
+              `UPDATE "ProcessingRun" SET page_records = page_records || $2::jsonb WHERE id = $1`,
+              [await latestRunId(world.customerId), JSON.stringify({ invoices: { day0: [{ invoice_id: world.invoiceId, superseded_by: "SYN-2", do_not_pursue: false }] } })],
+            );
+          },
+        },
+        {
+          name: "send-replaced-link",
+          finding: {},
+          refusal: "That invoice was replaced.",
+          // A live link the run does not record. Seeded with triggers off, so the run stays fresh.
+          after: async (world) => {
+            const document = await owner.query<{ id: string }>(
+              `INSERT INTO "Document" (customer_id, sha256, byte_size) VALUES ($1, $2, 32) RETURNING id`,
+              [world.customerId, (randomUUID() + randomUUID()).replace(/-/g, "").slice(0, 64)],
+            );
+            const reissue = await storeReady(app, { customerId: world.customerId, documentId: required(document.rows[0]?.id) }, randomUUID(), true);
+            await owner.query("BEGIN");
+            await owner.query("SET LOCAL session_replication_role = replica");
+            await owner.query(
+              `INSERT INTO "InvoiceReissue" (customer_id, original_invoice_id, reissue_invoice_id, note, created_by, created_by_sub)
+               VALUES ($1, $2, $3, 'Replaced by the reissue.', 'Ada', 'sub-ada')`,
+              [world.customerId, world.invoiceId, reissue],
+            );
+            await owner.query("COMMIT");
+          },
+        },
+      ];
+      for (const item of cases) {
+        const world = await approvedInvoice(item.name, item.party);
+        const { statusId } = await approvedFinding(world, "20.00", "ln_1", item.finding);
+        await item.after?.(world);
+        expect((await readAuthorization(sqlOf(app), world.customerId, statusId))?.state).toBe("current");
+        const submission = await app.query<{ id: string }>(`INSERT INTO "Submission" (customer_id) VALUES ($1) RETURNING id`, [world.customerId]);
+        await expect(
+          app.query(`SELECT record_finding_send($1::uuid, $2::uuid, $3::uuid, 'sub-ada', 'Ada')`, [
+            world.customerId,
+            statusId,
+            submission.rows[0]?.id,
+          ]),
+        ).rejects.toThrow(item.refusal);
+        expect(await statusOf(statusId), item.name).toBe("approved");
+        expect(await sends(statusId), item.name).toEqual([]);
+      }
+      // The deadline day itself is still allowed, by the database's New York date.
+      const onTime = await approvedInvoice("send-terminal-today");
+      const due = await approvedFinding(onTime, "20.00", "ln_1", { partyKind: "terminal", fileBy: required(nyToday.rows[0]?.day) });
+      await send(onTime, due.statusId);
+      expect(await statusOf(due.statusId)).toBe("disputed");
+    });
+
+    it("keeps money statuses, publish, and report rows behind the database checks for a direct dd_app write", async () => {
+      const world = await approvedInvoice("direct-writes");
+      const { statusId } = await approvedFinding(world, "20.00");
+      await send(world, statusId);
+      await expect(app.query(`UPDATE "FindingStatus" SET status = 'accepted' WHERE id = $1`, [statusId])).rejects.toThrow(
+        "A finding cannot go from disputed to accepted this way.",
+      );
+      await expectDenied(app.query(`UPDATE "FindingStatus" SET agreed_amount = 1 WHERE id = $1`, [statusId]));
+      const validated = await linkStatus(world, "ln_1|ln_2");
+      await transitionFinding(sqlOf(app), { customerId: world.customerId, findingStatusId: validated, step: { to: "validated", actor: "Ada" } });
+      await expect(app.query(`UPDATE "FindingStatus" SET status = 'approved' WHERE id = $1`, [validated])).rejects.toThrow(
+        "A finding cannot go from validated to approved this way.",
+      );
+      await expect(app.query(`UPDATE "FindingStatus" SET status = 'disputed' WHERE id = $1`, [validated])).rejects.toThrow(
+        "this way",
+      );
+      // Publish and report export name the latest fresh run, whoever writes the row.
+      const stale = await latestRunId(world.customerId);
+      await correct(world, ADA);
+      await expect(
+        app.query(
+          `INSERT INTO "AuditEvent" (customer_id, actor, action, payload) VALUES ($1, 'Ada', 'results_published', $2::jsonb)`,
+          [world.customerId, JSON.stringify({ processing_run_id: stale })],
+        ),
+      ).rejects.toThrow("Checks have not run on every approved invoice. Run checks again.");
+      const firm = await owner.query<{ id: string }>(
+        `INSERT INTO "FirmProfileVersion" (version, firm_name, city_state, reply_to, signer_name, signer_title, created_by)
+         VALUES (900, 'Firm', 'New Haven, CT', 'a@example.com', 'Signer', 'Principal', 'seed')
+         ON CONFLICT (version) DO UPDATE SET version = EXCLUDED.version RETURNING id`,
+      );
+      await expect(
+        app.query(
+          `INSERT INTO "ReportExport" (
+             customer_id, processing_run_id, firm_profile_id, report_number, series, year, sequence,
+             settings_version, firm_version, convention, pdf_sha256, csv_sha256, pdf_key, csv_key, created_by
+           ) VALUES ($1, $2, $3, 'TMR-2026-900', 'TMR', 2026, 900, 1, 900, 'day1', $4, $4, 'r.pdf', 'r.csv', 'Ada')`,
+          [world.customerId, stale, firm.rows[0]?.id, "a".repeat(64)],
+        ),
+      ).rejects.toThrow("Checks have not run on every approved invoice. Run checks again.");
+    });
+
+    it("walks the finding page's real server actions: validate, approve, send, send again, and a reply to the earlier send", async () => {
+      const world = await approvedInvoice("entry-points");
+      const runId = await insertFreshRun(world.customerId);
+      const statusId = await linkStatus(world);
+      await insertFinding(world, runId, statusId, { amount: "25.00" });
+      const ids = { customerId: world.customerId, findingStatusId: statusId };
+      const initial = { message: "" };
+
+      expect(await validateFindingAction(initial, form(ids))).toEqual(initial);
+      expect(await statusOf(statusId)).toBe("validated");
+      expect(await approveFindingAction(initial, form({ ...ids, runId, convention: "day0", source: "customer", reference: "" }))).toEqual({
+        message: "An approval needs a reference for where the instruction came from.",
+      });
+      expect(
+        await approveFindingAction(initial, form({ ...ids, runId, convention: "day0", source: "customer", reference: "Email from Harbor, May 3" })),
+      ).toEqual(initial);
+      expect(await statusOf(statusId)).toBe("approved");
+      expect(await authorizationRows(statusId)).toEqual([
+        { amount: "25.00", by: ADA.sub, name: ADA.name, source: "customer", reference: "Email from Harbor, May 3" },
+      ]);
+
+      expect(await sendFindingAction(initial, form(ids))).toEqual(initial);
+      expect(await statusOf(statusId)).toBe("disputed");
+      expect(await sendFindingAction(initial, form(ids))).toEqual({ message: "This finding was already sent with this authorization." });
+
+      // A later run finds 30.00 on the same basis. Authorize it again, then Send again.
+      const later = await insertFreshRun(world.customerId);
+      await insertFinding(world, later, statusId, { amount: "30.00" });
+      await reauthorize(world, statusId, later);
+      expect(await sendFindingAction(initial, form(ids))).toEqual(initial);
+      const [first, second] = await sends(statusId);
+      const cap = async (send: string | undefined) =>
+        (await app.query<{ cap: { amount: string } }>(`SELECT acceptance_cap($1::uuid, $2::uuid, $3::uuid) AS cap`, [world.customerId, statusId, send]))
+          .rows[0]?.cap.amount;
+      expect(await cap(first)).toBe("25.00");
+      expect(await cap(second)).toBe("30.00");
+
+      // The reply answers the first send, so its cap is the first send's amount.
+      const reply = { ...ids, findingSubmissionId: required(first), outcome: "accepted", replyRef: "Harbor reply 7" };
+      expect(await recordReplyAction(initial, form({ ...reply, agreedAmount: "30.00" }))).toEqual({
+        message: "The agreed amount cannot exceed the disputable amount.",
+      });
+      expect(await recordReplyAction(initial, form({ ...reply, findingSubmissionId: "not-a-send", agreedAmount: "25.00" }))).toEqual({
+        message: "Choose the send this reply answers.",
+      });
+      expect(await recordReplyAction(initial, form({ ...reply, agreedAmount: "25.00" }))).toEqual(initial);
+      const stored = await owner.query<{ status: string; agreed: string; reply: string }>(
+        `SELECT status, agreed_amount::text AS agreed, reply_submission_id AS reply FROM "FindingStatus" WHERE id = $1`,
+        [statusId],
+      );
+      expect(stored.rows[0]).toEqual({ status: "accepted", agreed: "25.00", reply: first });
+      const history = await owner.query<{ payload: Record<string, string> }>(
+        `SELECT payload FROM "AuditEvent" WHERE action = 'finding_status' AND payload->>'finding_status_id' = $1 ORDER BY at, id`,
+        [statusId],
+      );
+      expect(history.rows.map((row) => `${row.payload.from}>${row.payload.to}`)).toEqual([
+        "identified>validated",
+        "validated>approved",
+        "approved>disputed",
+        "disputed>disputed",
+        "disputed>accepted",
+      ]);
+      expect(history.rows.at(-1)?.payload.finding_submission_id).toBe(first);
+    });
+
+    it("refuses a reply that names another finding's or another customer's send", async () => {
+      const world = await approvedInvoice("mismatch");
+      // Two findings on the same run, so both are in the latest checks.
+      const runId = await insertFreshRun(world.customerId);
+      const [mine, theirs] = [{ statusId: await linkStatus(world) }, { statusId: await linkStatus(world, "ln_1|ln_x") }];
+      await insertFinding(world, runId, mine.statusId, { amount: "20.00" });
+      await insertFinding(world, runId, theirs.statusId, { amount: "15.00", lineIds: ["ln_1", "ln_x"] });
+      for (const statusId of [mine.statusId, theirs.statusId]) {
+        await transitionFinding(sqlOf(app), { customerId: world.customerId, findingStatusId: statusId, step: { to: "validated", actor: "Ada" } });
+        await approveFinding(world, statusId, runId);
+        await send(world, statusId);
+      }
+      const other = await approvedInvoice("mismatch-other");
+      const elsewhere = await approvedFinding(other, "20.00");
+      await send(other, elsewhere.statusId);
+      for (const wrong of [...(await sends(theirs.statusId)), ...(await sends(elsewhere.statusId))]) {
+        await expect(accept(world, mine.statusId, "5.00", wrong)).rejects.toThrow("That reply does not answer a send of this finding.");
+        await expect(
+          app.query(
+            `SELECT record_finding_reply($1::uuid, $2::uuid, $3::uuid, 'rejected', 'reply', NULL, 'sub-ada', 'Ada')`,
+            [world.customerId, mine.statusId, wrong],
+          ),
+        ).rejects.toThrow("That reply does not answer a send of this finding.");
+      }
+      // A send from another customer's status, named under that customer, is refused for this status too.
+      await expect(
+        app.query(`SELECT acceptance_cap($1::uuid, $2::uuid, $3::uuid)`, [other.customerId, mine.statusId, (await sends(elsewhere.statusId))[0]]),
+      ).rejects.toThrow();
+      expect(await statusOf(mine.statusId)).toBe("disputed");
+    });
+
+    it("changes the carrier on an approved invoice through the revision-checked path, and the next approval moves every reader", async () => {
+      const world = await approvedInvoice("carrier-change");
+      const before = await revision(world.invoiceId);
+      const firstEvent = await currentEvent(world.invoiceId);
+      expect(await setBillingParty(world.invoiceId, before, "sample_line", false)).toEqual({ message: "That carrier is already approved." });
+      expect(await setBillingParty(world.invoiceId, String(Number(before) - 1), "cobalt_line", false)).toEqual({
+        message: "This invoice changed. Reload it and try again.",
+      });
+      expect(await isApproved(world)).toBe(true);
+      expect(await setBillingParty(world.invoiceId, before, "cobalt_line", false)).toEqual({ message: "" });
+      // The revision moved once, which clears the approval the way a correction does.
+      expect(await revision(world.invoiceId)).toBe(String(Number(before) + 1));
+      expect(await isApproved(world)).toBe(false);
+      const loaded = await readInvoice(sqlOf(app), world.invoiceId);
+      if (loaded === null) throw new Error("missing invoice");
+      expect((await readBillingChoice(sqlOf(app), loaded)).chosenPartyId).toBe("cobalt_line");
+
+      // The normal Approve records the new carrier.
+      expect(await approveInvoice(world.invoiceId, await revision(world.invoiceId), "cobalt_line", world.version)).toEqual({ message: "" });
+      const secondEvent = await currentEvent(world.invoiceId);
+      expect(secondEvent.id).not.toBe(firstEvent.id);
+      expect(secondEvent.payload.party_id).toBe("cobalt_line");
+      const reloaded = await readInvoice(sqlOf(app), world.invoiceId);
+      expect(reloaded?.approval?.party_id).toBe("cobalt_line");
+      expect(await billerParty(world.invoiceId)).toBe("cobalt_line");
+      const listed = (await listInvoices())?.find((row) => row.id === world.invoiceId);
+      expect(listed?.approvedAt).toBe(secondEvent.payload.decided_at);
+      const run = await latestRun(world.customerId);
+      const report = await prepareReport(sqlOf(app), world.customerId, { rulesRunId: run.id, firmVersion: 1, actor: "Ada" }, async () =>
+        new Uint8Array(),
+      );
+      expect(report.build.invoices.map((invoice) => invoice.partyId)).toEqual(["cobalt_line"]);
+    });
+
+    it("keeps element actions open after approval, and saving one clears the approval", async () => {
+      const world = await approvedInvoice("element-after");
+      expect(await isApproved(world)).toBe(true);
+      const command = { kind: "element", key: "bl_number", action: "correct", text: "BL-CORRECTED-1", page: 1 };
+      expect(await reviewAction(world.invoiceId, await revision(world.invoiceId), command)).toEqual({ message: "" });
+      expect(await isApproved(world)).toBe(false);
+      const invoice = await owner.query<{ approved_revision: string; review_revision: string }>(
+        `SELECT approved_revision::text AS approved_revision, review_revision::text AS review_revision FROM "Invoice" WHERE id = $1`,
+        [world.invoiceId],
+      );
+      expect(Number(invoice.rows[0]?.review_revision)).toBeGreaterThan(Number(invoice.rows[0]?.approved_revision));
+    });
+
+    it("moves eligibility once on a carrier change, and publish, report export, and the run check refuse until the checks run again", async () => {
+      const world = await approvedInvoice("carrier-eligibility");
+      const run = await insertFreshRun(world.customerId);
+      const check = (runId: string) =>
+        app.query(`SELECT assert_fresh_rules_run($1::uuid, $2::uuid, 'Run the checks again first', NULL)`, [world.customerId, runId]);
+      const publish = (runId: string) =>
+        app.query(`INSERT INTO "AuditEvent" (customer_id, actor, action, payload) VALUES ($1, 'Ada', 'results_published', $2::jsonb)`, [
+          world.customerId,
+          JSON.stringify({ processing_run_id: runId }),
+        ]);
+      const firm = await owner.query<{ id: string }>(
+        `INSERT INTO "FirmProfileVersion" (version, firm_name, city_state, reply_to, signer_name, signer_title, created_by)
+         VALUES (900, 'Firm', 'New Haven, CT', 'a@example.com', 'Signer', 'Principal', 'seed')
+         ON CONFLICT (version) DO UPDATE SET version = EXCLUDED.version RETURNING id`,
+      );
+      const exportReport = (runId: string) =>
+        app.query(
+          `INSERT INTO "ReportExport" (
+             customer_id, processing_run_id, firm_profile_id, report_number, series, year, sequence,
+             settings_version, firm_version, convention, pdf_sha256, csv_sha256, pdf_key, csv_key, created_by
+           ) VALUES ($1, $2, $3, 'TMR-2026-901', 'TMR', 2026, 901, 1, 900, 'day1', $4, $4, 'r.pdf', 'r.csv', 'Ada')`,
+          [world.customerId, runId, firm.rows[0]?.id, "b".repeat(64)],
+        );
+      await check(run);
+
+      const before = BigInt(await eligibility(world.customerId));
+      expect(await setBillingParty(world.invoiceId, await revision(world.invoiceId), "cobalt_line", false)).toEqual({ message: "" });
+      expect(BigInt(await eligibility(world.customerId)) - before).toBe(1n);
+      await expect(check(run)).rejects.toThrow("Run the checks again first");
+      await expect(publish(run)).rejects.toThrow("Checks have not run on every approved invoice. Run checks again.");
+      await expect(exportReport(run)).rejects.toThrow("Checks have not run on every approved invoice. Run checks again.");
+      // Eligibility moved only from the carrier change, not again from anything the refusals did.
+      expect(BigInt(await eligibility(world.customerId)) - before).toBe(1n);
+
+      const rerun = await insertFreshRun(world.customerId);
+      await check(rerun);
+      await publish(rerun);
+      await exportReport(rerun);
+    });
+
+    it("lets dd_app move accepted to realized only after a qualifying ledger entry, and approved to dropped only when not found", async () => {
+      const world = await approvedInvoice("direct-guards");
+      const accepted = await approvedFinding(world, "20.00");
+      await send(world, accepted.statusId);
+      await accept(world, accepted.statusId, "20.00");
+      const realize = () => app.query(`UPDATE "FindingStatus" SET status = 'realized' WHERE id = $1`, [accepted.statusId]);
+      const entry = (kind: string) =>
+        app.query(
+          `INSERT INTO "LedgerEntry" (customer_id, finding_status_id, amount, currency, kind, recorded_by, proof_ref)
+           VALUES ($1, $2, 20.00, 'USD', $3, 'Ada', 'Remittance 44')`,
+          [world.customerId, accepted.statusId, kind],
+        );
+      const refusedRealize = "A finding is realized only after a refund, credit, or prepayment reduction is recorded.";
+      await expect(realize()).rejects.toThrow(refusedRealize);
+      // An entry that is not a refund, credit, or prepayment reduction does not count.
+      await entry("claimed");
+      await expect(realize()).rejects.toThrow(refusedRealize);
+      expect(await statusOf(accepted.statusId)).toBe("accepted");
+      await entry("refund_confirmed");
+      await realize();
+      expect(await statusOf(accepted.statusId)).toBe("realized");
+
+      const other = await approvedInvoice("direct-guards-drop");
+      const approved = await approvedFinding(other, "20.00");
+      const drop = () => app.query(`UPDATE "FindingStatus" SET status = 'dropped' WHERE id = $1`, [approved.statusId]);
+      await expect(drop()).rejects.toThrow("An approved finding can be dropped only when the latest checks no longer find it.");
+      expect(await statusOf(approved.statusId)).toBe("approved");
+      // A failed run is waiting, not not_found.
+      await insertFailedRun(other.customerId);
+      await expect(drop()).rejects.toThrow("An approved finding can be dropped only when the latest checks no longer find it.");
+      await insertFreshRun(other.customerId);
+      expect((await readAuthorization(sqlOf(app), other.customerId, approved.statusId))?.state).toBe("not_found");
+      await drop();
+      expect(await statusOf(approved.statusId)).toBe("dropped");
+    });
+
+    it("sends when only the other convention's row is outside the time limit", async () => {
+      const world = await approvedInvoice("send-convention");
+      const runId = await insertFreshRun(world.customerId);
+      const statusId = await linkStatus(world);
+      await insertFinding(world, runId, statusId, { amount: "20.00", convention: "day1", timeLimit: "expired" });
+      await insertFinding(world, runId, statusId, { amount: "20.00", convention: "day0", timeLimit: "open" });
+      await transitionFinding(sqlOf(app), { customerId: world.customerId, findingStatusId: statusId, step: { to: "validated", actor: "Ada" } });
+      await approveFinding(world, statusId, runId);
+      await send(world, statusId);
+      expect(await statusOf(statusId)).toBe("disputed");
+      expect(await sends(statusId)).toHaveLength(1);
+    });
+
+    it("refuses approve_finding called as dd_app with an older run, before changing anything", async () => {
+      const world = await approvedInvoice("approve-old-run");
+      const shown = await insertFreshRun(world.customerId);
+      const statusId = await linkStatus(world);
+      await insertFinding(world, shown, statusId, { amount: "20.00" });
+      await transitionFinding(sqlOf(app), { customerId: world.customerId, findingStatusId: statusId, step: { to: "validated", actor: "Ada" } });
+      const newer = await insertFreshRun(world.customerId);
+      await insertFinding(world, newer, statusId, { amount: "20.00" });
+      const fields = () =>
+        owner.query(
+          `SELECT status, approved_convention, approved_by, approval_source, instruction_note,
+                  authorized_amount::text AS authorized_amount, authorized_run_id
+           FROM "FindingStatus" WHERE id = $1`,
+          [statusId],
+        );
+      const before = (await fields()).rows[0];
+      await expect(
+        app.query(`SELECT approve_finding($1::uuid, $2::uuid, $3::uuid, $4, $5, 'day0', 'customer', 'Email from Harbor')`, [
+          world.customerId,
+          statusId,
+          shown,
+          ADA.sub,
+          ADA.name,
+        ]),
+      ).rejects.toThrow("Run the checks again first");
+      expect(before?.status).toBe("validated");
+      expect((await fields()).rows[0]).toEqual(before);
+      expect(await authorizationRows(statusId)).toEqual([]);
+    });
   });
 
   // ---------------------------------------------------------------------------
@@ -574,23 +965,29 @@ describe("approve command", () => {
     return world;
   }
 
-  async function approvedInvoice(name: string): Promise<World> {
+  async function approvedInvoice(name: string, partyId = "sample_line"): Promise<World> {
     const world = await readyInvoice(name);
+    if (partyId !== "sample_line") await chooseParty(world, partyId);
     const approved = await recordApproval(sqlOf(app), {
       invoiceId: world.invoiceId,
       reviewer: ADA,
       expectedRevision: Number(await revision(world.invoiceId)),
-      partyId: "sample_line",
+      partyId,
       settingsVersion: world.version,
     });
     expect(approved).toEqual({ ok: true });
     return world;
   }
 
-  async function approvedFinding(world: World, amount: string, lineKey = "ln_1"): Promise<{ statusId: string; findingId: string }> {
+  async function approvedFinding(
+    world: World,
+    amount: string,
+    lineKey = "ln_1",
+    fields: FindingFields = {},
+  ): Promise<{ statusId: string; findingId: string }> {
     const runId = await insertFreshRun(world.customerId);
     const statusId = await linkStatus(world, lineKey);
-    const findingId = await insertFinding(world, runId, statusId, { amount, lineIds: lineKey.split("|") });
+    const findingId = await insertFinding(world, runId, statusId, { amount, lineIds: lineKey.split("|"), ...fields });
     await transitionFinding(sqlOf(app), { customerId: world.customerId, findingStatusId: statusId, step: { to: "validated", actor: "Ada" } });
     await approveFinding(world, statusId, runId);
     return { statusId, findingId };
@@ -634,17 +1031,17 @@ describe("approve command", () => {
     world: World,
     runId: string,
     statusId: string,
-    input: { amount: string; currency?: string; evidence?: unknown[]; lineIds?: string[]; expected?: string; actual?: string },
+    input: { amount: string; currency?: string; evidence?: unknown[]; lineIds?: string[]; expected?: string; actual?: string } & FindingFields,
   ): Promise<string> {
     const row = await owner.query<{ id: string }>(
       `INSERT INTO "Finding" (
          customer_id, invoice_id, processing_run_id, rule, rule_version, ground,
          citations, line_ids, expected, actual, disputable_amount, currency, evidence, explain, convention, finding_status_id,
-         time_limit, defense_only, party_kind
+         time_limit, defense_only, party_kind, file_by
        ) VALUES (
          $1, $2, $3, 'R3', 1, 'billing_error',
-         '["46 CFR 541.7"]'::jsonb, $4::jsonb, $9, $10, $6::numeric, $7, $5::jsonb, 'day0', 'day0', $8,
-         'open', false, 'ocean_carrier'
+         '["46 CFR 541.7"]'::jsonb, $4::jsonb, $9, $10, $6::numeric, $7, $5::jsonb, $15, $15, $8,
+         $11, $12, $13, $14::date
        ) RETURNING id`,
       [
         world.customerId,
@@ -657,6 +1054,11 @@ describe("approve command", () => {
         statusId,
         input.expected ?? "free",
         input.actual ?? "billed",
+        input.timeLimit ?? "open",
+        input.defenseOnly ?? false,
+        input.partyKind ?? "ocean_carrier",
+        input.fileBy ?? null,
+        input.convention ?? "day0",
       ],
     );
     return required(row.rows[0]?.id);
@@ -718,12 +1120,29 @@ describe("approve command", () => {
     });
   }
 
-  async function accept(world: World, statusId: string, agreedAmount: string): Promise<void> {
+  /** Records an acceptance of one send. Without a send named, the latest one. */
+  async function accept(world: World, statusId: string, agreedAmount: string, findingSubmissionId?: string): Promise<void> {
     await transitionFinding(sqlOf(app), {
       customerId: world.customerId,
       findingStatusId: statusId,
-      step: { to: "accepted", actor: "Ada", replyRef: `reply-${randomUUID()}`, agreedAmount },
+      step: {
+        to: "accepted",
+        actor: "Ada",
+        sub: ADA.sub,
+        findingSubmissionId: findingSubmissionId ?? (await sends(statusId)).at(-1) ?? randomUUID(),
+        replyRef: `reply-${randomUUID()}`,
+        agreedAmount,
+      },
     });
+  }
+
+  /** The finding's sends, oldest first. */
+  async function sends(statusId: string): Promise<string[]> {
+    const rows = await owner.query<{ id: string }>(
+      `SELECT id FROM "FindingSubmission" WHERE finding_status_id = $1 ORDER BY sent_at, id`,
+      [statusId],
+    );
+    return rows.rows.map((row) => row.id);
   }
 
   async function correct(world: World, reviewer: { name: string; sub: string }): Promise<void> {
