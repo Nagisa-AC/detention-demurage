@@ -173,7 +173,13 @@ describe("H2c-1 review actions", () => {
     );
     expect(acks.rows[0]?.n).toBe("20");
     await expect(
-      app.query(`SELECT approve_invoice($1::uuid, $2::uuid, $3)`, [world.customerId, invoiceId, ADA.sub]),
+      app.query(`SELECT approve_invoice($1::uuid, $2::uuid, $3, $4, $5::bigint, 'sample_line', 1)`, [
+        world.customerId,
+        invoiceId,
+        ADA.sub,
+        ADA.name,
+        await revision(invoiceId),
+      ]),
     ).rejects.toThrow(PAUSE);
     const approved = await owner.query<{ approved_revision: string | null }>(
       `SELECT approved_revision::text AS approved_revision FROM "Invoice" WHERE id = $1`,

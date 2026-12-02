@@ -22,7 +22,8 @@ import { assembleRead } from "../../dd-worker/src/read";
 import { pagesFromFixture, textOf } from "../../dd-worker/src/synthetic-pages";
 import { appDatabaseUrl, testDatabaseUrl } from "./db/guard";
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./db/test-role";
-import { disputeFromSendGate, readFindingMismatches, transitionFinding } from "./finding-status";
+import { seedApproval } from "./db/test-approval";
+import { disputeFromSendGate, readFindingMismatches, reauthorizeFinding, transitionFinding } from "./finding-status";
 import { saveReissueChoice } from "./reissue";
 import { saveUnpaidMark } from "./unpaid";
 import type { ReviewSql } from "./review-data";
@@ -72,7 +73,7 @@ describe("reissue links", () => {
     await owner.query(`TRUNCATE TABLE
       "InvoiceUnpaid", "InvoiceReissue", "DocumentConflict", "ContainerEvent", "EvidenceTrip", "Evidence",
       "ChargeAllocation", "ContainerTrip", "Shipment",
-      "FindingAuthorization", "PageAcknowledgement", "ElementConflictPick", "HeaderFieldEvent",
+      "FindingSubmission", "FindingAuthorization", "PageAcknowledgement", "ElementConflictPick", "HeaderFieldEvent",
       "ReportExport", "Finding", "FindingStatus", "ProcessingRun",
       "ChargeLineVersion", "ChargeLineOrigin", "ElementValueVersion", "ElementValueOrigin",
       "ChargeLine", "ElementValue", "Invoice",
@@ -380,6 +381,7 @@ describe("reissue links", () => {
         customerId: world.customerId,
         findingStatusId: randomUUID(),
         actor: "Send gate",
+        sub: "sub-send-gate",
         submissionId: required(submission.rows[0]?.id),
       }),
     ).rejects.toThrow("Approval is paused while review checks are updated.");
@@ -390,6 +392,7 @@ describe("reissue links", () => {
           customerId: world.customerId,
           findingStatusId: randomUUID(),
           actor: "Send gate",
+          sub: "sub-send-gate",
           submissionId: required(submission.rows[0]?.id),
         }),
       ).rejects.toThrow("Run the checks again first");
@@ -498,6 +501,7 @@ describe("reissue links", () => {
         customerId: ready.customerId,
         findingStatusId: ready.statusId,
         actor: "Send gate",
+        sub: "sub-send-gate",
         submissionId,
       }).then(
         () => "sent" as const,
@@ -541,6 +545,7 @@ describe("reissue links", () => {
         customerId: ready.customerId,
         findingStatusId: ready.statusId,
         actor: "Send gate",
+        sub: "sub-send-gate",
         submissionId,
       }).then(
         () => "sent" as const,
@@ -625,7 +630,7 @@ describe("reissue links", () => {
        WHERE invoice_id = $1`,
       [invoice.invoiceId],
     );
-    await owner.query(`UPDATE "Invoice" SET approved_revision = review_revision WHERE id = $1`, [invoice.invoiceId]);
+    await reapprove(world.customerId, invoice.invoiceId);
     const note = "Ada said the carrier portal still shows this invoice open";
     expect(await saveUnpaidMark(sqlOf(app), { invoiceId: invoice.invoiceId, note, actor: "Ada", withdraw: false })).toEqual({ ok: true });
     expect(await saveUnpaidMark(sqlOf(app), { invoiceId: invoice.invoiceId, note, actor: "Ada", withdraw: true })).toEqual({ ok: true });
@@ -830,7 +835,7 @@ async function approveFinding(customerId: string, statusId: string): Promise<voi
   await transitionFinding(sqlOf(app), {
     customerId,
     findingStatusId: statusId,
-    step: { to: "approved", actor: "Harbor", source: "customer", convention: "day1" },
+    step: { to: "approved", actor: "Ada", sub: "sub-ada", source: "customer", convention: "day1", instructionNote: "Email from Harbor" },
   });
 }
 
@@ -843,81 +848,48 @@ async function insertSubmission(customerId: string): Promise<string> {
 }
 
 async function insertCountingApproval(customerId: string, payload: unknown): Promise<void> {
-  await owner.query("BEGIN");
-  try {
-    await owner.query("SET LOCAL session_replication_role = replica");
-    await owner.query(
-      `INSERT INTO "AuditEvent" (customer_id, actor, action, payload) VALUES ($1, 'Ada', 'review_decision', $2::jsonb)`,
-      [customerId, JSON.stringify(payload)],
-    );
-    const body = payload as { document_hash?: string; invoice_id?: string };
-    if (typeof body.document_hash === "string") {
-      await owner.query(
-        `UPDATE "Invoice" i
-         SET approved_revision = i.review_revision
-         FROM "Document" d
-         WHERE d.id = i.document_id AND d.customer_id = i.customer_id
-           AND i.customer_id = $1 AND d.sha256 = $2
-           AND ($3::uuid IS NULL OR i.id = $3::uuid)`,
-        [customerId, body.document_hash, body.invoice_id ?? null],
-      );
-    }
-    await owner.query("COMMIT");
-  } catch (error) {
-    await owner.query("ROLLBACK");
-    throw error;
-  }
+  await seedApproval(owner, customerId, payload);
 }
 
+/** Approves the invoice again at its current revision, with a new approval event. */
+async function reapprove(customerId: string, invoiceId: string): Promise<void> {
+  const hash = await owner.query<{ sha256: string }>(
+    `SELECT d.sha256 FROM "Invoice" i JOIN "Document" d ON d.id = i.document_id WHERE i.id = $1`,
+    [invoiceId],
+  );
+  const current = await owner.query<{ approval: Record<string, unknown> | null }>(
+    `SELECT payload AS approval FROM "AuditEvent" e JOIN "Invoice" i ON i.approved_event_id = e.id WHERE i.id = $1`,
+    [invoiceId],
+  );
+  await insertCountingApproval(customerId, {
+    ...(current.rows[0]?.approval ?? {}),
+    document_hash: required(hash.rows[0]?.sha256),
+    invoice_id: invoiceId,
+    outcome: "approved",
+    review_policy: "review-v1",
+  });
+}
+
+/** Approval authorizes the claim. A later run that changed it needs a re-authorization before a send. */
 async function authorizeFinding(customerId: string, statusId: string): Promise<void> {
-  const finding = await owner.query<{
-    id: string;
-    processing_run_id: string;
-    amount: string;
-    currency: string;
-    line_ids: unknown;
-    evidence: unknown;
-    expected: string;
-    actual: string;
-    contract_version_id: string | null;
-    time_limit: string | null;
-    file_by: string | null;
-    convention: string;
-  }>(
-    `SELECT f.id, f.processing_run_id, f.disputable_amount::text AS amount, f.currency, f.convention,
-            f.line_ids, f.evidence, f.expected, f.actual, f.contract_version_id, f.time_limit,
-            f.file_by::text AS file_by
-     FROM "Finding" f
-     JOIN "FindingStatus" s ON s.id = f.finding_status_id AND s.approved_convention = f.convention
-     JOIN "ProcessingRun" r ON r.id = f.processing_run_id
-     WHERE f.customer_id = $1 AND f.finding_status_id = $2
-     ORDER BY r.finished_at DESC, r.id DESC
-     LIMIT 1`,
-    [customerId, statusId],
+  const state = await app.query<{ state: string | null; run: string | null }>(
+    `SELECT authorization_state(s.customer_id, s.id, s.approved_convention) AS state,
+            (SELECT r.id FROM "ProcessingRun" r
+             WHERE r.customer_id = s.customer_id AND r.kind = 'rules' AND r.finished_at IS NOT NULL
+             ORDER BY r.finished_at DESC, r.id DESC LIMIT 1) AS run
+     FROM "FindingStatus" s WHERE s.id = $1 AND s.customer_id = $2`,
+    [statusId, customerId],
   );
-  const row = finding.rows[0];
-  if (row === undefined || (row.convention !== "day0" && row.convention !== "day1")) return;
-  await app.query(
-    `SELECT set_finding_authorization($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6::numeric, $7, $8::jsonb)`,
-    [
-      customerId,
-      statusId,
-      row.processing_run_id,
-      row.id,
-      row.convention,
-      row.amount,
-      row.currency,
-      JSON.stringify({
-        line_ids: row.line_ids,
-        evidence: row.evidence,
-        expected: row.expected,
-        actual: row.actual,
-        contract_version_id: row.contract_version_id,
-        time_limit: row.time_limit,
-        file_by: row.file_by,
-      }),
-    ],
-  );
+  const row = state.rows[0];
+  if (row?.state !== "changed" || row.run === null) return;
+  await reauthorizeFinding(sqlOf(app), {
+    customerId,
+    findingStatusId: statusId,
+    runId: row.run,
+    reviewer: { name: "Ada", sub: "sub-ada" },
+    source: "customer",
+    reference: "Email from Harbor",
+  });
 }
 
 async function sendFinding(customerId: string, statusId: string): Promise<void> {
@@ -925,6 +897,7 @@ async function sendFinding(customerId: string, statusId: string): Promise<void> 
     customerId,
     findingStatusId: statusId,
     actor: "Send gate",
+    sub: "sub-send-gate",
     submissionId: await insertSubmission(customerId),
   });
 }

@@ -5,7 +5,6 @@ import {
   ReviewError,
   carryDecisions,
   confirmedAbsentFromStore,
-  decisionApproves,
   isConfirmedAbsent,
   savedDecisionSchema,
   startReview,
@@ -109,20 +108,6 @@ export function readDecisions(payloads: readonly unknown[], documentHash: string
     decisions.push(parsed.data);
   }
   return decisions;
-}
-
-/** Current approval: the stored revision still matches, and a review-v1 event covers this invoice. */
-export function isApproved(input: {
-  approvedRevision: string | null;
-  reviewRevision: string;
-  decisions: readonly SavedDecision[];
-  invoiceId?: string;
-}): boolean {
-  if (input.approvedRevision === null || input.approvedRevision !== input.reviewRevision) return false;
-  return input.decisions.some((decision) => {
-    if (!decisionApproves(decision)) return false;
-    return decision.invoice_id === undefined || input.invoiceId === undefined || decision.invoice_id === input.invoiceId;
-  });
 }
 
 /**
@@ -256,37 +241,6 @@ export function buildDecision(input: {
     return keepUnreadable(input, stored, packed.record, invoice);
   }
   return correctElement(input, input.command.text, stored, packed.record, invoice);
-}
-
-export function approvalDecision(input: {
-  documentHash: string;
-  header: ReviewHeader;
-  rows: readonly StoredElement[];
-  prior: readonly SavedDecision[];
-  approved: boolean;
-  acknowledgedPages: readonly number[];
-  actor: string;
-  at: string;
-}): SavedDecision {
-  if (input.approved) throw new ReviewError("This invoice is already approved.");
-  if (!pagesCovered(input.acknowledgedPages, input.header.pageCount)) {
-    throw new ReviewError("View every page before approving.");
-  }
-  const current = presentReview({
-    documentHash: input.documentHash,
-    header: input.header,
-    rows: input.rows,
-    decisions: [],
-  });
-  if (current.elements.some((element) => element.needsDecision)) {
-    throw new ReviewError("Every flagged element needs a decision.");
-  }
-  const packed = elementRecord(input.rows);
-  const session = openSession({ ...input, elements: packed.record, prior: input.prior });
-  session.approveLines();
-  const decision = taken(session);
-  if (decision.outcome !== "approved") throw new ReviewError("The invoice was not approved.");
-  return decision;
 }
 
 export type QueueInvoice = {

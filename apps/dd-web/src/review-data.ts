@@ -6,21 +6,23 @@ import {
   billingPartyListed,
   customerConfigSchema,
   ReviewError,
-  savedDecisionSchema,
   type CustomerConfig,
   type SavedDecision,
 } from "dd-core";
 import {
+  approvalOf,
   latestParty,
   partyInConfig,
   partyOptions,
   shownPartyId,
   type BillingPartyPayload,
+  type CurrentApproval,
   type PartyOption,
 } from "./billing-party";
 import { readFindingMismatches } from "./finding-status";
+import { reviewMessage } from "./review-actions";
+import type { Reviewer } from "./session";
 import {
-  approvalDecision,
   manualEntries,
   readDecisions,
   rereadNotes,
@@ -69,6 +71,8 @@ export type LoadedInvoice = {
   lines: ChargeLineView[];
   decisions: SavedDecision[];
   approved: boolean;
+  /** The current approval's event payload, from current_approval(). Null when not currently approved. */
+  approval: CurrentApproval | null;
 };
 
 type HeaderRow = {
@@ -83,10 +87,12 @@ type HeaderRow = {
   sha256: string;
   review_revision: string;
   approved: boolean;
+  approval: unknown;
 };
 
 const NOT_FOUND = "That invoice was not found.";
 const NO_SETTINGS = "This customer has no settings.";
+const NO_SETTINGS_YET = "No settings yet. Add them in customer settings.";
 const NO_PARTY = "Choose a billing party before approving.";
 const NOT_IN_SETTINGS = "That billing party is not in the current settings.";
 const ALREADY_SET = "A billing party is already set.";
@@ -94,6 +100,8 @@ const NOT_APPROVED = "That invoice is not approved.";
 
 export type BillingChoice = {
   options: PartyOption[];
+  /** The settings version the options came from. The approve form sends it back. Null with no settings. */
+  settingsVersion: number | null;
   chosenPartyId: string | null;
   canBackfill: boolean;
   /** The chosen party is not named in the current settings. Null when it is, or when none is chosen. */
@@ -213,7 +221,7 @@ export async function readInvoice(sql: ReviewSql, invoiceId: string): Promise<Lo
   const header = await sql.query<HeaderRow>(
     `SELECT i.customer_id, i.invoice_number, i.billing_party, i.billed_party, i.currency,
             i.invoice_date::text AS invoice_date, i.page_count, i.review_revision::text AS review_revision, invoice_is_approved(i.customer_id, i.id) AS approved,
-            c.display_name, d.sha256
+            current_approval(i.customer_id, i.id) AS approval, c.display_name, d.sha256
      FROM "Invoice" i
      JOIN "Customer" c ON c.id = i.customer_id
      JOIN "Document" d ON d.id = i.document_id
@@ -225,53 +233,41 @@ export async function readInvoice(sql: ReviewSql, invoiceId: string): Promise<Lo
   return loadBody(sql, invoiceId, row);
 }
 
+/**
+ * Approves through approve_invoice, which re-checks the revision, readiness, and carrier under the customer lock.
+ * The checks here are early messages only.
+ */
 export async function recordApproval(
   sql: ReviewSql,
-  input: { invoiceId: string; actor: string; reviewerSub: string; at: string },
+  input: { invoiceId: string; reviewer: Reviewer; expectedRevision: number; partyId: string; settingsVersion: number },
 ): Promise<{ ok: true } | { ok: false; message: string }> {
   if (approvalPaused()) return { ok: false, message: APPROVAL_PAUSED };
+  const partyId = input.partyId.trim();
+  if (partyId === "") return { ok: false, message: NO_PARTY };
+  const found = await sql.query<{ customer_id: string }>(`SELECT customer_id FROM "Invoice" WHERE id = $1::uuid`, [
+    input.invoiceId,
+  ]);
+  const customerId = found.rows[0]?.customer_id;
+  if (customerId === undefined) return { ok: false, message: NOT_FOUND };
+  const settings = await currentSettings(sql, customerId);
+  if (settings === null) return { ok: false, message: NO_SETTINGS_YET };
+  if (settings.version !== input.settingsVersion || !partyInConfig(settings.config, partyId)) {
+    return { ok: false, message: NOT_IN_SETTINGS };
+  }
   try {
-    await sql.query("BEGIN");
-    const locked = await lockInvoice(sql, input.invoiceId);
-    if (locked === null) {
-      await sql.query("ROLLBACK");
-      return { ok: false, message: NOT_FOUND };
-    }
-    const body = await loadBody(sql, input.invoiceId, locked);
-    // The pages come from this reviewer's saved acknowledgements, never from the browser.
-    const acknowledged = await sql.query<{ page: number }>(
-      `SELECT a.page FROM "PageAcknowledgement" a
-       JOIN "Invoice" i ON i.id = a.invoice_id
-       WHERE a.invoice_id = $1::uuid AND a.reviewer_sub = $2
-         AND a.extraction_id::text = i.extraction_record->>'extraction_id'`,
-      [input.invoiceId, input.reviewerSub],
-    );
-    const decision = approvalDecision({
-      documentHash: body.documentHash,
-      header: headerOf(body),
-      rows: body.rows,
-      prior: body.decisions,
-      approved: body.approved,
-      acknowledgedPages: acknowledged.rows.map((row) => row.page),
-      actor: input.actor,
-      at: input.at,
-    });
-    const settings = await currentSettings(sql, body.customerId);
-    if (settings === null) throw new ReviewError(NO_SETTINGS);
-    const chosen = latestParty(await partyEventRows(sql, body.customerId), input.invoiceId);
-    if (chosen === null) throw new ReviewError(NO_PARTY);
-    if (!partyInConfig(settings.config, chosen.party_id)) throw new ReviewError(NOT_IN_SETTINGS);
-    const stamped = savedDecisionSchema.parse({
-      ...decision,
-      party_id: chosen.party_id,
-      settings_version: settings.version,
-    });
-    await insertDecision(sql, body.customerId, input.actor, input.at, stamped);
-    await sql.query("COMMIT");
+    await sql.query(`SELECT approve_invoice($1::uuid, $2::uuid, $3, $4, $5::bigint, $6, $7::integer)`, [
+      customerId,
+      input.invoiceId,
+      input.reviewer.sub,
+      input.reviewer.name,
+      input.expectedRevision,
+      partyId,
+      input.settingsVersion,
+    ]);
     return { ok: true };
   } catch (error) {
-    await rollback(sql);
-    if (error instanceof ReviewError) return { ok: false, message: error.message };
+    const message = reviewMessage(error);
+    if (message !== null) return { ok: false, message };
     throw error;
   }
 }
@@ -301,8 +297,7 @@ export async function recordBillingParty(
       return { ok: false, message: NOT_IN_SETTINGS };
     }
     const existing = latestParty(await partyEventRows(sql, body.customerId), input.invoiceId);
-    const approval = body.decisions.find((decision) => decision.outcome === "approved");
-    const hasParty = existing !== null || approval?.party_id !== undefined;
+    const hasParty = existing !== null || typeof body.approval?.party_id === "string";
     if (input.backfill) {
       if (!body.approved) {
         await sql.query("ROLLBACK");
@@ -334,9 +329,10 @@ export async function recordBillingParty(
 export async function readBillingChoice(sql: ReviewSql, invoice: LoadedInvoice): Promise<BillingChoice> {
   const settings = await currentSettings(sql, invoice.customerId);
   const events = await partyEventRows(sql, invoice.customerId);
-  const chosenPartyId = shownPartyId(invoice.id, invoice.decisions, events);
+  const chosenPartyId = shownPartyId(invoice.id, invoice.approval, events);
   return {
     options: settings === null ? [] : partyOptions(settings.config),
+    settingsVersion: settings?.version ?? null,
     chosenPartyId,
     canBackfill: invoice.approved && chosenPartyId === null,
     partyNote:
@@ -346,21 +342,11 @@ export async function readBillingChoice(sql: ReviewSql, invoice: LoadedInvoice):
   };
 }
 
-function headerOf(invoice: LoadedInvoice) {
-  return {
-    invoiceNumber: invoice.invoiceNumber,
-    billingParty: invoice.billingParty,
-    billedParty: invoice.billedParty,
-    currency: invoice.currency,
-    pageCount: invoice.pageCount,
-  };
-}
-
 async function lockInvoice(sql: ReviewSql, invoiceId: string): Promise<HeaderRow | null> {
   const header = await sql.query<HeaderRow>(
     `SELECT i.customer_id, i.invoice_number, i.billing_party, i.billed_party, i.currency,
             i.invoice_date::text AS invoice_date, i.page_count, i.review_revision::text AS review_revision, invoice_is_approved(i.customer_id, i.id) AS approved,
-            c.display_name, d.sha256
+            current_approval(i.customer_id, i.id) AS approval, c.display_name, d.sha256
      FROM "Invoice" i
      JOIN "Customer" c ON c.id = i.customer_id
      JOIN "Document" d ON d.id = i.document_id
@@ -433,21 +419,8 @@ async function loadBody(sql: ReviewSql, invoiceId: string, row: HeaderRow): Prom
     })),
     decisions,
     approved: row.approved === true,
+    approval: row.approved === true ? approvalOf(row.approval) : null,
   };
-}
-
-async function insertDecision(
-  sql: ReviewSql,
-  customerId: string,
-  actor: string,
-  at: string,
-  decision: SavedDecision,
-): Promise<void> {
-  await sql.query(
-    `INSERT INTO "AuditEvent" (customer_id, at, actor, action, payload)
-     VALUES ($1, $2::timestamptz, $3, 'review_decision', $4::jsonb)`,
-    [customerId, at, actor, JSON.stringify(decision)],
-  );
 }
 
 async function insertParty(

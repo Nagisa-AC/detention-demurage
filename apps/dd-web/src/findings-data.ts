@@ -9,6 +9,7 @@ import {
   type CustomerConfig,
   type ElementKey,
 } from "dd-core";
+import { readAuthorization, type AuthorizationView } from "./finding-status";
 import { initials } from "./initials";
 import { loadLiveLinks } from "./reissue";
 import { loadLiveUnpaid } from "./unpaid";
@@ -118,6 +119,13 @@ export type FindingDetail = {
   defenseOnly: boolean;
   unknownReason: string | null;
   partyKind: string | null;
+  /** "Includes a line entered by <name> from page N", once per staff-entered line in this finding. */
+  staffLines: string[];
+  /** Dismissed line pieces that carried an amount. None of them is in any check or claim. */
+  dismissedPieces: string[];
+  findingStatusId: string | null;
+  /** The status's authorization, compared against the latest finished run only. */
+  authorization: AuthorizationView | null;
 };
 
 const ISO = /^\d{4}-\d{2}-\d{2}$/;
@@ -175,142 +183,192 @@ export async function readFindingsBoard(customerId: string): Promise<FindingsBoa
 }
 
 export async function readFindingDetail(customerId: string, findingId: string): Promise<FindingDetail | null> {
-  return withReviewDb(async (sql) => {
-    const found = await sql.query<{
-      id: string;
-      customer_name: string;
-      invoice_id: string;
-      invoice_number: string;
-      page_count: number;
-      sha256: string;
-      rule: string;
-      rule_version: number;
-      rule_set: string | null;
-      citations: unknown;
-      line_ids: unknown;
-      expected: string;
-      actual: string;
-      amount: string;
-      currency: string;
-      explain: string;
-      convention: string | null;
-      evidence: unknown;
-      time_limit: string | null;
-      file_by: string | null;
-      defense_only: boolean | null;
-      unknown_reason: string | null;
-      party_kind: string | null;
-      processing_run_id: string;
-      finished_at: Date;
-      page_records: unknown;
-    }>(
-      `SELECT f.id, c.display_name AS customer_name, f.invoice_id, i.invoice_number, i.page_count, d.sha256,
-              f.rule, f.rule_version, f.rule_set, f.citations, f.line_ids, f.expected, f.actual,
-              f.disputable_amount::text AS amount, f.currency, f.explain, f.convention, f.evidence,
-              f.time_limit, f.file_by::text AS file_by, f.defense_only, f.unknown_reason, f.party_kind,
-              f.processing_run_id, r.finished_at, r.page_records
-       FROM "Finding" f
-       JOIN "Invoice" i ON i.id = f.invoice_id
-       JOIN "Customer" c ON c.id = f.customer_id
-       JOIN "Document" d ON d.id = i.document_id
-       JOIN "ProcessingRun" r ON r.id = f.processing_run_id
-       WHERE f.id = $1 AND f.customer_id = $2`,
-      [findingId, customerId],
-    );
-    const row = found.rows[0];
-    if (row === undefined) return null;
-    const finding = toFinding(row);
-    const siblings = await sql.query<{
-      id: string;
-      rule: string;
-      line_ids: unknown;
-      expected: string;
-      actual: string;
-      amount: string;
-      convention: string | null;
-    }>(
-      `SELECT id, rule, line_ids, expected, actual, disputable_amount::text AS amount, convention
-       FROM "Finding"
-       WHERE processing_run_id = $1 AND invoice_id = $2 AND id <> $3`,
-      [row.processing_run_id, row.invoice_id, row.id],
-    );
-    const other = siblingAmount(
-      finding,
-      siblings.rows.map((item) => ({
-        rule: item.rule,
-        lineIds: stringList(item.line_ids),
-        expected: item.expected,
-        actual: item.actual,
-        amount: item.amount,
-        convention: item.convention === "day0" ? "day0" : "day1",
-      })),
-    );
-    const elements = await sql.query<{ element_key: string; state: string; text: string | null; value: string | null; page: number | null }>(
-      `SELECT element_key, state, text, value, page FROM "ElementValue" WHERE invoice_id = $1`,
-      [row.invoice_id],
-    );
-    const lines = await sql.query<{
-      line_id: string;
-      container: string;
-      charge: string;
-      charged_from: string;
-      charged_to: string;
-      days: number;
-      rate: string;
-      amount: string;
-    }>(
-      `SELECT line_id, container, charge, charged_from::text AS charged_from, charged_to::text AS charged_to,
-              days, rate::text AS rate, amount::text AS amount
-       FROM "ChargeLine" WHERE invoice_id = $1`,
-      [row.invoice_id],
-    );
-    const events = await sql.query<{ payload: unknown }>(
-      `SELECT payload FROM "AuditEvent"
-       WHERE customer_id = $1 AND action = 'review_decision'
-       ORDER BY at, id`,
-      [customerId],
-    );
-    const decisions = readDecisions(events.rows.map((event) => event.payload), row.sha256);
-    const approval = await sql.query<{ approved: boolean }>(
-      `SELECT invoice_is_approved($1::uuid, $2::uuid) AS approved`,
-      [customerId, row.invoice_id],
-    );
-    const approved = approval.rows[0]?.approved === true;
-    const linesApproved = approved;
-    const inputs = inputsOf(finding, elements.rows, lines.rows, decisions, approved, linesApproved);
-    const page = citedPage(finding, row.page_count);
-    const run = parseRun(row.page_records);
-    return {
-      id: finding.id,
-      customerName: row.customer_name,
-      invoiceId: row.invoice_id,
-      invoiceNumber: row.invoice_number,
-      pageCount: row.page_count,
-      page,
-      highlights: inputs.map((input) => input.value).filter((text) => text.length >= 3 && text !== "confirmed absent"),
-      title: checkCells([finding])[0]?.label.split(" · ")[0] ?? finding.rule,
-      rule: finding.rule,
-      ruleVersion: finding.ruleVersion,
-      ruleSetLabel: ruleSetText(row.rule_set),
-      citations: finding.citations,
-      explain: finding.explain,
-      expected: finding.expected,
-      actual: finding.actual,
-      amount: finding.amount,
-      currency: finding.currency,
-      convention: finding.convention === "day0" ? "day0" : "day1",
-      otherAmount: other.amount,
-      otherConvention: other.convention,
-      ranAt: row.finished_at.toISOString(),
-      settingsVersion: run.settingsVersion,
-      inputs,
-      timeLimit: finding.timeLimit ?? null,
-      fileBy: finding.fileBy ?? null,
-      defenseOnly: finding.defenseOnly === true,
-      unknownReason: finding.unknownReason ?? null,
-      partyKind: finding.partyKind ?? null,
-    };
-  });
+  const loaded = await withReviewDb((sql) => loadFindingDetail(sql, customerId, findingId));
+  return loaded ?? null;
+}
+
+export async function loadFindingDetail(sql: ReviewSql, customerId: string, findingId: string): Promise<FindingDetail | null> {
+  const found = await sql.query<{
+    id: string;
+    customer_name: string;
+    invoice_id: string;
+    invoice_number: string;
+    page_count: number;
+    sha256: string;
+    rule: string;
+    rule_version: number;
+    rule_set: string | null;
+    citations: unknown;
+    line_ids: unknown;
+    expected: string;
+    actual: string;
+    amount: string;
+    currency: string;
+    explain: string;
+    convention: string | null;
+    evidence: unknown;
+    time_limit: string | null;
+    file_by: string | null;
+    defense_only: boolean | null;
+    unknown_reason: string | null;
+    party_kind: string | null;
+    processing_run_id: string;
+    finished_at: Date;
+    page_records: unknown;
+    finding_status_id: string | null;
+    fragment_decisions: unknown;
+  }>(
+    `SELECT f.id, c.display_name AS customer_name, f.invoice_id, i.invoice_number, i.page_count, d.sha256,
+            f.rule, f.rule_version, f.rule_set, f.citations, f.line_ids, f.expected, f.actual,
+            f.disputable_amount::text AS amount, f.currency, f.explain, f.convention, f.evidence,
+            f.time_limit, f.file_by::text AS file_by, f.defense_only, f.unknown_reason, f.party_kind,
+            f.processing_run_id, r.finished_at, r.page_records, f.finding_status_id, i.fragment_decisions
+     FROM "Finding" f
+     JOIN "Invoice" i ON i.id = f.invoice_id
+     JOIN "Customer" c ON c.id = f.customer_id
+     JOIN "Document" d ON d.id = i.document_id
+     JOIN "ProcessingRun" r ON r.id = f.processing_run_id
+     WHERE f.id = $1 AND f.customer_id = $2`,
+    [findingId, customerId],
+  );
+  const row = found.rows[0];
+  if (row === undefined) return null;
+  const finding = toFinding(row);
+  const siblings = await sql.query<{
+    id: string;
+    rule: string;
+    line_ids: unknown;
+    expected: string;
+    actual: string;
+    amount: string;
+    convention: string | null;
+  }>(
+    `SELECT id, rule, line_ids, expected, actual, disputable_amount::text AS amount, convention
+     FROM "Finding"
+     WHERE processing_run_id = $1 AND invoice_id = $2 AND id <> $3`,
+    [row.processing_run_id, row.invoice_id, row.id],
+  );
+  const other = siblingAmount(
+    finding,
+    siblings.rows.map((item) => ({
+      rule: item.rule,
+      lineIds: stringList(item.line_ids),
+      expected: item.expected,
+      actual: item.actual,
+      amount: item.amount,
+      convention: item.convention === "day0" ? "day0" : "day1",
+    })),
+  );
+  const elements = await sql.query<{ element_key: string; state: string; text: string | null; value: string | null; page: number | null }>(
+    `SELECT element_key, state, text, value, page FROM "ElementValue" WHERE invoice_id = $1`,
+    [row.invoice_id],
+  );
+  const lines = await sql.query<{
+    line_id: string;
+    container: string;
+    charge: string;
+    charged_from: string;
+    charged_to: string;
+    days: number;
+    rate: string;
+    amount: string;
+    field_verification: unknown;
+  }>(
+    `SELECT line_id, container, charge, charged_from::text AS charged_from, charged_to::text AS charged_to,
+            days, rate::text AS rate, amount::text AS amount, field_verification
+     FROM "ChargeLine" WHERE invoice_id = $1`,
+    [row.invoice_id],
+  );
+  const events = await sql.query<{ payload: unknown }>(
+    `SELECT payload FROM "AuditEvent"
+     WHERE customer_id = $1 AND action = 'review_decision'
+     ORDER BY at, id`,
+    [customerId],
+  );
+  const decisions = readDecisions(events.rows.map((event) => event.payload), row.sha256);
+  const approval = await sql.query<{ approved: boolean }>(
+    `SELECT invoice_is_approved($1::uuid, $2::uuid) AS approved`,
+    [customerId, row.invoice_id],
+  );
+  const approved = approval.rows[0]?.approved === true;
+  const linesApproved = approved;
+  const inputs = inputsOf(finding, elements.rows, lines.rows, decisions, approved, linesApproved);
+  const page = citedPage(finding, row.page_count);
+  const run = parseRun(row.page_records);
+  return {
+    id: finding.id,
+    customerName: row.customer_name,
+    invoiceId: row.invoice_id,
+    invoiceNumber: row.invoice_number,
+    pageCount: row.page_count,
+    page,
+    highlights: inputs.map((input) => input.value).filter((text) => text.length >= 3 && text !== "confirmed absent"),
+    title: checkCells([finding])[0]?.label.split(" · ")[0] ?? finding.rule,
+    rule: finding.rule,
+    ruleVersion: finding.ruleVersion,
+    ruleSetLabel: ruleSetText(row.rule_set),
+    citations: finding.citations,
+    explain: finding.explain,
+    expected: finding.expected,
+    actual: finding.actual,
+    amount: finding.amount,
+    currency: finding.currency,
+    convention: finding.convention === "day0" ? "day0" : "day1",
+    otherAmount: other.amount,
+    otherConvention: other.convention,
+    ranAt: row.finished_at.toISOString(),
+    settingsVersion: run.settingsVersion,
+    inputs,
+    timeLimit: finding.timeLimit ?? null,
+    fileBy: finding.fileBy ?? null,
+    defenseOnly: finding.defenseOnly === true,
+    unknownReason: finding.unknownReason ?? null,
+    partyKind: finding.partyKind ?? null,
+    staffLines: staffLines(finding.lineIds, lines.rows),
+    dismissedPieces: dismissedPieces(row.fragment_decisions, finding.currency),
+    findingStatusId: row.finding_status_id,
+    authorization:
+      row.finding_status_id === null ? null : await readAuthorization(sql, customerId, row.finding_status_id),
+  };
+}
+
+const LINE_FIELD_ORDER = ["container", "charge", "charged_from", "charged_to", "days", "rate", "amount"];
+
+/** One sentence per line in the finding that has a field staff entered, with who entered it and its page. */
+export function staffLines(lineIds: readonly string[], lines: readonly { line_id: string; field_verification: unknown }[]): string[] {
+  const out: string[] = [];
+  for (const id of lineIds) {
+    const line = lines.find((item) => item.line_id === id);
+    if (line === undefined || !isRecord(line.field_verification)) continue;
+    const checks = line.field_verification;
+    for (const field of LINE_FIELD_ORDER) {
+      const check = checks[field];
+      if (!isRecord(check) || check.source !== "staff") continue;
+      const name = typeof check.entered_by_name === "string" && check.entered_by_name !== "" ? check.entered_by_name : "staff";
+      const page = typeof check.page === "number" ? ` from page ${check.page}` : "";
+      out.push(`Includes a line entered by ${name}${page}.`);
+      break;
+    }
+  }
+  return out;
+}
+
+/** Dismissed pieces that carried an amount and were not restored. They are left out of every check. */
+export function dismissedPieces(decisions: unknown, currency: string): string[] {
+  if (!Array.isArray(decisions)) return [];
+  const restored = new Set(
+    decisions.filter((entry) => isRecord(entry) && entry.kind === "restore").map((entry) => String((entry as { target_seq?: unknown }).target_seq)),
+  );
+  const out: string[] = [];
+  for (const entry of decisions) {
+    if (!isRecord(entry) || entry.kind !== "dismiss" || restored.has(String(entry.seq))) continue;
+    const amount = typeof entry.amount === "string" ? entry.amount : typeof entry.amount === "number" ? entry.amount.toFixed(2) : null;
+    if (amount === null || amount === "") continue;
+    const page = typeof entry.page === "number" ? `page ${entry.page}` : "no page";
+    const who = typeof entry.reviewer_name === "string" ? ` by ${entry.reviewer_name}` : "";
+    out.push(`A dismissed line piece on ${page} carried ${amount} ${currency}. It was dismissed${who} and is not in this finding.`);
+  }
+  return out;
 }
 
 type InvoiceFacts = {
@@ -419,9 +477,11 @@ async function loadInvoices(sql: ReviewSql, customerId: string): Promise<Invoice
     sha256: string;
     invoice_date: string | null;
     approved: boolean;
+    party_id: string | null;
   }>(
     `SELECT i.id, i.invoice_number, i.billing_party, i.currency, i.page_count, d.sha256, i.invoice_date::text AS invoice_date,
-            invoice_is_approved(i.customer_id, i.id) AS approved
+            invoice_is_approved(i.customer_id, i.id) AS approved,
+            current_approval(i.customer_id, i.id)->>'party_id' AS party_id
      FROM "Invoice" i
      JOIN "Document" d ON d.id = i.document_id
      WHERE i.customer_id = $1
@@ -436,13 +496,6 @@ async function loadInvoices(sql: ReviewSql, customerId: string): Promise<Invoice
     `SELECT invoice_id, charged_to::text AS charged_to FROM "ChargeLine" WHERE customer_id = $1`,
     [customerId],
   );
-  const events = await sql.query<{ payload: unknown }>(
-    `SELECT payload FROM "AuditEvent"
-     WHERE customer_id = $1 AND action = 'review_decision'
-     ORDER BY at, id`,
-    [customerId],
-  );
-  const payloads = events.rows.map((event) => event.payload);
   const byInvoice = new Map<string, { key: string; text: string | null; value: string | null }[]>();
   for (const element of elements.rows) {
     const list = byInvoice.get(element.invoice_id) ?? [];
@@ -455,13 +508,10 @@ async function loadInvoices(sql: ReviewSql, customerId: string): Promise<Invoice
     if (current === undefined || line.charged_to > current) lastCharge.set(line.invoice_id, line.charged_to);
   }
   return headers.rows.map((header) => {
-    const saved = readDecisions(payloads, header.sha256);
     const stored = byInvoice.get(header.id) ?? [];
     const approved = header.approved === true;
-    let partyId: string | null = null;
-    for (const decision of saved) {
-      if (decision.outcome === "approved" && decision.party_id !== undefined) partyId = decision.party_id;
-    }
+    // The current approval's carrier only. An older approval is never read.
+    const partyId = approved ? header.party_id : null;
     const date = elementText(stored, "invoice_date");
     return {
       id: header.id,

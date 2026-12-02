@@ -12,6 +12,7 @@ export function DecisionBar({
   customerId,
   selected,
   approved,
+  approvedNote = null,
   ready,
   message,
   onMessage,
@@ -29,6 +30,7 @@ export function DecisionBar({
   customerId: string;
   selected: ScreenElement | null;
   approved: boolean;
+  approvedNote?: string | null;
   ready: boolean;
   message: string;
   onMessage: (message: string) => void;
@@ -43,15 +45,16 @@ export function DecisionBar({
   carrierUnconfirmed?: boolean;
 }) {
   const [approving, setApproving] = useState(false);
-  const paused = "Approval is paused while review checks are updated.";
   // Element decisions stay open after approval. A change clears the approval in the database.
   const showForm = selected !== null && hasActions(selected);
+  // approve_invoice checks all of this again. Until H2c-3 it answers with the pause sentence.
+  const canApprove = ready && chosenPartyId !== null && !carrierUnconfirmed && !approving && !busy;
 
   return (
     <div className="bar">
       <span className="bar-note">
         {approved ? (
-          "This invoice is approved."
+          (approvedNote ?? "This invoice is approved.")
         ) : selected === null ? (
           "Select an element."
         ) : (
@@ -60,7 +63,7 @@ export function DecisionBar({
           </>
         )}
       </span>
-      {approved ? null : <span className="bar-message">{paused}</span>}
+      {approved && showForm ? <span className="bar-note">Saving this clears the approval.</span> : null}
       {message === "" ? null : <span className="bar-message">{message}</span>}
       {showForm && selected !== null ? <ElementForm key={selected.key} selected={selected} run={run} busy={busy} /> : null}
       <div className="bar-approve grow">
@@ -79,11 +82,10 @@ export function DecisionBar({
           {approved ? null : (
             <button
               type="button"
-              className="btn primary dis"
-              title={paused}
-              disabled
+              className={canApprove ? "btn primary" : "btn primary dis"}
+              disabled={!canApprove}
               onClick={() => {
-                if (!ready || approving) return;
+                if (!canApprove) return;
                 setApproving(true);
                 onApprove().finally(() => setApproving(false));
               }}

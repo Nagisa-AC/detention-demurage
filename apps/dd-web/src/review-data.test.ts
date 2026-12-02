@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "pg";
-import { APPROVAL_PAUSED, customerConfigSchema, ELEMENT_KEYS, savedDecisionSchema, type CustomerConfig, type ElementKey } from "dd-core";
+import { APPROVAL_PAUSED, customerConfigSchema, ELEMENT_KEYS, type CustomerConfig, type ElementKey } from "dd-core";
 import { setApprovalPausedForTests } from "dd-core/testing";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { parseBillingParty } from "./billing-party";
@@ -23,83 +23,60 @@ describe("review decisions", () => {
   beforeEach(() => setApprovalPausedForTests(false));
   afterEach(() => setApprovalPausedForTests(true));
 
-  it("refuses to record an approval while approval is paused", async () => {
+  it("refuses to record an approval while approval is paused, before any query", async () => {
     setApprovalPausedForTests(true);
     const ready = fakeSql({ decided: true, settings: { version: 4, config: sampleConfig() }, parties: [party("sample_line", 1)] });
-    const approved = await recordApproval(ready, {
-      invoiceId: INVOICE,
-      actor: "Ibrahim",
-      reviewerSub: "sub-reviewer",
-      at: AT,
-    });
+    const approved = await recordApproval(ready, approval("sample_line", 4));
     expect(approved).toEqual({ ok: false, message: APPROVAL_PAUSED });
-    expect(ready.calls.some((call) => call.text.includes("INSERT"))).toBe(false);
+    expect(ready.calls).toEqual([]);
   });
 
-
-  it("refuses approval on the server when a page is unseen or a flag has no decision", async () => {
-    const unseen = fakeSql({ acknowledged: [1] });
-    const missingPage = await recordApproval(unseen, {
-      invoiceId: INVOICE,
-      actor: "Ibrahim",
-      reviewerSub: "sub-reviewer",
-      at: AT,
-    });
-    expect(missingPage).toEqual({ ok: false, message: "View every page before approving." });
-    expect(unseen.calls.some((call) => call.text.includes('INSERT INTO "AuditEvent"'))).toBe(false);
-    expect(unseen.calls.at(-1)?.text).toBe("ROLLBACK");
-
-    const open = fakeSql();
-    const missingDecision = await recordApproval(open, {
-      invoiceId: INVOICE,
-      actor: "Ibrahim",
-      reviewerSub: "sub-reviewer",
-      at: AT,
-    });
-    expect(missingDecision).toEqual({ ok: false, message: "Every flagged element needs a decision." });
-    expect(open.calls.some((call) => call.text.includes("INSERT"))).toBe(false);
-
+  it("sends the form's revision, reviewer, party, and settings version to approve_invoice", async () => {
     const ready = fakeSql({ decided: true, settings: { version: 4, config: sampleConfig() }, parties: [party("sample_line", 1)] });
-    const approved = await recordApproval(ready, {
-      invoiceId: INVOICE,
-      actor: "Ibrahim",
-      reviewerSub: "sub-reviewer",
-      at: AT,
+    expect(await recordApproval(ready, approval("sample_line", 4))).toEqual({ ok: true });
+    const calls = ready.calls.filter((call) => call.text.includes("approve_invoice"));
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.values).toEqual([CUSTOMER, INVOICE, "sub-reviewer", "Ibrahim", 7, "sample_line", 4]);
+    expect(ready.calls.some((call) => call.text.includes("INSERT") || /^\s*UPDATE/.test(call.text))).toBe(false);
+
+    const refused = fakeSql({
+      decided: true,
+      settings: { version: 4, config: sampleConfig() },
+      approveError: "View every page before approving.",
     });
-    expect(approved).toEqual({ ok: true });
-    const insert = ready.calls.find((call) => call.text.includes("INSERT") && call.text.includes("review_decision"));
-    const payload = savedDecisionSchema.parse(JSON.parse(String(insert?.values[3])));
-    expect(payload).toMatchObject({
-      outcome: "approved",
-      party_id: "sample_line",
-      settings_version: 4,
+    expect(await recordApproval(refused, approval("sample_line", 4))).toEqual({
+      ok: false,
+      message: "View every page before approving.",
     });
-    expect(payload.review_policy).toBeUndefined();
-    expect(ready.calls.some((call) => call.text.trim().startsWith("UPDATE"))).toBe(false);
   });
 
   it("refuses approval when there are no settings, no party, or the party left the current settings", async () => {
     const noSettings = fakeSql({ decided: true, settings: null, parties: [party("sample_line", 1)] });
-    expect(
-      await recordApproval(noSettings, { invoiceId: INVOICE, actor: "Ibrahim", reviewerSub: "sub-reviewer", at: AT }),
-    ).toEqual({ ok: false, message: "This customer has no settings." });
-    expect(noSettings.calls.some((call) => call.text.includes("INSERT"))).toBe(false);
+    expect(await recordApproval(noSettings, approval("sample_line", 1))).toEqual({
+      ok: false,
+      message: "No settings yet. Add them in customer settings.",
+    });
 
     const noParty = fakeSql({ decided: true, settings: { version: 1, config: sampleConfig() } });
-    expect(
-      await recordApproval(noParty, { invoiceId: INVOICE, actor: "Ibrahim", reviewerSub: "sub-reviewer", at: AT }),
-    ).toEqual({ ok: false, message: "Choose a billing party before approving." });
-    expect(noParty.calls.some((call) => call.text.includes("INSERT"))).toBe(false);
-
-    const dropped = fakeSql({
-      decided: true,
-      settings: { version: 2, config: sampleConfig() },
-      parties: [party("retired_line", 1)],
+    expect(await recordApproval(noParty, approval(" ", 1))).toEqual({
+      ok: false,
+      message: "Choose a billing party before approving.",
     });
-    expect(
-      await recordApproval(dropped, { invoiceId: INVOICE, actor: "Ibrahim", reviewerSub: "sub-reviewer", at: AT }),
-    ).toEqual({ ok: false, message: "That billing party is not in the current settings." });
-    expect(dropped.calls.some((call) => call.text.includes("INSERT"))).toBe(false);
+
+    const dropped = fakeSql({ decided: true, settings: { version: 2, config: sampleConfig() } });
+    expect(await recordApproval(dropped, approval("retired_line", 2))).toEqual({
+      ok: false,
+      message: "That billing party is not in the current settings.",
+    });
+
+    const stale = fakeSql({ decided: true, settings: { version: 3, config: sampleConfig() } });
+    expect(await recordApproval(stale, approval("sample_line", 2))).toEqual({
+      ok: false,
+      message: "That billing party is not in the current settings.",
+    });
+    for (const sql of [noSettings, noParty, dropped, stale]) {
+      expect(sql.calls.some((call) => call.text.includes("approve_invoice"))).toBe(false);
+    }
   });
 
   it("keeps the first billing-party event and approves with the second choice", async () => {
@@ -133,18 +110,9 @@ describe("review decisions", () => {
     expect(parseBillingParty(snapshot)?.settings_version).toBe(1);
     expect(sql.calls.some((call) => /^\s*(UPDATE|DELETE)/.test(call.text))).toBe(false);
 
-    const approved = await recordApproval(sql, {
-      invoiceId: INVOICE,
-      actor: "Ibrahim",
-      reviewerSub: "sub-reviewer",
-      at: AT,
-    });
-    expect(approved).toEqual({ ok: true });
-    const insert = sql.calls.find((call) => call.text.includes("INSERT") && call.text.includes("review_decision"));
-    expect(savedDecisionSchema.parse(JSON.parse(String(insert?.values[3])))).toMatchObject({
-      party_id: "northbay_line",
-      settings_version: 2,
-    });
+    expect(await recordApproval(sql, approval("northbay_line", 2))).toEqual({ ok: true });
+    const call = sql.calls.find((row) => row.text.includes("approve_invoice"));
+    expect(call?.values.slice(5)).toEqual(["northbay_line", 2]);
   });
 
   it("backfills an approved invoice once, and refuses any other backfill", async () => {
@@ -264,6 +232,16 @@ describe("review decisions", () => {
   });
 });
 
+function approval(partyId: string, settingsVersion: number) {
+  return {
+    invoiceId: INVOICE,
+    reviewer: { name: "Ibrahim", sub: "sub-reviewer" },
+    expectedRevision: 7,
+    partyId,
+    settingsVersion,
+  };
+}
+
 function shell(approved: boolean) {
   return {
     id: INVOICE,
@@ -294,6 +272,7 @@ function shell(approved: boolean) {
         ]
       : [],
     approved,
+    approval: approved ? { decided_by: "Ibrahim", decided_at: AT, review_revision: 0 } : null,
   };
 }
 
@@ -330,6 +309,7 @@ function fakeSql(options?: {
   settings?: { version: number; config: CustomerConfig } | null;
   parties?: { payload: unknown }[];
   acknowledged?: number[];
+  approveError?: string;
 }): ReviewSql & {
   calls: { text: string; values: readonly unknown[] }[];
   elementRows: StoredElement[];
@@ -381,6 +361,10 @@ function fakeSql(options?: {
     async query<T extends Record<string, unknown>>(text: string, values?: readonly unknown[]) {
       calls.push({ text, values: values ?? [] });
       if (text === "BEGIN" || text === "COMMIT" || text === "ROLLBACK") return { rows: [] as T[] };
+      if (text.includes("approve_invoice")) {
+        if (options?.approveError === undefined) return { rows: [] as T[] };
+        throw Object.assign(new Error(options.approveError), { code: "P0001" });
+      }
       if (text.includes("CustomerConfigVersion")) {
         const settings = options?.settings;
         if (settings === undefined || settings === null) return { rows: [] as T[] };
@@ -408,6 +392,7 @@ function fakeSql(options?: {
               page_count: 2,
               review_revision: "0",
               approved: options?.approved === true,
+              approval: options?.approved === true ? decisions.at(-1)?.payload ?? null : null,
               display_name: "Harbor Home Goods",
               sha256: HASH,
             },

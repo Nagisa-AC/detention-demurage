@@ -1,6 +1,4 @@
 import { Client } from "pg";
-import { decisionApproves } from "dd-core";
-import { readDecisions } from "./review-view";
 
 export type ListedInvoice = {
   id: string;
@@ -16,7 +14,7 @@ export type ListedInvoice = {
   approvedAt: string | null;
 };
 
-/** Every saved invoice, with approval taken from the same review decisions the queue uses. Null when the database is not configured. */
+/** Every saved invoice. Approval and its time come from current_approval() only. Null when the database is not configured. */
 export async function listInvoices(): Promise<ListedInvoice[] | null> {
   const url = process.env.DATABASE_URL;
   if (url === undefined || url === "") return null;
@@ -35,34 +33,19 @@ export async function listInvoices(): Promise<ListedInvoice[] | null> {
       sha256: string;
       total: string | null;
       approved: boolean;
+      approved_at: string | null;
     }>(
       `SELECT i.id, i.customer_id, c.display_name, i.invoice_number, i.billing_party, i.page_count, i.currency,
-              i.created_at, d.sha256, ev.value AS total, invoice_is_approved(i.customer_id, i.id) AS approved
+              i.created_at, d.sha256, ev.value AS total, invoice_is_approved(i.customer_id, i.id) AS approved,
+              current_approval(i.customer_id, i.id)->>'decided_at' AS approved_at
        FROM "Invoice" i
        JOIN "Customer" c ON c.id = i.customer_id
        JOIN "Document" d ON d.id = i.document_id
        LEFT JOIN "ElementValue" ev ON ev.invoice_id = i.id AND ev.element_key = 'total_due'
        ORDER BY i.created_at ASC, i.id ASC`,
     );
-    const events = await client.query<{ customer_id: string; payload: unknown }>(
-      `SELECT customer_id, payload FROM "AuditEvent"
-       WHERE action = 'review_decision'
-       ORDER BY at ASC, id ASC`,
-    );
-    const byCustomer = new Map<string, unknown[]>();
-    for (const event of events.rows) {
-      const list = byCustomer.get(event.customer_id) ?? [];
-      list.push(event.payload);
-      byCustomer.set(event.customer_id, list);
-    }
     return invoices.rows.map((row) => {
-      const saved = readDecisions(byCustomer.get(row.customer_id) ?? [], row.sha256);
-      let approvedAt: string | null = null;
-      if (row.approved === true) {
-        for (const decision of saved) {
-          if (decisionApproves(decision)) approvedAt = decision.decided_at;
-        }
-      }
+      const approvedAt = row.approved === true ? row.approved_at : null;
       return {
         id: row.id,
         customerId: row.customer_id,

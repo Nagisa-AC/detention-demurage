@@ -1,6 +1,7 @@
 import { notFound } from "next/navigation";
 import { ELEMENT_KEYS } from "dd-core";
 import { readReissueChoice } from "../../../../reissue";
+import type { CurrentApproval } from "../../../../billing-party";
 import { readBillingChoice, readInvoice, readQueue, withReviewDb } from "../../../../review-data";
 import { formatAmount, sumAmounts } from "../../../../review-format";
 import { screenModel } from "../../../../review-screen-model";
@@ -88,9 +89,20 @@ export default async function InvoiceReviewPage({ params }: { params: Promise<{ 
         chosenPartyId={billing.chosenPartyId}
         canBackfill={billing.canBackfill}
         partyNote={billing.partyNote}
+        settingsVersion={billing.settingsVersion}
+        approvedNote={approvedNote(invoice.approval)}
         reissue={reissue}
         rereadNote={queue.rereadNotes[invoice.id] ?? null}
       />
     </Shell>
   );
+}
+
+/** From the current approval only. An older approval is never shown. */
+function approvedNote(approval: CurrentApproval | null): string | null {
+  if (approval === null) return null;
+  const revision = typeof approval.review_revision === "number" ? approval.review_revision : null;
+  const name = typeof approval.decided_by === "string" ? approval.decided_by : null;
+  if (revision === null || name === null) return null;
+  return `Approved at revision ${revision} by ${name}.`;
 }

@@ -51,12 +51,14 @@ export const QUALIFYING_LEDGER_KINDS = [
 export type QualifyingLedgerKind = (typeof QUALIFYING_LEDGER_KINDS)[number];
 
 export const DECIDED_FINDING_MISMATCH = "a decided finding no longer matches; review it";
+export const CHECKS_WAITING = "These checks are out of date. Run them again.";
+export const APPROVAL_REFERENCE = "An approval needs a reference for where the instruction came from.";
 
 const MONEY = /^(?:0|[1-9]\d*)\.\d{2}$/;
 const STAFF_EDGES: Readonly<Record<FindingStatusName, readonly FindingStatusName[]>> = {
   identified: ["validated", "dropped"],
   validated: ["approved", "dropped"],
-  approved: [],
+  approved: ["dropped"],
   disputed: ["accepted", "rejected"],
   accepted: ["dropped"],
   rejected: ["dropped"],
@@ -67,7 +69,7 @@ const SEND_EDGES: Readonly<Record<FindingStatusName, readonly FindingStatusName[
   identified: [],
   validated: [],
   approved: ["disputed"],
-  disputed: [],
+  disputed: ["disputed"],
   accepted: [],
   rejected: ["disputed"],
   realized: [],
@@ -225,22 +227,33 @@ export function isQualifyingKind(kind: string): kind is QualifyingLedgerKind {
 }
 
 export type MismatchStatus = { id: string; customerId: string; invoiceId: string; status: string };
-export type MismatchRun = { customerId: string; invoiceIds: readonly string[]; statusIds: readonly string[] };
+export type MismatchRun = {
+  customerId: string;
+  invoiceIds: readonly string[];
+  statusIds: readonly string[];
+  /** The latest finished run failed or is out of date. Nothing is compared against an older run. */
+  waiting?: boolean;
+};
 
 export function findingMismatches(
   statuses: readonly MismatchStatus[],
   runs: readonly MismatchRun[],
-): { customerId: string; invoiceId: string; message: typeof DECIDED_FINDING_MISMATCH }[] {
+): { customerId: string; invoiceId: string; message: typeof DECIDED_FINDING_MISMATCH | typeof CHECKS_WAITING }[] {
   const byCustomer = new Map(runs.map((run) => [run.customerId, run]));
-  const flagged: { customerId: string; invoiceId: string; message: typeof DECIDED_FINDING_MISMATCH }[] = [];
+  const flagged: { customerId: string; invoiceId: string; message: typeof DECIDED_FINDING_MISMATCH | typeof CHECKS_WAITING }[] = [];
   const seen = new Set<string>();
   for (const status of statuses) {
     if (status.status === "identified") continue;
     const run = byCustomer.get(status.customerId);
     if (run === undefined) continue;
+    if (seen.has(status.invoiceId)) continue;
+    if (run.waiting === true) {
+      seen.add(status.invoiceId);
+      flagged.push({ customerId: status.customerId, invoiceId: status.invoiceId, message: CHECKS_WAITING });
+      continue;
+    }
     if (!run.invoiceIds.includes(status.invoiceId)) continue;
     if (run.statusIds.includes(status.id)) continue;
-    if (seen.has(status.invoiceId)) continue;
     seen.add(status.invoiceId);
     flagged.push({ customerId: status.customerId, invoiceId: status.invoiceId, message: DECIDED_FINDING_MISMATCH });
   }
@@ -252,25 +265,17 @@ function planApproval(step: Extract<StaffStep, { to: "approved" }>): StatusWrite
   if (step.convention !== "day0" && step.convention !== "day1") {
     throw new FindingStatusError("Approval names day 0 or day 1.");
   }
-  if (step.source === "staff") {
-    const note = requiredText(step.instructionNote ?? "", "Staff approval needs a note of where the instruction came from.");
-    return {
-      status: "approved",
-      approvedConvention: step.convention,
-      approvedBy: step.actor.trim(),
-      approvalSource: "staff",
-      instructionNote: note,
-    };
+  if (step.source !== "customer" && step.source !== "staff") {
+    throw new FindingStatusError("Say whether the customer or staff gave the instruction.");
   }
-  if (step.instructionNote !== undefined && step.instructionNote.trim() !== "") {
-    throw new FindingStatusError("A customer approval has no staff note.");
-  }
+  // A customer's instruction is recorded by the staff member, with where it came from.
+  const reference = requiredText(step.instructionNote ?? "", APPROVAL_REFERENCE);
   return {
     status: "approved",
     approvedConvention: step.convention,
     approvedBy: step.actor.trim(),
-    approvalSource: "customer",
-    instructionNote: null,
+    approvalSource: step.source,
+    instructionNote: reference,
   };
 }
 

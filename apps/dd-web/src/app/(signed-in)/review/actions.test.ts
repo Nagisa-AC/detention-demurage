@@ -36,7 +36,7 @@ function oldCookie(): string {
 
 describe("approveInvoice", () => {
   it("refuses approval on the server while review checks are updated", async () => {
-    const result = await approveInvoice(INVOICE);
+    const result = await approveInvoice(INVOICE, "0", "sample_line", 1);
     expect(result).toEqual({ message: "Approval is paused while review checks are updated." });
   });
 });

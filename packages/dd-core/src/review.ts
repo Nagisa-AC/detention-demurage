@@ -64,6 +64,10 @@ export const savedDecisionSchema = z.strictObject({
   settings_version: z.int().positive().exactOptional(),
   review_policy: z.literal(REVIEW_POLICY).exactOptional(),
   invoice_id: z.string().min(1).exactOptional(),
+  reviewer_sub: z.string().min(1).max(200).exactOptional(),
+  review_revision: z.int().nonnegative().exactOptional(),
+  extraction_id: z.string().min(1).exactOptional(),
+  acknowledged_pages: z.array(z.int().positive()).exactOptional(),
 });
 
 export type SavedDecision = z.infer<typeof savedDecisionSchema>;

@@ -1,0 +1,970 @@
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { CHECKS_WAITING, ELEMENT_KEYS, savedDecisionSchema } from "dd-core";
+import { setApprovalPausedForTests } from "dd-core/testing";
+import { Client } from "pg";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { prepareReport } from "../../dd-worker/src/report/load";
+import { approveInvoice } from "./app/(signed-in)/review/actions";
+import { appDatabaseUrl, testDatabaseUrl } from "./db/guard";
+import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./db/test-role";
+import {
+  disputeFromSendGate,
+  linkFinding,
+  readAuthorization,
+  readFindingMismatches,
+  reauthorizeFinding,
+  transitionFinding,
+} from "./finding-status";
+import { dismissedPieces, loadFindingDetail, readFindingsBoard, staffLines } from "./findings-data";
+import { readBillingChoice, readInvoice, recordApproval, recordBillingParty, type ReviewSql } from "./review-data";
+import { listInvoices } from "./screen-data";
+import { encodeSession, setCookieReader } from "./session";
+import { insertSettingsVersion } from "./settings";
+
+vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
+vi.mock("next/navigation", () => ({
+  redirect: (to: string) => {
+    throw new Error(`redirect ${to}`);
+  },
+}));
+
+const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const MIGRATION = path.join(webRoot, "prisma/migrations/20261204120000_approve_command/migration.sql");
+const PAUSE_LINE = "  RAISE EXCEPTION 'Approval is paused while review checks are updated.';\n";
+const PAUSE = "Approval is paused while review checks are updated.";
+const SECRET = "test-secret-for-approve-command-0000000";
+const ADA = { name: "Ada", sub: "sub-ada" };
+const BEA = { name: "Bea", sub: "sub-bea" };
+const CHANGED_AFTER_SEND = "This finding changed after it was sent. Send it again before recording the reply.";
+const NO_MATCH = "This finding no longer matches the authorized claim.";
+
+type World = { customerId: string; configId: string; documentId: string; invoiceId: string; version: number };
+
+describe("approve command", () => {
+  let ownerUrl = "";
+  let owner: Client;
+  let app: Client;
+  let seq = 0;
+  const saved = { url: process.env.DATABASE_URL, secret: process.env.DD_SESSION_SECRET };
+
+  beforeAll(async () => {
+    const base = new URL(testDatabaseUrl());
+    base.pathname = "/dd_approve_command_test";
+    ownerUrl = base.toString();
+    await dropDatabase(ownerUrl);
+    await ensureDatabase(ownerUrl);
+    await ensureAppRole(ownerUrl);
+    execFileSync("pnpm", ["exec", "prisma", "migrate", "deploy"], {
+      cwd: webRoot,
+      env: { ...process.env, DATABASE_URL: ownerUrl },
+      stdio: "inherit",
+    });
+    owner = new Client({ connectionString: ownerUrl });
+    await owner.connect();
+    await allowDdAppLogin(owner);
+    app = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
+    await app.connect();
+    // The server action and the readers open their own connection as dd_app.
+    process.env.DATABASE_URL = appDatabaseUrl(ownerUrl);
+    process.env.DD_SESSION_SECRET = SECRET;
+    signIn(ADA);
+  }, 180_000);
+
+  afterAll(async () => {
+    setApprovalPausedForTests(true);
+    setCookieReader(async () => undefined);
+    restoreEnv("DATABASE_URL", saved.url);
+    restoreEnv("DD_SESSION_SECRET", saved.secret);
+    await app?.end();
+    await owner?.end();
+  });
+
+  it("sends an approval from the real server action to approve_invoice and gets the pause sentence back", async () => {
+    const world = await readyInvoice("paused");
+    const definition = await owner.query<{ body: string }>(
+      `SELECT pg_get_functiondef('approve_invoice(uuid, uuid, text, text, bigint, text, integer)'::regprocedure) AS body`,
+    );
+    // The pause is the first statement, before any lock or read.
+    expect(definition.rows[0]?.body).toMatch(/BEGIN\s+RAISE EXCEPTION 'Approval is paused while review checks are updated\.';/);
+    setApprovalPausedForTests(false);
+    try {
+      const result = await approveInvoice(world.invoiceId, await revision(world.invoiceId), "sample_line", world.version);
+      expect(result).toEqual({ message: PAUSE });
+    } finally {
+      setApprovalPausedForTests(true);
+    }
+    expect(await approvalEvents(world.customerId)).toBe(0);
+    const invoice = await owner.query<{ approved_event_id: string | null; approved_revision: string | null }>(
+      `SELECT approved_event_id, approved_revision::text AS approved_revision FROM "Invoice" WHERE id = $1`,
+      [world.invoiceId],
+    );
+    expect(invoice.rows[0]).toEqual({ approved_event_id: null, approved_revision: null });
+    // Production has only the one signature. There is no bypass argument or second function.
+    const overloads = await owner.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM pg_proc WHERE proname LIKE 'approve_invoice%'`,
+    );
+    expect(overloads.rows[0]?.n).toBe(1);
+  });
+
+  describe("with the pause statement removed in this test database only", () => {
+    beforeAll(async () => {
+      const migration = fs.readFileSync(MIGRATION, "utf8");
+      const start = migration.indexOf("CREATE FUNCTION approve_invoice(");
+      const end = migration.indexOf("\n$$;", start) + "\n$$;".length;
+      expect(start).toBeGreaterThan(0);
+      const body = migration.slice(start, end);
+      expect(body.split(PAUSE_LINE).length - 1).toBe(1);
+      expect(body.match(/RAISE EXCEPTION 'Approval is paused/g)?.length).toBe(1);
+      const unpaused = body.replace(PAUSE_LINE, "").replace("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION");
+      await owner.query(unpaused);
+      setApprovalPausedForTests(false);
+    });
+
+    afterAll(() => setApprovalPausedForTests(true));
+
+    it("approves under one carrier, re-approves under another after a correction, and every reader follows", async () => {
+      const world = await readyInvoice("carrier");
+      const first = await revision(world.invoiceId);
+      expect(await approveInvoice(world.invoiceId, first, "sample_line", world.version)).toEqual({ message: "" });
+      const firstEvent = await currentEvent(world.invoiceId);
+      expect(firstEvent.payload.party_id).toBe("sample_line");
+      expect(await billerParty(world.invoiceId)).toBe("sample_line");
+
+      // A correction moves the revision. The approval stops counting until it is approved again.
+      await correct(world, ADA);
+      expect(await isApproved(world)).toBe(false);
+      expect(await approveInvoice(world.invoiceId, first, "northbay_line", world.version)).toEqual({
+        message: "This invoice changed. Reload it and try again.",
+      });
+      await chooseParty(world, "northbay_line");
+      const second = await revision(world.invoiceId);
+      expect(await approveInvoice(world.invoiceId, second, "northbay_line", world.version)).toEqual({ message: "" });
+      const secondEvent = await currentEvent(world.invoiceId);
+      expect(secondEvent.id).not.toBe(firstEvent.id);
+
+      // Review screen and approval header.
+      const loaded = await readInvoice(sqlOf(app), world.invoiceId);
+      if (loaded === null) throw new Error("missing invoice");
+      expect(loaded.approval?.party_id).toBe("northbay_line");
+      expect((await readBillingChoice(sqlOf(app), loaded)).chosenPartyId).toBe("northbay_line");
+      // Allocation moves the biller to the approved carrier.
+      expect(await billerParty(world.invoiceId)).toBe("northbay_line");
+      // Invoice list shows the second approval's time.
+      const listed = (await listInvoices())?.find((row) => row.id === world.invoiceId);
+      expect(listed?.approvedAt).toBe(secondEvent.payload.decided_at);
+      // Rules run: the invoice is do not pursue under the new carrier.
+      const run = await latestRun(world.customerId);
+      expect(run.records.failed).toBe(false);
+      const day1 = (run.records.invoices as { day1: { invoice_id: string; do_not_pursue: boolean }[] }).day1;
+      expect(day1.find((row) => row.invoice_id === world.invoiceId)?.do_not_pursue).toBe(true);
+      // Findings board.
+      const board = await readFindingsBoard(world.customerId);
+      expect(board?.rows.find((row) => row.invoiceId === world.invoiceId)?.refused).toBe(true);
+      // Worker report loader.
+      const report = await prepareReport(sqlOf(app), world.customerId, { rulesRunId: run.id, firmVersion: 1, actor: "Ada" }, async () =>
+        new Uint8Array(),
+      );
+      expect(report.build.invoices.map((invoice) => invoice.partyId)).toEqual(["northbay_line"]);
+    });
+
+    it("bumps eligibility once, stores the full approval, and refuses a duplicate with no event and no bump", async () => {
+      const world = await readyInvoice("duplicate");
+      const before = await eligibility(world.customerId);
+      const expected = Number(await revision(world.invoiceId));
+      const input = { invoiceId: world.invoiceId, reviewer: ADA, expectedRevision: expected, partyId: "sample_line", settingsVersion: world.version };
+      expect(await recordApproval(sqlOf(app), input)).toEqual({ ok: true });
+      expect(BigInt(await eligibility(world.customerId)) - BigInt(before)).toBe(1n);
+      const event = await currentEvent(world.invoiceId);
+      const parsed = savedDecisionSchema.parse(event.payload);
+      expect(parsed).toMatchObject({
+        outcome: "approved",
+        review_policy: "review-v1",
+        element_key: "charge_lines",
+        party_id: "sample_line",
+        settings_version: world.version,
+        reviewer_sub: ADA.sub,
+        decided_by: ADA.name,
+        review_revision: expected,
+        acknowledged_pages: [1],
+      });
+      expect(event.payload.invoice_id).toBe(world.invoiceId);
+      const extraction = await owner.query<{ id: string }>(
+        `SELECT extraction_record->>'extraction_id' AS id FROM "Invoice" WHERE id = $1`,
+        [world.invoiceId],
+      );
+      expect(parsed.extraction_id).toBe(extraction.rows[0]?.id);
+      const invoice = await owner.query<{ approved_by: string; approved_revision: string }>(
+        `SELECT approved_by, approved_revision::text AS approved_revision FROM "Invoice" WHERE id = $1`,
+        [world.invoiceId],
+      );
+      expect(invoice.rows[0]).toEqual({ approved_by: ADA.sub, approved_revision: String(expected) });
+
+      const events = await approvalEvents(world.customerId);
+      const bumped = await eligibility(world.customerId);
+      expect(await recordApproval(sqlOf(app), input)).toEqual({ ok: false, message: "This invoice is already approved." });
+      expect(await approvalEvents(world.customerId)).toBe(events);
+      expect(await eligibility(world.customerId)).toBe(bumped);
+      expect((await currentEvent(world.invoiceId)).id).toBe(event.id);
+    });
+
+    it("refuses another reviewer's page views, an invoice with no live lines, and a carrier other than the one chosen", async () => {
+      const world = await readyInvoice("reviewer");
+      const expected = Number(await revision(world.invoiceId));
+      expect(
+        await recordApproval(sqlOf(app), { invoiceId: world.invoiceId, reviewer: BEA, expectedRevision: expected, partyId: "sample_line", settingsVersion: world.version }),
+      ).toEqual({ ok: false, message: "This invoice is not ready for approval." });
+
+      const empty = await readyInvoice("no-lines", { lines: false });
+      expect(
+        await recordApproval(sqlOf(app), {
+          invoiceId: empty.invoiceId,
+          reviewer: ADA,
+          expectedRevision: Number(await revision(empty.invoiceId)),
+          partyId: "sample_line",
+          settingsVersion: empty.version,
+        }),
+      ).toEqual({ ok: false, message: "This invoice is not ready for approval." });
+
+      // cobalt_line is in the settings, but sample_line is the carrier chosen on this invoice.
+      await expect(directApprove(world, "cobalt_line", world.version)).rejects.toThrow("Choose a billing party before approving.");
+      await expect(directApprove(world, "retired_line", world.version)).rejects.toThrow(
+        "That billing party is not in the current settings.",
+      );
+      expect(await approvalEvents(world.customerId)).toBe(0);
+      expect(await approvalEvents(empty.customerId)).toBe(0);
+    });
+
+    it("refuses settings that changed after the form loaded, in the app and in the database", async () => {
+      const world = await readyInvoice("settings");
+      const saved = await insertSettingsVersion(sqlOf(app), { customerId: world.customerId, yaml: settingsYaml(world), actor: "Ada" });
+      expect(saved.ok).toBe(true);
+      const expected = Number(await revision(world.invoiceId));
+      expect(
+        await recordApproval(sqlOf(app), { invoiceId: world.invoiceId, reviewer: ADA, expectedRevision: expected, partyId: "sample_line", settingsVersion: world.version }),
+      ).toEqual({ ok: false, message: "That billing party is not in the current settings." });
+      await expect(directApprove(world, "sample_line", world.version)).rejects.toThrow(
+        "That billing party is not in the current settings.",
+      );
+      expect(await approvalEvents(world.customerId)).toBe(0);
+    });
+
+    it("moves a validated finding to approved together with its first authorization, or not at all", async () => {
+      const world = await approvedInvoice("first-auth");
+      const runId = await insertFreshRun(world.customerId);
+      const statusId = await linkStatus(world);
+      await insertFinding(world, runId, statusId, { amount: "20.00" });
+      await transitionFinding(sqlOf(app), { customerId: world.customerId, findingStatusId: statusId, step: { to: "validated", actor: "Ada" } });
+      // The latest run failed, so the first authorization fails and the status stays validated.
+      await insertFailedRun(world.customerId);
+      await expect(approveFinding(world, statusId)).rejects.toThrow("Run the checks again first");
+      expect(await statusOf(statusId)).toBe("validated");
+      expect(await authorizationRows(statusId)).toEqual([]);
+      const audit = await owner.query<{ to: string }>(
+        `SELECT payload->>'to' AS to FROM "AuditEvent" WHERE action = 'finding_status' AND payload->>'finding_status_id' = $1`,
+        [statusId],
+      );
+      expect(audit.rows.map((row) => row.to)).not.toContain("approved");
+
+      const fresh = await insertFreshRun(world.customerId);
+      await insertFinding(world, fresh, statusId, { amount: "20.00" });
+      await expect(
+        transitionFinding(sqlOf(app), {
+          customerId: world.customerId,
+          findingStatusId: statusId,
+          step: { to: "approved", actor: "Ada", sub: ADA.sub, source: "customer", convention: "day0" },
+        }),
+      ).rejects.toThrow("An approval needs a reference for where the instruction came from.");
+      // A customer's instruction is recorded under the staff member, with the reference.
+      await approveFinding(world, statusId, "Call with Harbor on May 3");
+      expect(await statusOf(statusId)).toBe("approved");
+      expect(await authorizationRows(statusId)).toEqual([
+        { amount: "20.00", by: ADA.sub, name: ADA.name, source: "customer", reference: "Call with Harbor on May 3" },
+      ]);
+    });
+
+    it("shows Changed, re-authorizes from the latest run only, sends, and keeps both authorizations", async () => {
+      const world = await approvedInvoice("changed");
+      const { statusId } = await approvedFinding(world, "20.00");
+      const older = await latestRunId(world.customerId);
+      const later = await insertFreshRun(world.customerId);
+      await insertFinding(world, later, statusId, { amount: "30.00" });
+
+      const view = await readAuthorization(sqlOf(app), world.customerId, statusId);
+      expect(view).toMatchObject({ state: "changed", latestAmount: "30.00", latestRunId: later });
+      expect(view?.authorized).toMatchObject({ amount: "20.00", currency: "USD", byName: "Ada" });
+      expect(view?.message).toContain("Changed since it was authorized.");
+      await expect(send(world, statusId)).rejects.toThrow(NO_MATCH);
+      await expect(reauthorize(world, statusId, older)).rejects.toThrow("Run the checks again first");
+      await reauthorize(world, statusId, later);
+      expect((await readAuthorization(sqlOf(app), world.customerId, statusId))?.state).toBe("current");
+      await expect(reauthorize(world, statusId, later)).rejects.toThrow(
+        "Only a finding that changed since it was authorized can be authorized again.",
+      );
+      await send(world, statusId);
+      expect(await statusOf(statusId)).toBe("disputed");
+      const history = await authorizationRows(statusId);
+      expect(history.map((row) => [row.amount, row.by])).toEqual([
+        ["20.00", ADA.sub],
+        ["30.00", BEA.sub],
+      ]);
+      const times = await owner.query<{ at: Date }>(
+        `SELECT created_at AS at FROM "FindingAuthorization" WHERE finding_status_id = $1 ORDER BY created_at, id`,
+        [statusId],
+      );
+      expect(times.rows.every((row) => row.at instanceof Date)).toBe(true);
+    });
+
+    it("sends again from disputed only after a new authorization, and keeps every earlier send", async () => {
+      const world = await approvedInvoice("resend");
+      const { statusId } = await approvedFinding(world, "20.00");
+      await send(world, statusId);
+      await expect(send(world, statusId)).rejects.toThrow("This finding was already sent with this authorization.");
+      const later = await insertFreshRun(world.customerId);
+      await insertFinding(world, later, statusId, { amount: "25.00" });
+      await reauthorize(world, statusId, later);
+      await send(world, statusId);
+      const sends = await owner.query<{ amount: string; sent_by: string }>(
+        `SELECT a.authorized_amount::text AS amount, s.sent_by
+         FROM "FindingSubmission" s JOIN "FindingAuthorization" a ON a.id = s.authorization_id
+         WHERE s.finding_status_id = $1 ORDER BY s.sent_at, s.id`,
+        [statusId],
+      );
+      expect(sends.rows).toEqual([
+        { amount: "20.00", sent_by: "sub-send-gate" },
+        { amount: "25.00", sent_by: "sub-send-gate" },
+      ]);
+      const status = await owner.query<{ sent: string; current: string }>(
+        `SELECT sent_authorization_id AS sent, current_authorization_id(id) AS current FROM "FindingStatus" WHERE id = $1`,
+        [statusId],
+      );
+      expect(status.rows[0]?.sent).toBe(status.rows[0]?.current);
+    });
+
+    it("caps acceptance at a lower same-basis amount and refuses a changed currency, carrier, or claim", async () => {
+      const lower = await approvedInvoice("accept-lower");
+      const lowered = await approvedFinding(lower, "30.00");
+      await send(lower, lowered.statusId);
+      const lowerRun = await insertFreshRun(lower.customerId);
+      await insertFinding(lower, lowerRun, lowered.statusId, { amount: "25.00" });
+      await reauthorize(lower, lowered.statusId, lowerRun);
+      await expect(accept(lower, lowered.statusId, "26.00")).rejects.toThrow("The agreed amount cannot exceed the disputable amount.");
+      await accept(lower, lowered.statusId, "25.00");
+      expect(await statusOf(lowered.statusId)).toBe("accepted");
+
+      const currency = await approvedInvoice("accept-currency");
+      const euro = await approvedFinding(currency, "30.00");
+      await send(currency, euro.statusId);
+      const euroRun = await insertFreshRun(currency.customerId);
+      await insertFinding(currency, euroRun, euro.statusId, { amount: "10.00", currency: "EUR" });
+      await reauthorize(currency, euro.statusId, euroRun);
+      await expect(accept(currency, euro.statusId, "5.00")).rejects.toThrow(CHANGED_AFTER_SEND);
+
+      const claim = await approvedInvoice("accept-claim");
+      const basis = await approvedFinding(claim, "30.00");
+      await send(claim, basis.statusId);
+      const claimRun = await insertFreshRun(claim.customerId);
+      await insertFinding(claim, claimRun, basis.statusId, { amount: "10.00", evidence: [{ kind: "free_time", page: 1 }] });
+      await reauthorize(claim, basis.statusId, claimRun);
+      await expect(accept(claim, basis.statusId, "5.00")).rejects.toThrow(CHANGED_AFTER_SEND);
+
+      const carrier = await approvedInvoice("accept-carrier");
+      const moved = await approvedFinding(carrier, "30.00");
+      await send(carrier, moved.statusId);
+      await correct(carrier, ADA);
+      await chooseParty(carrier, "cobalt_line");
+      expect(
+        await recordApproval(sqlOf(app), {
+          invoiceId: carrier.invoiceId,
+          reviewer: ADA,
+          expectedRevision: Number(await revision(carrier.invoiceId)),
+          partyId: "cobalt_line",
+          settingsVersion: carrier.version,
+        }),
+      ).toEqual({ ok: true });
+      const carrierRun = await insertFreshRun(carrier.customerId);
+      await insertFinding(carrier, carrierRun, moved.statusId, { amount: "30.00" });
+      expect((await readAuthorization(sqlOf(app), carrier.customerId, moved.statusId))?.state).toBe("changed");
+      await reauthorize(carrier, moved.statusId, carrierRun);
+      await expect(accept(carrier, moved.statusId, "5.00")).rejects.toThrow(CHANGED_AFTER_SEND);
+      for (const statusId of [euro.statusId, basis.statusId, moved.statusId]) expect(await statusOf(statusId)).toBe("disputed");
+    });
+
+    it("keeps the sent authorization and submission off dd_app and on the same finding", async () => {
+      const world = await approvedInvoice("sent-guard");
+      const first = await approvedFinding(world, "20.00");
+      await send(world, first.statusId);
+      const second = await approvedFinding(world, "15.00", "ln_1|ln_x");
+      await expectDenied(app.query(`UPDATE "FindingStatus" SET sent_authorization_id = NULL WHERE id = $1`, [first.statusId]));
+      await expectDenied(app.query(`UPDATE "FindingStatus" SET submission_id = NULL WHERE id = $1`, [first.statusId]));
+      await expectDenied(app.query(`DELETE FROM "FindingSubmission" WHERE finding_status_id = $1`, [first.statusId]));
+      await expectDenied(
+        app.query(
+          `INSERT INTO "FindingSubmission" (customer_id, finding_status_id, submission_id, authorization_id, sent_by, sent_by_name)
+           SELECT customer_id, finding_status_id, submission_id, authorization_id, sent_by, sent_by_name
+           FROM "FindingSubmission" WHERE finding_status_id = $1`,
+          [first.statusId],
+        ),
+      );
+      const other = await owner.query<{ id: string }>(`SELECT current_authorization_id($1::uuid) AS id`, [second.statusId]);
+      await expect(
+        owner.query(`UPDATE "FindingStatus" SET sent_authorization_id = $2 WHERE id = $1`, [first.statusId, other.rows[0]?.id]),
+      ).rejects.toMatchObject({ code: "23503" });
+      await expect(
+        owner.query(`UPDATE "FindingSubmission" SET sent_by = 'someone' WHERE finding_status_id = $1`, [first.statusId]),
+      ).rejects.toThrow();
+    });
+
+    it("shows Not found, then lets staff drop the approved finding, and refuses a drop while it is current", async () => {
+      const world = await approvedInvoice("not-found");
+      const { statusId } = await approvedFinding(world, "20.00");
+      const drop = () =>
+        transitionFinding(sqlOf(app), {
+          customerId: world.customerId,
+          findingStatusId: statusId,
+          step: { to: "dropped", actor: "Ada", reason: "The checks no longer find it" },
+        });
+      await expect(drop()).rejects.toThrow("An approved finding can be dropped only when the latest checks no longer find it.");
+      await insertFreshRun(world.customerId);
+      const view = await readAuthorization(sqlOf(app), world.customerId, statusId);
+      expect(view).toMatchObject({ state: "not_found", message: "The latest checks no longer find this." });
+      await drop();
+      expect(await statusOf(statusId)).toBe("dropped");
+    });
+
+    it("shows Waiting on the finding page and in the review queue when the latest run failed", async () => {
+      const world = await approvedInvoice("waiting");
+      const { statusId, findingId } = await approvedFinding(world, "20.00");
+      await insertFailedRun(world.customerId);
+      const detail = await loadFindingDetail(sqlOf(app), world.customerId, findingId);
+      expect(detail?.findingStatusId).toBe(statusId);
+      expect(detail?.authorization).toMatchObject({ state: "waiting", message: CHECKS_WAITING });
+      const mismatches = await readFindingMismatches(sqlOf(app));
+      expect(mismatches.filter((row) => row.customerId === world.customerId)).toEqual([
+        { customerId: world.customerId, invoiceId: world.invoiceId, message: CHECKS_WAITING },
+      ]);
+      await expect(send(world, statusId)).rejects.toThrow("Run the checks again first");
+    });
+
+    it("notes a currency correction on every finding status that uses a corrected line", async () => {
+      const world = await readyInvoice("currency-note");
+      const used = await insertStatus(world, "disputed", "ln_1");
+      const unused = await insertStatus(world, "validated", "ln_9");
+      const identified = await insertStatus(world, "identified", "ln_1|ln_2");
+      await app.query(`SELECT apply_line_edits($1::uuid, $2::jsonb)`, [
+        world.customerId,
+        JSON.stringify({
+          actor: ADA.name,
+          reviewer_sub: ADA.sub,
+          expected: [{ invoice_id: world.invoiceId, review_revision: Number(await revision(world.invoiceId)) }],
+          header: [{ invoice_id: world.invoiceId, field: "currency", action: "correct", value: "EUR", page: 1 }],
+        }),
+      ]);
+      expect(await note(used)).toBe("A line on this finding was corrected after it was disputed.");
+      expect(await note(unused)).toBeNull();
+      expect(await note(identified)).toBeNull();
+    });
+
+    it("lists a staff-entered line and a dismissed amount-bearing piece on the finding page", async () => {
+      const world = await approvedInvoice("lines");
+      const { findingId } = await approvedFinding(world, "20.00");
+      await owner.query("BEGIN");
+      try {
+        await owner.query("SET LOCAL session_replication_role = replica");
+        await owner.query(
+          `UPDATE "ChargeLine"
+           SET field_verification = jsonb_set(field_verification, '{amount}',
+             field_verification->'amount' || '{"source":"staff","entered_by":"sub-ada","entered_by_name":"Ada","page":1}'::jsonb)
+           WHERE invoice_id = $1 AND line_id = 'ln_1'`,
+          [world.invoiceId],
+        );
+        await owner.query(
+          `UPDATE "Invoice" SET fragment_decisions = $2::jsonb WHERE id = $1`,
+          [world.invoiceId, JSON.stringify([{ seq: 1, kind: "dismiss", page: 1, amount: "12.50", reviewer_name: "Ada" }])],
+        );
+        await owner.query("COMMIT");
+      } catch (error) {
+        await owner.query("ROLLBACK");
+        throw error;
+      }
+      const detail = await loadFindingDetail(sqlOf(app), world.customerId, findingId);
+      expect(detail?.staffLines).toEqual(["Includes a line entered by Ada from page 1."]);
+      expect(detail?.dismissedPieces).toEqual([
+        "A dismissed line piece on page 1 carried 12.50 USD. It was dismissed by Ada and is not in this finding.",
+      ]);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Helpers
+  // ---------------------------------------------------------------------------
+
+  async function readyInvoice(name: string, options: { lines?: boolean } = {}): Promise<World> {
+    seq += 1;
+    const configId = `approve_${seq}`;
+    const customer = await owner.query<{ id: string }>(
+      `INSERT INTO "Customer" (config_id, display_name) VALUES ($1, $2) RETURNING id`,
+      [configId, `Approve ${name}`],
+    );
+    const customerId = required(customer.rows[0]?.id);
+    const settings = await insertSettingsVersion(sqlOf(app), {
+      customerId,
+      yaml: settingsYaml({ configId }),
+      actor: "Ada",
+    });
+    if (!settings.ok) throw new Error(JSON.stringify(settings.problems));
+    const hash = (randomUUID().replace(/-/g, "") + randomUUID().replace(/-/g, "")).slice(0, 64);
+    const document = await owner.query<{ id: string }>(
+      `INSERT INTO "Document" (customer_id, sha256, byte_size) VALUES ($1, $2, 32) RETURNING id`,
+      [customerId, hash],
+    );
+    const documentId = required(document.rows[0]?.id);
+    const invoiceId = await storeReady(app, { customerId, documentId }, randomUUID(), options.lines ?? true);
+    await app.query(`SELECT acknowledge_invoice_page($1::uuid, $2::uuid, $3, 1)`, [customerId, invoiceId, ADA.sub]);
+    const world = { customerId, configId, documentId, invoiceId, version: settings.version };
+    await chooseParty(world, "sample_line");
+    return world;
+  }
+
+  async function approvedInvoice(name: string): Promise<World> {
+    const world = await readyInvoice(name);
+    const approved = await recordApproval(sqlOf(app), {
+      invoiceId: world.invoiceId,
+      reviewer: ADA,
+      expectedRevision: Number(await revision(world.invoiceId)),
+      partyId: "sample_line",
+      settingsVersion: world.version,
+    });
+    expect(approved).toEqual({ ok: true });
+    return world;
+  }
+
+  async function approvedFinding(world: World, amount: string, lineKey = "ln_1"): Promise<{ statusId: string; findingId: string }> {
+    const runId = await insertFreshRun(world.customerId);
+    const statusId = await linkStatus(world, lineKey);
+    const findingId = await insertFinding(world, runId, statusId, { amount, lineIds: lineKey.split("|") });
+    await transitionFinding(sqlOf(app), { customerId: world.customerId, findingStatusId: statusId, step: { to: "validated", actor: "Ada" } });
+    await approveFinding(world, statusId);
+    return { statusId, findingId };
+  }
+
+  async function approveFinding(world: World, statusId: string, reference = "Email from Harbor"): Promise<void> {
+    await transitionFinding(sqlOf(app), {
+      customerId: world.customerId,
+      findingStatusId: statusId,
+      step: { to: "approved", actor: ADA.name, sub: ADA.sub, source: "customer", convention: "day0", instructionNote: reference },
+    });
+  }
+
+  async function linkStatus(world: World, lineKey = "ln_1"): Promise<string> {
+    return linkFinding(sqlOf(app), {
+      customerId: world.customerId,
+      invoiceId: world.invoiceId,
+      rule: "R3",
+      ground: "billing_error",
+      lineIds: lineKey.split("|"),
+      evidence: [],
+    });
+  }
+
+  async function insertStatus(world: World, status: string, lineKey: string): Promise<string> {
+    const submission =
+      status === "disputed"
+        ? required((await owner.query<{ id: string }>(`INSERT INTO "Submission" (customer_id) VALUES ($1) RETURNING id`, [world.customerId])).rows[0]?.id)
+        : null;
+    const row = await owner.query<{ id: string }>(
+      `INSERT INTO "FindingStatus" (
+         customer_id, invoice_id, rule, ground, part, line_key, status, approved_convention, approved_by, approval_source, submission_id
+       ) VALUES ($1, $2, 'R3', 'billing_error', 'lines', $3, $4, 'day0', 'Ada', 'staff', $5::uuid) RETURNING id`,
+      [world.customerId, world.invoiceId, lineKey, status, submission],
+    );
+    return required(row.rows[0]?.id);
+  }
+
+  async function insertFinding(
+    world: World,
+    runId: string,
+    statusId: string,
+    input: { amount: string; currency?: string; evidence?: unknown[]; lineIds?: string[] },
+  ): Promise<string> {
+    const row = await owner.query<{ id: string }>(
+      `INSERT INTO "Finding" (
+         customer_id, invoice_id, processing_run_id, rule, rule_version, ground,
+         citations, line_ids, expected, actual, disputable_amount, currency, evidence, explain, convention, finding_status_id,
+         time_limit, defense_only, party_kind
+       ) VALUES (
+         $1, $2, $3, 'R3', 1, 'billing_error',
+         '["46 CFR 541.7"]'::jsonb, $4::jsonb, 'free', 'billed', $6::numeric, $7, $5::jsonb, 'day0', 'day0', $8,
+         'open', false, 'ocean_carrier'
+       ) RETURNING id`,
+      [
+        world.customerId,
+        world.invoiceId,
+        runId,
+        JSON.stringify(input.lineIds ?? ["ln_1"]),
+        JSON.stringify(input.evidence ?? []),
+        input.amount,
+        input.currency ?? "USD",
+        statusId,
+      ],
+    );
+    return required(row.rows[0]?.id);
+  }
+
+  /** A run that matches the customer's approved invoices now. Later runs finish later. */
+  async function insertFreshRun(customerId: string): Promise<string> {
+    const approved = await owner.query<{ id: string; review_revision: string }>(
+      `SELECT id, review_revision::text AS review_revision FROM "Invoice"
+       WHERE customer_id = $1 AND invoice_is_approved(customer_id, id) ORDER BY id`,
+      [customerId],
+    );
+    const run = await owner.query<{ id: string }>(
+      `INSERT INTO "ProcessingRun" (customer_id, kind, finished_at, page_records)
+       VALUES ($1, 'rules', clock_timestamp(), $2::jsonb) RETURNING id`,
+      [
+        customerId,
+        JSON.stringify({
+          failed: false,
+          money_policy: "money-v1",
+          review_policy: "review-v1",
+          eligibility_revision: await eligibility(customerId),
+          inputs_loaded_at: new Date().toISOString(),
+          invoice_ids: approved.rows.map((row) => row.id),
+          invoice_revisions: Object.fromEntries(approved.rows.map((row) => [row.id, row.review_revision])),
+        }),
+      ],
+    );
+    return required(run.rows[0]?.id);
+  }
+
+  async function insertFailedRun(customerId: string): Promise<void> {
+    await owner.query(
+      `INSERT INTO "ProcessingRun" (customer_id, kind, finished_at, page_records)
+       VALUES ($1, 'rules', clock_timestamp(), '{"failed":true,"message":"An input was not stored."}'::jsonb)`,
+      [customerId],
+    );
+  }
+
+  async function send(world: World, statusId: string): Promise<void> {
+    const submission = await app.query<{ id: string }>(`INSERT INTO "Submission" (customer_id) VALUES ($1) RETURNING id`, [world.customerId]);
+    await disputeFromSendGate(sqlOf(app), {
+      customerId: world.customerId,
+      findingStatusId: statusId,
+      actor: "Send gate",
+      sub: "sub-send-gate",
+      submissionId: required(submission.rows[0]?.id),
+    });
+  }
+
+  async function reauthorize(world: World, statusId: string, runId: string): Promise<void> {
+    await reauthorizeFinding(sqlOf(app), {
+      customerId: world.customerId,
+      findingStatusId: statusId,
+      runId,
+      reviewer: BEA,
+      source: "staff",
+      reference: "Checked the new amount with Harbor",
+    });
+  }
+
+  async function accept(world: World, statusId: string, agreedAmount: string): Promise<void> {
+    await transitionFinding(sqlOf(app), {
+      customerId: world.customerId,
+      findingStatusId: statusId,
+      step: { to: "accepted", actor: "Ada", replyRef: `reply-${randomUUID()}`, agreedAmount },
+    });
+  }
+
+  async function correct(world: World, reviewer: { name: string; sub: string }): Promise<void> {
+    await app.query(
+      `SELECT record_element_state($1::uuid, $2::uuid, $3::bigint, 'bl_number', 'correct', $4, NULL, 1, NULL, NULL, $5, $6)`,
+      [world.customerId, world.invoiceId, await revision(world.invoiceId), `changed-${randomUUID().slice(0, 8)}`, reviewer.sub, reviewer.name],
+    );
+  }
+
+  async function chooseParty(world: World, partyId: string): Promise<void> {
+    const chosen = await recordBillingParty(sqlOf(app), {
+      invoiceId: world.invoiceId,
+      partyId,
+      actor: ADA.name,
+      reviewerSub: ADA.sub,
+      at: new Date().toISOString(),
+      backfill: false,
+    });
+    expect(chosen).toEqual({ ok: true });
+  }
+
+  async function directApprove(world: World, partyId: string, settingsVersion: number): Promise<void> {
+    await app.query(`SELECT approve_invoice($1::uuid, $2::uuid, $3, $4, $5::bigint, $6, $7::integer)`, [
+      world.customerId,
+      world.invoiceId,
+      ADA.sub,
+      ADA.name,
+      await revision(world.invoiceId),
+      partyId,
+      settingsVersion,
+    ]);
+  }
+
+  async function revision(invoiceId: string): Promise<string> {
+    const row = await owner.query<{ review_revision: string }>(`SELECT review_revision::text AS review_revision FROM "Invoice" WHERE id = $1`, [invoiceId]);
+    return required(row.rows[0]?.review_revision);
+  }
+
+  async function eligibility(customerId: string): Promise<string> {
+    const row = await owner.query<{ value: string }>(`SELECT eligibility_revision::text AS value FROM "Customer" WHERE id = $1`, [customerId]);
+    return required(row.rows[0]?.value);
+  }
+
+  async function isApproved(world: World): Promise<boolean> {
+    const row = await owner.query<{ approved: boolean }>(`SELECT invoice_is_approved($1::uuid, $2::uuid) AS approved`, [world.customerId, world.invoiceId]);
+    return row.rows[0]?.approved === true;
+  }
+
+  async function approvalEvents(customerId: string): Promise<number> {
+    const row = await owner.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM "AuditEvent" WHERE customer_id = $1 AND action = 'review_decision' AND payload->>'outcome' = 'approved'`,
+      [customerId],
+    );
+    return row.rows[0]?.n ?? 0;
+  }
+
+  async function currentEvent(invoiceId: string): Promise<{ id: string; payload: Record<string, unknown> }> {
+    const row = await owner.query<{ id: string; payload: Record<string, unknown> }>(
+      `SELECT e.id, e.payload FROM "Invoice" i JOIN "AuditEvent" e ON e.id = i.approved_event_id WHERE i.id = $1`,
+      [invoiceId],
+    );
+    const event = row.rows[0];
+    if (event === undefined) throw new Error("no current approval");
+    return event;
+  }
+
+  async function billerParty(invoiceId: string): Promise<string | null> {
+    const row = await owner.query<{ party_id: string | null }>(
+      `SELECT b.party_id FROM "Invoice" i LEFT JOIN "Biller" b ON b.id = i.biller_id WHERE i.id = $1`,
+      [invoiceId],
+    );
+    return row.rows[0]?.party_id ?? null;
+  }
+
+  async function latestRun(customerId: string): Promise<{ id: string; records: Record<string, unknown> }> {
+    const row = await owner.query<{ id: string; page_records: Record<string, unknown> }>(
+      `SELECT id, page_records FROM "ProcessingRun" WHERE customer_id = $1 AND kind = 'rules' AND finished_at IS NOT NULL
+       ORDER BY finished_at DESC, id DESC LIMIT 1`,
+      [customerId],
+    );
+    const run = row.rows[0];
+    if (run === undefined) throw new Error("no rules run");
+    return { id: run.id, records: run.page_records };
+  }
+
+  async function latestRunId(customerId: string): Promise<string> {
+    return (await latestRun(customerId)).id;
+  }
+
+  async function statusOf(statusId: string): Promise<string> {
+    const row = await owner.query<{ status: string }>(`SELECT status FROM "FindingStatus" WHERE id = $1`, [statusId]);
+    return required(row.rows[0]?.status);
+  }
+
+  async function note(statusId: string): Promise<string | null> {
+    const row = await owner.query<{ mismatch_note: string | null }>(`SELECT mismatch_note FROM "FindingStatus" WHERE id = $1`, [statusId]);
+    return row.rows[0]?.mismatch_note ?? null;
+  }
+
+  async function authorizationRows(
+    statusId: string,
+  ): Promise<{ amount: string; by: string; name: string; source: string; reference: string }[]> {
+    const rows = await owner.query<{ amount: string; by: string; name: string; source: string; reference: string }>(
+      `SELECT authorized_amount::text AS amount, authorized_by AS by, authorized_by_name AS name,
+              approval_source AS source, approval_reference AS reference
+       FROM "FindingAuthorization" WHERE finding_status_id = $1 ORDER BY created_at, id`,
+      [statusId],
+    );
+    return rows.rows;
+  }
+});
+
+describe("finding page line notes", () => {
+  it("names who entered a staff line and the page, once per line", () => {
+    const lines = [
+      { line_id: "ln_1", field_verification: { days: { source: "staff", entered_by_name: "Bea", page: 2 }, amount: { source: "staff" } } },
+      { line_id: "ln_2", field_verification: { amount: { source: "extracted" } } },
+      { line_id: "ln_3", field_verification: { rate: { source: "staff" } } },
+    ];
+    expect(staffLines(["ln_1", "ln_2", "ln_3", "ln_9"], lines)).toEqual([
+      "Includes a line entered by Bea from page 2.",
+      "Includes a line entered by staff.",
+    ]);
+  });
+
+  it("lists a dismissed piece with an amount, and leaves out a restored one and one without an amount", () => {
+    const decisions = [
+      { seq: 1, kind: "dismiss", page: 2, amount: "40.00", reviewer_name: "Ada" },
+      { seq: 2, kind: "dismiss", page: 3, amount: "15.00" },
+      { seq: 3, kind: "restore", target_seq: 2 },
+      { seq: 4, kind: "dismiss", page: 1 },
+    ];
+    expect(dismissedPieces(decisions, "USD")).toEqual([
+      "A dismissed line piece on page 2 carried 40.00 USD. It was dismissed by Ada and is not in this finding.",
+    ]);
+    expect(dismissedPieces(null, "USD")).toEqual([]);
+  });
+});
+
+function settingsYaml(world: { configId: string }): string {
+  const yaml = fs.readFileSync(path.resolve(webRoot, "../../fixtures/config/harbor_home.yaml"), "utf8");
+  return `${yaml.replace(/^id: harbor_home/m, `id: ${world.configId}`).trimEnd()}
+billing_party_kinds:
+  sample_line: ocean_carrier
+  cobalt_line: ocean_carrier
+  northbay_line: ocean_carrier
+`;
+}
+
+function signIn(reviewer: { name: string; sub: string }): void {
+  setCookieReader(async () =>
+    encodeSession({ name: reviewer.name, sub: reviewer.sub, exp: Math.floor(Date.now() / 1000) + 3600, mfa: true }, SECRET),
+  );
+}
+
+async function storeReady(db: Client, world: { customerId: string; documentId: string }, extraction: string, lines: boolean): Promise<string> {
+  const elements = ELEMENT_KEYS.map((key) =>
+    key === "earliest_return_date"
+      ? { key, state: "not_applicable", page: null, grounded: null }
+      : { key, state: "present", text: "seen", value: "seen", page: 1, grounded: true },
+  );
+  const stored = await db.query<{ id: string }>(`SELECT store_extraction($1::jsonb) AS id`, [
+    JSON.stringify({
+      customer_id: world.customerId,
+      document_id: world.documentId,
+      invoice_number: `SYN-${extraction.slice(-4)}`,
+      billing_party: "Sample",
+      billed_party: "Buyer",
+      currency: "USD",
+      invoice_date: "2026-02-25",
+      due_date: null,
+      page_count: 1,
+      unresolved: [],
+      extraction_record: {
+        extraction_policy: "extract-v1",
+        extraction_id: extraction,
+        page_set: { complete: true, pages: [1], pdf_page_count: 1, missing: [], duplicate: [], out_of_range: [] },
+      },
+      element_conflicts: [],
+      header_fields: {
+        invoice_number: { page: 1, grounded: true },
+        billing_party: { page: 1, grounded: true },
+        billed_party: { page: 1, grounded: true },
+        currency: { page: 1, grounded: true },
+      },
+      elements,
+      lines: lines
+        ? [
+            {
+              line_id: "ln_1",
+              container: "SLLU0000027",
+              charge: "demurrage",
+              charged_from: "2026-02-01",
+              charged_to: "2026-02-02",
+              days: 2,
+              rate: "10.00",
+              amount: "20.00",
+              currency: "USD",
+              grounded: true,
+              container_page: 1,
+              charge_page: 1,
+              from_page: 1,
+              to_page: 1,
+              days_page: 1,
+              rate_page: 1,
+              amount_page: 1,
+              field_grounded: { container: true, charge: true, charged_from: true, charged_to: true, days: true, rate: true, amount: true },
+              occurrence_ids: null,
+              predecessor_line_ids: null,
+            },
+          ]
+        : [],
+    }),
+  ]);
+  return required(stored.rows[0]?.id);
+}
+
+function sqlOf(client: Client): ReviewSql {
+  return {
+    async query<T extends Record<string, unknown>>(text: string, values?: readonly unknown[]) {
+      const result = await client.query(text, values === undefined ? undefined : [...values]);
+      return { rows: result.rows as T[] };
+    },
+  };
+}
+
+function required<T>(value: T | undefined | null): T {
+  if (value === undefined || value === null) throw new Error("missing row");
+  return value;
+}
+
+function restoreEnv(name: string, value: string | undefined): void {
+  if (value === undefined) delete process.env[name];
+  else process.env[name] = value;
+}
+
+async function expectDenied(pending: Promise<unknown>): Promise<void> {
+  try {
+    await pending;
+  } catch (error) {
+    const code = typeof error === "object" && error !== null && "code" in error ? error.code : "";
+    expect(["42501", "P0001"]).toContain(code);
+    return;
+  }
+  throw new Error("the write was allowed");
+}
+
+async function ensureDatabase(url: string): Promise<void> {
+  const admin = adminClient(url);
+  const name = new URL(url).pathname.slice(1);
+  await admin.connect();
+  try {
+    await admin.query(`CREATE DATABASE ${quoteIdent(name)}`);
+  } catch (error) {
+    if (!(typeof error === "object" && error !== null && "code" in error && error.code === "42P04")) throw error;
+  } finally {
+    await admin.end();
+  }
+}
+
+async function dropDatabase(url: string): Promise<void> {
+  const admin = adminClient(url);
+  const name = new URL(url).pathname.slice(1);
+  await admin.connect();
+  try {
+    await admin.query(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`, [name]);
+    await admin.query(`DROP DATABASE IF EXISTS ${quoteIdent(name)}`);
+  } finally {
+    await admin.end();
+  }
+}
+
+async function ensureAppRole(url: string): Promise<void> {
+  const admin = new Client({ connectionString: url });
+  await admin.connect();
+  try {
+    await queryIgnoringDuplicateRole(admin, "CREATE ROLE dd_app LOGIN PASSWORD 'dd_app_test'");
+  } finally {
+    await admin.end();
+  }
+}
+
+function adminClient(url: string): Client {
+  const admin = new URL(url);
+  admin.pathname = "/postgres";
+  return new Client({ connectionString: admin.toString() });
+}
+
+function quoteIdent(value: string): string {
+  if (!/^[a-z0-9_]+$/.test(value)) throw new Error(`unexpected database name ${value}`);
+  return `"${value}"`;
+}
