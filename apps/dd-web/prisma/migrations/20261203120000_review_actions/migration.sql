@@ -102,6 +102,16 @@ ALTER TABLE "ElementConflictPick" ADD CONSTRAINT "ElementConflictPick_reviewed"
     AND picked_by_name IS NOT NULL AND btrim(picked_by_name) <> ''
   ) NOT VALID;
 
+-- A reissue link names the reviewer's sub. Rows written before H2c-1 have none.
+ALTER TABLE "InvoiceReissue" ADD COLUMN created_by_sub text;
+ALTER TABLE "InvoiceReissue" ADD CONSTRAINT "InvoiceReissue_created_by_sub_check"
+  CHECK (created_by_sub IS NOT NULL AND char_length(btrim(created_by_sub)) BETWEEN 1 AND 200) NOT VALID;
+
+COMMENT ON TABLE "ChargeLineOrigin" IS
+  'The values of a charge line when the line was created. For a line read from the invoice, the values as read. '
+  'For a line created by "Add a missed line" or by a join, the values at creation, which may be staff-entered. '
+  'Staff-entered fields are identified by source = staff in ChargeLine.field_verification and in the review_action audit record, not here.';
+
 CREATE TABLE "HeaderFieldEvent" (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   customer_id uuid NOT NULL,
@@ -677,7 +687,9 @@ DECLARE
   v_snapshot jsonb;
 BEGIN
   PERFORM review_reviewer(p_reviewer_sub, p_reviewer_name);
-  IF p_action IS NULL OR p_action NOT IN ('verify', 'correct', 'confirm_absent', 'mark_present', 'pick') THEN
+  IF p_action IS NULL OR p_action NOT IN (
+       'verify', 'correct', 'confirm_absent', 'mark_present', 'pick', 'remove_value', 'attest_not_printed'
+     ) THEN
     RAISE EXCEPTION 'That review action is not known.';
   END IF;
   PERFORM 1 FROM "Customer" WHERE id = p_customer FOR UPDATE;
@@ -754,8 +766,9 @@ BEGIN
     END IF;
     v_status := 'verified';
   ELSIF p_action IN ('correct', 'mark_present') THEN
-    IF p_action = 'mark_present' AND v_old.state <> 'suggested_absent' THEN
-      RAISE EXCEPTION 'That element is not suggested missing.';
+    -- A confirmed absence can be reopened with a value and its page.
+    IF p_action = 'mark_present' AND v_old.state NOT IN ('suggested_absent', 'confirmed_absent') THEN
+      RAISE EXCEPTION 'That element is not marked missing.';
     END IF;
     IF p_action = 'correct' AND v_old.state NOT IN ('present', 'unreadable') THEN
       RAISE EXCEPTION 'That element is not on the page. Mark it present instead.';
@@ -780,9 +793,25 @@ BEGIN
     v_state := 'present';
     v_page := p_page;
     v_status := 'corrected';
-  ELSIF p_action = 'confirm_absent' THEN
-    IF v_old.state NOT IN ('suggested_absent', 'unreadable') THEN
+  ELSIF p_action IN ('confirm_absent', 'remove_value', 'attest_not_printed') THEN
+    -- confirm_absent: a suggested absence. remove_value: a value the read invented, with a note.
+    -- attest_not_printed: an unreadable item where nothing is printed, with a note. Something printed
+    -- but illegible is corrected instead.
+    IF p_action = 'confirm_absent' AND v_old.state <> 'suggested_absent' THEN
+      IF v_old.state = 'unreadable' THEN
+        RAISE EXCEPTION 'Something unreadable is corrected. If nothing is printed for it, say so with a note.';
+      END IF;
       RAISE EXCEPTION 'That element is not suggested missing.';
+    END IF;
+    IF p_action = 'remove_value' AND v_old.state <> 'present' THEN
+      RAISE EXCEPTION 'That element has no value to remove.';
+    END IF;
+    IF p_action = 'attest_not_printed' AND v_old.state <> 'unreadable' THEN
+      RAISE EXCEPTION 'That element is not unreadable.';
+    END IF;
+    IF p_action IN ('remove_value', 'attest_not_printed')
+       AND (p_reason IS NULL OR char_length(btrim(p_reason)) < 10 OR char_length(btrim(p_reason)) > 2000) THEN
+      RAISE EXCEPTION 'This needs a note of at least 10 characters.';
     END IF;
     IF p_key = 'earliest_return_date' THEN
       RAISE EXCEPTION 'That element does not apply to this invoice.';
@@ -1050,18 +1079,20 @@ AS $$
       )
   ),
   current_ref AS (
+    -- The latest repoint wins, including one that changed the basis to "not a charge" (no reference).
     SELECT a.e,
-           COALESCE(
-             (
-               SELECT r.e->>'basis_ref'
-               FROM entries r
-               WHERE r.e->>'kind' = 'repoint' AND r.e->'target_seq' = a.e->'seq'
-               ORDER BY (r.e->>'seq')::integer DESC
-               LIMIT 1
-             ),
-             a.e->>'basis_ref'
-           ) AS ref
+           CASE
+             WHEN latest.e IS NULL THEN a.e->>'basis_ref'
+             ELSE latest.e->>'basis_ref'
+           END AS ref
     FROM active a
+    LEFT JOIN LATERAL (
+      SELECT r.e
+      FROM entries r
+      WHERE r.e->>'kind' = 'repoint' AND r.e->'target_seq' = a.e->'seq'
+      ORDER BY (r.e->>'seq')::integer DESC
+      LIMIT 1
+    ) latest ON true
   )
   SELECT COALESCE(jsonb_agg((c.e->'seq') ORDER BY (c.e->>'seq')::integer), '[]'::jsonb)
   FROM current_ref c
@@ -1833,6 +1864,10 @@ BEGIN
       ) THEN
         RAISE EXCEPTION 'That dismissal is not on this revision. Reload it and try again.';
       END IF;
+      IF jsonb_typeof(v_item->'note') IS DISTINCT FROM 'string' OR char_length(btrim(v_item->>'note')) < 10
+         OR char_length(btrim(v_item->>'note')) > 2000 THEN
+        RAISE EXCEPTION 'Restoring a piece needs a note of at least 10 characters.';
+      END IF;
       SELECT piece INTO v_head FROM jsonb_array_elements(v_inv.fragments_origin) AS piece
       WHERE piece->>'occurrence_id' = v_entry->>'occurrence_id' LIMIT 1;
       IF v_head IS NULL THEN
@@ -1842,7 +1877,7 @@ BEGIN
       SET unresolved = unresolved || jsonb_build_array(v_head),
           fragment_decisions = fragment_decisions || jsonb_build_array(jsonb_build_object(
             'seq', v_seq, 'kind', 'restore', 'target_seq', v_entry->'seq', 'occurrence_id', v_entry->>'occurrence_id',
-            'reviewer_sub', v_sub, 'reviewer_name', v_name,
+            'note', btrim(v_item->>'note'), 'reviewer_sub', v_sub, 'reviewer_name', v_name,
             'at', to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
             'review_revision', v_next))
       WHERE id = v_invoice;
@@ -1860,18 +1895,31 @@ BEGIN
       END IF;
       v_basis := v_entry->>'basis';
       v_ref := NULLIF(btrim(v_item->>'basis_ref'), '');
-      IF v_basis = 'not_a_charge' THEN
-        RAISE EXCEPTION 'That reason does not name another line.';
-      END IF;
-      IF v_ref IS NULL
-         OR v_ref = v_entry->>'occurrence_id'
-         OR v_ref = v_entry->>'line_id'
-         OR NOT fragment_reference_ok(v_invoice, v_ref, v_entry->>'kind' = 'dismiss' AND v_basis = 'printed_twice') THEN
-        RAISE EXCEPTION 'Name a different line or piece that is still on this invoice.';
+      IF v_item ? 'basis' THEN
+        -- No line fits any more: the decision becomes "not a charge", with a note. The entry it changes stays.
+        IF v_item->>'basis' IS DISTINCT FROM 'not_a_charge' OR v_ref IS NOT NULL THEN
+          RAISE EXCEPTION 'That reason does not name another line.';
+        END IF;
+        IF jsonb_typeof(v_item->'note') IS DISTINCT FROM 'string' OR char_length(btrim(v_item->>'note')) < 10
+           OR char_length(btrim(v_item->>'note')) > 2000 THEN
+          RAISE EXCEPTION 'Changing the reason needs a note of at least 10 characters.';
+        END IF;
+        v_basis := 'not_a_charge';
+      ELSE
+        IF v_basis = 'not_a_charge' THEN
+          RAISE EXCEPTION 'That reason does not name another line.';
+        END IF;
+        IF v_ref IS NULL
+           OR v_ref = v_entry->>'occurrence_id'
+           OR v_ref = v_entry->>'line_id'
+           OR NOT fragment_reference_ok(v_invoice, v_ref, v_entry->>'kind' = 'dismiss' AND v_basis = 'printed_twice') THEN
+          RAISE EXCEPTION 'Name a different line or piece that is still on this invoice.';
+        END IF;
       END IF;
       UPDATE "Invoice"
       SET fragment_decisions = fragment_decisions || jsonb_build_array(jsonb_build_object(
             'seq', v_seq, 'kind', 'repoint', 'target_seq', v_entry->'seq', 'basis_ref', v_ref,
+            'basis', v_basis, 'note', CASE WHEN v_item ? 'note' THEN to_jsonb(btrim(v_item->>'note')) ELSE 'null'::jsonb END,
             'reviewer_sub', v_sub, 'reviewer_name', v_name,
             'at', to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
             'review_revision', v_next))

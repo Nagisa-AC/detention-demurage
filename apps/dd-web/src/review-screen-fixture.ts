@@ -16,6 +16,7 @@ export function emptyScreenModel(overrides: Partial<ScreenModel> = {}): ScreenMo
     conflicts: [],
     blockers: [],
     liveLineIds: [],
+    carrierUnconfirmed: false,
     ...overrides,
   };
 }

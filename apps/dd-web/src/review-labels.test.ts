@@ -96,6 +96,8 @@ describe("review screen pieces", () => {
     );
     expect(html).toContain("Reviewed 1 of 3 pages");
     expect(html).toContain("Mark page 2 reviewed");
+    // Nothing has drawn yet in a static render, so the button waits.
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Mark page 2 reviewed<\/button>/);
     expect(html).toContain(ATTESTATION);
     expect(html).not.toMatch(/\d+ of \d+ viewed|every page viewed/);
   });

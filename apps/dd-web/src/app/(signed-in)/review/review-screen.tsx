@@ -215,6 +215,7 @@ export function ReviewScreen({
         chosenPartyId={chosenPartyId}
         canBackfill={canBackfill}
         partyNote={partyNote}
+        carrierUnconfirmed={model.carrierUnconfirmed}
       />
     </div>
   );

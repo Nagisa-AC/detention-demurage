@@ -741,6 +741,8 @@ model InvoiceReissue {
   reissueInvoiceId  String   @map("reissue_invoice_id") @db.Uuid
   note              String
   createdBy         String   @map("created_by")
+  /// The reviewer's Cognito sub. Required on new rows by a NOT VALID check; older rows have none.
+  createdBySub      String?  @map("created_by_sub")
   createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   supersedesId      String?  @map("supersedes_id") @db.Uuid
 

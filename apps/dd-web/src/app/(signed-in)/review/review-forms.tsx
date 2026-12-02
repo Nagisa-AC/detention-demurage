@@ -861,13 +861,29 @@ function DecisionRow({
   run: Run;
   busy: boolean;
 }) {
-  const [repointing, setRepointing] = useState(false);
+  const [mode, setMode] = useState<"none" | "restore" | "repoint" | "not_a_charge">("none");
   const [target, setTarget] = useState("");
+  const [note, setNote] = useState("");
+  const noteReady = note.trim().length >= 10;
+  const id = `decision-${decision.seq}`;
+  const close = (saved: boolean) => {
+    if (saved) {
+      setMode("none");
+      setNote("");
+      setTarget("");
+    }
+  };
+  const noteField = (
+    <span className="fld bar-field">
+      <label htmlFor={`${id}-note`}>Note</label>
+      <input id={`${id}-note`} value={note} maxLength={2000} onChange={(event) => setNote(event.target.value)} />
+    </span>
+  );
+  const others = references.filter((ref) => ref !== decision.lineId);
   return (
     <div className="row">
       <span className="l">
         {decision.what}
-        {decision.page === null ? "" : `, page ${decision.page}`}
         {decision.amount === null ? "" : ` · ${decision.amount}`}
         <span className="s">
           {decision.basis}
@@ -879,36 +895,81 @@ function DecisionRow({
         </span>
       </span>
       {decision.invalid ? <span className="st warn">Points at a line that is gone</span> : null}
-      {decision.invalid && decision.kind === "dismiss" ? (
+      {decision.invalid && mode === "none" ? (
         <span className="bar-actions">
-          <button type="button" className="btn" disabled={busy} onClick={() => void run({ kind: "restore", seq: decision.seq })}>
-            Restore this piece
-          </button>
-          {repointing ? (
-            <>
-              <select aria-label="Point it at" value={target} onChange={(event) => setTarget(event.target.value)}>
-                <option value="">Choose</option>
-                {references.map((ref) => (
-                  <option key={ref} value={ref}>
-                    {ref}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                className="btn primary"
-                disabled={busy || target === ""}
-                onClick={() => void run({ kind: "repoint", seq: decision.seq, basisRef: target })}
-              >
-                Save
-              </button>
-            </>
-          ) : (
-            <button type="button" className="btn ghost" onClick={() => setRepointing(true)}>
+          {decision.kind === "dismiss" ? (
+            <button type="button" className="btn" onClick={() => setMode("restore")}>
+              Restore this piece
+            </button>
+          ) : null}
+          {others.length === 0 ? null : (
+            <button type="button" className="btn ghost" onClick={() => setMode("repoint")}>
               Point it at another line
             </button>
           )}
+          <button type="button" className="btn ghost" onClick={() => setMode("not_a_charge")}>
+            It is not a charge
+          </button>
         </span>
+      ) : null}
+      {mode === "restore" ? (
+        <form
+          className="bar-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void run({ kind: "restore", seq: decision.seq, note: note.trim() }).then(close);
+          }}
+        >
+          {noteField}
+          <button type="submit" className="btn primary" disabled={busy || !noteReady}>
+            Restore this piece
+          </button>
+          <button type="button" className="btn ghost" onClick={() => setMode("none")}>
+            Cancel
+          </button>
+        </form>
+      ) : null}
+      {mode === "repoint" ? (
+        <form
+          className="bar-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void run({ kind: "repoint", seq: decision.seq, basisRef: target }).then(close);
+          }}
+        >
+          <select aria-label="Point it at" value={target} onChange={(event) => setTarget(event.target.value)}>
+            <option value="">Choose</option>
+            {others.map((ref) => (
+              <option key={ref} value={ref}>
+                {ref}
+              </option>
+            ))}
+          </select>
+          <button type="submit" className="btn primary" disabled={busy || target === ""}>
+            Save
+          </button>
+          <button type="button" className="btn ghost" onClick={() => setMode("none")}>
+            Cancel
+          </button>
+        </form>
+      ) : null}
+      {mode === "not_a_charge" ? (
+        <form
+          className="bar-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void run({ kind: "repoint", seq: decision.seq, basis: "not_a_charge", note: note.trim() }).then(close);
+          }}
+        >
+          <span className="bar-note">No line on the invoice fits. Keep it out as not a charge.</span>
+          {noteField}
+          <button type="submit" className="btn primary" disabled={busy || !noteReady}>
+            Save
+          </button>
+          <button type="button" className="btn ghost" onClick={() => setMode("none")}>
+            Cancel
+          </button>
+        </form>
       ) : null}
     </div>
   );

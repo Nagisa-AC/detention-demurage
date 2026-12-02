@@ -7,8 +7,9 @@ import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { appDatabaseUrl, testDatabaseUrl } from "./db/guard";
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./db/test-role";
-import { acknowledgePage, runReviewCommand, type ReviewCommand } from "./review-actions";
+import { acknowledgePage, parseReviewCommand, runReviewCommand, type ReviewCommand } from "./review-actions";
 import { reviewBlockers, type Blocker } from "./review-ready";
+import { recordBillingParty } from "./review-data";
 import { screenModel } from "./review-screen-model";
 import { readReviewState, type ReviewState } from "./review-state";
 import type { Reviewer } from "./session";
@@ -607,8 +608,12 @@ describe("H2c-1 review actions", () => {
       ["Line ln_3", "It is not a charge", null],
       ["Line ln_2", "It is printed twice", "ln_1"],
     ]);
-    await ok(invoiceId, { kind: "restore", seq: seqC ?? 0 });
-    await refused(invoiceId, { kind: "restore", seq: seqC ?? 0 }, "That dismissal is not on this revision. Reload it and try again.");
+    await refused(invoiceId, { kind: "restore", seq: seqC ?? 0, note: "" }, "Restoring a piece needs a note of at least 10 characters.");
+    await refused(invoiceId, { kind: "restore", seq: seqC ?? 0, note: "too short" }, "Restoring a piece needs a note of at least 10 characters.");
+    await ok(invoiceId, { kind: "restore", seq: seqC ?? 0, note: "The line it pointed at was removed." });
+    const restored = await readReviewState(sqlOf(app), invoiceId, ADA.sub);
+    expect(restored?.decisions.find((entry) => entry.kind === "restore")).toMatchObject({ note: "The line it pointed at was removed.", targetSeq: seqC });
+    await refused(invoiceId, { kind: "restore", seq: seqC ?? 0, note: "Restoring it a second time." }, "That dismissal is not on this revision. Reload it and try again.");
     await ok(invoiceId, { kind: "repoint", seq: seqD ?? 0, basisRef: "ln_1" });
     expect(await agree(invoiceId, ADA)).toEqual([{ kind: "fragment_unresolved", count: 1 }]);
     const origin = await owner.query<{ fragments_origin: unknown; unresolved: { occurrence_id: string }[] }>(
@@ -741,6 +746,159 @@ describe("H2c-1 review actions", () => {
     expect(await agree(invoiceId, ADA)).toEqual([]);
   });
 
+  it("reopens a confirmed absence, removes an invented value with a note, and confirms an unreadable item only with an attestation", async () => {
+    const world = await seedWorld("element-decisions");
+    const invoiceId = await store(world, {
+      elements: {
+        dispute_contact: { state: "suggested_absent", text: null, value: null, page: null, grounded: null },
+        dispute_timeframes: { state: "unreadable", text: "smudged", value: null, page: 1, grounded: false },
+        cert_rules_compliance: { state: "unreadable", text: "smudged", value: null, page: 1, grounded: false },
+      },
+    });
+
+    // confirmed_absent -> present needs a value and its page.
+    await ok(invoiceId, { kind: "element", key: "dispute_contact", action: "confirm_absent" });
+    await refused(invoiceId, { kind: "element", key: "dispute_contact", action: "mark_present", text: " ", page: 1 }, "The value is empty.");
+    await refused(invoiceId, { kind: "element", key: "dispute_contact", action: "mark_present", text: "claims@line.example", page: 9 }, "That page is not in this extraction.");
+    await ok(invoiceId, { kind: "element", key: "dispute_contact", action: "mark_present", text: "claims@line.example", page: 1 });
+    expect(await elementState(invoiceId, "dispute_contact")).toMatchObject({ state: "present", text: "claims@line.example", page: 1, verification_status: "corrected" });
+
+    // present -> confirmed_absent is an explicit decision with a note of at least 10 characters.
+    await refused(invoiceId, { kind: "element", key: "bl_number", action: "confirm_absent" }, "That element is not suggested missing.");
+    await refused(invoiceId, { kind: "element", key: "bl_number", action: "remove_value", note: "made up" }, "This needs a note of at least 10 characters.");
+    await ok(invoiceId, { kind: "element", key: "bl_number", action: "remove_value", note: "No BL number is printed on any page." });
+    expect(await elementState(invoiceId, "bl_number")).toMatchObject({ state: "confirmed_absent", text: null, verification_status: "confirmed_absent" });
+
+    // unreadable: a plain Confirm missing is refused. Only the attestation with a note confirms it missing.
+    await refused(invoiceId, { kind: "element", key: "dispute_timeframes", action: "confirm_absent" }, "Something unreadable is corrected. If nothing is printed for it, say so with a note.");
+    await refused(invoiceId, { kind: "element", key: "dispute_timeframes", action: "attest_not_printed", note: "blank" }, "This needs a note of at least 10 characters.");
+    await refused(invoiceId, { kind: "element", key: "bl_number", action: "attest_not_printed", note: "Nothing printed here at all." }, "That element is not unreadable.");
+    await ok(invoiceId, { kind: "element", key: "dispute_timeframes", action: "attest_not_printed", note: "The box is printed but left empty." });
+    expect(await elementState(invoiceId, "dispute_timeframes")).toMatchObject({ state: "confirmed_absent", verification_status: "confirmed_absent" });
+    // Something printed but illegible is corrected.
+    await ok(invoiceId, { kind: "element", key: "cert_rules_compliance", action: "correct", text: "We certify compliance with 46 CFR 541.", page: 1 });
+
+    // not_applicable stays closed to every decision.
+    for (const command of [
+      { kind: "element", key: "earliest_return_date", action: "confirm_absent" },
+      { kind: "element", key: "earliest_return_date", action: "remove_value", note: "Not an export invoice." },
+      { kind: "element", key: "earliest_return_date", action: "mark_present", text: "2026-03-01", page: 1 },
+    ] as ReviewCommand[]) {
+      await refused(invoiceId, command, "That element does not apply to this invoice.");
+    }
+
+    // The original read, every earlier state, the reviewer, the note and the revision are kept.
+    const history = await owner.query<{ state: string; text: string | null; effective_from: string }>(
+      `SELECT v.state, v.text, v.effective_from::text AS effective_from
+       FROM "ElementValueVersion" v JOIN "ElementValue" e ON e.id = v.element_value_id
+       WHERE e.invoice_id = $1 AND e.element_key = 'dispute_contact' ORDER BY v.effective_from`,
+      [invoiceId],
+    );
+    expect(history.rows.map((row) => row.state)).toEqual(["suggested_absent", "confirmed_absent"]);
+    const origin = await owner.query<{ state: string; text: string | null }>(
+      `SELECT state, text FROM "ElementValueOrigin" WHERE invoice_id = $1 AND element_key = 'bl_number'`,
+      [invoiceId],
+    );
+    expect(origin.rows[0]).toEqual({ state: "present", text: "seen" });
+    const audit = await owner.query<{ payload: Record<string, unknown> }>(
+      `SELECT payload FROM "AuditEvent" WHERE action = 'review_action' AND payload->>'invoice_id' = $1
+         AND payload->>'element_key' = 'bl_number'`,
+      [invoiceId],
+    );
+    expect(audit.rows[0]?.payload).toMatchObject({
+      action: "remove_value",
+      reason: "No BL number is printed on any page.",
+      reviewer_sub: ADA.sub,
+      old: expect.objectContaining({ state: "present", text: "seen" }),
+      new: expect.objectContaining({ state: "confirmed_absent" }),
+      snapshot: expect.objectContaining({ value: "confirmed_absent", page: null, field_version: 2 }),
+    });
+  });
+
+  it("clears carrier_unconfirmed when staff confirm the same carrier, on a customer with one carrier", async () => {
+    const world = await seedWorld("one-carrier");
+    await owner.query(
+      `INSERT INTO "CustomerConfigVersion" (customer_id, version, config, created_by) VALUES ($1, 1, $2::jsonb, 'Ada')`,
+      [world.customerId, JSON.stringify(oneCarrierConfig())],
+    );
+    const invoiceId = await store(world, {});
+    await acknowledgeAll(invoiceId, ADA);
+    const chosen = await recordBillingParty(sqlOf(app), {
+      invoiceId,
+      partyId: "sample_line",
+      actor: ADA.name,
+      reviewerSub: ADA.sub,
+      at: new Date().toISOString(),
+      backfill: false,
+    });
+    expect(chosen).toEqual({ ok: true });
+    expect(await agree(invoiceId, ADA)).toEqual([]);
+    await ok(invoiceId, { kind: "header", field: "billing_party", action: "correct", value: "Sample Line Logistics LLC", page: 1 });
+    expect(await agree(invoiceId, ADA)).toEqual([{ kind: "carrier_unconfirmed" }]);
+    // Confirm carrier sends the current carrier again. No other carrier is picked first.
+    const confirmed = await recordBillingParty(sqlOf(app), {
+      invoiceId,
+      partyId: "sample_line",
+      actor: ADA.name,
+      reviewerSub: ADA.sub,
+      at: new Date().toISOString(),
+      backfill: false,
+    });
+    expect(confirmed).toEqual({ ok: true });
+    expect(await agree(invoiceId, ADA)).toEqual([]);
+    const events = await owner.query<{ payload: Record<string, unknown> }>(
+      `SELECT payload FROM "AuditEvent" WHERE action = 'billing_party_set' AND payload->>'invoice_id' = $1 ORDER BY at, id`,
+      [invoiceId],
+    );
+    expect(events.rows.map((row) => row.payload)).toEqual([
+      { invoice_id: invoiceId, party_id: "sample_line", settings_version: 1, reviewer_sub: ADA.sub },
+      { invoice_id: invoiceId, party_id: "sample_line", settings_version: 1, reviewer_sub: ADA.sub },
+    ]);
+  });
+
+  it("clears an invalid removal reference by pointing it at another line, or by making it not a charge with a note", async () => {
+    const world = await seedWorld("removal-refs");
+    const invoiceId = await store(world, {
+      lines: [{ line_id: "ln_1" }, { line_id: "ln_2", container: "MSCU1234566" }, { line_id: "ln_3", container: "TGHU1234567" }],
+    });
+    await acknowledgeAll(invoiceId, ADA);
+    await ok(invoiceId, { kind: "remove_line", lineId: "ln_3", basis: "printed_twice", basisRef: "ln_2", note: "Same container printed again." });
+    await ok(invoiceId, { kind: "remove_line", lineId: "ln_2", basis: "not_a_charge", basisRef: null, note: "A subtotal, not a charge." });
+    const removal = (await readReviewState(sqlOf(app), invoiceId, ADA.sub))?.decisions.find((entry) => entry.lineId === "ln_3");
+    const seq = removal?.seq ?? -1;
+    expect(await agree(invoiceId, ADA)).toEqual([{ kind: "dismissal_reference_invalid", seqs: [seq] }]);
+
+    // The screen's two clearing actions go through the same command path.
+    await refused(invoiceId, { kind: "repoint", seq, basisRef: "ln_3" }, "Name a different line or piece that is still on this invoice.");
+    // The exact object the Removed lines row sends, through the same parser as the server action.
+    await ok(invoiceId, screenCommand({ kind: "repoint", seq, basisRef: "ln_1" }));
+    expect(await agree(invoiceId, ADA)).toEqual([]);
+
+    // When no line fits, the removal becomes "not a charge" with a note. The retired row and the history stay.
+    await ok(invoiceId, { kind: "remove_line", lineId: "ln_1", basis: "not_a_charge", basisRef: null, note: "Carried-forward balance line." });
+    expect(await agree(invoiceId, ADA)).toEqual([
+      { kind: "no_live_lines" },
+      { kind: "dismissal_reference_invalid", seqs: [seq] },
+    ]);
+    await refused(invoiceId, { kind: "repoint", seq, basis: "not_a_charge", note: "short" }, "Changing the reason needs a note of at least 10 characters.");
+    await ok(invoiceId, screenCommand({ kind: "repoint", seq, basis: "not_a_charge", note: "No line it duplicates is left." }));
+    expect(await agree(invoiceId, ADA)).toEqual([{ kind: "no_live_lines" }]);
+    const state = await readReviewState(sqlOf(app), invoiceId, ADA.sub);
+    const shown = screenModel(state as ReviewState);
+    expect(shown.removed.find((entry) => entry.seq === seq)).toMatchObject({
+      basis: "It is not a charge",
+      basisRef: null,
+      note: "No line it duplicates is left.",
+      invalid: false,
+    });
+    expect(state?.decisions.filter((entry) => entry.targetSeq === seq).map((entry) => entry.kind)).toEqual(["repoint", "repoint"]);
+    const retired = await owner.query<{ retired: boolean }>(
+      `SELECT retired FROM "ChargeLine" WHERE invoice_id = $1 AND line_id = 'ln_3'`,
+      [invoiceId],
+    );
+    expect(retired.rows[0]?.retired).toBe(true);
+  });
+
   async function act(invoiceId: string, command: ReviewCommand, reviewer: Reviewer = ADA) {
     return runReviewCommand(sqlOf(app), {
       invoiceId,
@@ -768,6 +926,14 @@ describe("H2c-1 review actions", () => {
     for (const page of row.rows[0]?.pages ?? []) {
       expect(await acknowledgePage(sqlOf(app), { invoiceId, reviewer, page })).toEqual({ ok: true });
     }
+  }
+
+  async function elementState(invoiceId: string, key: string): Promise<Record<string, unknown>> {
+    const row = await owner.query(
+      `SELECT state, text, page, verification_status FROM "ElementValue" WHERE invoice_id = $1 AND element_key = $2`,
+      [invoiceId, key],
+    );
+    return row.rows[0] ?? {};
   }
 
   /** SQL blockers, after checking that the TypeScript mirror gives the same list. */
@@ -1004,4 +1170,30 @@ function adminClient(url: string): Client {
 function quoteIdent(value: string): string {
   if (!/^[a-z0-9_]+$/.test(value)) throw new Error(`unexpected database name ${value}`);
   return `"${value}"`;
+}
+
+function oneCarrierConfig(): unknown {
+  return {
+    id: "one_carrier",
+    name: "One Carrier Co",
+    fee_pct: "0.25",
+    billed_party_role: "direct",
+    nvocc: null,
+    authorization: {
+      document: "auth.pdf",
+      signed_on: "2027-01-10",
+      valid_until: "2028-01-10",
+      covers: ["sample_line"],
+    },
+    billing_parties: { pursue: ["sample_line"], do_not_pursue: [] },
+    lookback_from: "2022-06-16",
+    retention_days_after_close: 730,
+  };
+}
+
+/** A command as the review screen builds it, parsed the way the server action parses it. */
+function screenCommand(raw: unknown): ReviewCommand {
+  const parsed = parseReviewCommand(raw);
+  if (parsed === null) throw new Error("the screen sent a command the server refuses");
+  return parsed;
 }

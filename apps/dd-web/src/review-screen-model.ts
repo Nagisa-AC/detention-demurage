@@ -40,6 +40,8 @@ export type ScreenPiece = {
 export type ScreenDecision = {
   seq: number;
   kind: "dismiss" | "remove_line";
+  /** The removed line, for a removal. A removal cannot point at itself. */
+  lineId: string | null;
   what: string;
   page: number | null;
   amount: string | null;
@@ -71,6 +73,8 @@ export type ScreenModel = {
   conflicts: ScreenConflict[];
   blockers: string[];
   liveLineIds: string[];
+  /** The printed billing party was corrected after the carrier was chosen. */
+  carrierUnconfirmed: boolean;
 };
 
 const HEADER_NAMES: Record<HeaderField, string> = {
@@ -164,7 +168,14 @@ export function screenModel(state: ReviewState): ScreenModel {
   const shownDecisions = currentDecisions(state.decisions).map((decision) => ({
     seq: decision.seq,
     kind: decision.kind as "dismiss" | "remove_line",
-    what: decision.kind === "remove_line" ? `Line ${decision.lineId ?? ""}` : `Piece ${decision.occurrenceId ?? ""}`,
+    lineId: decision.lineId,
+    // The occurrence id stays in the stored record. Staff see the page.
+    what:
+      decision.kind === "remove_line"
+        ? `Line ${decision.lineId ?? ""}`
+        : decision.page === null
+          ? "Piece"
+          : `Piece on page ${decision.page}`,
     page: decision.page,
     amount: decision.amount,
     basis: BASIS_LABELS[decision.basis ?? ""] ?? decision.basis ?? "",
@@ -189,6 +200,7 @@ export function screenModel(state: ReviewState): ScreenModel {
     conflicts: state.conflicts,
     blockers: [...new Set(blockers.map(blockerMessage))],
     liveLineIds: live.map((line) => line.lineId),
+    carrierUnconfirmed: blockers.some((blocker) => blocker.kind === "carrier_unconfirmed"),
   };
 }
 
@@ -223,7 +235,14 @@ function currentDecisions(decisions: ReviewState["decisions"]): ReviewState["dec
       byTarget.delete(decision.targetSeq);
     } else if (decision.kind === "repoint" && decision.targetSeq !== null) {
       const target = byTarget.get(decision.targetSeq);
-      if (target !== undefined) byTarget.set(decision.targetSeq, { ...target, basisRef: decision.basisRef });
+      if (target !== undefined) {
+        byTarget.set(decision.targetSeq, {
+          ...target,
+          basis: decision.basis ?? target.basis,
+          basisRef: decision.basisRef,
+          note: decision.note ?? target.note,
+        });
+      }
     }
   }
   return [...byTarget.values()].sort((left, right) => left.seq - right.seq);

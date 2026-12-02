@@ -278,9 +278,10 @@ export async function recordApproval(
 
 export async function recordBillingParty(
   sql: ReviewSql,
-  input: { invoiceId: string; partyId: string; actor: string; at: string; backfill: boolean },
+  input: { invoiceId: string; partyId: string; actor: string; reviewerSub: string; at: string; backfill: boolean },
 ): Promise<{ ok: true } | { ok: false; message: string }> {
   const partyId = input.partyId.trim();
+  if (input.reviewerSub.trim() === "") return { ok: false, message: "Sign in again to review invoices." };
   if (partyId === "") return { ok: false, message: "Choose a billing party." };
   try {
     await sql.query("BEGIN");
@@ -319,6 +320,7 @@ export async function recordBillingParty(
       invoice_id: input.invoiceId,
       party_id: partyId,
       settings_version: settings.version,
+      reviewer_sub: input.reviewerSub,
     });
     await sql.query("COMMIT");
     return { ok: true };

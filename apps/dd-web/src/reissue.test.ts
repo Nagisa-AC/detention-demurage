@@ -105,8 +105,8 @@ describe("reissue links", () => {
     await expect(insertLink(left.customerId, original, otherBiller, "other biller")).rejects.toThrow(/same chosen billing party/);
     await expect(insertLink(left.customerId, original, unapproved, "not approved")).rejects.toThrow(/must be approved/);
     await expect(app.query(
-      `INSERT INTO "InvoiceReissue" (customer_id, original_invoice_id, reissue_invoice_id, note, created_by)
-       VALUES ($1, $2, $3, '   ', 'Ada')`,
+      `INSERT INTO "InvoiceReissue" (customer_id, original_invoice_id, reissue_invoice_id, note, created_by, created_by_sub)
+       VALUES ($1, $2, $3, '   ', 'Ada', 'sub-ada')`,
       [left.customerId, original, reissue],
     )).rejects.toThrow(/InvoiceReissue_note_check/);
 
@@ -159,6 +159,7 @@ describe("reissue links", () => {
       originalInvoiceId: reissue,
       note: "C replaces B",
       actor: "Bea",
+      actorSub: "sub-reviewer",
     });
     expect(saved).toEqual({ ok: true });
     const count = await app.query<{ n: number }>(
@@ -268,6 +269,7 @@ describe("reissue links", () => {
       originalInvoiceId: original.invoiceId,
       note: "the biller reissued this invoice",
       actor: "Ada",
+      actorSub: "sub-reviewer",
     });
     expect(linked).toEqual({ ok: true });
     await runCustomerChecks(sqlOf(app), world.customerId);
@@ -320,6 +322,7 @@ describe("reissue links", () => {
       originalInvoiceId: "",
       note: "that link was a mistake",
       actor: "Ada",
+      actorSub: "sub-reviewer",
     });
     expect(withdrawn).toEqual({ ok: true });
     await runCustomerChecks(sqlOf(app), world.customerId);
@@ -586,6 +589,7 @@ describe("reissue links", () => {
       originalInvoiceId: "",
       note: "that link was a mistake",
       actor: "Ada",
+      actorSub: "sub-reviewer",
     });
     expect(withdrawn).toEqual({ ok: true });
     await runCustomerChecks(sqlOf(app), world.customerId);
@@ -999,13 +1003,13 @@ async function waitForCustomerLock(pid: number): Promise<void> {
 }
 
 function linkText(): string {
-  return `INSERT INTO "InvoiceReissue" (customer_id, original_invoice_id, reissue_invoice_id, note, created_by)
-          VALUES ($1, $2, $3, $4, 'Ada')`;
+  return `INSERT INTO "InvoiceReissue" (customer_id, original_invoice_id, reissue_invoice_id, note, created_by, created_by_sub)
+          VALUES ($1, $2, $3, $4, 'Ada', 'sub-ada')`;
 }
 
 function undoText(): string {
-  return `INSERT INTO "InvoiceReissue" (customer_id, original_invoice_id, reissue_invoice_id, note, created_by, supersedes_id)
-          VALUES ($1, $2, $3, $4, 'Ada', $5)`;
+  return `INSERT INTO "InvoiceReissue" (customer_id, original_invoice_id, reissue_invoice_id, note, created_by, supersedes_id, created_by_sub)
+          VALUES ($1, $2, $3, $4, 'Ada', $5, 'sub-ada')`;
 }
 
 async function insertLink(customerId: string, original: string, reissue: string, note: string): Promise<string> {

@@ -8,7 +8,7 @@ import { saveReissueChoice } from "../../../reissue";
 import { acknowledgePage, parseReviewCommand, runReviewCommand } from "../../../review-actions";
 import { recordApproval, recordBillingParty, withReviewDb } from "../../../review-data";
 import { runChecksForInvoice } from "../../../rules-run";
-import { ReviewerRequired, SIGN_IN_AGAIN, requireReviewer, requireSession, type Reviewer } from "../../../session";
+import { ReviewerRequired, SIGN_IN_AGAIN, requireSession, reviewerOf, type Reviewer } from "../../../session";
 
 export type ReviewActionState = { message: string };
 
@@ -24,13 +24,8 @@ export async function reviewAction(
   reviewRevision: string,
   command: unknown,
 ): Promise<ReviewActionState> {
-  let reviewer: Reviewer;
-  try {
-    reviewer = await requireReviewer({ path: "/review/action" });
-  } catch (error) {
-    if (error instanceof ReviewerRequired) return { message: SIGN_IN_AGAIN };
-    throw error;
-  }
+  const reviewer = await reviewerFor("/review/action");
+  if (reviewer === null) return { message: SIGN_IN_AGAIN };
   const parsed = parseReviewCommand(command);
   if (parsed === null) return { message: "That review action is not known." };
   const expectedRevision = Number(reviewRevision);
@@ -53,13 +48,8 @@ export async function reviewAction(
 
 /** Records that this reviewer checked one page of the current extraction. */
 export async function markPageReviewed(invoiceId: string, page: number): Promise<ReviewActionState> {
-  let reviewer: Reviewer;
-  try {
-    reviewer = await requireReviewer({ path: "/review/page" });
-  } catch (error) {
-    if (error instanceof ReviewerRequired) return { message: SIGN_IN_AGAIN };
-    throw error;
-  }
+  const reviewer = await reviewerFor("/review/page");
+  if (reviewer === null) return { message: SIGN_IN_AGAIN };
   try {
     const result = await withReviewDb((sql) => acknowledgePage(sql, { invoiceId, reviewer, page }));
     if (result === null) return { message: NOT_CONFIGURED };
@@ -73,13 +63,8 @@ export async function markPageReviewed(invoiceId: string, page: number): Promise
 
 export async function approveInvoice(invoiceId: string): Promise<ReviewActionState> {
   if (approvalPaused()) return { message: APPROVAL_PAUSED };
-  let reviewer: Reviewer;
-  try {
-    reviewer = await requireReviewer({ path: "/review/approve" });
-  } catch (error) {
-    if (error instanceof ReviewerRequired) return { message: SIGN_IN_AGAIN };
-    throw error;
-  }
+  const reviewer = await reviewerFor("/review/approve");
+  if (reviewer === null) return { message: SIGN_IN_AGAIN };
   const at = new Date().toISOString();
   try {
     const result = await withReviewDb((sql) =>
@@ -117,10 +102,17 @@ export async function approveInvoice(invoiceId: string): Promise<ReviewActionSta
 }
 
 export async function setReissueLink(invoiceId: string, originalInvoiceId: string, note: string): Promise<ReviewActionState> {
-  const session = await requireSession({ path: "/review/reissue" });
+  const reviewer = await reviewerFor("/review/reissue");
+  if (reviewer === null) return { message: SIGN_IN_AGAIN };
   try {
     const result = await withReviewDb((sql) =>
-      saveReissueChoice(sql, { reissueInvoiceId: invoiceId, originalInvoiceId, note, actor: session.name }),
+      saveReissueChoice(sql, {
+        reissueInvoiceId: invoiceId,
+        originalInvoiceId,
+        note,
+        actor: reviewer.name,
+        actorSub: reviewer.sub,
+      }),
     );
     if (result === null) return { message: NOT_CONFIGURED };
     if (!result.ok) return { message: result.message };
@@ -143,11 +135,12 @@ export async function setBillingParty(
   partyId: string,
   backfill: boolean,
 ): Promise<ReviewActionState> {
-  const session = await requireSession({ path: "/review/billing-party" });
+  const reviewer = await reviewerFor("/review/billing-party");
+  if (reviewer === null) return { message: SIGN_IN_AGAIN };
   const at = new Date().toISOString();
   try {
     const result = await withReviewDb((sql) =>
-      recordBillingParty(sql, { invoiceId, partyId, actor: session.name, at, backfill }),
+      recordBillingParty(sql, { invoiceId, partyId, actor: reviewer.name, reviewerSub: reviewer.sub, at, backfill }),
     );
     if (result === null) return { message: NOT_CONFIGURED };
     if (!result.ok) return { message: result.message };
@@ -157,4 +150,15 @@ export async function setBillingParty(
   revalidatePath("/review");
   revalidatePath(`/review/${invoiceId}`);
   return { message: "" };
+}
+
+/** The signed-in reviewer, or null for a session from before reviewer ids. Never from the form. */
+async function reviewerFor(path: string): Promise<Reviewer | null> {
+  const session = await requireSession({ path });
+  try {
+    return reviewerOf(session);
+  } catch (error) {
+    if (error instanceof ReviewerRequired) return null;
+    throw error;
+  }
 }

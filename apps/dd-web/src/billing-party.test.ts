@@ -1,6 +1,6 @@
 import { customerConfigSchema, type CustomerConfig } from "dd-core";
 import { describe, expect, it } from "vitest";
-import { optionsFromVersions } from "./billing-party";
+import { optionsFromVersions, parseBillingParty } from "./billing-party";
 
 describe("billing party options", () => {
   it("lists pursue and do-not-pursue from the current version only", () => {
@@ -37,3 +37,15 @@ function config(pursue: string[], skip: string[]): CustomerConfig {
     retention_days_after_close: 730,
   });
 }
+
+describe("billing party events", () => {
+  it("reads an event with or without the reviewer sub, and refuses any other extra field", () => {
+    const base = { invoice_id: "inv-1", party_id: "sample_line", settings_version: 2 };
+    expect(parseBillingParty(base)).toEqual(base);
+    expect(parseBillingParty({ ...base, reviewer_sub: "sub-ada" })).toEqual({ ...base, reviewer_sub: "sub-ada" });
+    expect(parseBillingParty({ ...base, reviewer_sub: "" })).toBeNull();
+    expect(parseBillingParty({ ...base, reviewer_sub: 7 })).toBeNull();
+    expect(parseBillingParty({ ...base, actor: "Ada" })).toBeNull();
+    expect(parseBillingParty({ ...base, reviewer_sub: "sub-ada", actor: "Ada" })).toBeNull();
+  });
+});

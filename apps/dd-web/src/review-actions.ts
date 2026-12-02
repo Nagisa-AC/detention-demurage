@@ -20,7 +20,14 @@ const PAGE_COLUMN: Record<LineField, string> = {
   amount: "amount_page",
 };
 
-export type ElementAction = "verify" | "correct" | "confirm_absent" | "mark_present" | "pick";
+export type ElementAction =
+  | "verify"
+  | "correct"
+  | "confirm_absent"
+  | "mark_present"
+  | "pick"
+  | "remove_value"
+  | "attest_not_printed";
 export type DismissBasis = "not_a_charge" | "already_counted" | "printed_twice";
 export type RemoveBasis = "not_a_charge" | "printed_twice";
 
@@ -29,6 +36,8 @@ export type ReviewCommand =
   | { kind: "element"; key: ElementKey; action: "verify"; page: number | null }
   | { kind: "element"; key: ElementKey; action: "correct" | "mark_present"; text: string; page: number }
   | { kind: "element"; key: ElementKey; action: "confirm_absent" }
+  /** remove_value: a value the read invented. attest_not_printed: nothing is printed for an unreadable item. */
+  | { kind: "element"; key: ElementKey; action: "remove_value" | "attest_not_printed"; note: string }
   | { kind: "element"; key: ElementKey; action: "pick"; text: string; page: number; reason: string }
   | { kind: "header"; field: HeaderField; action: "verify"; page: number }
   | { kind: "header"; field: HeaderField; action: "correct"; value: string; page: number }
@@ -44,8 +53,10 @@ export type ReviewCommand =
       fill: Partial<Record<LineField, { value: string; page: number }>>;
     }
   | { kind: "dismiss"; occurrence: string; basis: DismissBasis; basisRef: string | null; note: string }
-  | { kind: "restore"; seq: number }
-  | { kind: "repoint"; seq: number; basisRef: string };
+  | { kind: "restore"; seq: number; note: string }
+  | { kind: "repoint"; seq: number; basisRef: string }
+  /** No line fits any more: the dismissal or removal becomes "not a charge", with a note. */
+  | { kind: "repoint"; seq: number; basis: "not_a_charge"; note: string };
 
 export type ReviewResult = { ok: true } | { ok: false; message: string };
 
@@ -150,6 +161,8 @@ function elementArgs(
     page = command.page;
     pick = JSON.stringify({ page: command.page, value: command.text });
     reason = command.reason;
+  } else if (command.action === "remove_value" || command.action === "attest_not_printed") {
+    reason = command.note;
   }
   return [
     customerId,
@@ -250,11 +263,15 @@ function lineEdits(invoiceId: string, expected: number, command: Exclude<ReviewC
         ],
       };
     case "restore":
-      return { ...base, fragments: [{ invoice_id: invoiceId, action: "restore", seq: command.seq }] };
+      return { ...base, fragments: [{ invoice_id: invoiceId, action: "restore", seq: command.seq, note: command.note }] };
     case "repoint":
       return {
         ...base,
-        fragments: [{ invoice_id: invoiceId, action: "repoint", seq: command.seq, basis_ref: command.basisRef }],
+        fragments: [
+          "basis" in command
+            ? { invoice_id: invoiceId, action: "repoint", seq: command.seq, basis: command.basis, note: command.note }
+            : { invoice_id: invoiceId, action: "repoint", seq: command.seq, basis_ref: command.basisRef },
+        ],
       };
   }
 }
@@ -320,6 +337,11 @@ export function parseReviewCommand(raw: unknown): ReviewCommand | null {
         return { kind: "element", key, action, page };
       }
       if (action === "confirm_absent") return { kind: "element", key, action };
+      if (action === "remove_value" || action === "attest_not_printed") {
+        const note = str(raw.note);
+        if (note === null) return null;
+        return { kind: "element", key, action, note };
+      }
       if (action === "correct" || action === "mark_present") {
         const text = str(raw.text);
         const page = pageOf(raw.page);
@@ -410,13 +432,20 @@ export function parseReviewCommand(raw: unknown): ReviewCommand | null {
     }
     case "restore": {
       const seq = raw.seq;
-      if (typeof seq !== "number" || !Number.isInteger(seq) || seq < 0) return null;
-      return { kind: "restore", seq };
+      const note = str(raw.note);
+      if (typeof seq !== "number" || !Number.isInteger(seq) || seq < 0 || note === null) return null;
+      return { kind: "restore", seq, note };
     }
     case "repoint": {
       const seq = raw.seq;
+      if (typeof seq !== "number" || !Number.isInteger(seq) || seq < 0) return null;
+      if (raw.basis !== undefined) {
+        const note = str(raw.note);
+        if (raw.basis !== "not_a_charge" || note === null || raw.basisRef !== undefined) return null;
+        return { kind: "repoint", seq, basis: "not_a_charge", note };
+      }
       const basisRef = str(raw.basisRef);
-      if (typeof seq !== "number" || !Number.isInteger(seq) || seq < 0 || basisRef === null) return null;
+      if (basisRef === null) return null;
       return { kind: "repoint", seq, basisRef };
     }
     default:

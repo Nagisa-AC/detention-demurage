@@ -35,6 +35,9 @@ export function PdfPane({
   const [width, setWidth] = useState(0);
   const [zoom, setZoom] = useState<number | null>(null);
   const marked = review?.reviewed.includes(page) === true;
+  // The page that last finished drawing. Mark page N reviewed waits for it. Drawing records nothing.
+  const [rendered, setRendered] = useState<{ url: string; page: number } | null>(null);
+  const ready = rendered !== null && rendered.url === url && rendered.page === page && !failed;
 
   useEffect(() => {
     const frame = frameRef.current;
@@ -58,7 +61,12 @@ export function PdfPane({
     setFailed(false);
     const wanted = queries ?? [query];
     const drawing = drawPage(canvas, layer, url, page, wanted, width, setZoom);
-    drawing.done.catch(() => {
+    setRendered(null);
+    drawing.done
+      .then(() => {
+        if (!drawing.cancelled()) setRendered({ url, page });
+      })
+      .catch(() => {
         if (!drawing.cancelled()) setFailed(true);
       });
     return () => drawing.cancel();
@@ -91,7 +99,8 @@ export function PdfPane({
           <button
             type="button"
             className={marked ? "btn ghost" : "btn"}
-            disabled={marked || review.busy}
+            disabled={marked || review.busy || !ready}
+            title={ready || marked ? undefined : "The page has to finish loading first."}
             onClick={() => review.onMark(page)}
           >
             {marked ? `Page ${page} reviewed` : `Mark page ${page} reviewed`}
