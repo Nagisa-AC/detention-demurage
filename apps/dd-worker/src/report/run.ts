@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { approvalPaused } from "dd-core";
 import type { Pool } from "pg";
 import type { ClaimedReport } from "../queue.js";
 import { renderReport, sha256 } from "./assemble.js";
@@ -49,7 +48,6 @@ async function finishReport(input: {
   const client = await input.pool.connect();
   try {
     await client.query("BEGIN");
-    if (approvalPaused()) throw new ReportJobError("paused");
     try {
       await client.query(`SELECT assert_fresh_rules_run($1::uuid, $2::uuid, $3, NULL)`, [
         input.claimed.customerId,

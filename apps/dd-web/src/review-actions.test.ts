@@ -18,7 +18,6 @@ const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const ADA: Reviewer = { name: "Ada", sub: "sub-ada" };
 const BEN: Reviewer = { name: "Ben", sub: "sub-ben" };
 const REGROUND = "This invoice was read before the new checks. It has to be read again before it can be approved.";
-const PAUSE = "Approval is paused while review checks are updated.";
 const STALE = "This invoice changed. Reload it and try again.";
 
 type ElementOverride = { state?: string; text?: string | null; value?: string | null; page?: number | null; grounded?: boolean | null };
@@ -116,7 +115,7 @@ describe("H2c-1 review actions", () => {
     expect(await ready(invoiceId, ADA)).toBe(true);
   });
 
-  it("reviews a 20-page invoice end to end without asking for pages again, while approval stays paused", async () => {
+  it("reviews a 20-page invoice end to end without asking for pages again, then approves it", async () => {
     const world = await seedWorld("twenty");
     const head = randomUUID();
     const tail = randomUUID();
@@ -172,20 +171,37 @@ describe("H2c-1 review actions", () => {
       [invoiceId],
     );
     expect(acks.rows[0]?.n).toBe("20");
-    await expect(
-      app.query(`SELECT approve_invoice($1::uuid, $2::uuid, $3, $4, $5::bigint, 'sample_line', 1)`, [
-        world.customerId,
-        invoiceId,
-        ADA.sub,
-        ADA.name,
-        await revision(invoiceId),
-      ]),
-    ).rejects.toThrow(PAUSE);
-    const approved = await owner.query<{ approved_revision: string | null }>(
-      `SELECT approved_revision::text AS approved_revision FROM "Invoice" WHERE id = $1`,
+    // With settings and the carrier chosen, the reviewed invoice approves at the revision the reviewer saw.
+    await owner.query(
+      `INSERT INTO "CustomerConfigVersion" (customer_id, version, config, created_by) VALUES ($1, 1, $2::jsonb, 'Ada')`,
+      [world.customerId, JSON.stringify(oneCarrierConfig())],
+    );
+    await owner.query(`INSERT INTO "Biller" (customer_id, party_id, kind) VALUES ($1, 'sample_line', 'ocean_carrier')`, [world.customerId]);
+    const chosen = await recordBillingParty(sqlOf(app), {
+      invoiceId,
+      expectedRevision: Number(await revision(invoiceId)),
+      partyId: "sample_line",
+      actor: ADA.name,
+      reviewerSub: ADA.sub,
+      at: new Date().toISOString(),
+      backfill: false,
+    });
+    expect(chosen).toEqual({ ok: true });
+    expect(await agree(invoiceId, ADA)).toEqual([]);
+    const shown = await revision(invoiceId);
+    await app.query(`SELECT approve_invoice($1::uuid, $2::uuid, $3, $4, $5::bigint, 'sample_line', 1)`, [
+      world.customerId,
+      invoiceId,
+      ADA.sub,
+      ADA.name,
+      shown,
+    ]);
+    const approved = await owner.query<{ approved_revision: string | null; approved_by: string | null; approved: boolean }>(
+      `SELECT approved_revision::text AS approved_revision, approved_by, invoice_is_approved(customer_id, id) AS approved
+       FROM "Invoice" WHERE id = $1`,
       [invoiceId],
     );
-    expect(approved.rows[0]?.approved_revision).toBeNull();
+    expect(approved.rows[0]).toEqual({ approved_revision: shown, approved_by: ADA.sub, approved: true });
   });
 
   it("counts only the reviewer's own acknowledgements, stores one row per page, and refuses a page outside the set", async () => {

@@ -15,7 +15,6 @@ import {
   type FixtureTruth,
   type SavedDecision,
 } from "dd-core";
-import { setApprovalPausedForTests } from "dd-core/testing";
 import { buildReport } from "../../dd-worker/src/report/model";
 import { prepareReport } from "../../dd-worker/src/report/load";
 import { assembleRead } from "../../dd-worker/src/read";
@@ -384,21 +383,7 @@ describe("reissue links", () => {
         sub: "sub-send-gate",
         submissionId: required(submission.rows[0]?.id),
       }),
-    ).rejects.toThrow("Approval is paused while review checks are updated.");
-    setApprovalPausedForTests(false);
-    try {
-      await expect(
-        disputeFromSendGate(sqlOf(app), {
-          customerId: world.customerId,
-          findingStatusId: randomUUID(),
-          actor: "Send gate",
-          sub: "sub-send-gate",
-          submissionId: required(submission.rows[0]?.id),
-        }),
-      ).rejects.toThrow("Run the checks again first");
-    } finally {
-      setApprovalPausedForTests(true);
-    }
+    ).rejects.toThrow("Run the checks again first");
     const beforeMark = await app.query<{ page_records: unknown }>(
       `SELECT page_records FROM "ProcessingRun" WHERE id = $1`,
       [savedId],
@@ -469,13 +454,7 @@ describe("reissue links", () => {
         [world.customerId],
       );
       expect(current.rows[0]?.eligibility_revision).toBe(String(BigInt(seen) + 1n));
-      await expect(sendFinding(world.customerId, randomUUID())).rejects.toThrow("Approval is paused while review checks are updated.");
-      setApprovalPausedForTests(false);
-      try {
-        await expect(sendFinding(world.customerId, randomUUID())).rejects.toThrow("Run the checks again first");
-      } finally {
-        setApprovalPausedForTests(true);
-      }
+      await expect(sendFinding(world.customerId, randomUUID())).rejects.toThrow("Run the checks again first");
     } finally {
       setAfterInputsLoadedForTests(undefined);
       await other.query("ROLLBACK").catch(() => undefined);
@@ -484,7 +463,6 @@ describe("reissue links", () => {
   }, 60_000);
 
   it("does not let a change that commits during the send slip past the check", async () => {
-    setApprovalPausedForTests(false);
     const ready = await prepareOpenSend("send-race-open");
     const holder = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
     const sender = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
@@ -525,14 +503,13 @@ describe("reissue links", () => {
       const status = await app.query<{ status: string }>(`SELECT status FROM "FindingStatus" WHERE id = $1`, [ready.statusId]);
       expect(status.rows[0]?.status).toBe("approved");
     } finally {
-      setApprovalPausedForTests(true);
       await sender.query("ROLLBACK").catch(() => undefined);
       await holder.end().catch(() => undefined);
       await sender.end().catch(() => undefined);
     }
   }, 60_000);
 
-  it("refuses a send while approval is paused, before it takes the customer lock", async () => {
+  it("sends while another session has an open transaction that holds no lock", async () => {
     const ready = await prepareOpenSend("send-race");
     const holder = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
     const sender = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
@@ -553,15 +530,13 @@ describe("reissue links", () => {
       );
       try {
         await holder.query("COMMIT");
-        const result = await pending;
-        if (!(result instanceof Error)) throw new Error("the send succeeded");
-        expect(result.message).toContain("Approval is paused while review checks are updated.");
+        expect(await pending).toBe("sent");
       } finally {
         await holder.query("ROLLBACK").catch(() => undefined);
         await pending.catch(() => undefined);
       }
       const status = await app.query<{ status: string }>(`SELECT status FROM "FindingStatus" WHERE id = $1`, [ready.statusId]);
-      expect(status.rows[0]?.status).toBe("approved");
+      expect(status.rows[0]?.status).toBe("disputed");
     } finally {
       await sender.query("ROLLBACK").catch(() => undefined);
       await holder.end().catch(() => undefined);
@@ -580,15 +555,9 @@ describe("reissue links", () => {
     expect(linked.summary.invoices.day1.find((row) => row.invoice_id === original.invoiceId)?.superseded_by).not.toBe("");
     const statusId = await openStatus(linked.id, original.invoiceId);
     await approveFinding(world.customerId, statusId);
-    await expect(sendFinding(world.customerId, statusId)).rejects.toThrow("Approval is paused while review checks are updated.");
     const held = await app.query<{ status: string }>(`SELECT status FROM "FindingStatus" WHERE id = $1`, [statusId]);
     expect(held.rows[0]?.status).toBe("approved");
-    setApprovalPausedForTests(false);
-    try {
-      await expect(sendFinding(world.customerId, statusId)).rejects.toThrow("That invoice was replaced.");
-    } finally {
-      setApprovalPausedForTests(true);
-    }
+    await expect(sendFinding(world.customerId, statusId)).rejects.toThrow("That invoice was replaced.");
     const withdrawn = await saveReissueChoice(sqlOf(app), {
       reissueInvoiceId: reissue.invoiceId,
       originalInvoiceId: "",
@@ -608,14 +577,8 @@ describe("reissue links", () => {
     );
     expect(again.rows.length).toBeGreaterThan(0);
     expect(again.rows.every((row) => row.time_limit === "open")).toBe(true);
-    await expect(sendFinding(world.customerId, statusId)).rejects.toThrow("Approval is paused while review checks are updated.");
-    setApprovalPausedForTests(false);
-    try {
-      await authorizeFinding(world.customerId, statusId);
-      await sendFinding(world.customerId, statusId);
-    } finally {
-      setApprovalPausedForTests(true);
-    }
+    await authorizeFinding(world.customerId, statusId);
+    await sendFinding(world.customerId, statusId);
     const status = await app.query<{ status: string }>(`SELECT status FROM "FindingStatus" WHERE id = $1`, [statusId]);
     expect(status.rows[0]?.status).toBe("disputed");
   }, 60_000);
@@ -668,76 +631,71 @@ describe("reissue links", () => {
   }, 60_000);
 
   it("refuses a later run that changes the claim on the same finding", async () => {
-    setApprovalPausedForTests(false);
-    try {
-      const world = await seedCustomer("claim-change");
-      await seedSettings(world.customerId);
-      await fixtureInvoice(world, "duplicate_a");
-      const other = await fixtureInvoice(world, "duplicate_b");
-      await runCustomerChecks(sqlOf(app), world.customerId);
-      const saved = await latestSummary(world.customerId);
-      const statusId = await openStatus(saved.id);
-      await approveFinding(world.customerId, statusId);
-      const line = await app.query<{ line_id: string; review_revision: string }>(
-        `SELECT l.line_id, i.review_revision::text AS review_revision
-         FROM "ChargeLine" l
-         JOIN "Invoice" i ON i.id = l.invoice_id
-         WHERE l.invoice_id = $1 AND l.retired = false
-         ORDER BY l.line_id
-         LIMIT 1`,
-        [other.invoiceId],
-      );
-      const lineId = line.rows[0]?.line_id;
-      const revision = line.rows[0]?.review_revision;
-      if (lineId === undefined || revision === undefined) throw new Error("missing line");
-      await authorizeFinding(world.customerId, statusId);
-      const authorized = await app.query<{ amount: string }>(
-        `SELECT authorized_amount::text AS amount FROM "FindingStatus" WHERE id = $1`,
-        [statusId],
-      );
-      expect(authorized.rows[0]?.amount).toMatch(/^\d+\.\d{2}$/);
-      // Review edits need an extract-v1 read. This fixture invoice has none, so give it one page.
-      await owner.query(
-        `UPDATE "Invoice" SET extraction_record = $2::jsonb WHERE id = $1`,
-        [other.invoiceId, JSON.stringify({
-          extraction_policy: "extract-v1",
-          extraction_id: randomUUID(),
-          page_set: { complete: true, pages: [1], pdf_page_count: 1, missing: [], duplicate: [], out_of_range: [] },
-        })],
-      );
-      await app.query(`SELECT apply_line_edits($1::uuid, $2::jsonb)`, [
-        world.customerId,
-        JSON.stringify({
-          actor: "Ada",
-          reviewer_sub: "sub-ada",
-          expected: [{ invoice_id: other.invoiceId, review_revision: Number(revision) }],
-          updates: [{
-            invoice_id: other.invoiceId,
-            line_id: lineId,
-            amount: "1.00",
-            amount_page: 1,
-            days: 1,
-            days_page: 1,
-            verification: "correct",
-          }],
-          retire: [],
-          insert: [],
-        }),
-      ]);
-      await runCustomerChecks(sqlOf(app), world.customerId);
-      await expect(sendFinding(world.customerId, statusId)).rejects.toThrow(
-        /no longer matches the authorized claim|not in the latest checks/,
-      );
-      const kept = await app.query<{ amount: string }>(
-        `SELECT authorized_amount::text AS amount FROM "FindingStatus" WHERE id = $1`,
-        [statusId],
-      );
-      expect(kept.rows[0]?.amount).toBe(authorized.rows[0]?.amount);
-      const status = await app.query<{ status: string }>(`SELECT status FROM "FindingStatus" WHERE id = $1`, [statusId]);
-      expect(status.rows[0]?.status).toBe("approved");
-    } finally {
-      setApprovalPausedForTests(true);
-    }
+    const world = await seedCustomer("claim-change");
+    await seedSettings(world.customerId);
+    await fixtureInvoice(world, "duplicate_a");
+    const other = await fixtureInvoice(world, "duplicate_b");
+    await runCustomerChecks(sqlOf(app), world.customerId);
+    const saved = await latestSummary(world.customerId);
+    const statusId = await openStatus(saved.id);
+    await approveFinding(world.customerId, statusId);
+    const line = await app.query<{ line_id: string; review_revision: string }>(
+      `SELECT l.line_id, i.review_revision::text AS review_revision
+       FROM "ChargeLine" l
+       JOIN "Invoice" i ON i.id = l.invoice_id
+       WHERE l.invoice_id = $1 AND l.retired = false
+       ORDER BY l.line_id
+       LIMIT 1`,
+      [other.invoiceId],
+    );
+    const lineId = line.rows[0]?.line_id;
+    const revision = line.rows[0]?.review_revision;
+    if (lineId === undefined || revision === undefined) throw new Error("missing line");
+    await authorizeFinding(world.customerId, statusId);
+    const authorized = await app.query<{ amount: string }>(
+      `SELECT authorized_amount::text AS amount FROM "FindingStatus" WHERE id = $1`,
+      [statusId],
+    );
+    expect(authorized.rows[0]?.amount).toMatch(/^\d+\.\d{2}$/);
+    // Review edits need an extract-v1 read. This fixture invoice has none, so give it one page.
+    await owner.query(
+      `UPDATE "Invoice" SET extraction_record = $2::jsonb WHERE id = $1`,
+      [other.invoiceId, JSON.stringify({
+        extraction_policy: "extract-v1",
+        extraction_id: randomUUID(),
+        page_set: { complete: true, pages: [1], pdf_page_count: 1, missing: [], duplicate: [], out_of_range: [] },
+      })],
+    );
+    await app.query(`SELECT apply_line_edits($1::uuid, $2::jsonb)`, [
+      world.customerId,
+      JSON.stringify({
+        actor: "Ada",
+        reviewer_sub: "sub-ada",
+        expected: [{ invoice_id: other.invoiceId, review_revision: Number(revision) }],
+        updates: [{
+          invoice_id: other.invoiceId,
+          line_id: lineId,
+          amount: "1.00",
+          amount_page: 1,
+          days: 1,
+          days_page: 1,
+          verification: "correct",
+        }],
+        retire: [],
+        insert: [],
+      }),
+    ]);
+    await runCustomerChecks(sqlOf(app), world.customerId);
+    await expect(sendFinding(world.customerId, statusId)).rejects.toThrow(
+      /no longer matches the authorized claim|not in the latest checks/,
+    );
+    const kept = await app.query<{ amount: string }>(
+      `SELECT authorized_amount::text AS amount FROM "FindingStatus" WHERE id = $1`,
+      [statusId],
+    );
+    expect(kept.rows[0]?.amount).toBe(authorized.rows[0]?.amount);
+    const status = await app.query<{ status: string }>(`SELECT status FROM "FindingStatus" WHERE id = $1`, [statusId]);
+    expect(status.rows[0]?.status).toBe("approved");
   }, 60_000);
 });
 

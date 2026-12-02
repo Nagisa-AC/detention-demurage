@@ -5,7 +5,6 @@
   "exports": {
     ".": "./src/index.ts",
     "./config-write": "./src/config-write.ts",
-    "./testing": "./src/testing.ts",
     "./time-limits": "./src/rules/timeLimits.ts"
   },
   "scripts": {

@@ -6,39 +6,30 @@ import * as core from "../index.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 const SKIP_DIRS = new Set(["node_modules", "dist", ".next", ".git", "coverage", ".turbo"]);
-const ALLOWED_SETTER_FILES = new Set([
-  "packages/dd-core/src/rules/moneyPolicy.ts",
-  "packages/dd-core/src/testing.ts",
-]);
+const PAUSE = "Approval is paused while review checks are updated.";
 
 describe("approval pause", () => {
-  it("starts paused in production", () => {
-    expect(core.approvalPaused()).toBe(true);
+  it("is lifted: dd-core has no pause switch and no test entry", () => {
+    expect("approvalPaused" in core).toBe(false);
+    expect("APPROVAL_PAUSED" in core).toBe(false);
     expect("setApprovalPausedForTests" in core).toBe(false);
-    const policy = fs.readFileSync(path.join(repoRoot, "packages/dd-core/src/rules/moneyPolicy.ts"), "utf8");
-    expect(policy).toContain("let approvalIsPaused = true");
+    const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, "packages/dd-core/package.json"), "utf8")) as {
+      exports: Record<string, string>;
+    };
+    expect(Object.keys(pkg.exports)).not.toContain("./testing");
+    expect(fs.existsSync(path.join(repoRoot, "packages/dd-core/src/testing.ts"))).toBe(false);
   });
 
-  it("has no environment variable, endpoint, or runtime setting that turns the pause off", () => {
-    const policy = fs.readFileSync(path.join(repoRoot, "packages/dd-core/src/rules/moneyPolicy.ts"), "utf8");
-    const testing = fs.readFileSync(path.join(repoRoot, "packages/dd-core/src/testing.ts"), "utf8");
-    expect(policy).not.toContain("process.env");
-    expect(testing).not.toContain("process.env");
-    const violations: string[] = [];
+  it("leaves no source file that refuses with the pause sentence", () => {
+    const hits: string[] = [];
     for (const file of sourceFiles(repoRoot)) {
-      if (isTestFile(file)) continue;
-      const relative = path.relative(repoRoot, file);
+      if (/\.(test|spec)\.(ts|tsx|js|jsx|mjs|cjs)$/.test(file)) continue;
       const text = fs.readFileSync(file, "utf8");
-      const importsTestEntry = text.includes("dd-core/testing");
-      const namesSetter = /\bsetApprovalPausedForTests\b/.test(text);
-      const namesFlag = /\bapprovalIsPaused\b/.test(text);
-      if (importsTestEntry) violations.push(`${relative} imports the test entry`);
-      if (namesSetter && !ALLOWED_SETTER_FILES.has(relative)) violations.push(`${relative} names the setter`);
-      if (namesFlag && relative !== "packages/dd-core/src/rules/moneyPolicy.ts") {
-        violations.push(`${relative} names the pause flag`);
+      if (text.includes(PAUSE) || /\bapprovalPaused\b|\bsetApprovalPausedForTests\b|dd-core\/testing/.test(text)) {
+        hits.push(path.relative(repoRoot, file));
       }
     }
-    expect(violations).toEqual([]);
+    expect(hits).toEqual([]);
   });
 });
 
@@ -50,8 +41,4 @@ function sourceFiles(dir: string, out: string[] = []): string[] {
     else if (/\.(ts|tsx|js|jsx|mjs|cjs)$/.test(entry.name) && !entry.name.endsWith(".d.ts")) out.push(full);
   }
   return out;
-}
-
-function isTestFile(file: string): boolean {
-  return /\.(test|spec)\.(ts|tsx|js|jsx|mjs|cjs)$/.test(file);
 }

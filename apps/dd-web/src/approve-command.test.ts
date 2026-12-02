@@ -4,16 +4,18 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { CHECKS_WAITING, ELEMENT_KEYS, savedDecisionSchema } from "dd-core";
-import { setApprovalPausedForTests } from "dd-core/testing";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { assembleRead } from "../../dd-worker/src/read";
 import { prepareReport } from "../../dd-worker/src/report/load";
+import { pagesFromFixture, textOf } from "../../dd-worker/src/synthetic-pages";
 import {
   approveFindingAction,
   recordReplyAction,
   sendFindingAction,
   validateFindingAction,
 } from "./app/(signed-in)/customers/finding-status-actions";
+import { rerunChecks } from "./app/(signed-in)/customers/rerun-checks";
 import { approveInvoice, reviewAction, setBillingParty } from "./app/(signed-in)/review/actions";
 import { appDatabaseUrl, testDatabaseUrl } from "./db/guard";
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./db/test-role";
@@ -23,6 +25,7 @@ import {
   readAuthorization,
   readFindingMismatches,
   reauthorizeFinding,
+  recordLedgerEntry,
   transitionFinding,
 } from "./finding-status";
 import { dismissedPieces, loadFindingDetail, readFindingsBoard, staffLines } from "./findings-data";
@@ -39,9 +42,9 @@ vi.mock("next/navigation", () => ({
 }));
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const MIGRATION = path.join(webRoot, "prisma/migrations/20261204120000_approve_command/migration.sql");
+const APPROVE_COMMAND = path.join(webRoot, "prisma/migrations/20261204120000_approve_command/migration.sql");
+const LIFT = path.join(webRoot, "prisma/migrations/20261206120000_lift_approval_pause/migration.sql");
 const PAUSE_LINE = "  RAISE EXCEPTION 'Approval is paused while review checks are updated.';\n";
-const PAUSE = "Approval is paused while review checks are updated.";
 const SECRET = "test-secret-for-approve-command-0000000";
 const ADA = { name: "Ada", sub: "sub-ada" };
 const BEA = { name: "Bea", sub: "sub-bea" };
@@ -89,7 +92,6 @@ describe("approve command", () => {
   }, 180_000);
 
   afterAll(async () => {
-    setApprovalPausedForTests(true);
     setCookieReader(async () => undefined);
     restoreEnv("DATABASE_URL", saved.url);
     restoreEnv("DD_SESSION_SECRET", saved.secret);
@@ -97,26 +99,29 @@ describe("approve command", () => {
     await owner?.end();
   });
 
-  it("sends an approval from the real server action to approve_invoice and gets the pause sentence back", async () => {
-    const world = await readyInvoice("paused");
+  it("approves from the real server action through the migrated approve_invoice, with no pause and no test seam", async () => {
+    // The lift migration is the approve_command body with exactly the pause line removed.
+    const before = functionText(fs.readFileSync(APPROVE_COMMAND, "utf8"), "CREATE FUNCTION approve_invoice(");
+    const after = functionText(fs.readFileSync(LIFT, "utf8"), "CREATE OR REPLACE FUNCTION approve_invoice(");
+    expect(before.split(PAUSE_LINE).length - 1).toBe(1);
+    expect(after).toBe(before.replace(PAUSE_LINE, "").replace("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION"));
     const definition = await owner.query<{ body: string }>(
       `SELECT pg_get_functiondef('approve_invoice(uuid, uuid, text, text, bigint, text, integer)'::regprocedure) AS body`,
     );
-    // The pause is the first statement, before any lock or read.
-    expect(definition.rows[0]?.body).toMatch(/BEGIN\s+RAISE EXCEPTION 'Approval is paused while review checks are updated\.';/);
-    setApprovalPausedForTests(false);
-    try {
-      const result = await approveInvoice(world.invoiceId, await revision(world.invoiceId), "sample_line", world.version);
-      expect(result).toEqual({ message: PAUSE });
-    } finally {
-      setApprovalPausedForTests(true);
-    }
-    expect(await approvalEvents(world.customerId)).toBe(0);
-    const invoice = await owner.query<{ approved_event_id: string | null; approved_revision: string | null }>(
-      `SELECT approved_event_id, approved_revision::text AS approved_revision FROM "Invoice" WHERE id = $1`,
+    expect(definition.rows[0]?.body).not.toContain("paused");
+
+    const world = await readyInvoice("lifted");
+    const shown = await revision(world.invoiceId);
+    expect(await approveInvoice(world.invoiceId, shown, "sample_line", world.version)).toEqual({ message: "" });
+    expect(await approvalEvents(world.customerId)).toBe(1);
+    const event = await currentEvent(world.invoiceId);
+    const invoice = await owner.query<{ approved_event_id: string; approved_revision: string; approved_by: string }>(
+      `SELECT approved_event_id, approved_revision::text AS approved_revision, approved_by FROM "Invoice" WHERE id = $1`,
       [world.invoiceId],
     );
-    expect(invoice.rows[0]).toEqual({ approved_event_id: null, approved_revision: null });
+    expect(invoice.rows[0]).toEqual({ approved_event_id: event.id, approved_revision: shown, approved_by: ADA.sub });
+    expect(await isApproved(world)).toBe(true);
+    expect(await billerParty(world.invoiceId)).toBe("sample_line");
     // Production has only the one signature. There is no bypass argument or second function.
     const overloads = await owner.query<{ n: number }>(
       `SELECT count(*)::int AS n FROM pg_proc WHERE proname LIKE 'approve_invoice%'`,
@@ -124,21 +129,101 @@ describe("approve command", () => {
     expect(overloads.rows[0]?.n).toBe(1);
   });
 
-  describe("with the pause statement removed in this test database only", () => {
-    beforeAll(async () => {
-      const migration = fs.readFileSync(MIGRATION, "utf8");
-      const start = migration.indexOf("CREATE FUNCTION approve_invoice(");
-      const end = migration.indexOf("\n$$;", start) + "\n$$;".length;
-      expect(start).toBeGreaterThan(0);
-      const body = migration.slice(start, end);
-      expect(body.split(PAUSE_LINE).length - 1).toBe(1);
-      expect(body.match(/RAISE EXCEPTION 'Approval is paused/g)?.length).toBe(1);
-      const unpaused = body.replace(PAUSE_LINE, "").replace("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION");
-      await owner.query(unpaused);
-      setApprovalPausedForTests(false);
-    });
+  describe("after the freeze", () => {
+    it("runs one invoice and finding end to end through the real server actions, from approval to realized", async () => {
+      // A synthetic invoice stored the way the worker stores it, every page viewed, the carrier chosen.
+      const world = await readyInvoice("end-to-end", { fixture: "free_time_overbill" });
+      const initial = { message: "" };
 
-    afterAll(() => setApprovalPausedForTests(true));
+      // Approve the invoice from the review screen.
+      const shown = await revision(world.invoiceId);
+      expect(await approveInvoice(world.invoiceId, shown, "sample_line", world.version)).toEqual(initial);
+      expect(await isApproved(world)).toBe(true);
+      const approval = await currentEvent(world.invoiceId);
+      expect(approval.payload).toMatchObject({ review_policy: "review-v1", party_id: "sample_line", reviewer_sub: ADA.sub });
+      expect(await billerParty(world.invoiceId)).toBe("sample_line");
+
+      // Run the checks from the customer page. The real rules engine finds the free-time overbill.
+      await rerunChecks(form({ customerId: world.customerId }));
+      const run = await latestRun(world.customerId);
+      expect(run.records).toMatchObject({ failed: false, money_policy: "money-v1", invoice_ids: [world.invoiceId] });
+      const fresh = await owner.query<{ fresh: boolean }>(`SELECT rules_run_is_fresh($1, $2) AS fresh`, [world.customerId, run.id]);
+      expect(fresh.rows[0]?.fresh).toBe(true);
+      const found = await owner.query<{ status_id: string; amount: string; rule: string }>(
+        `SELECT finding_status_id AS status_id, disputable_amount::text AS amount, rule
+         FROM "Finding" WHERE processing_run_id = $1 AND invoice_id = $2 AND convention = 'day0'`,
+        [run.id, world.invoiceId],
+      );
+      expect(found.rows).toHaveLength(1);
+      const statusId = required(found.rows[0]?.status_id);
+      const amount = required(found.rows[0]?.amount);
+      expect(found.rows[0]?.rule).toBe("R3");
+      expect(await statusOf(statusId)).toBe("identified");
+      const ids = { customerId: world.customerId, findingStatusId: statusId };
+
+      expect(await validateFindingAction(initial, form(ids))).toEqual(initial);
+      expect(await statusOf(statusId)).toBe("validated");
+
+      expect(
+        await approveFindingAction(
+          initial,
+          form({ ...ids, runId: run.id, convention: "day0", source: "customer", reference: "Email from Harbor, May 3" }),
+        ),
+      ).toEqual(initial);
+      expect(await statusOf(statusId)).toBe("approved");
+      expect(await authorizationRows(statusId)).toEqual([
+        { amount, by: ADA.sub, name: ADA.name, source: "customer", reference: "Email from Harbor, May 3" },
+      ]);
+
+      expect(await sendFindingAction(initial, form(ids))).toEqual(initial);
+      expect(await statusOf(statusId)).toBe("disputed");
+      const [sent] = await sends(statusId);
+
+      expect(
+        await recordReplyAction(
+          initial,
+          form({ ...ids, findingSubmissionId: required(sent), outcome: "accepted", replyRef: "Harbor reply 9", agreedAmount: amount }),
+        ),
+      ).toEqual(initial);
+      expect(await statusOf(statusId)).toBe("accepted");
+
+      // There is no ledger screen yet. The ledger entry goes through the same function the allocation command uses.
+      await recordLedgerEntry(sqlOf(app), {
+        customerId: world.customerId,
+        findingStatusId: statusId,
+        amount,
+        currency: "USD",
+        kind: "refund_confirmed",
+        recordedBy: ADA.name,
+        proofRef: "Remittance 51",
+      });
+      expect(await statusOf(statusId)).toBe("realized");
+
+      const stored = await owner.query<{ agreed: string; reply: string; submission: string | null }>(
+        `SELECT agreed_amount::text AS agreed, reply_submission_id AS reply, submission_id AS submission FROM "FindingStatus" WHERE id = $1`,
+        [statusId],
+      );
+      expect(stored.rows[0]).toMatchObject({ agreed: amount, reply: sent });
+      expect(stored.rows[0]?.submission).not.toBeNull();
+      const history = await owner.query<{ actor: string; payload: Record<string, string> }>(
+        `SELECT actor, payload FROM "AuditEvent" WHERE action = 'finding_status' AND payload->>'finding_status_id' = $1 ORDER BY at, id`,
+        [statusId],
+      );
+      expect(history.rows.map((row) => `${row.payload.from}>${row.payload.to}`)).toEqual([
+        "identified>validated",
+        "validated>approved",
+        "approved>disputed",
+        "disputed>accepted",
+        "accepted>realized",
+      ]);
+      expect(history.rows[3]?.payload.finding_submission_id).toBe(sent);
+      expect(history.rows[4]?.payload.ledger_entry_id).toEqual(expect.any(String));
+      const ledger = await owner.query<{ kind: string; amount: string }>(
+        `SELECT kind, amount::text AS amount FROM "LedgerEntry" WHERE finding_status_id = $1`,
+        [statusId],
+      );
+      expect(ledger.rows).toEqual([{ kind: "refund_confirmed", amount }]);
+    });
 
     it("approves under one carrier, re-approves under another after a correction, and every reader follows", async () => {
       const world = await readyInvoice("carrier");
@@ -938,7 +1023,8 @@ describe("approve command", () => {
   // Helpers
   // ---------------------------------------------------------------------------
 
-  async function readyInvoice(name: string, options: { lines?: boolean } = {}): Promise<World> {
+  /** With a fixture, the invoice is a synthetic fixture stored the way the worker stores a read, every page viewed. */
+  async function readyInvoice(name: string, options: { lines?: boolean; fixture?: string } = {}): Promise<World> {
     seq += 1;
     const configId = `approve_${seq}`;
     const customer = await owner.query<{ id: string }>(
@@ -958,8 +1044,20 @@ describe("approve command", () => {
       [customerId, hash],
     );
     const documentId = required(document.rows[0]?.id);
-    const invoiceId = await storeReady(app, { customerId, documentId }, randomUUID(), options.lines ?? true);
-    await app.query(`SELECT acknowledge_invoice_page($1::uuid, $2::uuid, $3, 1)`, [customerId, invoiceId, ADA.sub]);
+    let invoiceId: string;
+    if (options.fixture === undefined) {
+      invoiceId = await storeReady(app, { customerId, documentId }, randomUUID(), options.lines ?? true);
+      await app.query(`SELECT acknowledge_invoice_page($1::uuid, $2::uuid, $3, 1)`, [customerId, invoiceId, ADA.sub]);
+    } else {
+      const stored = await app.query<{ id: string }>(`SELECT store_extraction($1::jsonb) AS id`, [
+        fixturePayload({ customerId, documentId }, options.fixture),
+      ]);
+      invoiceId = required(stored.rows[0]?.id);
+      const pages = await owner.query<{ page_count: number }>(`SELECT page_count FROM "Invoice" WHERE id = $1`, [invoiceId]);
+      for (let page = 1; page <= required(pages.rows[0]?.page_count); page += 1) {
+        await app.query(`SELECT acknowledge_invoice_page($1::uuid, $2::uuid, $3, $4)`, [customerId, invoiceId, ADA.sub, page]);
+      }
+    }
     const world = { customerId, configId, documentId, invoiceId, version: settings.version };
     await chooseParty(world, "sample_line");
     return world;
@@ -1283,6 +1381,13 @@ describe("finding page line notes", () => {
   });
 });
 
+/** One function's text in a migration, from its CREATE line to its closing $$;. */
+function functionText(migration: string, head: string): string {
+  const start = migration.indexOf(head);
+  expect(start).toBeGreaterThanOrEqual(0);
+  return migration.slice(start, migration.indexOf("\n$$;", start) + "\n$$;".length);
+}
+
 function settingsYaml(world: { configId: string }): string {
   const yaml = fs.readFileSync(path.resolve(webRoot, "../../fixtures/config/harbor_home.yaml"), "utf8");
   return `${yaml.replace(/^id: harbor_home/m, `id: ${world.configId}`).trimEnd()}
@@ -1297,6 +1402,68 @@ function signIn(reviewer: { name: string; sub: string }): void {
   setCookieReader(async () =>
     encodeSession({ name: reviewer.name, sub: reviewer.sub, exp: Math.floor(Date.now() / 1000) + 3600, mfa: true }, SECRET),
   );
+}
+
+/** The store_extraction payload the worker would send for a synthetic fixture's read. */
+function fixturePayload(world: { customerId: string; documentId: string }, id: string): string {
+  const pages = pagesFromFixture(id as Parameters<typeof pagesFromFixture>[0]);
+  const read = assembleRead(pages, pages.map((page) => textOf(page)));
+  return JSON.stringify({
+    customer_id: world.customerId,
+    document_id: world.documentId,
+    invoice_number: read.invoiceNumber,
+    billing_party: read.billingParty,
+    billed_party: read.billedParty,
+    currency: read.currency,
+    invoice_date: read.invoiceDate,
+    due_date: read.dueDate,
+    page_count: read.pageCount,
+    unresolved: read.unresolved,
+    extraction_record: {
+      extraction_policy: "extract-v1",
+      extraction_id: randomUUID(),
+      page_set: {
+        complete: true,
+        pages: Array.from({ length: read.pageCount }, (_, index) => index + 1),
+        pdf_page_count: read.pageCount,
+        missing: [],
+        duplicate: [],
+        out_of_range: [],
+      },
+    },
+    element_conflicts: read.elementConflicts,
+    header_fields: read.headerFields,
+    elements: read.elements.map((element) => ({
+      key: element.key,
+      state: element.state,
+      text: element.text ?? null,
+      value: element.value ?? null,
+      page: element.page,
+      grounded: element.grounded,
+    })),
+    lines: read.lines.map((line) => ({
+      line_id: line.lineId,
+      container: line.container,
+      charge: line.charge,
+      charged_from: line.chargedFrom,
+      charged_to: line.chargedTo,
+      days: line.days,
+      rate: line.rate,
+      amount: line.amount,
+      currency: line.currency,
+      grounded: line.grounded,
+      container_page: line.containerPage,
+      charge_page: line.chargePage,
+      from_page: line.fromPage,
+      to_page: line.toPage,
+      days_page: line.daysPage,
+      rate_page: line.ratePage,
+      amount_page: line.amountPage,
+      field_grounded: line.fieldGrounded,
+      occurrence_ids: line.occurrenceIds,
+      predecessor_line_ids: line.predecessorLineIds,
+    })),
+  });
 }
 
 async function storeReady(db: Client, world: { customerId: string; documentId: string }, extraction: string, lines: boolean): Promise<string> {

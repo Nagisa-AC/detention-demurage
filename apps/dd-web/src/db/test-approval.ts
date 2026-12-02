@@ -3,8 +3,8 @@ import type { Client } from "pg";
 
 /**
  * Test setup only: records a review_decision for every invoice of the customer with the payload's document hash
- * (and invoice_id, when given), and points each invoice at it the way approve_invoice does. approve_invoice stays
- * paused in every database, so tests that need an approved invoice seed one here as the owner, with triggers off.
+ * (and invoice_id, when given), and points each invoice at it the way approve_invoice does. approve_invoice needs a
+ * fully reviewed invoice, so tests that only need an approved one seed it here as the owner, with triggers off.
  */
 export async function seedApproval(owner: Pick<Client, "query">, customerId: string, payload: unknown): Promise<void> {
   const body = payload as { document_hash?: unknown; invoice_id?: unknown };
