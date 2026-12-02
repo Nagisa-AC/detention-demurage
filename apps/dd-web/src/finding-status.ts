@@ -1,5 +1,6 @@
 import {
   APPROVAL_PAUSED,
+  CHECKS_WAITING,
   FINDING_STATUSES,
   FindingStatusError,
   MONEY_POLICY,
@@ -34,9 +35,14 @@ export type StaffCommand =
   | { to: "dropped"; actor: string; reason: string }
   | {
       to: "approved";
+      /** The staff member recording the instruction: display name and Cognito sub. Never the customer. */
       actor: string;
+      sub: string;
+      /** The rules run the page showed. The first authorization comes from it, and only while it is the latest fresh run. */
+      runId: string;
       source: "customer" | "staff";
       convention: "day0" | "day1";
+      /** Where the instruction came from. Required for a customer's instruction too. */
       instructionNote?: string;
     }
   | { to: "accepted"; actor: string; replyRef: string; agreedAmount: string }
@@ -88,10 +94,23 @@ export async function transitionFinding(
   const step = input.step;
   await transaction(sql, async () => {
     if (step.to === "accepted" && approvalPaused()) throw new FindingStatusError(APPROVAL_PAUSED);
-    const runId = step.to === "accepted" ? await freshRun(sql, input.customerId, RUN_AGAIN, input.findingStatusId) : null;
+    // Lock order is customer, invoice, finding status.
+    if (step.to === "accepted") await freshRun(sql, input.customerId, RUN_AGAIN, input.findingStatusId);
+    else await lockCustomer(sql, input.customerId, input.findingStatusId);
     const row = await lockStatus(sql, input.customerId, input.findingStatusId);
-    const planned = await planCommand(sql, input.customerId, row, step, runId);
+    const planned = await planCommand(sql, input.customerId, row, step);
     await applyWrite(sql, row.id, planned);
+    if (step.to === "approved") {
+      // The first authorization is written in the same transaction. If it fails, the status stays validated.
+      await authorize(sql, {
+        customerId: input.customerId,
+        findingStatusId: row.id,
+        runId: step.runId,
+        reviewer: { name: step.actor, sub: step.sub },
+        source: step.source,
+        reference: planned.instructionNote ?? "",
+      });
+    }
     await insertAudit(sql, {
       customerId: input.customerId,
       actor: step.actor,
@@ -103,21 +122,55 @@ export async function transitionFinding(
   });
 }
 
+/**
+ * Authorizes the finding's claim again from the given run, which has to be the latest fresh one.
+ * Allowed only when the authorization changed. Earlier authorizations and the sent one stay in the history.
+ */
+export async function reauthorizeFinding(
+  sql: Sql,
+  input: {
+    customerId: string;
+    findingStatusId: string;
+    runId: string;
+    reviewer: { name: string; sub: string };
+    source: "customer" | "staff";
+    reference: string;
+  },
+): Promise<void> {
+  await transaction(sql, async () => {
+    await lockCustomer(sql, input.customerId, input.findingStatusId);
+    const row = await lockStatus(sql, input.customerId, input.findingStatusId);
+    const state = await authorizationState(sql, input.customerId, row.id, row.approved_convention);
+    if (state !== "changed") throw new FindingStatusError(REAUTHORIZE_ONLY_CHANGED);
+    await authorize(sql, input);
+  });
+}
+
 export async function disputeFromSendGate(
   sql: Sql,
-  input: { customerId: string; findingStatusId: string; actor: string; submissionId: string; today?: string },
+  input: {
+    customerId: string;
+    findingStatusId: string;
+    actor: string;
+    sub: string;
+    submissionId: string;
+    today?: string;
+  },
 ): Promise<void> {
   if (approvalPaused()) throw new FindingStatusError(APPROVAL_PAUSED);
   await transaction(sql, async () => {
     const runId = await freshRun(sql, input.customerId, RUN_AGAIN, input.findingStatusId);
     const row = await lockStatus(sql, input.customerId, input.findingStatusId);
     await assertSendable(sql, input.customerId, row.id, runId, input.today ?? newYorkDate());
-    await assertAuthorized(sql, input.customerId, row.id, runId, conventionOf(row.approved_convention));
     const planned = planSendTransition(asStatus(row.status));
-    await sql.query(
-      `UPDATE "FindingStatus" SET status = 'disputed', submission_id = $2::uuid WHERE id = $1::uuid`,
-      [row.id, input.submissionId],
-    );
+    // record_finding_send checks the authorization is current, and keeps every earlier send.
+    await dbCall(sql, `SELECT record_finding_send($1::uuid, $2::uuid, $3::uuid, $4, $5)`, [
+      input.customerId,
+      row.id,
+      input.submissionId,
+      input.sub,
+      input.actor,
+    ]);
     await insertAudit(sql, {
       customerId: input.customerId,
       actor: input.actor,
@@ -160,23 +213,32 @@ export async function recordLedgerEntry(
   });
 }
 
-/** Invoices whose latest successful rules run no longer produces a decided finding. */
+/**
+ * Invoices whose latest finished rules run no longer produces a decided finding.
+ * A failed or out-of-date latest run says the checks are out of date. An older run is never used.
+ */
 export async function readFindingMismatches(
   sql: Sql,
 ): Promise<{ customerId: string; invoiceId: string; message: string }[]> {
-  const runs = await sql.query<{ customer_id: string; invoice_ids: unknown; status_ids: string[] | null }>(
+  const runs = await sql.query<{
+    customer_id: string;
+    invoice_ids: unknown;
+    status_ids: string[] | null;
+    waiting: boolean;
+  }>(
     `SELECT r.customer_id,
             r.page_records->'invoice_ids' AS invoice_ids,
             ARRAY(
               SELECT f.finding_status_id::text
               FROM "Finding" f
               WHERE f.processing_run_id = r.id AND f.finding_status_id IS NOT NULL
-            ) AS status_ids
+            ) AS status_ids,
+            (COALESCE(r.page_records->>'failed', 'false') = 'true'
+             OR rules_run_is_fresh(r.customer_id, r.id) IS NOT TRUE) AS waiting
      FROM (
        SELECT DISTINCT ON (customer_id) id, customer_id, page_records
        FROM "ProcessingRun"
        WHERE kind = 'rules' AND finished_at IS NOT NULL
-         AND (page_records->>'failed') IS DISTINCT FROM 'true'
        ORDER BY customer_id, finished_at DESC, id DESC
      ) r`,
   );
@@ -194,8 +256,147 @@ export async function readFindingMismatches(
       customerId: row.customer_id,
       invoiceIds: stringList(row.invoice_ids),
       statusIds: row.status_ids ?? [],
+      waiting: row.waiting === true,
     })),
   );
+}
+
+export type AuthorizationState = "none" | "current" | "changed" | "not_found" | "waiting";
+
+export type AuthorizationView = {
+  state: AuthorizationState;
+  status: string;
+  /** What the finding page says about the state. Empty for none and current. */
+  message: string;
+  /** The current authorization: amount, currency, who recorded it, and when. */
+  authorized: { amount: string | null; currency: string | null; byName: string; at: string } | null;
+  /** The amount the latest checks find, shown next to the authorized one when it changed. */
+  latestAmount: string | null;
+  /** The latest finished rules run. Re-authorize sends it back, so an older page is refused. */
+  latestRunId: string | null;
+};
+
+/** The finding page's authorization line, from authorization_state only. */
+export async function readAuthorization(
+  sql: Sql,
+  customerId: string,
+  findingStatusId: string,
+): Promise<AuthorizationView | null> {
+  const found = await sql.query<{
+    status: string;
+    mismatch_note: string | null;
+    state: string | null;
+    amount: string | null;
+    currency: string | null;
+    by_name: string | null;
+    at: Date | string | null;
+    latest_run: string | null;
+  }>(
+    `SELECT s.status, s.mismatch_note,
+            authorization_state(s.customer_id, s.id, s.approved_convention) AS state,
+            a.authorized_amount::text AS amount, a.authorized_currency AS currency,
+            a.authorized_by_name AS by_name, a.created_at AS at,
+            (SELECT r.id FROM "ProcessingRun" r
+             WHERE r.customer_id = s.customer_id AND r.kind = 'rules' AND r.finished_at IS NOT NULL
+             ORDER BY r.finished_at DESC, r.id DESC
+             LIMIT 1) AS latest_run
+     FROM "FindingStatus" s
+     LEFT JOIN "FindingAuthorization" a ON a.id = current_authorization_id(s.id)
+     WHERE s.id = $1::uuid AND s.customer_id = $2::uuid`,
+    [findingStatusId, customerId],
+  );
+  const row = found.rows[0];
+  if (row === undefined) return null;
+  const state = asState(row.state);
+  let latestAmount: string | null = null;
+  if (state === "changed" && row.latest_run !== null) {
+    const latest = await sql.query<{ amount: string }>(
+      `SELECT f.disputable_amount::text AS amount
+       FROM "Finding" f
+       JOIN "FindingStatus" s ON s.id = f.finding_status_id
+       WHERE f.processing_run_id = $1::uuid AND f.finding_status_id = $2::uuid AND f.convention = s.approved_convention`,
+      [row.latest_run, findingStatusId],
+    );
+    latestAmount = latest.rows[0]?.amount ?? null;
+  }
+  return {
+    state,
+    status: row.status,
+    message: stateMessage(state, row.mismatch_note),
+    authorized:
+      row.by_name === null || row.at === null
+        ? null
+        : {
+            amount: row.amount,
+            currency: row.currency,
+            byName: row.by_name,
+            at: row.at instanceof Date ? row.at.toISOString() : row.at,
+          },
+    latestAmount,
+    latestRunId: row.latest_run,
+  };
+}
+
+function stateMessage(state: AuthorizationState, note: string | null): string {
+  if (state === "changed") return `Changed since it was authorized. ${note ?? "The checks changed this finding."}`;
+  if (state === "not_found") return "The latest checks no longer find this.";
+  if (state === "waiting") return CHECKS_WAITING;
+  return "";
+}
+
+function asState(value: string | null): AuthorizationState {
+  if (value === "current" || value === "changed" || value === "not_found" || value === "waiting") return value;
+  return "none";
+}
+
+async function authorizationState(
+  sql: Sql,
+  customerId: string,
+  findingStatusId: string,
+  convention: string | null,
+): Promise<AuthorizationState> {
+  const found = await sql.query<{ state: string | null }>(
+    `SELECT authorization_state($1::uuid, $2::uuid, $3) AS state`,
+    [customerId, findingStatusId, convention],
+  );
+  return asState(found.rows[0]?.state ?? null);
+}
+
+async function authorize(
+  sql: Sql,
+  input: {
+    customerId: string;
+    findingStatusId: string;
+    runId: string;
+    reviewer: { name: string; sub: string };
+    source: "customer" | "staff";
+    reference: string;
+  },
+): Promise<void> {
+  await dbCall(sql, `SELECT set_finding_authorization($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7)`, [
+    input.customerId,
+    input.findingStatusId,
+    input.runId,
+    input.reviewer.sub,
+    input.reviewer.name,
+    input.source,
+    input.reference,
+  ]);
+}
+
+/** Runs one statement. A refusal from the database is a plain sentence for staff. */
+async function dbCall<T extends Record<string, unknown>>(
+  sql: Sql,
+  text: string,
+  values: readonly unknown[],
+): Promise<{ rows: T[] }> {
+  try {
+    return await sql.query<T>(text, values);
+  } catch (error) {
+    const code = typeof error === "object" && error !== null && "code" in error ? (error as { code?: unknown }).code : null;
+    if (code === "P0001" && error instanceof Error) throw new FindingStatusError(error.message);
+    throw error;
+  }
 }
 
 async function planCommand(
@@ -203,18 +404,26 @@ async function planCommand(
   customerId: string,
   row: StatusRow,
   step: StaffStep | Extract<StaffCommand, { to: "accepted" }>,
-  runId: string | null,
 ): Promise<StatusWrite> {
+  if (step.to === "dropped" && row.status === "approved") {
+    const state = await authorizationState(sql, customerId, row.id, row.approved_convention);
+    if (state !== "not_found") throw new FindingStatusError(DROP_ONLY_NOT_FOUND);
+  }
   if (step.to !== "accepted") return planStaffTransition(asStatus(row.status), step);
   if (approvalPaused()) throw new FindingStatusError(APPROVAL_PAUSED);
-  if (runId === null) throw new FindingStatusError(RUN_AGAIN);
-  const convention = conventionOf(row.approved_convention);
-  await assertAuthorized(sql, customerId, row.id, runId, convention);
-  const disputable = await conventionAmount(sql, customerId, row.id, convention, runId);
+  // acceptance_cap: the sent amount, or the lower amount after a same-basis re-authorization. Otherwise refused.
+  const found = await dbCall<{ cap: unknown }>(sql, `SELECT acceptance_cap($1::uuid, $2::uuid) AS cap`, [
+    customerId,
+    row.id,
+  ]);
+  const cap = found.rows[0]?.cap;
+  if (!isRecord(cap) || typeof cap.amount !== "string" || typeof cap.currency !== "string") {
+    throw new FindingStatusError(NOT_IN_LATEST);
+  }
   return planStaffTransition(asStatus(row.status), {
     ...step,
-    disputableAmount: disputable.amount,
-    currency: disputable.currency,
+    disputableAmount: cap.amount,
+    currency: cap.currency,
   });
 }
 
@@ -351,8 +560,6 @@ async function ledgerViews(sql: Sql, customerId: string, findingStatusId: string
   }));
 }
 
-const CLAIM_CHANGED = "This finding no longer matches the authorized claim.";
-
 async function freshRun(sql: Sql, customerId: string, sentence: string, findingStatusId: string): Promise<string> {
   try {
     const found = await sql.query<{ run_id: string }>(
@@ -369,114 +576,9 @@ async function freshRun(sql: Sql, customerId: string, sentence: string, findingS
   }
 }
 
-async function conventionAmount(
-  sql: Sql,
-  customerId: string,
-  findingStatusId: string,
-  convention: "day0" | "day1",
-  runId: string,
-): Promise<{ amount: string; currency: string }> {
-  const found = await sql.query<{ amount: string; currency: string }>(
-    `SELECT disputable_amount::text AS amount, currency
-     FROM "Finding"
-     WHERE customer_id = $1::uuid AND processing_run_id = $2::uuid
-       AND finding_status_id = $3::uuid AND convention = $4`,
-    [customerId, runId, findingStatusId, convention],
-  );
-  const row = found.rows[0];
-  if (row === undefined) throw new FindingStatusError(NOT_IN_LATEST);
-  return { amount: row.amount, currency: row.currency };
-}
-
-type ClaimRow = {
-  line_ids: unknown;
-  evidence: unknown;
-  expected: string;
-  actual: string;
-  contract_version_id: string | null;
-  time_limit: string | null;
-  file_by: string | null;
-  amount: string;
-  currency: string;
-  convention: string | null;
-};
-
-function claimOf(row: ClaimRow): Record<string, unknown> {
-  return {
-    line_ids: row.line_ids,
-    evidence: row.evidence,
-    expected: row.expected,
-    actual: row.actual,
-    contract_version_id: row.contract_version_id,
-    time_limit: row.time_limit,
-    file_by: row.file_by,
-  };
-}
-
-function stableJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map((item) => stableJson(item)).join(",")}]`;
-  if (typeof value === "object" && value !== null) {
-    const record = value as Record<string, unknown>;
-    return `{${Object.keys(record)
-      .sort()
-      .map((key) => `${JSON.stringify(key)}:${stableJson(record[key])}`)
-      .join(",")}}`;
-  }
-  return JSON.stringify(value);
-}
-
-async function assertAuthorized(
-  sql: Sql,
-  customerId: string,
-  findingStatusId: string,
-  runId: string,
-  convention: "day0" | "day1",
-): Promise<void> {
-  const status = await sql.query<{
-    authorized_run_id: string | null;
-    authorized_finding_id: string | null;
-    authorized_convention: string | null;
-    authorized_amount: string | null;
-    authorized_currency: string | null;
-    authorized_claim: unknown;
-  }>(
-    `SELECT authorized_run_id, authorized_finding_id, authorized_convention,
-            authorized_amount::text AS authorized_amount, authorized_currency, authorized_claim
-     FROM "FindingStatus"
-     WHERE id = $1::uuid AND customer_id = $2::uuid`,
-    [findingStatusId, customerId],
-  );
-  const stored = status.rows[0];
-  const finding = await sql.query<ClaimRow>(
-    `SELECT line_ids, evidence, expected, actual, contract_version_id, time_limit, file_by::text AS file_by,
-            disputable_amount::text AS amount, currency, convention
-     FROM "Finding"
-     WHERE customer_id = $1::uuid AND processing_run_id = $2::uuid
-       AND finding_status_id = $3::uuid AND convention = $4`,
-    [customerId, runId, findingStatusId, convention],
-  );
-  const current = finding.rows[0];
-  if (
-    stored === undefined ||
-    current === undefined ||
-    stored.authorized_amount === null ||
-    stored.authorized_currency === null ||
-    stored.authorized_convention !== convention ||
-    stored.authorized_claim === null ||
-    stored.authorized_amount !== current.amount ||
-    stored.authorized_currency !== current.currency ||
-    stableJson(stored.authorized_claim) !== stableJson(claimOf(current))
-  ) {
-    throw new FindingStatusError(CLAIM_CHANGED);
-  }
-}
-
-function conventionOf(value: string | null): "day0" | "day1" {
-  if (value === "day0" || value === "day1") return value;
-  throw new FindingStatusError("That convention has no finding for this status.");
-}
-
 const RUN_AGAIN = "Run the checks again first";
+const REAUTHORIZE_ONLY_CHANGED = "Only a finding that changed since it was authorized can be authorized again.";
+const DROP_ONLY_NOT_FOUND = "An approved finding can be dropped only when the latest checks no longer find it.";
 const DEADLINE_PASSED = "Estimated deadline passed.";
 const NOT_IN_LATEST = "That finding is not in the latest checks.";
 const FILE_BY_MISSING = "Estimated file-by is missing.";
@@ -552,6 +654,18 @@ function closedReason(timeLimit: string | null): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Locks the customer, then the status's invoice. The status is locked after, by lockStatus. */
+async function lockCustomer(sql: Sql, customerId: string, findingStatusId: string): Promise<void> {
+  await sql.query(`SELECT 1 FROM "Customer" WHERE id = $1::uuid FOR UPDATE`, [customerId]);
+  await sql.query(
+    `SELECT 1 FROM "Invoice" i
+     JOIN "FindingStatus" s ON s.invoice_id = i.id AND s.customer_id = i.customer_id
+     WHERE s.id = $1::uuid AND s.customer_id = $2::uuid
+     FOR UPDATE OF i`,
+    [findingStatusId, customerId],
+  );
 }
 
 async function lockStatus(sql: Sql, customerId: string, findingStatusId: string): Promise<StatusRow> {

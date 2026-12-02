@@ -93,6 +93,8 @@ describe("reaching an approved invoice", () => {
         canBackfill: false,
         partyNote: null,
         rereadNote: null,
+        settingsVersion: 1,
+        approvedNote: null,
         reissue: {
           candidates: [{ id: "invoice-0", number: "SYN-1005", invoiceDate: "2026-02-01" }],
           currentOriginalId: null,
@@ -146,6 +148,10 @@ function finding(): FindingDetail {
     defenseOnly: false,
     unknownReason: null,
     partyKind: null,
+    staffLines: [],
+    dismissedPieces: [],
+    findingStatusId: null,
+    authorization: null,
   };
 }
 

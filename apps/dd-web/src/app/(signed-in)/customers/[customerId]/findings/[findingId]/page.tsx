@@ -8,6 +8,7 @@ import { formatSavedAt } from "../../../../../../settings";
 import { shellFrame } from "../../../../../../shell-frame";
 import { Shell } from "../../../../../../shell";
 import { FindingPdf } from "../../../finding-pdf";
+import { DropFindingForm, ReauthorizeForm } from "../../../finding-status-forms";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -100,6 +101,19 @@ export default async function FindingDetailPage({ params }: { params: Promise<{ 
               </tbody>
             </table>
           </section>
+          <AuthorizationPanel customerId={customerId} finding={finding} />
+          {finding.staffLines.length === 0 && finding.dismissedPieces.length === 0 ? null : (
+            <section className="panel">
+              <div className="ph">
+                <h2>Lines</h2>
+              </div>
+              {[...finding.staffLines, ...finding.dismissedPieces].map((line) => (
+                <p key={line} className="why-body">
+                  {line}
+                </p>
+              ))}
+            </section>
+          )}
           <section className="panel">
             <div className="ph">
               <h2>Rule</h2>
@@ -144,5 +158,41 @@ export default async function FindingDetailPage({ params }: { params: Promise<{ 
         </div>
       </div>
     </Shell>
+  );
+}
+
+/** The status's authorization against the latest finished run. Nothing shows until a finding is approved. */
+function AuthorizationPanel({
+  customerId,
+  finding,
+}: {
+  customerId: string;
+  finding: NonNullable<Awaited<ReturnType<typeof readFindingDetail>>>;
+}) {
+  const view = finding.authorization;
+  if (view === null || view.state === "none" || finding.findingStatusId === null) return null;
+  const authorized = view.authorized;
+  const amount = (value: string | null) => (value === null ? "no amount" : `${formatAmount(value)} ${authorized?.currency ?? finding.currency}`);
+  return (
+    <section className="panel">
+      <div className="ph">
+        <h2>Authorization</h2>
+      </div>
+      {authorized === null ? null : (
+        <p className="why-body">
+          Authorized {amount(authorized.amount)} by {authorized.byName}, {formatSavedAt(authorized.at)}.
+        </p>
+      )}
+      {view.message === "" ? null : <p className="why-body">{view.message}</p>}
+      {view.state === "changed" && view.latestAmount !== null ? (
+        <p className="why-body">The latest checks find {amount(view.latestAmount)}.</p>
+      ) : null}
+      {view.state === "changed" && view.latestRunId !== null && ["approved", "disputed", "rejected"].includes(view.status) ? (
+        <ReauthorizeForm customerId={customerId} findingStatusId={finding.findingStatusId} runId={view.latestRunId} />
+      ) : null}
+      {view.state === "not_found" && view.status === "approved" ? (
+        <DropFindingForm customerId={customerId} findingStatusId={finding.findingStatusId} />
+      ) : null}
+    </section>
   );
 }

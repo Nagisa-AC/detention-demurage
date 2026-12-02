@@ -14,7 +14,7 @@ import {
   type RunReport,
 } from "dd-core";
 import { loadContractCatalog } from "./contracts";
-import { shownPartyId } from "./billing-party";
+import { approvalOf, shownPartyId } from "./billing-party";
 import { linkFinding } from "./finding-status";
 import { loadLiveLinks, orderLinks, sharesNumberOutsideChain } from "./reissue";
 import { loadLiveUnpaid } from "./unpaid";
@@ -440,10 +440,11 @@ async function approvedInvoices(sql: ReviewSql, customerId: string): Promise<App
     biller_id: string | null;
     review_revision: string;
     approved: boolean;
+    approval: unknown;
   }>(
     `SELECT i.id, i.invoice_number, i.billing_party, i.billed_party, i.currency,
             i.page_count, i.unresolved, d.sha256, i.biller_id, i.review_revision::text AS review_revision,
-            invoice_is_approved(i.customer_id, i.id) AS approved
+            invoice_is_approved(i.customer_id, i.id) AS approved, current_approval(i.customer_id, i.id) AS approval
      FROM "Invoice" i
      JOIN "Document" d ON d.id = i.document_id
      WHERE i.customer_id = $1
@@ -493,7 +494,7 @@ async function approvedInvoices(sql: ReviewSql, customerId: string): Promise<App
       invoiceNumber: header.invoice_number,
       reviewRevision: header.review_revision,
       billerId: header.biller_id,
-      partyId: shownPartyId(header.id, saved, parties.rows),
+      partyId: shownPartyId(header.id, approvalOf(header.approval), parties.rows),
       stored: {
         invoiceNumber: header.invoice_number,
         billingParty: header.billing_party,

@@ -36,7 +36,7 @@ function oldCookie(): string {
 
 describe("approveInvoice", () => {
   it("refuses approval on the server while review checks are updated", async () => {
-    const result = await approveInvoice(INVOICE);
+    const result = await approveInvoice(INVOICE, "0", "sample_line", 1);
     expect(result).toEqual({ message: "Approval is paused while review checks are updated." });
   });
 });
@@ -47,7 +47,7 @@ describe("review actions", () => {
     const command = { kind: "element", key: "dispute_contact", action: "confirm_absent" };
     expect(await reviewAction(INVOICE, "0", command)).toEqual({ message: SIGN_IN_AGAIN });
     expect(await markPageReviewed(INVOICE, 1)).toEqual({ message: SIGN_IN_AGAIN });
-    expect(await setBillingParty(INVOICE, "sample_line", false)).toEqual({ message: SIGN_IN_AGAIN });
+    expect(await setBillingParty(INVOICE, "0", "sample_line", false)).toEqual({ message: SIGN_IN_AGAIN });
     expect(await setReissueLink(INVOICE, "00000000-0000-4000-8000-000000000002", "Replaces the first one.")).toEqual({
       message: SIGN_IN_AGAIN,
     });

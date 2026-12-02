@@ -173,7 +173,13 @@ describe("H2c-1 review actions", () => {
     );
     expect(acks.rows[0]?.n).toBe("20");
     await expect(
-      app.query(`SELECT approve_invoice($1::uuid, $2::uuid, $3)`, [world.customerId, invoiceId, ADA.sub]),
+      app.query(`SELECT approve_invoice($1::uuid, $2::uuid, $3, $4, $5::bigint, 'sample_line', 1)`, [
+        world.customerId,
+        invoiceId,
+        ADA.sub,
+        ADA.name,
+        await revision(invoiceId),
+      ]),
     ).rejects.toThrow(PAUSE);
     const approved = await owner.query<{ approved_revision: string | null }>(
       `SELECT approved_revision::text AS approved_revision FROM "Invoice" WHERE id = $1`,
@@ -825,6 +831,7 @@ describe("H2c-1 review actions", () => {
     await acknowledgeAll(invoiceId, ADA);
     const chosen = await recordBillingParty(sqlOf(app), {
       invoiceId,
+      expectedRevision: Number(await revision(invoiceId)),
       partyId: "sample_line",
       actor: ADA.name,
       reviewerSub: ADA.sub,
@@ -838,6 +845,7 @@ describe("H2c-1 review actions", () => {
     // Confirm carrier sends the current carrier again. No other carrier is picked first.
     const confirmed = await recordBillingParty(sqlOf(app), {
       invoiceId,
+      expectedRevision: Number(await revision(invoiceId)),
       partyId: "sample_line",
       actor: ADA.name,
       reviewerSub: ADA.sub,
@@ -854,6 +862,65 @@ describe("H2c-1 review actions", () => {
       { invoice_id: invoiceId, party_id: "sample_line", settings_version: 1, reviewer_sub: ADA.sub },
       { invoice_id: invoiceId, party_id: "sample_line", settings_version: 1, reviewer_sub: ADA.sub },
     ]);
+  });
+
+  it("refuses a carrier confirmation from a page older than a billing party correction, and keeps the blocker", async () => {
+    const world = await seedWorld("carrier-revision");
+    await owner.query(
+      `INSERT INTO "CustomerConfigVersion" (customer_id, version, config, created_by) VALUES ($1, 1, $2::jsonb, 'Ada')`,
+      [world.customerId, JSON.stringify(oneCarrierConfig())],
+    );
+    const invoiceId = await store(world, {});
+    await acknowledgeAll(invoiceId, ADA);
+    const first = await recordBillingParty(sqlOf(app), {
+      invoiceId,
+      expectedRevision: Number(await revision(invoiceId)),
+      partyId: "sample_line",
+      actor: ADA.name,
+      reviewerSub: ADA.sub,
+      at: new Date().toISOString(),
+      backfill: false,
+    });
+    expect(first).toEqual({ ok: true });
+    // Session B loaded the page at this revision.
+    const pageRevision = Number(await revision(invoiceId));
+    const sessionA = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
+    const sessionB = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
+    await sessionA.connect();
+    await sessionB.connect();
+    try {
+      const corrected = await runReviewCommand(sqlOf(sessionA), {
+        invoiceId,
+        expectedRevision: pageRevision,
+        reviewer: ADA,
+        command: { kind: "header", field: "billing_party", action: "correct", value: "Sample Line Logistics LLC", page: 1 },
+      });
+      expect(corrected).toEqual({ ok: true });
+      expect(await agree(invoiceId, ADA)).toEqual([{ kind: "carrier_unconfirmed" }]);
+      const events = async () =>
+        (
+          await owner.query<{ n: number }>(
+            `SELECT count(*)::int AS n FROM "AuditEvent" WHERE action = 'billing_party_set' AND payload->>'invoice_id' = $1`,
+            [invoiceId],
+          )
+        ).rows[0]?.n;
+      const before = await events();
+      const stale = await recordBillingParty(sqlOf(sessionB), {
+        invoiceId,
+        expectedRevision: pageRevision,
+        partyId: "sample_line",
+        actor: BEN.name,
+        reviewerSub: BEN.sub,
+        at: new Date().toISOString(),
+        backfill: false,
+      });
+      expect(stale).toEqual({ ok: false, message: STALE });
+      expect(await events()).toBe(before);
+      expect(await agree(invoiceId, ADA)).toEqual([{ kind: "carrier_unconfirmed" }]);
+    } finally {
+      await sessionA.end();
+      await sessionB.end();
+    }
   });
 
   it("clears an invalid removal reference by pointing it at another line, or by making it not a charge with a note", async () => {

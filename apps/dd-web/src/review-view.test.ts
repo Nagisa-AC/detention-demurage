@@ -8,7 +8,6 @@ import { describe, expect, it } from "vitest";
 import { emptyScreenModel } from "./review-screen-fixture";
 import {
   REREAD_REFUSED_NOTE,
-  approvalDecision,
   buildDecision,
   formatAmount,
   manualEntries,
@@ -216,36 +215,19 @@ describe("review labels", () => {
 });
 
 describe("approval", () => {
-  it("refuses when a page has not been viewed or a flagged element has no decision", () => {
-    const stored = rows({ dispute_contact: { state: "suggested_absent" } });
-    const base = {
+  // Page views and flag decisions are checked by approve_invoice now. See approve-command.test.ts.
+  it("records a confirm-missing decision for a flagged element", () => {
+    const decision = buildDecision({
       documentHash: HASH,
       header: header(),
-      rows: stored,
-      prior: [] as const,
+      rows: rows({ dispute_contact: { state: "suggested_absent" } }),
+      prior: [],
       approved: false,
       actor: "Ibrahim",
       at: AT,
-    };
-    expect(() => approvalDecision({ ...base, acknowledgedPages: [1] })).toThrow("View every page before approving.");
-    expect(() => approvalDecision({ ...base, acknowledgedPages: [1, 3] })).toThrow("View every page before approving.");
-    expect(() => approvalDecision({ ...base, acknowledgedPages: [1, 2] })).toThrow(
-      "Every flagged element needs a decision.",
-    );
-    const decision = buildDecision({
-      ...base,
-      prior: [],
       command: { kind: "confirm_missing", key: "dispute_contact" },
     });
     expect(decision.outcome).toBe("confirmed_absent");
-    const approved = approvalDecision({
-      ...base,
-      rows: rows({ dispute_contact: { state: "confirmed_absent" } }),
-      prior: [],
-      acknowledgedPages: [1, 2],
-    });
-    expect(approved.outcome).toBe("approved");
-    expect(approved.element_key).toBe("charge_lines");
   });
 });
 
@@ -409,6 +391,8 @@ describe("review queue", () => {
         partyNote: null,
         reissue: null,
         rereadNote: REREAD_REFUSED_NOTE,
+        settingsVersion: 1,
+        approvedNote: null,
       }),
     );
     expect(screen).toContain(REREAD_REFUSED_NOTE);

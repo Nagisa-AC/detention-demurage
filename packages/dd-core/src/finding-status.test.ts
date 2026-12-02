@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  APPROVAL_REFERENCE,
+  CHECKS_WAITING,
   DECIDED_FINDING_MISMATCH,
   FindingStatusError,
   FINDING_STATUSES,
@@ -45,7 +47,10 @@ describe("staff transitions", () => {
     { from: "identified", step: { to: "validated", actor: "Ada" } },
     { from: "identified", step: { to: "dropped", actor: "Ada", reason: "Not worth sending" } },
     { from: "validated", step: { to: "dropped", actor: "Ada", reason: "Customer declined" } },
-    { from: "validated", step: { to: "approved", actor: "Harbor", source: "customer", convention: "day1" } },
+    {
+      from: "validated",
+      step: { to: "approved", actor: "Ada", source: "customer", convention: "day1", instructionNote: "Call with Harbor, May 3" },
+    },
     {
       from: "validated",
       step: { to: "approved", actor: "Ada", source: "staff", convention: "day0", instructionNote: "Email on May 2" },
@@ -55,6 +60,7 @@ describe("staff transitions", () => {
       step: { to: "accepted", actor: "Ada", replyRef: "reply-1", agreedAmount: "450.00", disputableAmount: "500.00", currency: "USD" },
     },
     { from: "disputed", step: { to: "rejected", actor: "Ada", replyRef: "reply-2" } },
+    { from: "approved", step: { to: "dropped", actor: "Ada", reason: "The latest checks no longer find this." } },
     { from: "accepted", step: { to: "dropped", actor: "Ada", reason: "Customer walked away" } },
     { from: "rejected", step: { to: "dropped", actor: "Ada", reason: "Closed" } },
   ];
@@ -68,6 +74,7 @@ describe("staff transitions", () => {
       "approved",
       "accepted",
       "rejected",
+      "dropped",
       "dropped",
       "dropped",
     ]);
@@ -120,25 +127,37 @@ describe("staff transitions", () => {
     }
   });
 
-  it("refuses a drop without a reason and a staff approval without a note", () => {
+  it("refuses a drop without a reason and any approval without a reference, the customer's too", () => {
     expect(() => planStaffTransition("identified", { to: "dropped", actor: "Ada", reason: "  " })).toThrow(
       "A dropped finding needs a reason.",
     );
-    expect(() =>
-      planStaffTransition("validated", { to: "approved", actor: "Ada", source: "staff", convention: "day1" }),
-    ).toThrow("Staff approval needs a note of where the instruction came from.");
+    for (const source of ["staff", "customer"] as const) {
+      expect(() =>
+        planStaffTransition("validated", { to: "approved", actor: "Ada", source, convention: "day1" }),
+      ).toThrow(APPROVAL_REFERENCE);
+    }
+    expect(
+      planStaffTransition("validated", {
+        to: "approved",
+        actor: "Ada",
+        source: "customer",
+        convention: "day1",
+        instructionNote: " Email from Harbor, ref 88 ",
+      }),
+    ).toMatchObject({ approvalSource: "customer", approvedBy: "Ada", instructionNote: "Email from Harbor, ref 88" });
   });
 });
 
 describe("send gate", () => {
-  it("disputes an approved finding and a rejected one", () => {
+  it("disputes an approved finding and a rejected one, and sends a disputed one again", () => {
     expect(planSendTransition("approved").status).toBe("disputed");
     expect(planSendTransition("rejected").status).toBe("disputed");
+    expect(planSendTransition("disputed").status).toBe("disputed");
   });
 
   it("refuses every other status, including identified to disputed", () => {
     for (const from of FINDING_STATUSES) {
-      if (from === "approved" || from === "rejected") continue;
+      if (from === "approved" || from === "rejected" || from === "disputed") continue;
       expect(() => planSendTransition(from), from).toThrow(`A finding cannot go from ${from} to disputed.`);
     }
   });
@@ -199,6 +218,17 @@ describe("decided findings the latest run does not produce", () => {
     );
     expect(flagged).toEqual([{ customerId: "c", invoiceId: "inv", message: DECIDED_FINDING_MISMATCH }]);
   });
+
+  it("says the checks are out of date when the latest run failed, and never compares an older run", () => {
+    const flagged = findingMismatches(
+      [
+        { id: "past", customerId: "c", invoiceId: "inv", status: "approved" },
+        { id: "fresh", customerId: "c", invoiceId: "new", status: "identified" },
+      ],
+      [{ customerId: "c", invoiceIds: [], statusIds: [], waiting: true }],
+    );
+    expect(flagged).toEqual([{ customerId: "c", invoiceId: "inv", message: CHECKS_WAITING }]);
+  });
 });
 
 function credit(id: string, amount: string) {
@@ -212,7 +242,7 @@ function reversal(id: string, amount: string, reversesId: string) {
 function stepFor(to: FindingStatusName): StaffStep | null {
   if (to === "validated") return { to, actor: "Ada" };
   if (to === "dropped") return { to, actor: "Ada", reason: "Closed" };
-  if (to === "approved") return { to, actor: "Harbor", source: "customer", convention: "day1" };
+  if (to === "approved") return { to, actor: "Ada", source: "customer", convention: "day1", instructionNote: "Call, May 3" };
   if (to === "accepted") {
     return { to, actor: "Ada", replyRef: "reply", agreedAmount: "1.00", disputableAmount: "1.00", currency: "USD" };
   }

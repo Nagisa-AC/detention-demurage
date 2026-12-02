@@ -95,6 +95,8 @@ model Invoice {
   approvedRevision BigInt? @map("approved_revision")
   approvedBy    String?   @map("approved_by")
   approvedAt    DateTime? @map("approved_at") @db.Timestamptz(6)
+  /// The AuditEvent approve_invoice wrote for approved_revision. Owner-only. Read it through current_approval().
+  approvedEventId String? @map("approved_event_id") @db.Uuid
   /// Verification of invoice number, billing party, billed party, and currency.
   headerVerification Json @default("{}") @map("header_verification") @db.JsonB
   /// The four header values and pages as extracted. Written by store_extraction. A trigger refuses any change.
@@ -570,6 +572,11 @@ model FindingStatus {
   authorizedClaim    Json?    @map("authorized_claim") @db.JsonB
   /// Display aid written when a named line's amount, dates, or rate change after identification.
   mismatchNote       String?  @map("mismatch_note")
+  /// The staff sub that wrote the current authorization, and when. Owner-only.
+  authorizedBy       String?  @map("authorized_by")
+  authorizedAt       DateTime? @map("authorized_at") @db.Timestamptz(6)
+  /// The authorization the latest send carried. Written only by record_finding_send.
+  sentAuthorizationId String? @map("sent_authorization_id") @db.Uuid
   createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   customer      Customer      @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
@@ -578,6 +585,7 @@ model FindingStatus {
   findings      Finding[]
   ledgerEntries LedgerEntry[]
   authorizations FindingAuthorization[]
+  submissions   FindingSubmission[]
 
   @@unique([id, customerId])
   @@unique([customerId, invoiceId, rule, ground, part, lineKey])
@@ -887,11 +895,37 @@ model FindingAuthorization {
   authorizedAmount     Decimal? @map("authorized_amount") @db.Decimal(12, 2)
   authorizedCurrency   String?  @map("authorized_currency") @db.VarChar(3)
   authorizedClaim      Json     @map("authorized_claim") @db.JsonB
+  /// The staff sub and name that recorded the instruction. A customer is never recorded as a staff sub.
+  authorizedBy         String?  @map("authorized_by")
+  authorizedByName     String?  @map("authorized_by_name")
+  /// customer or staff: who gave the instruction.
+  approvalSource       String?  @map("approval_source")
+  /// Where the instruction came from, for example an email or call reference.
+  approvalReference    String?  @map("approval_reference")
   createdAt            DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  findingStatus FindingStatus @relation(fields: [findingStatusId, customerId], references: [id, customerId], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([id, customerId, findingStatusId])
+  @@index([customerId])
+  @@index([findingStatusId])
+  @@map("FindingAuthorization")
+}
+
+/// One row per send. Append-only, written by record_finding_send. Earlier sends and their authorizations stay.
+model FindingSubmission {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId      String   @map("customer_id") @db.Uuid
+  findingStatusId String   @map("finding_status_id") @db.Uuid
+  submissionId    String   @map("submission_id") @db.Uuid
+  authorizationId String   @map("authorization_id") @db.Uuid
+  sentBy          String   @map("sent_by")
+  sentByName      String   @map("sent_by_name")
+  sentAt          DateTime @default(now()) @map("sent_at") @db.Timestamptz(6)
 
   findingStatus FindingStatus @relation(fields: [findingStatusId, customerId], references: [id, customerId], onDelete: Restrict, onUpdate: Restrict)
 
   @@index([customerId])
   @@index([findingStatusId])
-  @@map("FindingAuthorization")
+  @@map("FindingSubmission")
 }

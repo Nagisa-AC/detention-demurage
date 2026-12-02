@@ -9,6 +9,7 @@ import { Client } from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { appDatabaseUrl, testDatabaseUrl } from "./guard";
 import { allowDdAppLogin } from "./test-role";
+import { seedApproval } from "./test-approval";
 import { lookupPortalCustomer, resolvePortalCustomer, withPortalQuery } from "portal";
 import { loadHome, loadInvoice } from "../../../dd-portal/src/model";
 import { HomeView, InvoiceDetailView, MissingInvoice } from "../../../dd-portal/src/views";
@@ -72,7 +73,7 @@ describe("portal database", () => {
     await owner.query(`TRUNCATE TABLE
       "InvoiceUnpaid", "InvoiceReissue", "DocumentConflict", "ContainerEvent", "EvidenceTrip", "Evidence",
       "ChargeAllocation", "ContainerTrip", "Shipment",
-      "FindingAuthorization", "PageAcknowledgement", "ElementConflictPick", "HeaderFieldEvent",
+      "FindingSubmission", "FindingAuthorization", "PageAcknowledgement", "ElementConflictPick", "HeaderFieldEvent",
       "ReportExport", "Finding", "FindingStatus", "ProcessingRun",
       "ChargeLineVersion", "ChargeLineOrigin", "ElementValueVersion", "ElementValueOrigin",
       "ChargeLine", "ElementValue", "Invoice",
@@ -750,35 +751,17 @@ describe("portal database", () => {
       );
       const hash = document.rows[0]?.sha256;
       if (hash === undefined) throw new Error("missing document hash");
-      await owner.query("BEGIN");
-      try {
-        await owner.query("SET LOCAL session_replication_role = replica");
-        await owner.query(
-          `INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
-           VALUES ($1, 'Ada', 'review_decision', $2::jsonb)`,
-          [
-            customerId,
-            JSON.stringify({
-              document_hash: hash,
-              element_key: "charge_lines",
-              extracted_text: null,
-              outcome: "approved",
-              review_policy: "review-v1",
-              page: null,
-              decided_by: "Ada",
-              decided_at: "2026-11-18T16:00:00.000Z",
-            }),
-          ],
-        );
-        await owner.query(
-          `UPDATE "Invoice" SET approved_revision = review_revision WHERE id = $1`,
-          [invoice.id],
-        );
-        await owner.query("COMMIT");
-      } catch (error) {
-        await owner.query("ROLLBACK");
-        throw error;
-      }
+      await seedApproval(owner, customerId, {
+        document_hash: hash,
+        element_key: "charge_lines",
+        extracted_text: null,
+        outcome: "approved",
+        review_policy: "review-v1",
+        page: null,
+        decided_by: "Ada",
+        decided_at: "2026-11-18T16:00:00.000Z",
+        invoice_id: invoice.id,
+      });
     }
     const payload = {
       failed: false,

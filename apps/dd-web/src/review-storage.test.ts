@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { setApprovalPausedForTests } from "dd-core/testing";
 import { appDatabaseUrl, testDatabaseUrl } from "./db/guard";
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./db/test-role";
+import { seedApproval } from "./db/test-approval";
 import { disputeFromSendGate, transitionFinding } from "./finding-status";
 import { recordPublication } from "./publish";
 import type { ReviewSql } from "./review-data";
@@ -245,6 +246,7 @@ describe("review storage", () => {
           customerId: world.customerId,
           findingStatusId: statusId,
           actor: "Ada",
+          sub: "sub-send-gate",
           submissionId: await submission(world.customerId),
         }),
       ).rejects.toThrow("Run the checks again first");
@@ -303,6 +305,7 @@ describe("review storage", () => {
             customerId: first.customerId,
             findingStatusId: first.statusId,
             actor: "Send gate",
+            sub: "sub-send-gate",
             submissionId: firstSubmission,
           }),
         );
@@ -327,6 +330,7 @@ describe("review storage", () => {
             customerId: second.customerId,
             findingStatusId: second.statusId,
             actor: "Send gate",
+            sub: "sub-send-gate",
             submissionId: secondSubmission,
           }),
         );
@@ -360,6 +364,7 @@ describe("review storage", () => {
         customerId: first.customerId,
         findingStatusId: first.statusId,
         actor: "Send gate",
+        sub: "sub-send-gate",
         submissionId: await submission(first.customerId),
       });
       const editor = await connectedApp(ownerUrl);
@@ -387,6 +392,7 @@ describe("review storage", () => {
         customerId: second.customerId,
         findingStatusId: second.statusId,
         actor: "Send gate",
+        sub: "sub-send-gate",
         submissionId: await submission(second.customerId),
       });
       const holder = await connectedApp(ownerUrl);
@@ -587,28 +593,10 @@ async function insertFinding(customerId: string, invoiceId: string, runId: strin
 }
 
 async function authorize(customerId: string, statusId: string, runId: string): Promise<void> {
-  const finding = await ownerQuery<{ id: string; amount: string }>(
-    `SELECT id, disputable_amount::text AS amount FROM "Finding"
-     WHERE processing_run_id = $1 AND finding_status_id = $2 AND convention = 'day0'`,
-    [runId, statusId],
-  );
-  const row = finding.rows[0];
-  if (row === undefined) throw new Error("missing finding");
-  await appClient().query(`SELECT set_finding_authorization($1::uuid, $2::uuid, $3::uuid, $4::uuid, 'day0', $5::numeric, 'USD', $6::jsonb)`, [
+  await appClient().query(`SELECT set_finding_authorization($1::uuid, $2::uuid, $3::uuid, 'sub-ada', 'Ada', 'staff', 'Email on May 2')`, [
     customerId,
     statusId,
     runId,
-    row.id,
-    row.amount,
-    JSON.stringify({
-      line_ids: ["ln_1"],
-      evidence: [],
-      expected: "free",
-      actual: "billed",
-      contract_version_id: null,
-      time_limit: "open",
-      file_by: null,
-    }),
   ]);
 }
 
@@ -674,34 +662,16 @@ async function connectedApp(url: string): Promise<Client> {
 async function readyClaim(db: Client, name: string): Promise<{ customerId: string; invoiceId: string; statusId: string }> {
   const world = await seedWorldOn(ownerDb, name);
   const invoiceId = await storeOne(db, world, name);
-  await ownerDb.query("BEGIN");
-  try {
-    await ownerDb.query("SET LOCAL session_replication_role = replica");
-    await ownerDb.query(
-      `INSERT INTO "AuditEvent" (customer_id, actor, action, payload) VALUES ($1, 'Ada', 'review_decision', $2::jsonb)`,
-      [world.customerId, JSON.stringify({
-        document_hash: world.hash,
-        element_key: "charge_lines",
-        extracted_text: null,
-        outcome: "approved",
-        page: null,
-        decided_by: "Ada",
-        decided_at: "2026-12-01T12:00:00.000Z",
-        review_policy: "review-v1",
-      })],
-    );
-    await ownerDb.query(
-      `UPDATE "Invoice" i
-       SET approved_revision = i.review_revision
-       FROM "Document" d
-       WHERE d.id = i.document_id AND i.customer_id = $1 AND d.sha256 = $2`,
-      [world.customerId, world.hash],
-    );
-    await ownerDb.query("COMMIT");
-  } catch (error) {
-    await ownerDb.query("ROLLBACK");
-    throw error;
-  }
+  await seedApproval(ownerDb, world.customerId, {
+    document_hash: world.hash,
+    element_key: "charge_lines",
+    extracted_text: null,
+    outcome: "approved",
+    page: null,
+    decided_by: "Ada",
+    decided_at: "2026-12-01T12:00:00.000Z",
+    review_policy: "review-v1",
+  });
   const runId = await insertFresh(world.customerId, invoiceId);
   const statusId = await insertStatus(world.customerId, invoiceId, runId);
   await insertFinding(world.customerId, invoiceId, runId, statusId, "20.00");

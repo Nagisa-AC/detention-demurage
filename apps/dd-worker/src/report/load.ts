@@ -1,4 +1,4 @@
-import { customerConfigSchema, isRuleSetId, MONEY_POLICY, ruleSetLabel, savedDecisionSchema, type CustomerConfig } from "dd-core";
+import { customerConfigSchema, isRuleSetId, MONEY_POLICY, ruleSetLabel, type CustomerConfig } from "dd-core";
 import type { ReportFindingSource, SourceInvoice } from "./model.js";
 import { ReportJobError } from "./reasons.js";
 import { REPORT_SERIES, type RateBand } from "./wording.js";
@@ -232,8 +232,10 @@ async function loadInvoices(sql: Sql, customerId: string): Promise<LoadedInvoice
     sha256: string;
     invoice_date: string | null;
     storage_key: string | null;
+    party_id: string | null;
   }>(
-    `SELECT i.id, i.invoice_number, i.billing_party, i.currency, d.sha256, i.invoice_date::text AS invoice_date, d.storage_key
+    `SELECT i.id, i.invoice_number, i.billing_party, i.currency, d.sha256, i.invoice_date::text AS invoice_date, d.storage_key,
+            current_approval(i.customer_id, i.id)->>'party_id' AS party_id
      FROM "Invoice" i
      JOIN "Document" d ON d.id = i.document_id
      WHERE i.customer_id = $1::uuid
@@ -260,23 +262,11 @@ async function loadInvoices(sql: Sql, customerId: string): Promise<LoadedInvoice
      ORDER BY invoice_id, line_id`,
     [customerId],
   );
-  const events = await sql.query<{ payload: unknown }>(
-    `SELECT payload FROM "AuditEvent" WHERE customer_id = $1::uuid AND action = 'review_decision' ORDER BY at, id`,
-    [customerId],
-  );
-  const payloads = events.rows.map((event) => event.payload);
   const elementsByInvoice = group(elements.rows, (row) => row.invoice_id);
   const linesByInvoice = group(lines.rows, (row) => row.invoice_id);
   return headers.rows.map((header) => {
-    const saved = payloads.flatMap((payload) => {
-      const parsed = savedDecisionSchema.safeParse(payload);
-      if (!parsed.success || parsed.data.document_hash !== header.sha256) return [];
-      return [parsed.data];
-    });
-    let partyId: string | null = null;
-    for (const decision of saved) {
-      if (decision.outcome === "approved" && decision.party_id !== undefined) partyId = decision.party_id;
-    }
+    // The current approval's carrier only. An older approval is never read.
+    const partyId = header.party_id;
     const stored = elementsByInvoice.get(header.id) ?? [];
     const chargeLines = linesByInvoice.get(header.id) ?? [];
     const container = chargeLines[0]?.container ?? textOf(stored, "container_number") ?? "";

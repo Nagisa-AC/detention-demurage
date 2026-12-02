@@ -9,10 +9,10 @@ import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { appDatabaseUrl, testDatabaseUrl } from "./db/guard";
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./db/test-role";
+import { seedApproval } from "./db/test-approval";
 import { disputeFromSendGate, transitionFinding } from "./finding-status";
 import { readInvoice, readQueue } from "./review-data";
 import { invoiceReviewReady, type FieldCheck, type FieldSnapshot, type ReviewReadyInput } from "./review-ready";
-import { isApproved } from "./review-view";
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PAUSE = "Approval is paused while review checks are updated.";
@@ -462,16 +462,18 @@ describe("review approval", () => {
     expect(after).toBe(false);
     const loaded = await readInvoice(sql, invoiceId);
     expect(loaded?.approved).toBe(false);
-    expect(isApproved({
-      approvedRevision: "0",
-      reviewRevision: loaded?.reviewRevision ?? "",
-      decisions: loaded?.decisions ?? [],
-      invoiceId,
-    })).toBe(false);
+    expect(loaded?.approval).toBeNull();
     const queued = await readQueue(sql);
     expect(queued.invoices.some((invoice) => invoice.id === invoiceId)).toBe(true);
 
+    // Moving approved_revision alone does not approve: the current approval event names the old revision.
     await owner.query(`UPDATE "Invoice" SET approved_revision = review_revision WHERE id = $1`, [invoiceId]);
+    const moved = await owner.query<{ approved: boolean }>(
+      `SELECT invoice_is_approved($1::uuid, $2::uuid) AS approved`,
+      [world.customerId, invoiceId],
+    );
+    expect(moved.rows[0]?.approved).toBe(false);
+    await approveInvoice(world.customerId, world.hash);
     expect(await approvedNow(world.customerId, invoiceId, runId)).toBe(false);
     const fresh = await insertRun(
       world.customerId,
@@ -631,14 +633,16 @@ describe("review approval", () => {
     await owner.query("BEGIN");
     try {
       await owner.query(`SELECT set_config('approval.paused', 'off', true)`);
-      await expect(owner.query(`SELECT approve_invoice($1::uuid, $2::uuid, $3)`, [world.customerId, invoiceId, REVIEWER]))
-        .rejects.toThrow(PAUSE);
+      await expect(owner.query(
+        `SELECT approve_invoice($1::uuid, $2::uuid, $3, 'Ada', $4::bigint, 'sample_line', 1)`,
+        [world.customerId, invoiceId, REVIEWER, await revision(invoiceId)],
+      )).rejects.toThrow(PAUSE);
     } finally {
       await owner.query("ROLLBACK");
     }
   });
 
-  it("authorizes from the stored finding, keeps each decision, and refuses a changed claim", async () => {
+  it("authorizes from the stored finding, refuses a second authorization, and refuses a changed claim", async () => {
     setApprovalPausedForTests(false);
     try {
       const world = await seedWorld("claim");
@@ -647,27 +651,31 @@ describe("review approval", () => {
       await approveInvoice(world.customerId, world.hash);
       const runId = await insertRun(world.customerId, [first, second], { [first]: "0", [second]: "0" }, "0", true);
       const statusId = await insertStatus(world.customerId, first, "approved", "ln_1");
-      const findingId = await insertFinding(world.customerId, first, runId, statusId, "20.00");
+      await insertFinding(world.customerId, first, runId, statusId, "20.00");
       await app.query(
-        `SELECT set_finding_authorization($1::uuid, $2::uuid, $3::uuid, $4::uuid, 'day1', 999.99, 'EUR', '{"caller":true}'::jsonb)`,
-        [world.customerId, statusId, runId, findingId],
+        `SELECT set_finding_authorization($1::uuid, $2::uuid, $3::uuid, 'sub-ada', 'Ada', 'staff', 'Email on May 2')`,
+        [world.customerId, statusId, runId],
       );
-      await app.query(
-        `SELECT set_finding_authorization($1::uuid, $2::uuid, $3::uuid, $4::uuid, 'day1', 1, 'EUR', '{"caller":false}'::jsonb)`,
-        [world.customerId, statusId, runId, findingId],
-      );
-      const stored = await owner.query<{ amount: string; currency: string; convention: string }>(
-        `SELECT authorized_amount::text AS amount, authorized_currency AS currency, authorized_convention AS convention
+      await expect(app.query(
+        `SELECT set_finding_authorization($1::uuid, $2::uuid, $3::uuid, 'sub-ada', 'Ada', 'staff', 'Email on May 2')`,
+        [world.customerId, statusId, runId],
+      )).rejects.toThrow("This finding is already authorized.");
+      const stored = await owner.query<{ amount: string; currency: string; convention: string; by: string }>(
+        `SELECT authorized_amount::text AS amount, authorized_currency AS currency, authorized_convention AS convention,
+                authorized_by AS by
          FROM "FindingStatus" WHERE id = $1`,
         [statusId],
       );
-      expect(stored.rows[0]).toEqual({ amount: "20.00", currency: "USD", convention: "day0" });
-      const history = await owner.query<{ amount: string }>(
-        `SELECT authorized_amount::text AS amount FROM "FindingAuthorization"
-         WHERE finding_status_id = $1 ORDER BY created_at, id`,
+      expect(stored.rows[0]).toEqual({ amount: "20.00", currency: "USD", convention: "day0", by: "sub-ada" });
+      const history = await owner.query<{ amount: string; by: string; name: string; source: string; reference: string }>(
+        `SELECT authorized_amount::text AS amount, authorized_by AS by, authorized_by_name AS name,
+                approval_source AS source, approval_reference AS reference
+         FROM "FindingAuthorization" WHERE finding_status_id = $1 ORDER BY created_at, id`,
         [statusId],
       );
-      expect(history.rows.map((row) => row.amount)).toEqual(["20.00", "20.00"]);
+      expect(history.rows).toEqual([
+        { amount: "20.00", by: "sub-ada", name: "Ada", source: "staff", reference: "Email on May 2" },
+      ]);
 
       await app.query(`SELECT apply_line_edits($1::uuid, $2::jsonb)`, [
         world.customerId,
@@ -680,7 +688,17 @@ describe("review approval", () => {
           insert: [],
         }),
       ]);
-      await owner.query(`UPDATE "Invoice" SET approved_revision = review_revision WHERE id = $1`, [second]);
+      await seedApproval(owner, world.customerId, {
+        document_hash: world.hash,
+        invoice_id: second,
+        element_key: "charge_lines",
+        extracted_text: null,
+        outcome: "approved",
+        page: null,
+        decided_by: "Ada",
+        decided_at: "2026-12-01T12:00:00.000Z",
+        review_policy: "review-v1",
+      });
       const eligibility = await owner.query<{ eligibility: string }>(
         `SELECT eligibility_revision::text AS eligibility FROM "Customer" WHERE id = $1`,
         [world.customerId],
@@ -701,6 +719,7 @@ describe("review approval", () => {
         customerId: world.customerId,
         findingStatusId: statusId,
         actor: "Send gate",
+        sub: "sub-send-gate",
         submissionId: required(submission.rows[0]?.id),
       })).rejects.toThrow("This finding no longer matches the authorized claim.");
       await owner.query(
@@ -945,36 +964,16 @@ describe("review approval", () => {
   }
 
   async function approveInvoice(customerId: string, hash: string): Promise<void> {
-    await owner.query("BEGIN");
-    try {
-      await owner.query("SET LOCAL session_replication_role = replica");
-      await owner.query(
-        `INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
-         VALUES ($1, 'Ada', 'review_decision', $2::jsonb)`,
-        [customerId, JSON.stringify({
-          document_hash: hash,
-          element_key: "charge_lines",
-          extracted_text: null,
-          outcome: "approved",
-          page: null,
-          decided_by: "Ada",
-          decided_at: "2026-12-01T12:00:00.000Z",
-          review_policy: "review-v1",
-        })],
-      );
-      await owner.query(
-        `UPDATE "Invoice" i
-         SET approved_revision = i.review_revision
-         FROM "Document" d
-         WHERE d.id = i.document_id AND d.customer_id = i.customer_id
-           AND i.customer_id = $1 AND d.sha256 = $2`,
-        [customerId, hash],
-      );
-      await owner.query("COMMIT");
-    } catch (error) {
-      await owner.query("ROLLBACK");
-      throw error;
-    }
+    await seedApproval(owner, customerId, {
+      document_hash: hash,
+      element_key: "charge_lines",
+      extracted_text: null,
+      outcome: "approved",
+      page: null,
+      decided_by: "Ada",
+      decided_at: "2026-12-01T12:00:00.000Z",
+      review_policy: "review-v1",
+    });
   }
 
   async function insertRun(

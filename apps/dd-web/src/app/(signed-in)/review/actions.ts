@@ -14,6 +14,7 @@ export type ReviewActionState = { message: string };
 
 const NOT_CONFIGURED = "The database is not configured.";
 const NOT_SAVED = "The decision could not be saved.";
+const STALE_REVISION = "This invoice changed. Reload it and try again.";
 
 /**
  * Runs one review action for the signed-in reviewer. The reviewer comes from the session only.
@@ -61,14 +62,29 @@ export async function markPageReviewed(invoiceId: string, page: number): Promise
   return { message: "" };
 }
 
-export async function approveInvoice(invoiceId: string): Promise<ReviewActionState> {
+/**
+ * Approves the revision the page was rendered at, under the carrier the form shows.
+ * approve_invoice checks all of it again under the customer lock. The reviewer comes from the session only.
+ */
+export async function approveInvoice(
+  invoiceId: string,
+  reviewRevision: string,
+  partyId: string,
+  settingsVersion: number,
+): Promise<ReviewActionState> {
   if (approvalPaused()) return { message: APPROVAL_PAUSED };
   const reviewer = await reviewerFor("/review/approve");
   if (reviewer === null) return { message: SIGN_IN_AGAIN };
-  const at = new Date().toISOString();
+  const expectedRevision = Number(reviewRevision);
+  if (!/^\d+$/.test(reviewRevision) || !Number.isSafeInteger(expectedRevision)) {
+    return { message: STALE_REVISION };
+  }
+  if (!Number.isSafeInteger(settingsVersion) || settingsVersion < 1) {
+    return { message: "That billing party is not in the current settings." };
+  }
   try {
     const result = await withReviewDb((sql) =>
-      recordApproval(sql, { invoiceId, actor: reviewer.name, reviewerSub: reviewer.sub, at }),
+      recordApproval(sql, { invoiceId, reviewer, expectedRevision, partyId, settingsVersion }),
     );
     if (result === null) return { message: NOT_CONFIGURED };
     if (!result.ok) return { message: result.message };
@@ -132,15 +148,28 @@ export async function setReissueLink(invoiceId: string, originalInvoiceId: strin
 
 export async function setBillingParty(
   invoiceId: string,
+  reviewRevision: string,
   partyId: string,
   backfill: boolean,
 ): Promise<ReviewActionState> {
   const reviewer = await reviewerFor("/review/billing-party");
   if (reviewer === null) return { message: SIGN_IN_AGAIN };
+  const expectedRevision = Number(reviewRevision);
+  if (!/^\d+$/.test(reviewRevision) || !Number.isSafeInteger(expectedRevision)) {
+    return { message: STALE_REVISION };
+  }
   const at = new Date().toISOString();
   try {
     const result = await withReviewDb((sql) =>
-      recordBillingParty(sql, { invoiceId, partyId, actor: reviewer.name, reviewerSub: reviewer.sub, at, backfill }),
+      recordBillingParty(sql, {
+        invoiceId,
+        expectedRevision,
+        partyId,
+        actor: reviewer.name,
+        reviewerSub: reviewer.sub,
+        at,
+        backfill,
+      }),
     );
     if (result === null) return { message: NOT_CONFIGURED };
     if (!result.ok) return { message: result.message };

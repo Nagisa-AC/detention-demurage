@@ -73,16 +73,29 @@ export function latestParty(events: readonly { payload: unknown }[], invoiceId: 
   return found;
 }
 
+/** The fields every reader takes from current_approval(). Null when the invoice is not currently approved. */
+export type CurrentApproval = {
+  party_id?: unknown;
+  decided_by?: unknown;
+  decided_at?: unknown;
+  review_revision?: unknown;
+};
+
 /**
- * An approval that recorded a party keeps that party.
- * Otherwise the latest billing_party_set wins, including the one-time backfill after approval.
+ * The current approval's carrier. When the invoice is not currently approved, the latest billing_party_set.
+ * An older or superseded approval is never read.
  */
 export function shownPartyId(
   invoiceId: string,
-  decisions: readonly { outcome: string; party_id?: string | undefined }[],
+  approval: CurrentApproval | null,
   events: readonly { payload: unknown }[],
 ): string | null {
-  const approval = decisions.find((decision) => decision.outcome === "approved");
-  if (approval?.party_id !== undefined && approval.party_id !== "") return approval.party_id;
+  if (approval !== null && typeof approval.party_id === "string" && approval.party_id !== "") return approval.party_id;
   return latestParty(events, invoiceId)?.party_id ?? null;
+}
+
+/** current_approval() comes back as jsonb or null. Anything else is no approval. */
+export function approvalOf(value: unknown): CurrentApproval | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  return value as CurrentApproval;
 }

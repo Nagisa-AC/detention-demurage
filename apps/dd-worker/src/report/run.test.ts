@@ -10,6 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runReport } from "./run.js";
 import { REPORT_FAILURES } from "./reasons.js";
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "../../../dd-web/src/db/test-role.js";
+import { seedApproval } from "../../../dd-web/src/db/test-approval.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 const webRoot = path.join(repoRoot, "apps/dd-web");
@@ -356,26 +357,15 @@ async function seed(configId: string): Promise<{ customerId: string; rulesRunId:
       day1: [{ invoice_id: invoiceId, disputable: "0.00", do_not_pursue: false, superseded_by: "" }],
     },
   };
-  await owner.query("BEGIN");
-  await owner.query("SET LOCAL session_replication_role = replica");
-  await owner.query(
-    `INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
-     VALUES ($1, 'Ada', 'review_decision', $2::jsonb)`,
-    [
-      customerId,
-      JSON.stringify({
-        document_hash: hash,
-        element_key: "charge_lines",
-        outcome: "approved",
-        review_policy: "review-v1",
-        page: null,
-        decided_by: "Ada",
-        decided_at: "2026-11-18T16:00:00.000Z",
-      }),
-    ],
-  );
-  await owner.query(`UPDATE "Invoice" SET approved_revision = review_revision WHERE id = $1`, [invoiceId]);
-  await owner.query("COMMIT");
+  await seedApproval(owner, customerId, {
+    document_hash: hash,
+    element_key: "charge_lines",
+    outcome: "approved",
+    review_policy: "review-v1",
+    page: null,
+    decided_by: "Ada",
+    decided_at: "2026-11-18T16:00:00.000Z",
+  });
   const rules = await pool.query<{ id: string }>(
     `INSERT INTO "ProcessingRun" (customer_id, kind, finished_at, page_records)
      VALUES ($1, 'rules', '2026-11-18T16:00:00Z', $2::jsonb) RETURNING id`,

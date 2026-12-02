@@ -2,7 +2,6 @@ import {
   ReviewError,
   blKey,
   blText,
-  billingPartyListed,
   containerKey,
   customerConfigSchema,
   isConfirmedAbsent,
@@ -14,7 +13,7 @@ import {
 } from "dd-core";
 import type { BillerSql } from "./billers";
 import { syncBillers } from "./billers";
-import { shownPartyId } from "./billing-party";
+import { approvalOf, shownPartyId } from "./billing-party";
 import type { ReviewSql } from "./review-data";
 import { elementsFromRows, readDecisions, type StoredElement } from "./review-view";
 import type { SavedDecision } from "dd-core";
@@ -34,6 +33,7 @@ type InvoiceHeader = {
   sha256: string;
   biller_id: string | null;
   approved: boolean;
+  approval: unknown;
 };
 
 type LineRow = {
@@ -156,32 +156,31 @@ async function allocateLocked(sql: ReviewSql, customerId: string, onlyInvoiceId?
     );
   }
 
-  if (config !== null) await linkBillers(sql, customerId, config, loaded);
+  await linkBillers(sql, customerId, loaded);
   return { suggested: plan.allocations.length, queued: plan.queue.length };
 }
 
-async function linkBillers(
-  sql: ReviewSql,
-  customerId: string,
-  config: CustomerConfig,
-  loaded: Loaded,
-): Promise<void> {
+/**
+ * An approved invoice's biller follows its current approval's carrier, and moves when a re-approval names another.
+ * Historical allocations, submissions, and ledger rows are not touched.
+ */
+async function linkBillers(sql: ReviewSql, customerId: string, loaded: Loaded): Promise<void> {
   const billers = await sql.query<{ id: string; party_id: string }>(
     `SELECT id, party_id FROM "Biller" WHERE customer_id = $1::uuid`,
     [customerId],
   );
   const byParty = new Map(billers.rows.map((row) => [row.party_id, row.id]));
   for (const invoice of loaded.invoices) {
-    if (!loaded.approvedIds.has(invoice.id) || invoice.biller_id !== null) continue;
+    if (!loaded.approvedIds.has(invoice.id)) continue;
     const partyId = loaded.parties.get(invoice.id);
-    if (partyId === undefined || !billingPartyListed(config, partyId)) continue;
+    if (partyId === undefined) continue;
     const billerId = byParty.get(partyId);
-    if (billerId === undefined) continue;
-    await sql.query(
-      `UPDATE "Invoice" SET biller_id = $3::uuid
-       WHERE id = $2::uuid AND customer_id = $1::uuid AND biller_id IS NULL`,
-      [customerId, invoice.id, billerId],
-    );
+    if (billerId === undefined || billerId === invoice.biller_id) continue;
+    await sql.query(`UPDATE "Invoice" SET biller_id = $3::uuid WHERE id = $2::uuid AND customer_id = $1::uuid`, [
+      customerId,
+      invoice.id,
+      billerId,
+    ]);
   }
 }
 
@@ -206,7 +205,8 @@ type Loaded = {
 async function loadCustomer(sql: ReviewSql, customerId: string): Promise<Loaded> {
   const invoices = await sql.query<InvoiceHeader>(
     `SELECT i.id, i.invoice_number, i.billing_party, i.billed_party, i.currency,
-            i.page_count, i.biller_id, d.sha256, invoice_is_approved(i.customer_id, i.id) AS approved
+            i.page_count, i.biller_id, d.sha256, invoice_is_approved(i.customer_id, i.id) AS approved,
+            current_approval(i.customer_id, i.id) AS approval
      FROM "Invoice" i
      JOIN "Document" d ON d.id = i.document_id AND d.customer_id = i.customer_id
      WHERE i.customer_id = $1::uuid
@@ -293,7 +293,7 @@ async function loadCustomer(sql: ReviewSql, customerId: string): Promise<Loaded>
     const saved = readDecisions(payloads, invoice.sha256);
     if (invoice.approved !== true) continue;
     approvedIds.add(invoice.id);
-    const partyId = shownPartyId(invoice.id, saved, partyEvents.rows);
+    const partyId = shownPartyId(invoice.id, approvalOf(invoice.approval), partyEvents.rows);
     if (partyId !== null) parties.set(invoice.id, partyId);
     if (!openInvoices.has(invoice.id)) continue;
     reviewed.set(invoice.id, readReviewed(invoice, elementsByInvoice.get(invoice.id) ?? [], saved));

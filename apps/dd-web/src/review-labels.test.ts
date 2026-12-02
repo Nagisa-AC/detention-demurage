@@ -63,6 +63,7 @@ describe("review screen pieces", () => {
     const html = renderToStaticMarkup(
       createElement(DecisionBar, {
         invoiceId: "inv",
+        reviewRevision: "0",
         customerId: "cust-1",
         selected: null,
         approved: false,

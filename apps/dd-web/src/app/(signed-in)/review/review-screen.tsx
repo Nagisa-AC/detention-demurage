@@ -48,6 +48,8 @@ export function ReviewScreen({
   chosenPartyId,
   canBackfill,
   partyNote,
+  settingsVersion,
+  approvedNote,
   reissue,
   rereadNote,
 }: {
@@ -69,6 +71,10 @@ export function ReviewScreen({
   chosenPartyId: string | null;
   canBackfill: boolean;
   partyNote: string | null;
+  /** The settings version the carrier options came from. Sent back with the approval. */
+  settingsVersion: number | null;
+  /** "Approved at revision N by <name>." from the current approval. Null when not approved. */
+  approvedNote: string | null;
   reissue: ReissueChoice | null;
   rereadNote: string | null;
 }) {
@@ -198,14 +204,21 @@ export function ReviewScreen({
       </div>
       <DecisionBar
         invoiceId={invoiceId}
+        reviewRevision={model.reviewRevision}
         customerId={customerId}
         selected={selected}
         approved={approved}
         ready={model.blockers.length === 0}
         message={message}
         onMessage={setMessage}
+        approvedNote={approvedNote}
         onApprove={async () => {
-          const result = await approveInvoice(invoiceId);
+          if (chosenPartyId === null || settingsVersion === null) {
+            setMessage("Choose a billing party before approving.");
+            return;
+          }
+          // The revision rendered with this page. An older tab carries an older number and is refused.
+          const result = await approveInvoice(invoiceId, model.reviewRevision, chosenPartyId, settingsVersion);
           setMessage(result.message);
         }}
         run={run}
