@@ -9,6 +9,7 @@ export type PartyChoice = { id: string; label: string };
 
 export function DecisionBar({
   invoiceId,
+  reviewRevision,
   customerId,
   selected,
   approved,
@@ -27,6 +28,8 @@ export function DecisionBar({
   carrierUnconfirmed = false,
 }: {
   invoiceId: string;
+  /** The revision this page was rendered at. A carrier choice from an older page is refused. */
+  reviewRevision: string;
   customerId: string;
   selected: ScreenElement | null;
   approved: boolean;
@@ -69,6 +72,7 @@ export function DecisionBar({
       <div className="bar-approve grow">
           <BillingParty
             invoiceId={invoiceId}
+            reviewRevision={reviewRevision}
             customerId={customerId}
             printedName={printedName}
             partyOptions={partyOptions}
@@ -269,6 +273,7 @@ function NoSettings({ customerId }: { customerId: string }) {
 
 function BillingParty({
   invoiceId,
+  reviewRevision,
   customerId,
   printedName,
   partyOptions,
@@ -280,6 +285,7 @@ function BillingParty({
   onMessage,
 }: {
   invoiceId: string;
+  reviewRevision: string;
   customerId: string;
   printedName: string;
   partyOptions: readonly PartyChoice[];
@@ -311,7 +317,7 @@ function BillingParty({
         {partyOptions.length === 0 ? (
           <NoSettings customerId={customerId} />
         ) : (
-          <Backfill invoiceId={invoiceId} partyOptions={partyOptions} onMessage={onMessage} />
+          <Backfill invoiceId={invoiceId} reviewRevision={reviewRevision} partyOptions={partyOptions} onMessage={onMessage} />
         )}
       </div>
     );
@@ -325,6 +331,7 @@ function BillingParty({
         ) : (
           <PartySelect
             invoiceId={invoiceId}
+            reviewRevision={reviewRevision}
             partyOptions={partyOptions}
             chosenPartyId={known === undefined ? "" : (chosenPartyId ?? "")}
             onMessage={onMessage}
@@ -334,7 +341,7 @@ function BillingParty({
       {missing}
       {printed}
       {carrierUnconfirmed && known !== undefined && chosenPartyId !== null ? (
-        <ConfirmCarrier invoiceId={invoiceId} partyId={chosenPartyId} label={known.label} onMessage={onMessage} />
+        <ConfirmCarrier invoiceId={invoiceId} reviewRevision={reviewRevision} partyId={chosenPartyId} label={known.label} onMessage={onMessage} />
       ) : null}
     </div>
   );
@@ -343,11 +350,13 @@ function BillingParty({
 /** The printed name changed. Choosing the same carrier again is one press. */
 function ConfirmCarrier({
   invoiceId,
+  reviewRevision,
   partyId,
   label,
   onMessage,
 }: {
   invoiceId: string;
+  reviewRevision: string;
   partyId: string;
   label: string;
   onMessage: (message: string) => void;
@@ -362,7 +371,7 @@ function ConfirmCarrier({
         disabled={busy}
         onClick={() => {
           setBusy(true);
-          setBillingParty(invoiceId, partyId, false)
+          setBillingParty(invoiceId, reviewRevision, partyId, false)
             .then((result) => onMessage(result.message))
             .finally(() => setBusy(false));
         }}
@@ -375,11 +384,13 @@ function ConfirmCarrier({
 
 function PartySelect({
   invoiceId,
+  reviewRevision,
   partyOptions,
   chosenPartyId,
   onMessage,
 }: {
   invoiceId: string;
+  reviewRevision: string;
   partyOptions: readonly PartyChoice[];
   chosenPartyId: string;
   onMessage: (message: string) => void;
@@ -400,7 +411,7 @@ function PartySelect({
           setPending(next);
           setStatus("");
           setBusy(true);
-          setBillingParty(invoiceId, next, false)
+          setBillingParty(invoiceId, reviewRevision, next, false)
             .then((result) => {
               const saved = result.message === "";
               setStatus(saved ? "✓ Saved" : result.message);
@@ -426,10 +437,12 @@ function PartySelect({
 
 function Backfill({
   invoiceId,
+  reviewRevision,
   partyOptions,
   onMessage,
 }: {
   invoiceId: string;
+  reviewRevision: string;
   partyOptions: readonly PartyChoice[];
   onMessage: (message: string) => void;
 }) {
@@ -461,7 +474,7 @@ function Backfill({
         onClick={() => {
           if (partyId === "" || busy) return;
           setBusy(true);
-          setBillingParty(invoiceId, partyId, true)
+          setBillingParty(invoiceId, reviewRevision, partyId, true)
             .then((result) => {
               const saved = result.message === "";
               setStatus(saved ? "✓ Saved" : result.message);

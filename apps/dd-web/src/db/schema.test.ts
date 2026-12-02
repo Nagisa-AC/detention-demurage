@@ -805,7 +805,15 @@ describe("database", () => {
     await transitionFinding(appSql(), {
       customerId: seeded.customerId,
       findingStatusId: seeded.statusId,
-      step: { to: "approved", actor: "Ada", sub: "sub-ada", source: "customer", convention: "day0", instructionNote: "Email from Harbor" },
+      step: {
+        to: "approved",
+        actor: "Ada",
+        sub: "sub-ada",
+        runId: seeded.runId,
+        source: "customer",
+        convention: "day0",
+        instructionNote: "Email from Harbor",
+      },
     });
     const rerun = await appQuery<{ id: string }>(
       `INSERT INTO "ProcessingRun" (customer_id, kind, finished_at, page_records)
@@ -865,7 +873,15 @@ describe("database", () => {
     await transitionFinding(sql, {
       customerId: second.customerId,
       findingStatusId: second.statusId,
-      step: { to: "approved", actor: "Ada", sub: "sub-ada", source: "staff", convention: "day0", instructionNote: "Email on May 2" },
+      step: {
+        to: "approved",
+        actor: "Ada",
+        sub: "sub-ada",
+        runId: second.runId,
+        source: "staff",
+        convention: "day0",
+        instructionNote: "Email on May 2",
+      },
     });
     const submission = await appQuery<{ id: string }>(
       `INSERT INTO "Submission" (customer_id) VALUES ($1) RETURNING id`,
@@ -1706,6 +1722,16 @@ async function seedStatusFinding(day0Amount: string, day1Amount: string): Promis
 }
 
 /** A fresh run's records for approved invoices that were never corrected. */
+/** The latest finished rules run, the one a finding page shows. */
+async function latestRulesRun(customerId: string): Promise<string> {
+  const run = await appQuery<{ id: string }>(
+    `SELECT id FROM "ProcessingRun" WHERE customer_id = $1 AND kind = 'rules' AND finished_at IS NOT NULL
+     ORDER BY finished_at DESC, id DESC LIMIT 1`,
+    [customerId],
+  );
+  return requiredId(run.rows[0]?.id, "rules run");
+}
+
 function freshRecords(invoiceIds: string[]): Record<string, unknown> {
   return {
     failed: false,
@@ -1766,7 +1792,15 @@ async function reachApproved(seeded: { customerId: string; statusId: string }): 
   await transitionFinding(sql, {
     customerId: seeded.customerId,
     findingStatusId: seeded.statusId,
-    step: { to: "approved", actor: "Ada", sub: "sub-ada", source: "customer", convention: "day0", instructionNote: "Email from Harbor" },
+    step: {
+      to: "approved",
+      actor: "Ada",
+      sub: "sub-ada",
+      runId: await latestRulesRun(seeded.customerId),
+      source: "customer",
+      convention: "day0",
+      instructionNote: "Email from Harbor",
+    },
   });
 }
 
@@ -1825,7 +1859,15 @@ async function reachAccepted(
     await transitionFinding(sql, {
       customerId: seeded.customerId,
       findingStatusId: seeded.statusId,
-      step: { to: "approved", actor: "Ada", sub: "sub-ada", source: "customer", convention: "day0", instructionNote: "Email from Harbor" },
+      step: {
+      to: "approved",
+      actor: "Ada",
+      sub: "sub-ada",
+      runId: await latestRulesRun(seeded.customerId),
+      source: "customer",
+      convention: "day0",
+      instructionNote: "Email from Harbor",
+    },
     });
     const submission = await appQuery<{ id: string }>(
       `INSERT INTO "Submission" (customer_id) VALUES ($1) RETURNING id`,

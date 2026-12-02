@@ -204,6 +204,7 @@ export function ReviewScreen({
       </div>
       <DecisionBar
         invoiceId={invoiceId}
+        reviewRevision={model.reviewRevision}
         customerId={customerId}
         selected={selected}
         approved={approved}

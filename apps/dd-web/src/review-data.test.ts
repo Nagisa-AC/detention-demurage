@@ -84,6 +84,7 @@ describe("review decisions", () => {
     const sql = fakeSql({ decided: true, settings, parties: [] });
     const first = await recordBillingParty(sql, {
       invoiceId: INVOICE,
+      expectedRevision: 0,
       partyId: "sample_line",
       actor: "Ibrahim",
       reviewerSub: "sub-reviewer",
@@ -95,6 +96,7 @@ describe("review decisions", () => {
     settings.version = 2;
     const second = await recordBillingParty(sql, {
       invoiceId: INVOICE,
+      expectedRevision: 0,
       partyId: "northbay_line",
       actor: "Ibrahim",
       reviewerSub: "sub-reviewer",
@@ -121,6 +123,7 @@ describe("review decisions", () => {
     expect(
       await recordBillingParty(open, {
         invoiceId: INVOICE,
+        expectedRevision: 0,
         partyId: "sample_line",
         actor: "Ibrahim",
         reviewerSub: "sub-reviewer",
@@ -134,6 +137,7 @@ describe("review decisions", () => {
     expect(
       await recordBillingParty(approved, {
         invoiceId: INVOICE,
+        expectedRevision: 0,
         partyId: "retired_line",
         actor: "Ibrahim",
         reviewerSub: "sub-reviewer",
@@ -146,6 +150,7 @@ describe("review decisions", () => {
     expect(
       await recordBillingParty(missing, {
         invoiceId: INVOICE,
+        expectedRevision: 0,
         partyId: "sample_line",
         actor: "Ibrahim",
         reviewerSub: "sub-reviewer",
@@ -158,6 +163,7 @@ describe("review decisions", () => {
     expect(
       await recordBillingParty(once, {
         invoiceId: INVOICE,
+        expectedRevision: 0,
         partyId: "cobalt_line",
         actor: "Ibrahim",
         reviewerSub: "sub-reviewer",
@@ -174,6 +180,7 @@ describe("review decisions", () => {
     expect(
       await recordBillingParty(once, {
         invoiceId: INVOICE,
+        expectedRevision: 0,
         partyId: "sample_line",
         actor: "Ibrahim",
         reviewerSub: "sub-reviewer",
@@ -185,6 +192,7 @@ describe("review decisions", () => {
     expect(
       await recordBillingParty(once, {
         invoiceId: INVOICE,
+        expectedRevision: 0,
         partyId: "sample_line",
         actor: "Ibrahim",
         reviewerSub: "sub-reviewer",
@@ -197,6 +205,7 @@ describe("review decisions", () => {
     expect(
       await recordBillingParty(recorded, {
         invoiceId: INVOICE,
+        expectedRevision: 0,
         partyId: "cobalt_line",
         actor: "Ibrahim",
         reviewerSub: "sub-reviewer",

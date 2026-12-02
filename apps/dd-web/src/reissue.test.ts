@@ -835,8 +835,26 @@ async function approveFinding(customerId: string, statusId: string): Promise<voi
   await transitionFinding(sqlOf(app), {
     customerId,
     findingStatusId: statusId,
-    step: { to: "approved", actor: "Ada", sub: "sub-ada", source: "customer", convention: "day1", instructionNote: "Email from Harbor" },
+    step: {
+      to: "approved",
+      actor: "Ada",
+      sub: "sub-ada",
+      runId: await latestRulesRun(customerId),
+      source: "customer",
+      convention: "day1",
+      instructionNote: "Email from Harbor",
+    },
   });
+}
+
+/** The latest finished rules run, the one a finding page shows. */
+async function latestRulesRun(customerId: string): Promise<string> {
+  const run = await app.query<{ id: string }>(
+    `SELECT id FROM "ProcessingRun" WHERE customer_id = $1 AND kind = 'rules' AND finished_at IS NOT NULL
+     ORDER BY finished_at DESC, id DESC LIMIT 1`,
+    [customerId],
+  );
+  return required(run.rows[0]?.id);
 }
 
 async function insertSubmission(customerId: string): Promise<string> {

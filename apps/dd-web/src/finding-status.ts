@@ -38,6 +38,8 @@ export type StaffCommand =
       /** The staff member recording the instruction: display name and Cognito sub. Never the customer. */
       actor: string;
       sub: string;
+      /** The rules run the page showed. The first authorization comes from it, and only while it is the latest fresh run. */
+      runId: string;
       source: "customer" | "staff";
       convention: "day0" | "day1";
       /** Where the instruction came from. Required for a customer's instruction too. */
@@ -103,7 +105,7 @@ export async function transitionFinding(
       await authorize(sql, {
         customerId: input.customerId,
         findingStatusId: row.id,
-        runId: null,
+        runId: step.runId,
         reviewer: { name: step.actor, sub: step.sub },
         source: step.source,
         reference: planned.instructionNote ?? "",
@@ -365,7 +367,7 @@ async function authorize(
   input: {
     customerId: string;
     findingStatusId: string;
-    runId: string | null;
+    runId: string;
     reviewer: { name: string; sub: string };
     source: "customer" | "staff";
     reference: string;

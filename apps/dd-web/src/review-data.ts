@@ -94,6 +94,7 @@ const NOT_FOUND = "That invoice was not found.";
 const NO_SETTINGS = "This customer has no settings.";
 const NO_SETTINGS_YET = "No settings yet. Add them in customer settings.";
 const NO_PARTY = "Choose a billing party before approving.";
+const STALE_REVISION = "This invoice changed. Reload it and try again.";
 const NOT_IN_SETTINGS = "That billing party is not in the current settings.";
 const ALREADY_SET = "A billing party is already set.";
 const NOT_APPROVED = "That invoice is not approved.";
@@ -274,17 +275,38 @@ export async function recordApproval(
 
 export async function recordBillingParty(
   sql: ReviewSql,
-  input: { invoiceId: string; partyId: string; actor: string; reviewerSub: string; at: string; backfill: boolean },
+  input: {
+    invoiceId: string;
+    /** The review revision the page showed. A choice made on an older page is refused. */
+    expectedRevision: number;
+    partyId: string;
+    actor: string;
+    reviewerSub: string;
+    at: string;
+    backfill: boolean;
+  },
 ): Promise<{ ok: true } | { ok: false; message: string }> {
   const partyId = input.partyId.trim();
   if (input.reviewerSub.trim() === "") return { ok: false, message: "Sign in again to review invoices." };
   if (partyId === "") return { ok: false, message: "Choose a billing party." };
   try {
     await sql.query("BEGIN");
+    // Lock order is customer, then invoice, the same as every review write.
+    const owner = await sql.query<{ customer_id: string }>(`SELECT customer_id FROM "Invoice" WHERE id = $1::uuid`, [
+      input.invoiceId,
+    ]);
+    const customerId = owner.rows[0]?.customer_id;
+    if (customerId !== undefined) {
+      await sql.query(`SELECT 1 FROM "Customer" WHERE id = $1::uuid FOR UPDATE`, [customerId]);
+    }
     const locked = await lockInvoice(sql, input.invoiceId);
-    if (locked === null) {
+    if (locked === null || locked.customer_id !== customerId) {
       await sql.query("ROLLBACK");
       return { ok: false, message: NOT_FOUND };
+    }
+    if (String(input.expectedRevision) !== String(locked.review_revision)) {
+      await sql.query("ROLLBACK");
+      return { ok: false, message: STALE_REVISION };
     }
     const body = await loadBody(sql, input.invoiceId, locked);
     const settings = await currentSettings(sql, body.customerId);

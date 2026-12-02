@@ -260,7 +260,7 @@ describe("approve command", () => {
       await transitionFinding(sqlOf(app), { customerId: world.customerId, findingStatusId: statusId, step: { to: "validated", actor: "Ada" } });
       // The latest run failed, so the first authorization fails and the status stays validated.
       await insertFailedRun(world.customerId);
-      await expect(approveFinding(world, statusId)).rejects.toThrow("Run the checks again first");
+      await expect(approveFinding(world, statusId, runId)).rejects.toThrow("Run the checks again first");
       expect(await statusOf(statusId)).toBe("validated");
       expect(await authorizationRows(statusId)).toEqual([]);
       const audit = await owner.query<{ to: string }>(
@@ -275,15 +275,45 @@ describe("approve command", () => {
         transitionFinding(sqlOf(app), {
           customerId: world.customerId,
           findingStatusId: statusId,
-          step: { to: "approved", actor: "Ada", sub: ADA.sub, source: "customer", convention: "day0" },
+          step: { to: "approved", actor: "Ada", sub: ADA.sub, runId: fresh, source: "customer", convention: "day0" },
         }),
       ).rejects.toThrow("An approval needs a reference for where the instruction came from.");
       // A customer's instruction is recorded under the staff member, with the reference.
-      await approveFinding(world, statusId, "Call with Harbor on May 3");
+      await approveFinding(world, statusId, fresh, "Call with Harbor on May 3");
       expect(await statusOf(statusId)).toBe("approved");
       expect(await authorizationRows(statusId)).toEqual([
         { amount: "20.00", by: ADA.sub, name: ADA.name, source: "customer", reference: "Call with Harbor on May 3" },
       ]);
+    });
+
+    it("authorizes from the run the page showed, and refuses once a newer run has finished", async () => {
+      const world = await approvedInvoice("shown-run");
+      const shown = await insertFreshRun(world.customerId);
+      const statusId = await linkStatus(world);
+      await insertFinding(world, shown, statusId, { amount: "20.00" });
+      await transitionFinding(sqlOf(app), { customerId: world.customerId, findingStatusId: statusId, step: { to: "validated", actor: "Ada" } });
+      // The page was read with R1. R2 finishes, with a different amount, before the click.
+      const newer = await insertFreshRun(world.customerId);
+      await insertFinding(world, newer, statusId, { amount: "45.00" });
+      await expect(approveFinding(world, statusId, shown)).rejects.toThrow("Run the checks again first");
+      expect(await statusOf(statusId)).toBe("validated");
+      expect(await authorizationRows(statusId)).toEqual([]);
+      const row = await owner.query<{ authorized_amount: string | null; authorized_run_id: string | null }>(
+        `SELECT authorized_amount::text AS authorized_amount, authorized_run_id FROM "FindingStatus" WHERE id = $1`,
+        [statusId],
+      );
+      expect(row.rows[0]).toEqual({ authorized_amount: null, authorized_run_id: null });
+      // The database refuses a missing run too, so nothing binds to whichever run is latest.
+      await expect(
+        app.query(`SELECT set_finding_authorization($1::uuid, $2::uuid, NULL, $3, $4, 'staff', 'Email')`, [
+          world.customerId,
+          statusId,
+          ADA.sub,
+          ADA.name,
+        ]),
+      ).rejects.toThrow("Run the checks again first");
+      await approveFinding(world, statusId, newer);
+      expect((await authorizationRows(statusId)).map((item) => item.amount)).toEqual(["45.00"]);
     });
 
     it("shows Changed, re-authorizes from the latest run only, sends, and keeps both authorizations", async () => {
@@ -370,6 +400,21 @@ describe("approve command", () => {
       await insertFinding(claim, claimRun, basis.statusId, { amount: "10.00", evidence: [{ kind: "free_time", page: 1 }] });
       await reauthorize(claim, basis.statusId, claimRun);
       await expect(accept(claim, basis.statusId, "5.00")).rejects.toThrow(CHANGED_AFTER_SEND);
+
+      // Expected or actual changing alone, with the same lines, evidence, and currency, is a changed claim too.
+      for (const [name, change] of [
+        ["accept-expected", { expected: "free until Feb 3" }],
+        ["accept-actual", { actual: "billed from Feb 1" }],
+      ] as const) {
+        const world = await approvedInvoice(name);
+        const finding = await approvedFinding(world, "30.00");
+        await send(world, finding.statusId);
+        const run = await insertFreshRun(world.customerId);
+        await insertFinding(world, run, finding.statusId, { amount: "10.00", ...change });
+        await reauthorize(world, finding.statusId, run);
+        await expect(accept(world, finding.statusId, "5.00")).rejects.toThrow(CHANGED_AFTER_SEND);
+        expect(await statusOf(finding.statusId)).toBe("disputed");
+      }
 
       const carrier = await approvedInvoice("accept-carrier");
       const moved = await approvedFinding(carrier, "30.00");
@@ -463,7 +508,7 @@ describe("approve command", () => {
           header: [{ invoice_id: world.invoiceId, field: "currency", action: "correct", value: "EUR", page: 1 }],
         }),
       ]);
-      expect(await note(used)).toBe("A line on this finding was corrected after it was disputed.");
+      expect(await note(used)).toBe("A line on this finding was corrected after it was approved.");
       expect(await note(unused)).toBeNull();
       expect(await note(identified)).toBeNull();
     });
@@ -547,15 +592,16 @@ describe("approve command", () => {
     const statusId = await linkStatus(world, lineKey);
     const findingId = await insertFinding(world, runId, statusId, { amount, lineIds: lineKey.split("|") });
     await transitionFinding(sqlOf(app), { customerId: world.customerId, findingStatusId: statusId, step: { to: "validated", actor: "Ada" } });
-    await approveFinding(world, statusId);
+    await approveFinding(world, statusId, runId);
     return { statusId, findingId };
   }
 
-  async function approveFinding(world: World, statusId: string, reference = "Email from Harbor"): Promise<void> {
+  /** Approves from the run the page showed. */
+  async function approveFinding(world: World, statusId: string, runId: string, reference = "Email from Harbor"): Promise<void> {
     await transitionFinding(sqlOf(app), {
       customerId: world.customerId,
       findingStatusId: statusId,
-      step: { to: "approved", actor: ADA.name, sub: ADA.sub, source: "customer", convention: "day0", instructionNote: reference },
+      step: { to: "approved", actor: ADA.name, sub: ADA.sub, runId, source: "customer", convention: "day0", instructionNote: reference },
     });
   }
 
@@ -588,7 +634,7 @@ describe("approve command", () => {
     world: World,
     runId: string,
     statusId: string,
-    input: { amount: string; currency?: string; evidence?: unknown[]; lineIds?: string[] },
+    input: { amount: string; currency?: string; evidence?: unknown[]; lineIds?: string[]; expected?: string; actual?: string },
   ): Promise<string> {
     const row = await owner.query<{ id: string }>(
       `INSERT INTO "Finding" (
@@ -597,7 +643,7 @@ describe("approve command", () => {
          time_limit, defense_only, party_kind
        ) VALUES (
          $1, $2, $3, 'R3', 1, 'billing_error',
-         '["46 CFR 541.7"]'::jsonb, $4::jsonb, 'free', 'billed', $6::numeric, $7, $5::jsonb, 'day0', 'day0', $8,
+         '["46 CFR 541.7"]'::jsonb, $4::jsonb, $9, $10, $6::numeric, $7, $5::jsonb, 'day0', 'day0', $8,
          'open', false, 'ocean_carrier'
        ) RETURNING id`,
       [
@@ -609,6 +655,8 @@ describe("approve command", () => {
         input.amount,
         input.currency ?? "USD",
         statusId,
+        input.expected ?? "free",
+        input.actual ?? "billed",
       ],
     );
     return required(row.rows[0]?.id);
@@ -688,6 +736,7 @@ describe("approve command", () => {
   async function chooseParty(world: World, partyId: string): Promise<void> {
     const chosen = await recordBillingParty(sqlOf(app), {
       invoiceId: world.invoiceId,
+      expectedRevision: Number(await revision(world.invoiceId)),
       partyId,
       actor: ADA.name,
       reviewerSub: ADA.sub,

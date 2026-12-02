@@ -288,12 +288,12 @@ AS $$
   WHERE f.id = p_finding;
 $$;
 
--- The claim without the amount-dependent fields. Acceptance caps only on the same basis.
+-- The claim without its amount. Acceptance caps only when everything else is the same.
 CREATE FUNCTION claim_basis(p_claim jsonb) RETURNS jsonb
 LANGUAGE sql
 IMMUTABLE
 AS $$
-  SELECT p_claim - 'amount' - 'expected' - 'actual';
+  SELECT p_claim - 'amount';
 $$;
 
 -- none, current, changed, not_found, or waiting, against the latest finished rules run only.
@@ -399,6 +399,10 @@ BEGIN
   WHERE id = p_status AND customer_id = p_customer;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'That finding status was not found.';
+  END IF;
+  -- The run the page showed. A newer finished run refuses, so the claim is the one staff saw.
+  IF p_run IS NULL THEN
+    RAISE EXCEPTION 'Run the checks again first';
   END IF;
   v_run := assert_fresh_rules_run(p_customer, p_run, 'Run the checks again first', p_status);
   PERFORM 1 FROM "Invoice" WHERE id = v_invoice AND customer_id = p_customer FOR UPDATE;
@@ -556,7 +560,7 @@ SET search_path = pg_catalog, public
 AS $$
 BEGIN
   UPDATE "FindingStatus" s
-  SET mismatch_note = 'A line on this finding was corrected after it was disputed.'
+  SET mismatch_note = 'A line on this finding was corrected after it was approved.'
   WHERE s.customer_id = NEW.customer_id
     AND s.invoice_id = NEW.invoice_id
     AND s.status <> 'identified'
