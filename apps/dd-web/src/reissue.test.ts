@@ -72,7 +72,7 @@ describe("reissue links", () => {
     await owner.query(`TRUNCATE TABLE
       "InvoiceUnpaid", "InvoiceReissue", "DocumentConflict", "ContainerEvent", "EvidenceTrip", "Evidence",
       "ChargeAllocation", "ContainerTrip", "Shipment",
-      "FindingAuthorization", "PageAcknowledgement", "ElementConflictPick",
+      "FindingAuthorization", "PageAcknowledgement", "ElementConflictPick", "HeaderFieldEvent",
       "ReportExport", "Finding", "FindingStatus", "ProcessingRun",
       "ChargeLineVersion", "ChargeLineOrigin", "ElementValueVersion", "ElementValueOrigin",
       "ChargeLine", "ElementValue", "Invoice",
@@ -105,8 +105,8 @@ describe("reissue links", () => {
     await expect(insertLink(left.customerId, original, otherBiller, "other biller")).rejects.toThrow(/same chosen billing party/);
     await expect(insertLink(left.customerId, original, unapproved, "not approved")).rejects.toThrow(/must be approved/);
     await expect(app.query(
-      `INSERT INTO "InvoiceReissue" (customer_id, original_invoice_id, reissue_invoice_id, note, created_by)
-       VALUES ($1, $2, $3, '   ', 'Ada')`,
+      `INSERT INTO "InvoiceReissue" (customer_id, original_invoice_id, reissue_invoice_id, note, created_by, created_by_sub)
+       VALUES ($1, $2, $3, '   ', 'Ada', 'sub-ada')`,
       [left.customerId, original, reissue],
     )).rejects.toThrow(/InvoiceReissue_note_check/);
 
@@ -159,6 +159,7 @@ describe("reissue links", () => {
       originalInvoiceId: reissue,
       note: "C replaces B",
       actor: "Bea",
+      actorSub: "sub-reviewer",
     });
     expect(saved).toEqual({ ok: true });
     const count = await app.query<{ n: number }>(
@@ -268,6 +269,7 @@ describe("reissue links", () => {
       originalInvoiceId: original.invoiceId,
       note: "the biller reissued this invoice",
       actor: "Ada",
+      actorSub: "sub-reviewer",
     });
     expect(linked).toEqual({ ok: true });
     await runCustomerChecks(sqlOf(app), world.customerId);
@@ -320,6 +322,7 @@ describe("reissue links", () => {
       originalInvoiceId: "",
       note: "that link was a mistake",
       actor: "Ada",
+      actorSub: "sub-reviewer",
     });
     expect(withdrawn).toEqual({ ok: true });
     await runCustomerChecks(sqlOf(app), world.customerId);
@@ -586,6 +589,7 @@ describe("reissue links", () => {
       originalInvoiceId: "",
       note: "that link was a mistake",
       actor: "Ada",
+      actorSub: "sub-reviewer",
     });
     expect(withdrawn).toEqual({ ok: true });
     await runCustomerChecks(sqlOf(app), world.customerId);
@@ -687,11 +691,30 @@ describe("reissue links", () => {
         [statusId],
       );
       expect(authorized.rows[0]?.amount).toMatch(/^\d+\.\d{2}$/);
+      // Review edits need an extract-v1 read. This fixture invoice has none, so give it one page.
+      await owner.query(
+        `UPDATE "Invoice" SET extraction_record = $2::jsonb WHERE id = $1`,
+        [other.invoiceId, JSON.stringify({
+          extraction_policy: "extract-v1",
+          extraction_id: randomUUID(),
+          page_set: { complete: true, pages: [1], pdf_page_count: 1, missing: [], duplicate: [], out_of_range: [] },
+        })],
+      );
       await app.query(`SELECT apply_line_edits($1::uuid, $2::jsonb)`, [
         world.customerId,
         JSON.stringify({
+          actor: "Ada",
+          reviewer_sub: "sub-ada",
           expected: [{ invoice_id: other.invoiceId, review_revision: Number(revision) }],
-          updates: [{ invoice_id: other.invoiceId, line_id: lineId, amount: "1.00", days: 1 }],
+          updates: [{
+            invoice_id: other.invoiceId,
+            line_id: lineId,
+            amount: "1.00",
+            amount_page: 1,
+            days: 1,
+            days_page: 1,
+            verification: "correct",
+          }],
           retire: [],
           insert: [],
         }),
@@ -980,13 +1003,13 @@ async function waitForCustomerLock(pid: number): Promise<void> {
 }
 
 function linkText(): string {
-  return `INSERT INTO "InvoiceReissue" (customer_id, original_invoice_id, reissue_invoice_id, note, created_by)
-          VALUES ($1, $2, $3, $4, 'Ada')`;
+  return `INSERT INTO "InvoiceReissue" (customer_id, original_invoice_id, reissue_invoice_id, note, created_by, created_by_sub)
+          VALUES ($1, $2, $3, $4, 'Ada', 'sub-ada')`;
 }
 
 function undoText(): string {
-  return `INSERT INTO "InvoiceReissue" (customer_id, original_invoice_id, reissue_invoice_id, note, created_by, supersedes_id)
-          VALUES ($1, $2, $3, $4, 'Ada', $5)`;
+  return `INSERT INTO "InvoiceReissue" (customer_id, original_invoice_id, reissue_invoice_id, note, created_by, supersedes_id, created_by_sub)
+          VALUES ($1, $2, $3, $4, 'Ada', $5, 'sub-ada')`;
 }
 
 async function insertLink(customerId: string, original: string, reissue: string, note: string): Promise<string> {

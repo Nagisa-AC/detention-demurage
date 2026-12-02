@@ -6,22 +6,30 @@ export type BillingPartyPayload = {
   invoice_id: string;
   party_id: string;
   settings_version: number;
+  /** The reviewer's Cognito sub. Events written before H2c-1 have none. */
+  reviewer_sub?: string;
 };
 
-/** A billing_party_set payload. Extra fields are refused. */
+/** A billing_party_set payload. Extra fields are refused; reviewer_sub is the only optional one. */
 export function parseBillingParty(value: unknown): BillingPartyPayload | null {
   if (typeof value !== "object" || value === null) return null;
   const row = value as Record<string, unknown>;
-  if (Object.keys(row).length !== 3) return null;
+  const keys = Object.keys(row);
+  const hasSub = keys.includes("reviewer_sub");
+  if (keys.length !== (hasSub ? 4 : 3)) return null;
   if (typeof row.invoice_id !== "string" || row.invoice_id === "") return null;
   if (typeof row.party_id !== "string" || row.party_id === "") return null;
   if (typeof row.settings_version !== "number" || !Number.isInteger(row.settings_version) || row.settings_version < 1) {
+    return null;
+  }
+  if (hasSub && (typeof row.reviewer_sub !== "string" || row.reviewer_sub === "" || row.reviewer_sub.length > 200)) {
     return null;
   }
   return {
     invoice_id: row.invoice_id,
     party_id: row.party_id,
     settings_version: row.settings_version,
+    ...(hasSub ? { reviewer_sub: row.reviewer_sub as string } : {}),
   };
 }
 

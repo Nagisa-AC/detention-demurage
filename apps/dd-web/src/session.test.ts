@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readAccountName } from "./app/(signed-in)/account";
 import { signOut } from "./app/(signed-in)/sign-out";
@@ -18,6 +19,8 @@ import {
   readSession,
   requireSession,
   resetCookieClearer,
+  reviewerOf,
+  SIGN_IN_AGAIN,
   sessionCookieOptions,
   setCookieClearer,
   setCookieReader,
@@ -75,8 +78,14 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function cookie(input: { name: string; exp: number; mfa: boolean }, secret = SECRET): string {
-  return encodeSession(input, secret);
+function cookie(input: { name: string; exp: number; mfa: boolean; sub?: string }, secret = SECRET): string {
+  return encodeSession({ ...input, sub: input.sub ?? "sub-ibrahim" }, secret);
+}
+
+/** A cookie written before sessions carried the reviewer id. */
+function oldCookie(input: { name: string; exp: number; mfa: boolean }, secret = SECRET): string {
+  const body = Buffer.from(JSON.stringify(input), "utf8").toString("base64url");
+  return `${body}.${createHmac("sha256", secret).update(body).digest("base64url")}`;
 }
 
 describe("session cookie", () => {
@@ -94,7 +103,16 @@ describe("session cookie", () => {
     expect(openSession(cookie({ name: "Ibrahim", exp: NOW / 1000 + 60, mfa: true }, "other"), SECRET, NOW)).toBeNull();
     expect(openSession(cookie({ name: "Ibrahim", exp: NOW / 1000 - 60, mfa: true }), SECRET, NOW)).toBeNull();
     expect(openSession(cookie({ name: "Ibrahim", exp: NOW / 1000 + 60, mfa: false }), SECRET, NOW)).toBeNull();
-    expect(openSession(valid, SECRET, NOW)).toEqual({ name: "Ibrahim" });
+    expect(openSession(valid, SECRET, NOW)).toEqual({ name: "Ibrahim", sub: "sub-ibrahim" });
+  });
+
+  it("opens a cookie without a reviewer id for reading, and refuses it for review writes", () => {
+    const old = openSession(oldCookie({ name: "Ibrahim", exp: NOW / 1000 + 60, mfa: true }), SECRET, NOW);
+    expect(old).toEqual({ name: "Ibrahim", sub: null });
+    if (old === null) return;
+    expect(() => reviewerOf(old)).toThrow(SIGN_IN_AGAIN);
+    expect(SIGN_IN_AGAIN).toBe("Sign in again to review invoices.");
+    expect(reviewerOf({ name: "Ibrahim", sub: "sub-ibrahim" })).toEqual({ name: "Ibrahim", sub: "sub-ibrahim" });
   });
 
   it("sets an httpOnly cookie", () => {
@@ -131,7 +149,7 @@ describe("requireSession", () => {
 
   it("returns the name when MFA is complete", async () => {
     setCookieReader(async () => cookie({ name: "Ibrahim", exp: Math.floor(Date.now() / 1000) + 60, mfa: true }));
-    await expect(requireSession({ path: "/review" })).resolves.toEqual({ name: "Ibrahim" });
+    await expect(requireSession({ path: "/review" })).resolves.toEqual({ name: "Ibrahim", sub: "sub-ibrahim" });
     expect(redirectCalls.urls).toEqual([]);
     expect(logs).toEqual(["path /review session yes"]);
   });
@@ -247,12 +265,18 @@ describe("Cognito claims", () => {
     expect(sessionFromClaims({ token_use: "id", exp: future, amr: ["pwd"], name: "Ibrahim" }, NOW)).toBeNull();
     expect(sessionFromClaims({ token_use: "access", exp: future, amr: ["pwd", "mfa"], name: "Ibrahim" }, NOW)).toBeNull();
     expect(sessionFromClaims({ token_use: "id", exp: NOW / 1000 - 60, amr: ["pwd", "mfa"], name: "Ibrahim" }, NOW)).toBeNull();
-    expect(sessionFromClaims({ token_use: "id", exp: future, amr: ["pwd", "mfa"], name: "Ibrahim" }, NOW)).toEqual({
-      name: "Ibrahim",
-    });
-    expect(sessionFromClaims({ token_use: "id", exp: future, amr: ["software_token"], name: "Ibrahim" }, NOW)).toEqual({
-      name: "Ibrahim",
-    });
+    expect(
+      sessionFromClaims({ token_use: "id", exp: future, amr: ["pwd", "mfa"], name: "Ibrahim", sub: "sub-ibrahim" }, NOW),
+    ).toEqual({ name: "Ibrahim", sub: "sub-ibrahim" });
+    expect(
+      sessionFromClaims({ token_use: "id", exp: future, amr: ["software_token"], name: "Ibrahim", sub: "sub-ibrahim" }, NOW),
+    ).toEqual({ name: "Ibrahim", sub: "sub-ibrahim" });
+  });
+
+  it("fails sign-in without a usable sub", () => {
+    for (const sub of [undefined, "", "   ", 7, "x".repeat(201)]) {
+      expect(sessionFromClaims({ token_use: "id", exp: future, amr: ["mfa"], name: "Ibrahim", sub }, NOW)).toBeNull();
+    }
   });
 
   it("does not fetch JWKS when the pool is not configured", async () => {
@@ -339,7 +363,7 @@ describe("Cognito claims", () => {
       { email: "ada@example.com", password: "marker-secret-value", code: "123456" },
       {
         exchange: async () => ({ idToken: "token" }),
-        verify: async () => ({ name: "Ibrahim" }),
+        verify: async () => ({ name: "Ibrahim", sub: "sub-ibrahim" }),
         writeCookie: async (token) => {
           writes.push(token);
         },
@@ -351,7 +375,7 @@ describe("Cognito claims", () => {
     const token = writes[0];
     expect(token).toBeDefined();
     if (token === undefined) return;
-    expect(openSession(token, SECRET, NOW)).toEqual({ name: "Ibrahim" });
+    expect(openSession(token, SECRET, NOW)).toEqual({ name: "Ibrahim", sub: "sub-ibrahim" });
     expect(logs).toEqual(["path /sign-in session yes"]);
     expect(logs.join("\n")).not.toContain("marker-secret-value");
     expect(logs.join("\n")).not.toContain("ada@example.com");

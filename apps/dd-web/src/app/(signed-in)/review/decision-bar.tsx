@@ -1,49 +1,51 @@
 "use client";
 
 import { useState } from "react";
-import { useFormStatus } from "react-dom";
-import { decideElement, setBillingParty, type ReviewActionState } from "./actions";
+import { setBillingParty } from "./actions";
+import type { Run } from "./review-forms";
 import type { ScreenElement } from "./review-screen";
 
 export type PartyChoice = { id: string; label: string };
 
 export function DecisionBar({
   invoiceId,
-  reviewRevision,
+  customerId,
   selected,
-  pageCount,
   approved,
-  openCount,
-  viewed,
+  ready,
   message,
   onMessage,
   onApprove,
+  run,
+  busy,
   printedName,
   partyOptions,
   chosenPartyId,
   canBackfill,
   partyNote,
+  carrierUnconfirmed = false,
 }: {
   invoiceId: string;
-  reviewRevision: string;
+  customerId: string;
   selected: ScreenElement | null;
-  pageCount: number;
   approved: boolean;
-  openCount: number;
-  viewed: readonly number[];
+  ready: boolean;
   message: string;
   onMessage: (message: string) => void;
   onApprove: () => Promise<void>;
+  run: Run;
+  busy: boolean;
   printedName: string;
   partyOptions: readonly PartyChoice[];
   chosenPartyId: string | null;
   canBackfill: boolean;
   partyNote: string | null;
+  carrierUnconfirmed?: boolean;
 }) {
-  const [busy, setBusy] = useState(false);
+  const [approving, setApproving] = useState(false);
   const paused = "Approval is paused while review checks are updated.";
-  const ready = !approved && openCount === 0 && covers(viewed, pageCount);
-  const showDecision = !approved && selected !== null && selected.needsDecision;
+  // Element decisions stay open after approval. A change clears the approval in the database.
+  const showForm = selected !== null && hasActions(selected);
 
   return (
     <div className="bar">
@@ -60,18 +62,18 @@ export function DecisionBar({
       </span>
       {approved ? null : <span className="bar-message">{paused}</span>}
       {message === "" ? null : <span className="bar-message">{message}</span>}
-      {showDecision && selected !== null ? (
-        <DecisionForm key={selected.key} invoiceId={invoiceId} reviewRevision={reviewRevision} selected={selected} onMessage={onMessage} />
-      ) : null}
+      {showForm && selected !== null ? <ElementForm key={selected.key} selected={selected} run={run} busy={busy} /> : null}
       <div className="bar-approve grow">
           <BillingParty
             invoiceId={invoiceId}
+            customerId={customerId}
             printedName={printedName}
             partyOptions={partyOptions}
             chosenPartyId={chosenPartyId}
             approved={approved}
             canBackfill={canBackfill}
             partyNote={partyNote}
+            carrierUnconfirmed={carrierUnconfirmed}
             onMessage={onMessage}
           />
           {approved ? null : (
@@ -81,9 +83,9 @@ export function DecisionBar({
               title={paused}
               disabled
               onClick={() => {
-                if (!ready || busy) return;
-                setBusy(true);
-                onApprove().finally(() => setBusy(false));
+                if (!ready || approving) return;
+                setApproving(true);
+                onApprove().finally(() => setApproving(false));
               }}
             >
               Approve invoice
@@ -94,121 +96,196 @@ export function DecisionBar({
   );
 }
 
-function DecisionForm({
-  invoiceId,
-  reviewRevision,
-  selected,
-  onMessage,
-}: {
-  invoiceId: string;
-  reviewRevision: string;
-  selected: ScreenElement;
-  onMessage: (message: string) => void;
-}) {
-  const [marking, setMarking] = useState(false);
-  const [text, setText] = useState("");
-  const [page, setPage] = useState(selected.page === null ? "1" : String(selected.page));
-  const absent = selected.storedState === "suggested_absent";
+function hasActions(selected: ScreenElement): boolean {
+  if (selected.conflictOpen) return false;
+  return ["present", "unreadable", "suggested_absent", "confirmed_absent"].includes(selected.storedState);
+}
+
+type ElementMode = "buttons" | "enter" | "remove" | "not_printed";
+
+/**
+ * The decisions for the selected element. A present value can be verified, corrected, or removed with a note.
+ * A suggested or confirmed absence can be marked present. An unreadable item is corrected; only an explicit
+ * statement that nothing is printed, with a note, confirms it missing.
+ */
+function ElementForm({ selected, run, busy }: { selected: ScreenElement; run: Run; busy: boolean }) {
+  const state = selected.storedState;
+  const [mode, setMode] = useState<ElementMode>(state === "unreadable" ? "enter" : "buttons");
+  const [text, setText] = useState(state === "present" ? (selected.text ?? "") : "");
+  const [page, setPage] = useState(selected.page === null ? "" : String(selected.page));
+  const [note, setNote] = useState("");
+  const [attested, setAttested] = useState(false);
+  const key = selected.key;
+  const absent = state === "suggested_absent" || state === "confirmed_absent";
+  const noteReady = note.trim().length >= 10;
+  const done = (saved: boolean) => {
+    if (saved) setMode(state === "unreadable" ? "enter" : "buttons");
+  };
+  const noteField = (
+    <div className="fld bar-field">
+      <label htmlFor={`element-note-${key}`}>Note</label>
+      <input id={`element-note-${key}`} value={note} maxLength={2000} onChange={(event) => setNote(event.target.value)} />
+    </div>
+  );
+
+  if (mode === "remove") {
+    return (
+      <form
+        className="bar-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void run({ kind: "element", key, action: "remove_value", note: note.trim() }).then(done);
+        }}
+      >
+        <span className="bar-note">Remove this value only if it is not on the page at all.</span>
+        {noteField}
+        <button type="submit" className="btn primary" disabled={busy || !noteReady}>
+          Not on the page
+        </button>
+        <button type="button" className="btn" onClick={() => setMode("buttons")}>
+          Cancel
+        </button>
+      </form>
+    );
+  }
+
+  if (mode === "not_printed") {
+    return (
+      <form
+        className="bar-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void run({ kind: "element", key, action: "attest_not_printed", note: note.trim() }).then(done);
+        }}
+      >
+        <label className="choice">
+          <input type="checkbox" checked={attested} onChange={(event) => setAttested(event.target.checked)} /> I checked the
+          page and nothing is printed for this item.
+        </label>
+        {noteField}
+        <button type="submit" className="btn primary" disabled={busy || !attested || !noteReady}>
+          Nothing is printed
+        </button>
+        <button type="button" className="btn" onClick={() => setMode("enter")}>
+          Cancel
+        </button>
+      </form>
+    );
+  }
+
+  if (mode === "buttons") {
+    return (
+      <div className="bar-form">
+        {absent ? (
+          <>
+            <button type="button" className="btn" onClick={() => setMode("enter")}>
+              It&apos;s on the page
+            </button>
+            {state === "suggested_absent" ? (
+              <button
+                type="button"
+                className="btn primary"
+                disabled={busy}
+                onClick={() => void run({ kind: "element", key, action: "confirm_absent" })}
+              >
+                Confirm missing
+              </button>
+            ) : null}
+          </>
+        ) : (
+          <>
+            {selected.page === null && selected.canVerify ? (
+              <span className="fld bar-field page">
+                <label htmlFor={`verify-page-${key}`}>Page</label>
+                <input id={`verify-page-${key}`} inputMode="numeric" value={page} onChange={(event) => setPage(event.target.value)} />
+              </span>
+            ) : null}
+            <button type="button" className="btn" onClick={() => setMode("enter")}>
+              Correct
+            </button>
+            <button type="button" className="btn" onClick={() => setMode("remove")}>
+              Not on the page
+            </button>
+            {selected.canVerify ? (
+              <button
+                type="button"
+                className="btn primary"
+                disabled={busy || (selected.page === null && page.trim() === "")}
+                onClick={() =>
+                  void run({ kind: "element", key, action: "verify", page: selected.page === null ? Number(page) : null })
+                }
+              >
+                Verify
+              </button>
+            ) : null}
+          </>
+        )}
+      </div>
+    );
+  }
+
   return (
     <form
       className="bar-form"
-      action={async (formData) => {
-        const result = await decideElement({ message: "" } satisfies ReviewActionState, formData);
-        onMessage(result.message);
+      onSubmit={(event) => {
+        event.preventDefault();
+        void run({ kind: "element", key, action: absent ? "mark_present" : "correct", text, page: Number(page) }).then(done);
       }}
     >
-      <input type="hidden" name="invoiceId" value={invoiceId} />
-      <input type="hidden" name="reviewRevision" value={reviewRevision} />
-      <input type="hidden" name="elementKey" value={selected.key} />
-      {absent && !marking ? (
-        <>
-          <button type="button" className="btn" onClick={() => setMarking(true)}>
-            It&apos;s on the page
-          </button>
-          <Submit name="command" value="confirm_missing" className="btn primary">
-            Confirm missing
-          </Submit>
-        </>
-      ) : null}
-      {absent && marking ? (
-        <>
-          <div className="fld bar-field">
-            <label htmlFor={`present-text-${selected.key}`}>Text</label>
-            <input id={`present-text-${selected.key}`} name="text" value={text} autoComplete="off" onChange={(event) => setText(event.target.value)} />
-          </div>
-          <div className="fld bar-field page">
-            <label htmlFor={`present-page-${selected.key}`}>Page</label>
-            <input
-              id={`present-page-${selected.key}`}
-              name="page"
-              inputMode="numeric"
-              value={page}
-              autoComplete="off"
-              onChange={(event) => setPage(event.target.value)}
-            />
-          </div>
-          <Submit name="command" value="mark_present" className="btn primary">
-            Save
-          </Submit>
-          <button type="button" className="btn" onClick={() => setMarking(false)}>
-            Cancel
-          </button>
-        </>
-      ) : null}
-      {absent ? null : (
-        <>
-          <div className="fld bar-field">
-            <label htmlFor={`correct-text-${selected.key}`}>Text</label>
-            <input id={`correct-text-${selected.key}`} name="text" value={text} autoComplete="off" onChange={(event) => setText(event.target.value)} />
-          </div>
-          <Submit name="command" value="correct" className="btn">
-            Correct
-          </Submit>
-          <Submit name="command" value="keep" className="btn primary">
-            Text is right
-          </Submit>
-        </>
+      {state === "unreadable" ? <span className="bar-note">Something is printed but hard to read. Enter what it says.</span> : null}
+      <div className="fld bar-field">
+        <label htmlFor={`element-text-${key}`}>Text</label>
+        <input id={`element-text-${key}`} value={text} autoComplete="off" onChange={(event) => setText(event.target.value)} />
+      </div>
+      <div className="fld bar-field page">
+        <label htmlFor={`element-page-${key}`}>Page</label>
+        <input id={`element-page-${key}`} inputMode="numeric" value={page} autoComplete="off" onChange={(event) => setPage(event.target.value)} />
+      </div>
+      <button type="submit" className="btn primary" disabled={busy || text.trim() === "" || page.trim() === ""}>
+        Save
+      </button>
+      {state === "unreadable" ? (
+        <button type="button" className="btn" onClick={() => setMode("not_printed")}>
+          Nothing is printed for this
+        </button>
+      ) : (
+        <button type="button" className="btn" onClick={() => setMode("buttons")}>
+          Cancel
+        </button>
       )}
     </form>
   );
 }
 
-function Submit({
-  name,
-  value,
-  className,
-  children,
-}: {
-  name: string;
-  value: string;
-  className: string;
-  children: string;
-}) {
-  const status = useFormStatus();
+function NoSettings({ customerId }: { customerId: string }) {
   return (
-    <button type="submit" name={name} value={value} className={className} disabled={status.pending}>
-      {children}
-    </button>
+    <span>
+      {" "}No settings yet. Add them in <a href={`/customers/${customerId}/settings`}>customer settings</a>.
+    </span>
   );
 }
 
 function BillingParty({
   invoiceId,
+  customerId,
   printedName,
   partyOptions,
   chosenPartyId,
   approved,
   canBackfill,
   partyNote,
+  carrierUnconfirmed,
   onMessage,
 }: {
   invoiceId: string;
+  customerId: string;
   printedName: string;
   partyOptions: readonly PartyChoice[];
   chosenPartyId: string | null;
   approved: boolean;
   canBackfill: boolean;
   partyNote: string | null;
+  carrierUnconfirmed: boolean;
   onMessage: (message: string) => void;
 }) {
   const printed = <span>Printed on the invoice: {printedName}</span>;
@@ -230,7 +307,7 @@ function BillingParty({
         {missing}
         {printed}
         {partyOptions.length === 0 ? (
-          <span>No settings yet.</span>
+          <NoSettings customerId={customerId} />
         ) : (
           <Backfill invoiceId={invoiceId} partyOptions={partyOptions} onMessage={onMessage} />
         )}
@@ -242,7 +319,7 @@ function BillingParty({
       <label>
         Carrier
         {partyOptions.length === 0 ? (
-          <span>No settings yet.</span>
+          <NoSettings customerId={customerId} />
         ) : (
           <PartySelect
             invoiceId={invoiceId}
@@ -254,7 +331,43 @@ function BillingParty({
       </label>
       {missing}
       {printed}
+      {carrierUnconfirmed && known !== undefined && chosenPartyId !== null ? (
+        <ConfirmCarrier invoiceId={invoiceId} partyId={chosenPartyId} label={known.label} onMessage={onMessage} />
+      ) : null}
     </div>
+  );
+}
+
+/** The printed name changed. Choosing the same carrier again is one press. */
+function ConfirmCarrier({
+  invoiceId,
+  partyId,
+  label,
+  onMessage,
+}: {
+  invoiceId: string;
+  partyId: string;
+  label: string;
+  onMessage: (message: string) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <span className="bar-actions">
+      <span className="bar-message">The printed billing party changed. Is the carrier still {label}?</span>
+      <button
+        type="button"
+        className="btn"
+        disabled={busy}
+        onClick={() => {
+          setBusy(true);
+          setBillingParty(invoiceId, partyId, false)
+            .then((result) => onMessage(result.message))
+            .finally(() => setBusy(false));
+        }}
+      >
+        Confirm carrier
+      </button>
+    </span>
   );
 }
 
@@ -360,12 +473,4 @@ function Backfill({
       {status === "" ? null : <span role="status">{status}</span>}
     </>
   );
-}
-
-function covers(pages: readonly number[], pageCount: number): boolean {
-  const seen = new Set(pages);
-  for (let page = 1; page <= pageCount; page += 1) {
-    if (!seen.has(page)) return false;
-  }
-  return true;
 }

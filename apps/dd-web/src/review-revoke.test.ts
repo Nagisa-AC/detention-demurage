@@ -99,7 +99,7 @@ describe("review storage revoke", () => {
     expect(origins.rows[0]).toEqual({ elements: 1, lines: 1, stored_elements: 1, stored_lines: 1 });
 
     await app.query(
-      `SELECT record_element_state($1::uuid, $2::uuid, 0, 'dispute_contact', 'confirmed_absent', NULL, NULL, NULL, 'Ibrahim', '2026-12-01T05:00:00.000Z')`,
+      `SELECT record_element_state($1::uuid, $2::uuid, 0, 'dispute_contact', 'confirm_absent', NULL, NULL, NULL, NULL, NULL, 'sub-reviewer', 'Ibrahim')`,
       [world.customerId, invoiceId],
     );
     const decided = await app.query<{ state: string; review_revision: string }>(
@@ -112,7 +112,7 @@ describe("review storage revoke", () => {
 
     await expect(
       app.query(
-        `SELECT record_element_state($1::uuid, $2::uuid, 0, 'dispute_contact', 'confirmed_absent', NULL, NULL, NULL, 'Ibrahim', '2026-12-01T05:00:01.000Z')`,
+        `SELECT record_element_state($1::uuid, $2::uuid, 0, 'dispute_contact', 'confirm_absent', NULL, NULL, NULL, NULL, NULL, 'sub-reviewer', 'Ibrahim')`,
         [world.customerId, invoiceId],
       ),
     ).rejects.toThrow(STALE);
@@ -127,8 +127,10 @@ describe("review storage revoke", () => {
     await app.query(`SELECT apply_line_edits($1::uuid, $2::jsonb)`, [
       world.customerId,
       JSON.stringify({
+        actor: "Ibrahim",
+        reviewer_sub: "sub-reviewer",
         expected: [{ invoice_id: invoiceId, review_revision: 1 }],
-        updates: [{ invoice_id: invoiceId, line_id: "ln_1", amount: "8.00" }],
+        updates: [{ invoice_id: invoiceId, line_id: "ln_1", amount: "8.00", amount_page: 1, verification: "correct" }],
         retire: [],
         insert: [],
       }),
@@ -191,7 +193,11 @@ async function storeInvoice(db: Client, world: { customerId: string; documentId:
       due_date: null,
       page_count: 1,
       unresolved: [],
-      extraction_record: null,
+      extraction_record: {
+        extraction_policy: "extract-v1",
+        extraction_id: randomUUID(),
+        page_set: { complete: true, pages: [1], pdf_page_count: 1, missing: [], duplicate: [], out_of_range: [] },
+      },
       element_conflicts: [],
       elements: [{ key: "dispute_contact", state: "suggested_absent", page: null, grounded: null }],
       lines: [

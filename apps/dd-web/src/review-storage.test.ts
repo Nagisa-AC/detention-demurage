@@ -81,14 +81,16 @@ describe("review storage", () => {
       await app.query(`SELECT apply_line_edits($1::uuid, $2::jsonb)`, [
         world.customerId,
         JSON.stringify({
+          actor: "Ada",
+          reviewer_sub: "sub-ada",
           expected: [
             { invoice_id: left, review_revision: 0 },
             { invoice_id: right, review_revision: 0 },
           ],
           updates: [
-            { invoice_id: left, line_id: "ln_1", amount: "4.00" },
-            { invoice_id: left, line_id: "ln_1", days: 4 },
-            { invoice_id: right, line_id: "ln_1", amount: "9.00" },
+            { invoice_id: left, line_id: "ln_1", amount: "4.00", amount_page: 1, verification: "correct" },
+            { invoice_id: left, line_id: "ln_1", days: 4, days_page: 1, verification: "correct" },
+            { invoice_id: right, line_id: "ln_1", amount: "9.00", amount_page: 1, verification: "correct" },
           ],
           retire: [],
           insert: [],
@@ -127,8 +129,10 @@ describe("review storage", () => {
     await app.query(`SELECT apply_line_edits($1::uuid, $2::jsonb)`, [
       world.customerId,
       JSON.stringify({
+        actor: "Ada",
+        reviewer_sub: "sub-ada",
         expected: [{ invoice_id: invoiceId, review_revision: 0 }],
-        updates: [{ invoice_id: invoiceId, line_id: "ln_1", amount: "3.00" }],
+        updates: [{ invoice_id: invoiceId, line_id: "ln_1", amount: "3.00", amount_page: 1, verification: "correct" }],
         retire: [],
         insert: [],
       }),
@@ -495,7 +499,11 @@ async function storeOne(db: Client, world: World, number: string): Promise<strin
       due_date: null,
       page_count: 1,
       unresolved: [],
-      extraction_record: null,
+      extraction_record: {
+        extraction_policy: "extract-v1",
+        extraction_id: randomUUID(),
+        page_set: { complete: true, pages: [1], pdf_page_count: 1, missing: [], duplicate: [], out_of_range: [] },
+      },
       element_conflicts: [],
       elements: [
         { key: "bl_number", state: "present", text: "BL1", value: "BL1", page: 1, grounded: true },
@@ -648,8 +656,10 @@ function caught(promise: Promise<unknown>): Promise<unknown> {
 
 function lineEdit(invoiceId: string, revision: number, amount: string): string {
   return JSON.stringify({
+    actor: "Ada",
+    reviewer_sub: "sub-ada",
     expected: [{ invoice_id: invoiceId, review_revision: revision }],
-    updates: [{ invoice_id: invoiceId, line_id: "ln_1", amount }],
+    updates: [{ invoice_id: invoiceId, line_id: "ln_1", amount, amount_page: 1, verification: "correct" }],
     retire: [],
     insert: [],
   });

@@ -432,7 +432,7 @@ describe("wording", () => {
 });
 
 function cookie(): string {
-  return encodeSession({ name: "Reviewer", exp: Math.floor(Date.now() / 1000) + 60, mfa: true }, SECRET);
+  return encodeSession({ name: "Reviewer", sub: "sub-reviewer", exp: Math.floor(Date.now() / 1000) + 60, mfa: true }, SECRET);
 }
 
 function fields(overrides: Record<string, unknown>): Record<string, unknown> {

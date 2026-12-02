@@ -165,6 +165,7 @@ export {
   startReview,
   ReviewError,
   ReviewSession,
+  reviewElementValue,
   savedDecisionSchema,
 } from "./review.js";
 export type { ConfirmedAbsent, ReviewResult, ReviewedElement, SavedDecision } from "./review.js";

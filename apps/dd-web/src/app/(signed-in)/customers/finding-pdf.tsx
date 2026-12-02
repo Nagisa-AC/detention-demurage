@@ -17,7 +17,6 @@ export function FindingPdf({
   caption: string;
 }) {
   const [current, setCurrent] = useState(page);
-  const [viewed, setViewed] = useState<ReadonlySet<number>>(() => new Set());
   return (
     <PdfPane
       url={url}
@@ -29,15 +28,6 @@ export function FindingPdf({
       onPage={(next) => {
         if (next >= 1 && next <= pageCount) setCurrent(next);
       }}
-      onViewed={(seen) => {
-        setViewed((existing) => {
-          if (existing.has(seen)) return existing;
-          const next = new Set(existing);
-          next.add(seen);
-          return next;
-        });
-      }}
-      viewedCount={viewed.size}
     />
   );
 }

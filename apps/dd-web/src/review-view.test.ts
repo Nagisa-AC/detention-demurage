@@ -5,6 +5,7 @@ import { QueueView } from "./app/(signed-in)/review/queue-view";
 import { ReviewScreen } from "./app/(signed-in)/review/review-screen";
 import { elementStateSummary } from "./review-format";
 import { describe, expect, it } from "vitest";
+import { emptyScreenModel } from "./review-screen-fixture";
 import {
   REREAD_REFUSED_NOTE,
   approvalDecision,
@@ -389,7 +390,6 @@ describe("review queue", () => {
     const screen = renderToStaticMarkup(
       createElement(ReviewScreen, {
         invoiceId: "invoice-old",
-        reviewRevision: "0",
         customerId: "customer-1",
         customer: "Harbor Home Goods",
         invoiceNumber: "SYN-1002",
@@ -399,9 +399,9 @@ describe("review queue", () => {
         total: null,
         currency: "USD",
         position: "1 of 1",
-        openCount: 0,
         elements: [],
-        lines: [],
+        model: emptyScreenModel(),
+        signInAgain: null,
         approved: false,
         partyOptions: [],
         chosenPartyId: null,

@@ -10,7 +10,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { parseBillingParty } from "./billing-party";
 import { appDatabaseUrl, testDatabaseUrl } from "./db/guard";
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./db/test-role";
-import { readBillingChoice, readInvoice, recordApproval, recordBillingParty, recordDecision, type ReviewSql } from "./review-data";
+import { readBillingChoice, readInvoice, recordApproval, recordBillingParty, type ReviewSql } from "./review-data";
+import { runReviewCommand } from "./review-actions";
 import type { StoredElement } from "./review-view";
 
 const INVOICE = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
@@ -28,8 +29,8 @@ describe("review decisions", () => {
     const approved = await recordApproval(ready, {
       invoiceId: INVOICE,
       actor: "Ibrahim",
+      reviewerSub: "sub-reviewer",
       at: AT,
-      acknowledgedPages: [1, 2],
     });
     expect(approved).toEqual({ ok: false, message: APPROVAL_PAUSED });
     expect(ready.calls.some((call) => call.text.includes("INSERT"))).toBe(false);
@@ -37,12 +38,12 @@ describe("review decisions", () => {
 
 
   it("refuses approval on the server when a page is unseen or a flag has no decision", async () => {
-    const unseen = fakeSql();
+    const unseen = fakeSql({ acknowledged: [1] });
     const missingPage = await recordApproval(unseen, {
       invoiceId: INVOICE,
       actor: "Ibrahim",
+      reviewerSub: "sub-reviewer",
       at: AT,
-      acknowledgedPages: [1],
     });
     expect(missingPage).toEqual({ ok: false, message: "View every page before approving." });
     expect(unseen.calls.some((call) => call.text.includes('INSERT INTO "AuditEvent"'))).toBe(false);
@@ -52,8 +53,8 @@ describe("review decisions", () => {
     const missingDecision = await recordApproval(open, {
       invoiceId: INVOICE,
       actor: "Ibrahim",
+      reviewerSub: "sub-reviewer",
       at: AT,
-      acknowledgedPages: [1, 2],
     });
     expect(missingDecision).toEqual({ ok: false, message: "Every flagged element needs a decision." });
     expect(open.calls.some((call) => call.text.includes("INSERT"))).toBe(false);
@@ -62,8 +63,8 @@ describe("review decisions", () => {
     const approved = await recordApproval(ready, {
       invoiceId: INVOICE,
       actor: "Ibrahim",
+      reviewerSub: "sub-reviewer",
       at: AT,
-      acknowledgedPages: [1, 2],
     });
     expect(approved).toEqual({ ok: true });
     const insert = ready.calls.find((call) => call.text.includes("INSERT") && call.text.includes("review_decision"));
@@ -80,13 +81,13 @@ describe("review decisions", () => {
   it("refuses approval when there are no settings, no party, or the party left the current settings", async () => {
     const noSettings = fakeSql({ decided: true, settings: null, parties: [party("sample_line", 1)] });
     expect(
-      await recordApproval(noSettings, { invoiceId: INVOICE, actor: "Ibrahim", at: AT, acknowledgedPages: [1, 2] }),
+      await recordApproval(noSettings, { invoiceId: INVOICE, actor: "Ibrahim", reviewerSub: "sub-reviewer", at: AT }),
     ).toEqual({ ok: false, message: "This customer has no settings." });
     expect(noSettings.calls.some((call) => call.text.includes("INSERT"))).toBe(false);
 
     const noParty = fakeSql({ decided: true, settings: { version: 1, config: sampleConfig() } });
     expect(
-      await recordApproval(noParty, { invoiceId: INVOICE, actor: "Ibrahim", at: AT, acknowledgedPages: [1, 2] }),
+      await recordApproval(noParty, { invoiceId: INVOICE, actor: "Ibrahim", reviewerSub: "sub-reviewer", at: AT }),
     ).toEqual({ ok: false, message: "Choose a billing party before approving." });
     expect(noParty.calls.some((call) => call.text.includes("INSERT"))).toBe(false);
 
@@ -96,7 +97,7 @@ describe("review decisions", () => {
       parties: [party("retired_line", 1)],
     });
     expect(
-      await recordApproval(dropped, { invoiceId: INVOICE, actor: "Ibrahim", at: AT, acknowledgedPages: [1, 2] }),
+      await recordApproval(dropped, { invoiceId: INVOICE, actor: "Ibrahim", reviewerSub: "sub-reviewer", at: AT }),
     ).toEqual({ ok: false, message: "That billing party is not in the current settings." });
     expect(dropped.calls.some((call) => call.text.includes("INSERT"))).toBe(false);
   });
@@ -108,6 +109,7 @@ describe("review decisions", () => {
       invoiceId: INVOICE,
       partyId: "sample_line",
       actor: "Ibrahim",
+      reviewerSub: "sub-reviewer",
       at: "2026-11-17T20:01:00.000Z",
       backfill: false,
     });
@@ -118,6 +120,7 @@ describe("review decisions", () => {
       invoiceId: INVOICE,
       partyId: "northbay_line",
       actor: "Ibrahim",
+      reviewerSub: "sub-reviewer",
       at: "2026-11-17T20:02:00.000Z",
       backfill: false,
     });
@@ -133,8 +136,8 @@ describe("review decisions", () => {
     const approved = await recordApproval(sql, {
       invoiceId: INVOICE,
       actor: "Ibrahim",
+      reviewerSub: "sub-reviewer",
       at: AT,
-      acknowledgedPages: [1, 2],
     });
     expect(approved).toEqual({ ok: true });
     const insert = sql.calls.find((call) => call.text.includes("INSERT") && call.text.includes("review_decision"));
@@ -152,6 +155,7 @@ describe("review decisions", () => {
         invoiceId: INVOICE,
         partyId: "sample_line",
         actor: "Ibrahim",
+        reviewerSub: "sub-reviewer",
         at: AT,
         backfill: true,
       }),
@@ -164,6 +168,7 @@ describe("review decisions", () => {
         invoiceId: INVOICE,
         partyId: "retired_line",
         actor: "Ibrahim",
+        reviewerSub: "sub-reviewer",
         at: AT,
         backfill: true,
       }),
@@ -175,6 +180,7 @@ describe("review decisions", () => {
         invoiceId: INVOICE,
         partyId: "sample_line",
         actor: "Ibrahim",
+        reviewerSub: "sub-reviewer",
         at: AT,
         backfill: true,
       }),
@@ -186,6 +192,7 @@ describe("review decisions", () => {
         invoiceId: INVOICE,
         partyId: "cobalt_line",
         actor: "Ibrahim",
+        reviewerSub: "sub-reviewer",
         at: AT,
         backfill: true,
       }),
@@ -194,12 +201,14 @@ describe("review decisions", () => {
       invoice_id: INVOICE,
       party_id: "cobalt_line",
       settings_version: 3,
+      reviewer_sub: "sub-reviewer",
     });
     expect(
       await recordBillingParty(once, {
         invoiceId: INVOICE,
         partyId: "sample_line",
         actor: "Ibrahim",
+        reviewerSub: "sub-reviewer",
         at: "2026-11-17T21:00:00.000Z",
         backfill: true,
       }),
@@ -210,6 +219,7 @@ describe("review decisions", () => {
         invoiceId: INVOICE,
         partyId: "sample_line",
         actor: "Ibrahim",
+        reviewerSub: "sub-reviewer",
         at: "2026-11-17T21:00:00.000Z",
         backfill: false,
       }),
@@ -221,6 +231,7 @@ describe("review decisions", () => {
         invoiceId: INVOICE,
         partyId: "cobalt_line",
         actor: "Ibrahim",
+        reviewerSub: "sub-reviewer",
         at: AT,
         backfill: true,
       }),
@@ -318,6 +329,7 @@ function fakeSql(options?: {
   approvalParty?: string;
   settings?: { version: number; config: CustomerConfig } | null;
   parties?: { payload: unknown }[];
+  acknowledged?: number[];
 }): ReviewSql & {
   calls: { text: string; values: readonly unknown[] }[];
   elementRows: StoredElement[];
@@ -379,6 +391,10 @@ function fakeSql(options?: {
         return { rows: [] as T[] };
       }
       if (text.includes("billing_party_set")) return { rows: parties as unknown as T[] };
+      if (text.includes('FROM "PageAcknowledgement"')) {
+        expect(values).toEqual([INVOICE, "sub-reviewer"]);
+        return { rows: (options?.acknowledged ?? [1, 2]).map((page) => ({ page })) as unknown as T[] };
+      }
       if (text.includes("FOR UPDATE") || text.includes('FROM "Invoice"')) {
         return {
           rows: [
@@ -432,7 +448,7 @@ function sqlElement(row: StoredElement) {
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const ACTOR = "Ibrahim";
-const DECIDED_AT = "2026-11-30T20:00:00.000Z";
+const REVIEWER = { name: ACTOR, sub: "sub-reviewer" };
 
 describe("staff review commands", () => {
   let ownerUrl = "";
@@ -463,7 +479,7 @@ describe("staff review commands", () => {
     await owner?.end();
   });
 
-  it("updates the current row through recordDecision and keeps the original grounding", async () => {
+  it("updates the current row through the review commands and keeps the original grounding", async () => {
     const world = await seedWorld(owner, "commands");
     const invoiceId = await storeInvoice(app, world);
     const probeId = await storeInvoice(app, world);
@@ -482,24 +498,22 @@ describe("staff review commands", () => {
     ).rejects.toMatchObject({ code: "23514" });
 
     const sql = sqlOf(app);
-    const kept = await recordDecision(sql, {
+    const verified = await runReviewCommand(sql, {
       invoiceId,
-      actor: ACTOR,
-      at: DECIDED_AT,
+      reviewer: REVIEWER,
       expectedRevision: 0,
-      command: { kind: "keep", key: "billed_party_basis" },
+      command: { kind: "element", key: "billed_party_basis", action: "verify", page: null },
     });
-    expect(kept).toEqual({ ok: true });
-    const afterKeep = await elementRow(owner, invoiceId, "billed_party_basis");
-    expect(afterKeep).toMatchObject({ state: "present", text: "shipper", grounded: false, since_revision: "0", versions: 0 });
-    expect(await reviewRevision(owner, invoiceId)).toBe("0");
+    expect(verified).toEqual({ ok: true });
+    const afterVerify = await elementRow(owner, invoiceId, "billed_party_basis");
+    expect(afterVerify).toMatchObject({ state: "present", text: "shipper", grounded: false, since_revision: "1" });
+    expect(await reviewRevision(owner, invoiceId)).toBe("1");
 
-    const corrected = await recordDecision(sql, {
+    const corrected = await runReviewCommand(sql, {
       invoiceId,
-      actor: ACTOR,
-      at: DECIDED_AT,
-      expectedRevision: 0,
-      command: { kind: "correct", key: "billed_party_basis", text: "consignee" },
+      reviewer: REVIEWER,
+      expectedRevision: 1,
+      command: { kind: "element", key: "billed_party_basis", action: "correct", text: "consignee", page: 1 },
     });
     expect(corrected).toEqual({ ok: true });
     const afterCorrect = await elementRow(owner, invoiceId, "billed_party_basis");
@@ -507,19 +521,26 @@ describe("staff review commands", () => {
       state: "present",
       text: "consignee",
       grounded: false,
-      since_revision: "1",
-      versions: 1,
-      effective_from: "0",
-      effective_to: "1",
-      old_text: "shipper",
+      since_revision: "2",
     });
+    const history = await owner.query<{ text: string | null; effective_from: string; effective_to: string }>(
+      `SELECT v.text, v.effective_from::text AS effective_from, v.effective_to::text AS effective_to
+       FROM "ElementValueVersion" v
+       JOIN "ElementValue" e ON e.id = v.element_value_id
+       WHERE e.invoice_id = $1 AND e.element_key = 'billed_party_basis'
+       ORDER BY v.effective_from`,
+      [invoiceId],
+    );
+    expect(history.rows).toEqual([
+      { text: "shipper", effective_from: "0", effective_to: "1" },
+      { text: "shipper", effective_from: "1", effective_to: "2" },
+    ]);
 
-    const absent = await recordDecision(sql, {
+    const absent = await runReviewCommand(sql, {
       invoiceId,
-      actor: ACTOR,
-      at: DECIDED_AT,
-      expectedRevision: 1,
-      command: { kind: "confirm_missing", key: "dispute_contact" },
+      reviewer: REVIEWER,
+      expectedRevision: 2,
+      command: { kind: "element", key: "dispute_contact", action: "confirm_absent" },
     });
     expect(absent).toEqual({ ok: true });
     const afterAbsent = await elementRow(owner, invoiceId, "dispute_contact");
@@ -531,12 +552,17 @@ describe("staff review commands", () => {
       origin_grounded: null,
     });
 
-    const present = await recordDecision(sql, {
+    const present = await runReviewCommand(sql, {
       invoiceId,
-      actor: ACTOR,
-      at: DECIDED_AT,
-      expectedRevision: 2,
-      command: { kind: "mark_present", key: "dispute_info_link", page: 1, text: "https://carrier.example/dispute" },
+      reviewer: REVIEWER,
+      expectedRevision: 3,
+      command: {
+        kind: "element",
+        key: "dispute_info_link",
+        action: "mark_present",
+        text: "https://carrier.example/dispute",
+        page: 1,
+      },
     });
     expect(present).toEqual({ ok: true });
     const afterPresent = await elementRow(owner, invoiceId, "dispute_info_link");
@@ -560,18 +586,17 @@ describe("staff review commands", () => {
       text: null,
       grounded: null,
     });
-    expect(reloaded?.reviewRevision).toBe("3");
+    expect(reloaded?.reviewRevision).toBe("4");
 
-    const stale = await recordDecision(sql, {
+    const stale = await runReviewCommand(sql, {
       invoiceId,
-      actor: ACTOR,
-      at: DECIDED_AT,
+      reviewer: REVIEWER,
       expectedRevision: 0,
-      command: { kind: "correct", key: "billed_party_basis", text: "notify party" },
+      command: { kind: "element", key: "billed_party_basis", action: "correct", text: "notify party", page: 1 },
     });
     expect(stale).toEqual({ ok: false, message: "This invoice changed. Reload it and try again." });
     expect((await elementRow(owner, invoiceId, "billed_party_basis")).text).toBe("consignee");
-    expect(await reviewRevision(owner, invoiceId)).toBe("3");
+    expect(await reviewRevision(owner, invoiceId)).toBe("4");
 
     const origins = await owner.query<{ elements: number; lines: number }>(
       `SELECT
@@ -581,23 +606,26 @@ describe("staff review commands", () => {
     );
     expect(origins.rows[0]).toEqual({ elements: ELEMENT_KEYS.length, lines: 2 });
 
-    const audit = await owner.query<{ actor: string; payload: { document_hash: string; outcome: string; decided_by: string; decided_at: string } }>(
+    const audit = await owner.query<{ actor: string; payload: Record<string, unknown> }>(
       `SELECT actor, payload FROM "AuditEvent"
-       WHERE customer_id = $1 AND action = 'review_decision' AND payload->>'element_key' = 'dispute_contact'`,
+       WHERE customer_id = $1 AND action = 'review_action' AND payload->>'element_key' = 'dispute_contact'`,
       [world.customerId],
     );
-    expect(audit.rows[0]).toEqual({
-      actor: ACTOR,
-      payload: expect.objectContaining({
-        document_hash: world.hash,
-        outcome: "confirmed_absent",
-        decided_by: ACTOR,
-        decided_at: DECIDED_AT,
-      }),
-    });
+    expect(audit.rows).toEqual([
+      {
+        actor: ACTOR,
+        payload: expect.objectContaining({
+          document_hash: world.hash,
+          action: "confirm_absent",
+          reviewer_sub: REVIEWER.sub,
+          reviewer_name: ACTOR,
+          review_revision: 3,
+        }),
+      },
+    ]);
 
     await owner.query(
-      `UPDATE "ChargeLine" SET retired = true, since_revision = 1
+      `UPDATE "ChargeLine" SET retired = true, since_revision = 5
        WHERE invoice_id = $1 AND line_id = 'ln_2'`,
       [invoiceId],
     );
@@ -672,7 +700,11 @@ async function storeInvoice(db: Client, world: { customerId: string; documentId:
       due_date: null,
       page_count: 1,
       unresolved: [],
-      extraction_record: null,
+      extraction_record: {
+        extraction_policy: "extract-v1",
+        extraction_id: randomUUID(),
+        page_set: { complete: true, pages: [1], pdf_page_count: 1, missing: [], duplicate: [], out_of_range: [] },
+      },
       element_conflicts: [],
       elements,
       lines: ["ln_1", "ln_2"].map((lineId) => ({

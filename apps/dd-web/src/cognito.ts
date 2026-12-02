@@ -12,7 +12,10 @@ export function cognitoRegion(): string | null {
 }
 
 /** A Cognito ID token counts only when its amr claim shows MFA. */
-export function sessionFromClaims(payload: { [key: string]: unknown }, now = Date.now()): { name: string } | null {
+export function sessionFromClaims(
+  payload: { [key: string]: unknown },
+  now = Date.now(),
+): { name: string; sub: string } | null {
   if (payload.token_use !== undefined && payload.token_use !== "id") return null;
   const exp = payload.exp;
   if (typeof exp !== "number" || !Number.isFinite(exp) || exp * 1000 <= now) return null;
@@ -20,10 +23,13 @@ export function sessionFromClaims(payload: { [key: string]: unknown }, now = Dat
   if (!Array.isArray(amr) || !amr.some((item) => typeof item === "string" && MFA_METHODS.has(item))) return null;
   const name = displayName(payload);
   if (name === null) return null;
-  return { name };
+  // The reviewer id. Without it, sign-in fails.
+  const sub = payload.sub;
+  if (typeof sub !== "string" || sub.trim() === "" || sub.length > 200) return null;
+  return { name, sub: sub.trim() };
 }
 
-export async function verifyIdToken(token: string, now = Date.now()): Promise<{ name: string } | null> {
+export async function verifyIdToken(token: string, now = Date.now()): Promise<{ name: string; sub: string } | null> {
   const region = cognitoRegion();
   const pool = process.env.COGNITO_USER_POOL_ID;
   const clientId = process.env.COGNITO_CLIENT_ID;
@@ -88,7 +94,7 @@ export async function exchangePasswordAndTotp(
 
 export type EstablishDeps = {
   exchange?: typeof exchangePasswordAndTotp;
-  verify?: (token: string) => Promise<{ name: string } | null>;
+  verify?: (token: string) => Promise<{ name: string; sub: string } | null>;
   writeCookie?: (token: string) => Promise<void>;
   now?: number;
   secret?: string;
@@ -125,7 +131,7 @@ export async function establishSession(
   }
   const now = deps.now ?? Date.now();
   const token = encodeSession(
-    { name: claims.name, exp: Math.floor(now / 1000) + SESSION_TTL_SECONDS, mfa: true },
+    { name: claims.name, sub: claims.sub, exp: Math.floor(now / 1000) + SESSION_TTL_SECONDS, mfa: true },
     secret,
   );
   await writeCookie(token);

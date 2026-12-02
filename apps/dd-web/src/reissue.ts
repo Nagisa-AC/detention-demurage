@@ -150,12 +150,14 @@ export async function readReissueChoice(sql: ReviewSql, invoiceId: string): Prom
 
 export async function saveReissueChoice(
   sql: ReviewSql,
-  input: { reissueInvoiceId: string; originalInvoiceId: string; note: string; actor: string },
+  input: { reissueInvoiceId: string; originalInvoiceId: string; note: string; actor: string; actorSub: string },
 ): Promise<ReissueResult> {
   const note = input.note.trim();
   if (note === "" || note.length > 500) return { ok: false, message: REASON };
   const actor = input.actor.trim();
   if (actor === "" || actor.length > 200) return { ok: false, message: SAVED };
+  const actorSub = input.actorSub.trim();
+  if (actorSub === "" || actorSub.length > 200) return { ok: false, message: SAVED };
   const originalId = input.originalInvoiceId.trim();
   try {
     await sql.query("BEGIN");
@@ -170,12 +172,12 @@ export async function saveReissueChoice(
     }
     const current = (await loadLiveLinks(sql, customerId)).find((link) => link.reissueInvoiceId === input.reissueInvoiceId) ?? null;
     if (originalId === "") {
-      if (current !== null) await insertUndo(sql, customerId, current, note, actor);
+      if (current !== null) await insertUndo(sql, customerId, current, note, actor, actorSub);
     } else if (current?.originalInvoiceId === originalId) {
       // The same live link needs no new row.
     } else {
-      if (current !== null) await insertUndo(sql, customerId, current, note, actor);
-      await insertLink(sql, customerId, originalId, input.reissueInvoiceId, note, actor);
+      if (current !== null) await insertUndo(sql, customerId, current, note, actor, actorSub);
+      await insertLink(sql, customerId, originalId, input.reissueInvoiceId, note, actor, actorSub);
     }
     await sql.query("COMMIT");
     return { ok: true };
@@ -192,20 +194,28 @@ async function insertLink(
   reissueInvoiceId: string,
   note: string,
   actor: string,
+  actorSub: string,
 ): Promise<void> {
   await sql.query(
-    `INSERT INTO "InvoiceReissue" (customer_id, original_invoice_id, reissue_invoice_id, note, created_by)
-     VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5)`,
-    [customerId, originalInvoiceId, reissueInvoiceId, note, actor],
+    `INSERT INTO "InvoiceReissue" (customer_id, original_invoice_id, reissue_invoice_id, note, created_by, created_by_sub)
+     VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6)`,
+    [customerId, originalInvoiceId, reissueInvoiceId, note, actor, actorSub],
   );
 }
 
-async function insertUndo(sql: ReviewSql, customerId: string, link: LiveLink, note: string, actor: string): Promise<void> {
+async function insertUndo(
+  sql: ReviewSql,
+  customerId: string,
+  link: LiveLink,
+  note: string,
+  actor: string,
+  actorSub: string,
+): Promise<void> {
   await sql.query(
     `INSERT INTO "InvoiceReissue" (
-       customer_id, original_invoice_id, reissue_invoice_id, note, created_by, supersedes_id
-     ) VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6::uuid)`,
-    [customerId, link.originalInvoiceId, link.reissueInvoiceId, note, actor, link.id],
+       customer_id, original_invoice_id, reissue_invoice_id, note, created_by, supersedes_id, created_by_sub
+     ) VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6::uuid, $7)`,
+    [customerId, link.originalInvoiceId, link.reissueInvoiceId, note, actor, link.id, actorSub],
   );
 }
 

@@ -279,16 +279,24 @@ describe("review approval", () => {
     await expectReady(readyId, REVIEWER, true);
     await expectReady(readyId, "someone-else", false);
 
+    // A page change is a correction: it bumps the field version and records the staff check.
     await app.query(
-      `SELECT record_element_state($1::uuid, $2::uuid, 0, 'bl_number', 'present', 'seen', 'seen', 2, 'Ada', '2026-12-01T12:00:00Z')`,
-      [world.customerId, readyId],
+      `SELECT record_element_state($1::uuid, $2::uuid, 0, 'bl_number', 'correct', 'seen', NULL, 2, NULL, NULL, $3, 'Ada')`,
+      [world.customerId, readyId, REVIEWER],
     );
     const moved = await owner.query<{ status: string; field_version: string }>(
       `SELECT verification_status AS status, field_version::text AS field_version
        FROM "ElementValue" WHERE invoice_id = $1 AND element_key = 'bl_number'`,
       [readyId],
     );
-    expect(moved.rows[0]).toEqual({ status: "automatic", field_version: "2" });
+    expect(moved.rows[0]).toEqual({ status: "corrected", field_version: "2" });
+    await expectReady(readyId, REVIEWER, true);
+    // A stored value that no longer matches its check is not ready.
+    await owner.query(
+      `UPDATE "ElementValue" SET text = 'moved', since_revision = since_revision + 1
+       WHERE invoice_id = $1 AND element_key = 'bl_number'`,
+      [readyId],
+    );
     await expectReady(readyId, REVIEWER, false);
 
     const valueId = await storeReady(app, world, extractionId(5), [1]);
@@ -296,8 +304,10 @@ describe("review approval", () => {
     await app.query(`SELECT apply_line_edits($1::uuid, $2::jsonb)`, [
       world.customerId,
       JSON.stringify({
+        actor: "Ada",
+        reviewer_sub: REVIEWER,
         expected: [{ invoice_id: valueId, review_revision: 0 }],
-        updates: [{ invoice_id: valueId, line_id: "ln_1", amount: "21.00" }],
+        updates: [{ invoice_id: valueId, line_id: "ln_1", amount: "21.00", amount_page: 1, verification: "correct" }],
         retire: [],
         insert: [],
       }),
@@ -306,7 +316,18 @@ describe("review approval", () => {
       `SELECT field_verification->'amount'->>'status' AS status FROM "ChargeLine" WHERE invoice_id = $1`,
       [valueId],
     );
-    expect(amount.rows[0]?.status).toBe("automatic");
+    expect(amount.rows[0]?.status).toBe("corrected");
+    await expectReady(valueId, REVIEWER, true);
+    // A currency correction leaves amount and rate changed since they were checked.
+    await app.query(`SELECT apply_line_edits($1::uuid, $2::jsonb)`, [
+      world.customerId,
+      JSON.stringify({
+        actor: "Ada",
+        reviewer_sub: REVIEWER,
+        expected: [{ invoice_id: valueId, review_revision: 1 }],
+        header: [{ invoice_id: valueId, field: "currency", action: "correct", value: "EUR", page: 1 }],
+      }),
+    ]);
     await expectReady(valueId, REVIEWER, false);
 
     const emptyPages = await storeReady(app, world, extractionId(6), [1]);
@@ -389,12 +410,12 @@ describe("review approval", () => {
     await app.query(`SELECT acknowledge_invoice_page($1::uuid, $2::uuid, $3, 1)`, [world.customerId, invoiceId, REVIEWER]);
     await expectReady(invoiceId, REVIEWER, false);
     await expect(app.query(
-      `SELECT record_element_state($1::uuid, $2::uuid, 0, 'billed_party_basis', 'present', 'seen', 'seen', 1, 'Ada', '2026-12-01T12:00:00Z', $3::jsonb)`,
-      [world.customerId, invoiceId, JSON.stringify({ page: 9, value: "notify" })],
+      `SELECT record_element_state($1::uuid, $2::uuid, 0, 'billed_party_basis', 'pick', 'notify', NULL, 9, $3::jsonb, 'Arrival notice', $4, 'Ada')`,
+      [world.customerId, invoiceId, JSON.stringify({ page: 9, value: "notify" }), REVIEWER],
     )).rejects.toThrow(/not on the invoice/);
     await expect(app.query(
-      `SELECT record_element_state($1::uuid, $2::uuid, 0, 'billed_party_basis', 'present', 'seen', 'seen', 1, 'Ada', '2026-12-01T12:00:00Z', $3::jsonb)`,
-      [world.customerId, invoiceId, JSON.stringify({ page: 3, value: "notify" })],
+      `SELECT record_element_state($1::uuid, $2::uuid, 0, 'billed_party_basis', 'pick', 'seen', NULL, 1, $3::jsonb, 'Arrival notice', $4, 'Ada')`,
+      [world.customerId, invoiceId, JSON.stringify({ page: 3, value: "notify" }), REVIEWER],
     )).rejects.toThrow(/saved text and page/);
     await expectReady(invoiceId, REVIEWER, false);
     await expect(owner.query(`UPDATE "Invoice" SET element_conflicts = '[]'::jsonb WHERE id = $1`, [invoiceId]))
@@ -434,8 +455,8 @@ describe("review approval", () => {
     expect(queuedBefore.invoices.some((invoice) => invoice.id === invoiceId)).toBe(false);
 
     await app.query(
-      `SELECT record_element_state($1::uuid, $2::uuid, $3::bigint, 'bl_number', 'present', 'changed', 'changed', 1, 'Ada', '2026-12-01T12:00:00Z')`,
-      [world.customerId, invoiceId, await revision(invoiceId)],
+      `SELECT record_element_state($1::uuid, $2::uuid, $3::bigint, 'bl_number', 'correct', 'changed', NULL, 1, NULL, NULL, $4, 'Ada')`,
+      [world.customerId, invoiceId, await revision(invoiceId), REVIEWER],
     );
     const after = await approvedNow(world.customerId, invoiceId, runId);
     expect(after).toBe(false);
@@ -513,15 +534,18 @@ describe("review approval", () => {
       [money],
     );
     await expectReady(money, REVIEWER, false);
+    // A line has no currency of its own to correct. A mismatched line is refused, not silently fixed.
     await expect(app.query(
       `SELECT apply_line_edits($1::uuid, $2::jsonb)`,
       [world.customerId, JSON.stringify({
+        actor: "Ada",
+        reviewer_sub: REVIEWER,
         expected: [{ invoice_id: money, review_revision: Number(await revision(money)) }],
-        updates: [{ invoice_id: money, line_id: "ln_1", currency: "USD" }],
+        updates: [{ invoice_id: money, line_id: "ln_1", currency: "USD", amount: "20.00", amount_page: 1, verification: "correct" }],
         retire: [],
         insert: [],
       })],
-    )).resolves.toBeDefined();
+    )).rejects.toThrow("A line currency has to match the invoice currency.");
 
     const unread = await storeReady(app, world, extractionId(27), [1], { unreadable: true });
     const unreadRow = await owner.query<{ status: string; grounded: boolean }>(
@@ -529,7 +553,8 @@ describe("review approval", () => {
        WHERE invoice_id = $1 AND element_key = 'bl_number'`,
       [unread],
     );
-    expect(unreadRow.rows[0]).toEqual({ status: "needs_reground", grounded: true });
+    // On an extract-v1 read, unreadable text is ungrounded: staff can correct it, not verify it.
+    expect(unreadRow.rows[0]).toEqual({ status: "ungrounded", grounded: true });
     await app.query(`SELECT acknowledge_invoice_page($1::uuid, $2::uuid, $3, 1)`, [world.customerId, unread, REVIEWER]);
     await expectReady(unread, REVIEWER, false);
   });
@@ -647,8 +672,10 @@ describe("review approval", () => {
       await app.query(`SELECT apply_line_edits($1::uuid, $2::jsonb)`, [
         world.customerId,
         JSON.stringify({
+          actor: "Ada",
+          reviewer_sub: REVIEWER,
           expected: [{ invoice_id: second, review_revision: 0 }],
-          updates: [{ invoice_id: second, line_id: "ln_1", amount: "1.00" }],
+          updates: [{ invoice_id: second, line_id: "ln_1", amount: "1.00", amount_page: 1, verification: "correct" }],
           retire: [],
           insert: [],
         }),
@@ -708,8 +735,10 @@ describe("review approval", () => {
     await app.query(`SELECT apply_line_edits($1::uuid, $2::jsonb)`, [
       world.customerId,
       JSON.stringify({
+        actor: "Ada",
+        reviewer_sub: REVIEWER,
         expected: [{ invoice_id: invoiceId, review_revision: 0 }],
-        updates: [{ invoice_id: invoiceId, line_id: "ln_1", amount: "21.00" }],
+        updates: [{ invoice_id: invoiceId, line_id: "ln_1", amount: "21.00", amount_page: 1, verification: "correct" }],
         retire: [],
         insert: [],
       }),
@@ -721,8 +750,10 @@ describe("review approval", () => {
     await app.query(`SELECT apply_line_edits($1::uuid, $2::jsonb)`, [
       world.customerId,
       JSON.stringify({
+        actor: "Ada",
+        reviewer_sub: REVIEWER,
         expected: [{ invoice_id: invoiceId, review_revision: 1 }],
-        updates: [{ invoice_id: invoiceId, line_id: "ln_1", container: "SLLU0000099" }],
+        updates: [{ invoice_id: invoiceId, line_id: "ln_1", container: "SLLU0000099", container_page: 1, verification: "correct" }],
         retire: [],
         insert: [],
       }),
@@ -1265,8 +1296,9 @@ describe("part 2 backfill migration", () => {
       const dir = path.join(webRoot, "prisma/migrations");
       const names = fs.readdirSync(dir).filter((name) => fs.existsSync(path.join(dir, name, "migration.sql"))).sort();
       const part2 = "20261202140000_review_approval";
+      // Every migration before part 2, as production had them, then part 2.
       for (const name of names) {
-        if (name === part2) continue;
+        if (name >= part2) continue;
         await db.query(fs.readFileSync(path.join(dir, name, "migration.sql"), "utf8"));
       }
       const hash = (randomUUID().replace(/-/g, "") + randomUUID().replace(/-/g, "")).slice(0, 64);
