@@ -48,9 +48,27 @@ BEGIN
     RETURN NEW;
   END IF;
   IF (OLD.status = 'identified' AND NEW.status = 'validated')
-     OR (OLD.status IN ('identified', 'validated', 'approved', 'accepted', 'rejected') AND NEW.status = 'dropped')
-     OR (OLD.status = 'accepted' AND NEW.status = 'realized') THEN
+     OR (OLD.status IN ('identified', 'validated', 'accepted', 'rejected') AND NEW.status = 'dropped') THEN
     RETURN NEW;
+  END IF;
+  -- An approved finding is dropped only when the latest checks no longer find it (the H2c-2 rule).
+  IF OLD.status = 'approved' AND NEW.status = 'dropped' THEN
+    IF authorization_state(OLD.customer_id, OLD.id, OLD.approved_convention) IS NOT DISTINCT FROM 'not_found' THEN
+      RETURN NEW;
+    END IF;
+    RAISE EXCEPTION 'An approved finding can be dropped only when the latest checks no longer find it.';
+  END IF;
+  -- Realized only once a qualifying ledger entry is recorded against this finding status.
+  IF OLD.status = 'accepted' AND NEW.status = 'realized' THEN
+    IF EXISTS (
+      SELECT 1 FROM "LedgerEntry" l
+      WHERE l.finding_status_id = OLD.id
+        AND l.customer_id = OLD.customer_id
+        AND l.kind IN ('refund_confirmed', 'credit_issued', 'prepayment_reduction_confirmed')
+    ) THEN
+      RETURN NEW;
+    END IF;
+    RAISE EXCEPTION 'A finding is realized only after a refund, credit, or prepayment reduction is recorded.';
   END IF;
   RAISE EXCEPTION 'A finding cannot go from % to % this way.', OLD.status, NEW.status;
 END;
@@ -109,6 +127,8 @@ BEGIN
   IF v_status IS DISTINCT FROM 'validated' THEN
     RAISE EXCEPTION 'A finding cannot go from % to approved.', v_status;
   END IF;
+  -- The run the page showed must still be the latest fresh one, before anything changes.
+  PERFORM assert_fresh_rules_run(p_customer, p_run, 'Run the checks again first', p_status);
   UPDATE "FindingStatus"
   SET status = 'approved',
       approved_convention = p_convention,
@@ -191,12 +211,14 @@ BEGIN
   ORDER BY finished_at DESC, id DESC
   LIMIT 1;
 
-  -- What the run stored for this finding: defense only, the time limit, and the terminal file-by date.
+  -- What the run stored for this finding under the approved convention: defense only, the time limit,
+  -- and the terminal file-by date. The other convention's rows do not block the send.
   v_today := (now() AT TIME ZONE 'America/New_York')::date;
   FOR v_finding IN
     SELECT time_limit, file_by, defense_only, party_kind
     FROM "Finding"
     WHERE customer_id = p_customer AND processing_run_id = v_run AND finding_status_id = p_status
+      AND convention = v_convention
     ORDER BY id
   LOOP
     v_found := true;
@@ -479,6 +501,9 @@ BEGIN
     )
   );
   UPDATE "Invoice" SET review_revision = v_revision + 1 WHERE id = p_invoice AND customer_id = p_customer;
+  -- billing_party_set is not one of the audit actions that move eligibility, so move it here, once.
+  -- Every earlier rules run is now stale until the checks run again.
+  UPDATE "Customer" SET eligibility_revision = eligibility_revision + 1 WHERE id = p_customer;
 END;
 $$;
 

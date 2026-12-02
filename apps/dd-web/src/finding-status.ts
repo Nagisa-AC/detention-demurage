@@ -187,7 +187,7 @@ export async function disputeFromSendGate(
   await transaction(sql, async () => {
     const runId = await freshRun(sql, input.customerId, RUN_AGAIN, input.findingStatusId);
     const row = await lockStatus(sql, input.customerId, input.findingStatusId);
-    await assertSendable(sql, input.customerId, row.id, runId, input.today ?? newYorkDate());
+    await assertSendable(sql, input.customerId, row.id, row.approved_convention, runId, input.today ?? newYorkDate());
     const planned = planSendTransition(asStatus(row.status));
     const submissionId = input.submissionId ?? (await newSubmission(sql, input.customerId));
     // record_finding_send checks the authorization is current and every send rule, and keeps every earlier send.
@@ -652,7 +652,15 @@ const FILE_BY_MISSING = "Estimated file-by is missing.";
 const REPLACED = "That invoice was replaced.";
 const DO_NOT_PURSUE = "That invoice is do not pursue.";
 
-async function assertSendable(sql: Sql, customerId: string, findingStatusId: string, runId: string, today: string): Promise<void> {
+/** Checks the approved convention's rows only, as record_finding_send does. */
+async function assertSendable(
+  sql: Sql,
+  customerId: string,
+  findingStatusId: string,
+  convention: string | null,
+  runId: string,
+  today: string,
+): Promise<void> {
   const latest = await sql.query<{ page_records: unknown }>(
     `SELECT page_records FROM "ProcessingRun" WHERE id = $1::uuid AND customer_id = $2::uuid`,
     [runId, customerId],
@@ -667,8 +675,9 @@ async function assertSendable(sql: Sql, customerId: string, findingStatusId: str
   }>(
     `SELECT invoice_id, time_limit, file_by::text AS file_by, defense_only, party_kind
      FROM "Finding"
-     WHERE customer_id = $1 AND processing_run_id = $2 AND finding_status_id = $3`,
-    [customerId, runId, findingStatusId],
+     WHERE customer_id = $1 AND processing_run_id = $2 AND finding_status_id = $3
+       AND ($4::text IS NULL OR convention = $4::text)`,
+    [customerId, runId, findingStatusId, convention],
   );
   if (findings.rows.length === 0) throw new FindingStatusError(NOT_IN_LATEST);
   if (records.money_policy !== MONEY_POLICY) throw new FindingStatusError(RUN_CHECKS_FOR_MONEY);

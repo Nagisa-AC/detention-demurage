@@ -50,7 +50,7 @@ const NO_MATCH = "This finding no longer matches the authorized claim.";
 
 type World = { customerId: string; configId: string; documentId: string; invoiceId: string; version: number };
 /** What the rules run stores for a finding's time limit. The defaults are an open carrier finding. */
-type FindingFields = { timeLimit?: string; defenseOnly?: boolean; partyKind?: string; fileBy?: string };
+type FindingFields = { timeLimit?: string; defenseOnly?: boolean; partyKind?: string; fileBy?: string; convention?: "day0" | "day1" };
 
 function form(values: Record<string, string>): FormData {
   const data = new FormData();
@@ -813,6 +813,125 @@ describe("approve command", () => {
       );
       expect(Number(invoice.rows[0]?.review_revision)).toBeGreaterThan(Number(invoice.rows[0]?.approved_revision));
     });
+
+    it("moves eligibility once on a carrier change, and publish, report export, and the run check refuse until the checks run again", async () => {
+      const world = await approvedInvoice("carrier-eligibility");
+      const run = await insertFreshRun(world.customerId);
+      const check = (runId: string) =>
+        app.query(`SELECT assert_fresh_rules_run($1::uuid, $2::uuid, 'Run the checks again first', NULL)`, [world.customerId, runId]);
+      const publish = (runId: string) =>
+        app.query(`INSERT INTO "AuditEvent" (customer_id, actor, action, payload) VALUES ($1, 'Ada', 'results_published', $2::jsonb)`, [
+          world.customerId,
+          JSON.stringify({ processing_run_id: runId }),
+        ]);
+      const firm = await owner.query<{ id: string }>(
+        `INSERT INTO "FirmProfileVersion" (version, firm_name, city_state, reply_to, signer_name, signer_title, created_by)
+         VALUES (900, 'Firm', 'New Haven, CT', 'a@example.com', 'Signer', 'Principal', 'seed')
+         ON CONFLICT (version) DO UPDATE SET version = EXCLUDED.version RETURNING id`,
+      );
+      const exportReport = (runId: string) =>
+        app.query(
+          `INSERT INTO "ReportExport" (
+             customer_id, processing_run_id, firm_profile_id, report_number, series, year, sequence,
+             settings_version, firm_version, convention, pdf_sha256, csv_sha256, pdf_key, csv_key, created_by
+           ) VALUES ($1, $2, $3, 'TMR-2026-901', 'TMR', 2026, 901, 1, 900, 'day1', $4, $4, 'r.pdf', 'r.csv', 'Ada')`,
+          [world.customerId, runId, firm.rows[0]?.id, "b".repeat(64)],
+        );
+      await check(run);
+
+      const before = BigInt(await eligibility(world.customerId));
+      expect(await setBillingParty(world.invoiceId, await revision(world.invoiceId), "cobalt_line", false)).toEqual({ message: "" });
+      expect(BigInt(await eligibility(world.customerId)) - before).toBe(1n);
+      await expect(check(run)).rejects.toThrow("Run the checks again first");
+      await expect(publish(run)).rejects.toThrow("Checks have not run on every approved invoice. Run checks again.");
+      await expect(exportReport(run)).rejects.toThrow("Checks have not run on every approved invoice. Run checks again.");
+      // Eligibility moved only from the carrier change, not again from anything the refusals did.
+      expect(BigInt(await eligibility(world.customerId)) - before).toBe(1n);
+
+      const rerun = await insertFreshRun(world.customerId);
+      await check(rerun);
+      await publish(rerun);
+      await exportReport(rerun);
+    });
+
+    it("lets dd_app move accepted to realized only after a qualifying ledger entry, and approved to dropped only when not found", async () => {
+      const world = await approvedInvoice("direct-guards");
+      const accepted = await approvedFinding(world, "20.00");
+      await send(world, accepted.statusId);
+      await accept(world, accepted.statusId, "20.00");
+      const realize = () => app.query(`UPDATE "FindingStatus" SET status = 'realized' WHERE id = $1`, [accepted.statusId]);
+      const entry = (kind: string) =>
+        app.query(
+          `INSERT INTO "LedgerEntry" (customer_id, finding_status_id, amount, currency, kind, recorded_by, proof_ref)
+           VALUES ($1, $2, 20.00, 'USD', $3, 'Ada', 'Remittance 44')`,
+          [world.customerId, accepted.statusId, kind],
+        );
+      const refusedRealize = "A finding is realized only after a refund, credit, or prepayment reduction is recorded.";
+      await expect(realize()).rejects.toThrow(refusedRealize);
+      // An entry that is not a refund, credit, or prepayment reduction does not count.
+      await entry("claimed");
+      await expect(realize()).rejects.toThrow(refusedRealize);
+      expect(await statusOf(accepted.statusId)).toBe("accepted");
+      await entry("refund_confirmed");
+      await realize();
+      expect(await statusOf(accepted.statusId)).toBe("realized");
+
+      const other = await approvedInvoice("direct-guards-drop");
+      const approved = await approvedFinding(other, "20.00");
+      const drop = () => app.query(`UPDATE "FindingStatus" SET status = 'dropped' WHERE id = $1`, [approved.statusId]);
+      await expect(drop()).rejects.toThrow("An approved finding can be dropped only when the latest checks no longer find it.");
+      expect(await statusOf(approved.statusId)).toBe("approved");
+      // A failed run is waiting, not not_found.
+      await insertFailedRun(other.customerId);
+      await expect(drop()).rejects.toThrow("An approved finding can be dropped only when the latest checks no longer find it.");
+      await insertFreshRun(other.customerId);
+      expect((await readAuthorization(sqlOf(app), other.customerId, approved.statusId))?.state).toBe("not_found");
+      await drop();
+      expect(await statusOf(approved.statusId)).toBe("dropped");
+    });
+
+    it("sends when only the other convention's row is outside the time limit", async () => {
+      const world = await approvedInvoice("send-convention");
+      const runId = await insertFreshRun(world.customerId);
+      const statusId = await linkStatus(world);
+      await insertFinding(world, runId, statusId, { amount: "20.00", convention: "day1", timeLimit: "expired" });
+      await insertFinding(world, runId, statusId, { amount: "20.00", convention: "day0", timeLimit: "open" });
+      await transitionFinding(sqlOf(app), { customerId: world.customerId, findingStatusId: statusId, step: { to: "validated", actor: "Ada" } });
+      await approveFinding(world, statusId, runId);
+      await send(world, statusId);
+      expect(await statusOf(statusId)).toBe("disputed");
+      expect(await sends(statusId)).toHaveLength(1);
+    });
+
+    it("refuses approve_finding called as dd_app with an older run, before changing anything", async () => {
+      const world = await approvedInvoice("approve-old-run");
+      const shown = await insertFreshRun(world.customerId);
+      const statusId = await linkStatus(world);
+      await insertFinding(world, shown, statusId, { amount: "20.00" });
+      await transitionFinding(sqlOf(app), { customerId: world.customerId, findingStatusId: statusId, step: { to: "validated", actor: "Ada" } });
+      const newer = await insertFreshRun(world.customerId);
+      await insertFinding(world, newer, statusId, { amount: "20.00" });
+      const fields = () =>
+        owner.query(
+          `SELECT status, approved_convention, approved_by, approval_source, instruction_note,
+                  authorized_amount::text AS authorized_amount, authorized_run_id
+           FROM "FindingStatus" WHERE id = $1`,
+          [statusId],
+        );
+      const before = (await fields()).rows[0];
+      await expect(
+        app.query(`SELECT approve_finding($1::uuid, $2::uuid, $3::uuid, $4, $5, 'day0', 'customer', 'Email from Harbor')`, [
+          world.customerId,
+          statusId,
+          shown,
+          ADA.sub,
+          ADA.name,
+        ]),
+      ).rejects.toThrow("Run the checks again first");
+      expect(before?.status).toBe("validated");
+      expect((await fields()).rows[0]).toEqual(before);
+      expect(await authorizationRows(statusId)).toEqual([]);
+    });
   });
 
   // ---------------------------------------------------------------------------
@@ -921,7 +1040,7 @@ describe("approve command", () => {
          time_limit, defense_only, party_kind, file_by
        ) VALUES (
          $1, $2, $3, 'R3', 1, 'billing_error',
-         '["46 CFR 541.7"]'::jsonb, $4::jsonb, $9, $10, $6::numeric, $7, $5::jsonb, 'day0', 'day0', $8,
+         '["46 CFR 541.7"]'::jsonb, $4::jsonb, $9, $10, $6::numeric, $7, $5::jsonb, $15, $15, $8,
          $11, $12, $13, $14::date
        ) RETURNING id`,
       [
@@ -939,6 +1058,7 @@ describe("approve command", () => {
         input.defenseOnly ?? false,
         input.partyKind ?? "ocean_carrier",
         input.fileBy ?? null,
+        input.convention ?? "day0",
       ],
     );
     return required(row.rows[0]?.id);
