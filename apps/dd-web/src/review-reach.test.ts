@@ -150,6 +150,7 @@ function finding(): FindingDetail {
     partyKind: null,
     staffLines: [],
     dismissedPieces: [],
+    runId: "run-1",
     findingStatusId: null,
     authorization: null,
   };

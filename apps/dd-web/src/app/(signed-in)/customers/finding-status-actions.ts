@@ -2,13 +2,110 @@
 
 import { revalidatePath } from "next/cache";
 import { FindingStatusError } from "dd-core";
-import { reauthorizeFinding, transitionFinding } from "../../../finding-status";
+import { disputeFromSendGate, reauthorizeFinding, transitionFinding } from "../../../finding-status";
 import { withReviewDb } from "../../../review-data";
 import { ReviewerRequired, SIGN_IN_AGAIN, requireSession, reviewerOf, type Reviewer } from "../../../session";
 
 export type FindingStatusFormState = { message: string };
 
 const NOT_SAVED = "The finding could not be saved.";
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+/** Mark an identified finding validated, so it can be approved. */
+export async function validateFindingAction(
+  _previous: FindingStatusFormState,
+  formData: FormData,
+): Promise<FindingStatusFormState> {
+  const reviewer = await reviewerFor("/customers/finding/validate");
+  if (reviewer === null) return { message: SIGN_IN_AGAIN };
+  const ids = statusIds(formData);
+  if (ids === null) return { message: NOT_SAVED };
+  return save(ids.customerId, (sql) =>
+    transitionFinding(sql, { ...ids, step: { to: "validated", actor: reviewer.name } }),
+  );
+}
+
+/**
+ * Approve a validated finding from the run the page showed, with who gave the instruction and its reference.
+ * approve_finding moves the status and writes the first authorization together.
+ */
+export async function approveFindingAction(
+  _previous: FindingStatusFormState,
+  formData: FormData,
+): Promise<FindingStatusFormState> {
+  const reviewer = await reviewerFor("/customers/finding/approve");
+  if (reviewer === null) return { message: SIGN_IN_AGAIN };
+  const ids = statusIds(formData);
+  const runId = text(formData, "runId");
+  const convention = text(formData, "convention");
+  const source = text(formData, "source");
+  if (ids === null || !UUID.test(runId)) return { message: NOT_SAVED };
+  if (convention !== "day0" && convention !== "day1") return { message: "Approval names day 0 or day 1." };
+  if (source !== "customer" && source !== "staff") return { message: "Say whether the customer or staff gave the instruction." };
+  return save(ids.customerId, (sql) =>
+    transitionFinding(sql, {
+      ...ids,
+      step: {
+        to: "approved",
+        actor: reviewer.name,
+        sub: reviewer.sub,
+        runId,
+        source,
+        convention,
+        instructionNote: text(formData, "reference"),
+      },
+    }),
+  );
+}
+
+/** Send an approved or rejected finding, or send a disputed one again after it was authorized again. */
+export async function sendFindingAction(
+  _previous: FindingStatusFormState,
+  formData: FormData,
+): Promise<FindingStatusFormState> {
+  const reviewer = await reviewerFor("/customers/finding/send");
+  if (reviewer === null) return { message: SIGN_IN_AGAIN };
+  const ids = statusIds(formData);
+  if (ids === null) return { message: NOT_SAVED };
+  return save(ids.customerId, (sql) => disputeFromSendGate(sql, { ...ids, actor: reviewer.name, sub: reviewer.sub }));
+}
+
+/** Record the carrier's reply to one send: accepted with the agreed amount, or rejected. */
+export async function recordReplyAction(
+  _previous: FindingStatusFormState,
+  formData: FormData,
+): Promise<FindingStatusFormState> {
+  const reviewer = await reviewerFor("/customers/finding/reply");
+  if (reviewer === null) return { message: SIGN_IN_AGAIN };
+  const ids = statusIds(formData);
+  const findingSubmissionId = text(formData, "findingSubmissionId");
+  const outcome = text(formData, "outcome");
+  if (ids === null) return { message: NOT_SAVED };
+  if (!UUID.test(findingSubmissionId)) return { message: "Choose the send this reply answers." };
+  const replyRef = text(formData, "replyRef");
+  if (outcome === "rejected") {
+    return save(ids.customerId, (sql) =>
+      transitionFinding(sql, {
+        ...ids,
+        step: { to: "rejected", actor: reviewer.name, sub: reviewer.sub, findingSubmissionId, replyRef },
+      }),
+    );
+  }
+  if (outcome !== "accepted") return { message: "Say whether the carrier accepted or rejected it." };
+  return save(ids.customerId, (sql) =>
+    transitionFinding(sql, {
+      ...ids,
+      step: {
+        to: "accepted",
+        actor: reviewer.name,
+        sub: reviewer.sub,
+        findingSubmissionId,
+        replyRef,
+        agreedAmount: text(formData, "agreedAmount"),
+      },
+    }),
+  );
+}
 
 /** Re-authorize a changed finding from the run the page showed. An older page is refused. */
 export async function reauthorizeAction(
@@ -77,6 +174,13 @@ async function reviewerFor(path: string): Promise<Reviewer | null> {
     if (error instanceof ReviewerRequired) return null;
     throw error;
   }
+}
+
+function statusIds(formData: FormData): { customerId: string; findingStatusId: string } | null {
+  const customerId = text(formData, "customerId");
+  const findingStatusId = text(formData, "findingStatusId");
+  if (!UUID.test(customerId) || !UUID.test(findingStatusId)) return null;
+  return { customerId, findingStatusId };
 }
 
 function text(formData: FormData, key: string): string {

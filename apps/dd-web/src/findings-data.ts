@@ -123,6 +123,8 @@ export type FindingDetail = {
   staffLines: string[];
   /** Dismissed line pieces that carried an amount. None of them is in any check or claim. */
   dismissedPieces: string[];
+  /** The rules run this finding belongs to. Approve finding sends it back, so a newer run refuses. */
+  runId: string;
   findingStatusId: string | null;
   /** The status's authorization, compared against the latest finished run only. */
   authorization: AuthorizationView | null;
@@ -326,6 +328,7 @@ export async function loadFindingDetail(sql: ReviewSql, customerId: string, find
     partyKind: finding.partyKind ?? null,
     staffLines: staffLines(finding.lineIds, lines.rows),
     dismissedPieces: dismissedPieces(row.fragment_decisions, finding.currency),
+    runId: row.processing_run_id,
     findingStatusId: row.finding_status_id,
     authorization:
       row.finding_status_id === null ? null : await readAuthorization(sql, customerId, row.finding_status_id),

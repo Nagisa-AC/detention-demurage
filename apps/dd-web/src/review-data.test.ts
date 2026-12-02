@@ -199,7 +199,10 @@ describe("review decisions", () => {
         at: "2026-11-17T21:00:00.000Z",
         backfill: false,
       }),
-    ).toEqual({ ok: false, message: "This invoice is already approved." });
+    ).toEqual({ ok: true });
+    // A different carrier on an approved invoice goes through change_approved_carrier, which moves the revision.
+    const change = once.calls.find((call) => call.text.includes("change_approved_carrier"));
+    expect(change?.values).toEqual([CUSTOMER, INVOICE, 0, "sample_line", "sub-reviewer", "Ibrahim"]);
 
     const recorded = fakeSql({ approved: true, approvalParty: "sample_line", settings, parties: [] });
     expect(
@@ -411,6 +414,7 @@ function fakeSql(options?: {
       if (text.includes('FROM "ElementValue"')) return { rows: elementRows.map(sqlElement) as unknown as T[] };
       if (text.includes('FROM "ChargeLine"')) return { rows: [] as T[] };
       if (text.includes('FROM "AuditEvent"')) return { rows: decisions as unknown as T[] };
+      if (text.includes("change_approved_carrier")) return { rows: [] };
       if (text.includes('INSERT INTO "AuditEvent"')) return { rows: [] as T[] };
       throw new Error(`unexpected sql: ${text}`);
     },

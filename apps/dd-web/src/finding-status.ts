@@ -19,7 +19,6 @@ import {
   type FindingStatusName,
   type LedgerKind,
   type LedgerView,
-  type StaffStep,
   type StatusWrite,
 } from "dd-core";
 
@@ -45,8 +44,16 @@ export type StaffCommand =
       /** Where the instruction came from. Required for a customer's instruction too. */
       instructionNote?: string;
     }
-  | { to: "accepted"; actor: string; replyRef: string; agreedAmount: string }
-  | { to: "rejected"; actor: string; replyRef: string }
+  | {
+      to: "accepted";
+      actor: string;
+      sub: string;
+      /** The send (FindingSubmission) the carrier's reply answers. The cap is that send's authorization. */
+      findingSubmissionId: string;
+      replyRef: string;
+      agreedAmount: string;
+    }
+  | { to: "rejected"; actor: string; sub: string; findingSubmissionId: string; replyRef: string }
   | { to: "disputed" };
 
 type StatusRow = {
@@ -98,18 +105,35 @@ export async function transitionFinding(
     if (step.to === "accepted") await freshRun(sql, input.customerId, RUN_AGAIN, input.findingStatusId);
     else await lockCustomer(sql, input.customerId, input.findingStatusId);
     const row = await lockStatus(sql, input.customerId, input.findingStatusId);
+    // The TypeScript plan is the early message. The database function decides.
     const planned = await planCommand(sql, input.customerId, row, step);
-    await applyWrite(sql, row.id, planned);
     if (step.to === "approved") {
-      // The first authorization is written in the same transaction. If it fails, the status stays validated.
-      await authorize(sql, {
-        customerId: input.customerId,
-        findingStatusId: row.id,
-        runId: step.runId,
-        reviewer: { name: step.actor, sub: step.sub },
-        source: step.source,
-        reference: planned.instructionNote ?? "",
-      });
+      // approve_finding moves the status and writes the first authorization together. If either fails, nothing changes.
+      await dbCall(sql, `SELECT approve_finding($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8)`, [
+        input.customerId,
+        row.id,
+        step.runId,
+        step.sub,
+        step.actor,
+        step.convention,
+        step.source,
+        planned.instructionNote ?? "",
+      ]);
+    } else if (step.to === "accepted" || step.to === "rejected") {
+      // record_finding_reply checks the send, caps the amount, and writes the history row with the send it answers.
+      await dbCall(sql, `SELECT record_finding_reply($1::uuid, $2::uuid, $3::uuid, $4, $5, $6::numeric, $7, $8)`, [
+        input.customerId,
+        row.id,
+        step.findingSubmissionId,
+        step.to,
+        planned.replyRef ?? "",
+        planned.agreedAmount ?? null,
+        step.sub,
+        step.actor,
+      ]);
+      return;
+    } else {
+      await applyWrite(sql, row.id, planned);
     }
     await insertAudit(sql, {
       customerId: input.customerId,
@@ -153,7 +177,9 @@ export async function disputeFromSendGate(
     findingStatusId: string;
     actor: string;
     sub: string;
-    submissionId: string;
+    /** A new submission is created in the same transaction when none is given. */
+    submissionId?: string;
+    /** For the early message only. record_finding_send uses the database's New York date. */
     today?: string;
   },
 ): Promise<void> {
@@ -163,11 +189,12 @@ export async function disputeFromSendGate(
     const row = await lockStatus(sql, input.customerId, input.findingStatusId);
     await assertSendable(sql, input.customerId, row.id, runId, input.today ?? newYorkDate());
     const planned = planSendTransition(asStatus(row.status));
-    // record_finding_send checks the authorization is current, and keeps every earlier send.
+    const submissionId = input.submissionId ?? (await newSubmission(sql, input.customerId));
+    // record_finding_send checks the authorization is current and every send rule, and keeps every earlier send.
     await dbCall(sql, `SELECT record_finding_send($1::uuid, $2::uuid, $3::uuid, $4, $5)`, [
       input.customerId,
       row.id,
-      input.submissionId,
+      submissionId,
       input.sub,
       input.actor,
     ]);
@@ -178,9 +205,18 @@ export async function disputeFromSendGate(
       invoiceId: row.invoice_id,
       from: row.status,
       to: planned.status,
-      submissionId: input.submissionId,
+      submissionId,
     });
   });
+}
+
+async function newSubmission(sql: Sql, customerId: string): Promise<string> {
+  const created = await sql.query<{ id: string }>(`INSERT INTO "Submission" (customer_id) VALUES ($1::uuid) RETURNING id`, [
+    customerId,
+  ]);
+  const id = created.rows[0]?.id;
+  if (id === undefined) throw new FindingStatusError("The send was not saved.");
+  return id;
 }
 
 export async function recordLedgerEntry(
@@ -274,7 +310,13 @@ export type AuthorizationView = {
   latestAmount: string | null;
   /** The latest finished rules run. Re-authorize sends it back, so an older page is refused. */
   latestRunId: string | null;
+  /** True when the latest send carried the current authorization. Send again needs a newer one. */
+  sentIsCurrent: boolean;
+  /** Every send of this finding, newest first. A reply names one of them. */
+  sends: SentView[];
 };
+
+export type SentView = { id: string; amount: string; currency: string; byName: string; at: string };
 
 /** The finding page's authorization line, from authorization_state only. */
 export async function readAuthorization(
@@ -291,8 +333,11 @@ export async function readAuthorization(
     by_name: string | null;
     at: Date | string | null;
     latest_run: string | null;
+    sent_is_current: boolean | null;
   }>(
     `SELECT s.status, s.mismatch_note,
+            (s.sent_authorization_id IS NOT NULL
+             AND s.sent_authorization_id = current_authorization_id(s.id)) AS sent_is_current,
             authorization_state(s.customer_id, s.id, s.approved_convention) AS state,
             a.authorized_amount::text AS amount, a.authorized_currency AS currency,
             a.authorized_by_name AS by_name, a.created_at AS at,
@@ -334,7 +379,28 @@ export async function readAuthorization(
           },
     latestAmount,
     latestRunId: row.latest_run,
+    sentIsCurrent: row.sent_is_current === true,
+    sends: await readSends(sql, customerId, findingStatusId),
   };
+}
+
+async function readSends(sql: Sql, customerId: string, findingStatusId: string): Promise<SentView[]> {
+  const found = await sql.query<{ id: string; amount: string; currency: string; by_name: string; at: Date | string }>(
+    `SELECT fs.id, a.authorized_amount::text AS amount, a.authorized_currency AS currency,
+            fs.sent_by_name AS by_name, fs.sent_at AS at
+     FROM "FindingSubmission" fs
+     JOIN "FindingAuthorization" a ON a.id = fs.authorization_id AND a.finding_status_id = fs.finding_status_id
+     WHERE fs.finding_status_id = $1::uuid AND fs.customer_id = $2::uuid
+     ORDER BY fs.sent_at DESC, fs.id DESC`,
+    [findingStatusId, customerId],
+  );
+  return found.rows.map((row) => ({
+    id: row.id,
+    amount: row.amount,
+    currency: row.currency,
+    byName: row.by_name,
+    at: row.at instanceof Date ? row.at.toISOString() : row.at,
+  }));
 }
 
 function stateMessage(state: AuthorizationState, note: string | null): string {
@@ -403,7 +469,7 @@ async function planCommand(
   sql: Sql,
   customerId: string,
   row: StatusRow,
-  step: StaffStep | Extract<StaffCommand, { to: "accepted" }>,
+  step: Exclude<StaffCommand, { to: "disputed" }>,
 ): Promise<StatusWrite> {
   if (step.to === "dropped" && row.status === "approved") {
     const state = await authorizationState(sql, customerId, row.id, row.approved_convention);
@@ -411,10 +477,11 @@ async function planCommand(
   }
   if (step.to !== "accepted") return planStaffTransition(asStatus(row.status), step);
   if (approvalPaused()) throw new FindingStatusError(APPROVAL_PAUSED);
-  // acceptance_cap: the sent amount, or the lower amount after a same-basis re-authorization. Otherwise refused.
-  const found = await dbCall<{ cap: unknown }>(sql, `SELECT acceptance_cap($1::uuid, $2::uuid) AS cap`, [
+  // acceptance_cap: the answered send's amount, or the lower amount after a same-basis re-authorization.
+  const found = await dbCall<{ cap: unknown }>(sql, `SELECT acceptance_cap($1::uuid, $2::uuid, $3::uuid) AS cap`, [
     customerId,
     row.id,
+    step.findingSubmissionId,
   ]);
   const cap = found.rows[0]?.cap;
   if (!isRecord(cap) || typeof cap.amount !== "string" || typeof cap.currency !== "string") {
@@ -693,28 +760,7 @@ async function applyWrite(sql: Sql, id: string, write: StatusWrite): Promise<voi
     ]);
     return;
   }
-  if (write.status === "approved") {
-    await sql.query(
-      `UPDATE "FindingStatus"
-       SET status = 'approved', approved_convention = $2, approved_by = $3, approval_source = $4, instruction_note = $5
-       WHERE id = $1::uuid`,
-      [id, write.approvedConvention, write.approvedBy, write.approvalSource, write.instructionNote ?? null],
-    );
-    return;
-  }
-  if (write.status === "accepted") {
-    await sql.query(
-      `UPDATE "FindingStatus"
-       SET status = 'accepted', reply_ref = $2, agreed_amount = $3::numeric, agreed_currency = $4
-       WHERE id = $1::uuid`,
-      [id, write.replyRef, write.agreedAmount, write.agreedCurrency],
-    );
-    return;
-  }
-  await sql.query(`UPDATE "FindingStatus" SET status = 'rejected', reply_ref = $2 WHERE id = $1::uuid`, [
-    id,
-    write.replyRef,
-  ]);
+  throw new FindingStatusError(`A finding cannot go from ${write.status} this way.`);
 }
 
 async function insertAudit(

@@ -5,7 +5,6 @@ import {
   approvalPaused,
   billingPartyListed,
   customerConfigSchema,
-  ReviewError,
   type CustomerConfig,
   type SavedDecision,
 } from "dd-core";
@@ -330,8 +329,17 @@ export async function recordBillingParty(
         return { ok: false, message: ALREADY_SET };
       }
     } else if (body.approved) {
-      await sql.query("ROLLBACK");
-      return { ok: false, message: "This invoice is already approved." };
+      // A different carrier on an approved invoice moves the review revision, which clears the approval.
+      await sql.query(`SELECT change_approved_carrier($1::uuid, $2::uuid, $3::bigint, $4, $5, $6)`, [
+        body.customerId,
+        input.invoiceId,
+        input.expectedRevision,
+        partyId,
+        input.reviewerSub,
+        input.actor,
+      ]);
+      await sql.query("COMMIT");
+      return { ok: true };
     }
     await insertParty(sql, body.customerId, input.actor, input.at, {
       invoice_id: input.invoiceId,
@@ -343,7 +351,8 @@ export async function recordBillingParty(
     return { ok: true };
   } catch (error) {
     await rollback(sql);
-    if (error instanceof ReviewError) return { ok: false, message: error.message };
+    const message = reviewMessage(error);
+    if (message !== null) return { ok: false, message };
     throw error;
   }
 }

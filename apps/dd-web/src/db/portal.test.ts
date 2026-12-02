@@ -547,10 +547,13 @@ describe("portal database", () => {
        RETURNING id`,
       [customerId],
     );
-    await app.query(
-      `INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
-       VALUES ($1, 'Reviewer', 'results_published', $2::jsonb)`,
-      [customerId, JSON.stringify({ processing_run_id: run.rows[0]?.id })],
+    // A record published before H1. results_published_guard refuses a new one, so the fixture skips triggers.
+    await asFixture(owner, () =>
+      owner.query(
+        `INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
+         VALUES ($1, 'Reviewer', 'results_published', $2::jsonb)`,
+        [customerId, JSON.stringify({ processing_run_id: run.rows[0]?.id })],
+      ),
     );
     const before = await app.query(
       `SELECT id, actor, action, payload FROM "AuditEvent" WHERE customer_id = $1 ORDER BY id`,
@@ -693,10 +696,13 @@ describe("portal database", () => {
       `INSERT INTO "PortalUser" (customer_id, cognito_sub, email) VALUES ($1, 'sub-a', 'a@example.com')`,
       [a],
     );
-    await owner.query(
-      `INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
-       VALUES ($1, 'Staff', 'results_published', jsonb_build_object('processing_run_id', $2::text))`,
-      [a, aRun],
+    // The seeded runs are portal fixtures, not fresh runs, so the publish and report guards are skipped here.
+    await asFixture(owner, () =>
+      owner.query(
+        `INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
+         VALUES ($1, 'Staff', 'results_published', jsonb_build_object('processing_run_id', $2::text))`,
+        [a, aRun],
+      ),
     );
     return { a, b, c, bRun };
   }
@@ -827,7 +833,7 @@ describe("portal database", () => {
     const reportRunId = reportRun.rows[0]?.id;
     if (reportRunId === undefined) throw new Error("missing report run");
     const hash = createHash("sha256").update(number).digest("hex");
-    await owner.query(
+    await asFixture(owner, () => owner.query(
       `INSERT INTO "ReportExport" (
          customer_id, processing_run_id, firm_profile_id, report_number, series, year, sequence,
          settings_version, firm_version, convention, pdf_sha256, csv_sha256, pdf_key, csv_key, created_by
@@ -836,9 +842,22 @@ describe("portal database", () => {
          1, $5, 'day1', $6, $6, $7, $8, 'Staff'
        )`,
       [customerId, reportRunId, firmId, number, sequence, hash, key, key.replace(".pdf", ".csv")],
-    );
+    ));
   }
 });
+
+/** Test setup only: the owner writes a fixture row with triggers off, the way seedApproval does. */
+async function asFixture(owner: Client, write: () => Promise<unknown>): Promise<void> {
+  await owner.query("BEGIN");
+  try {
+    await owner.query("SET LOCAL session_replication_role = replica");
+    await write();
+    await owner.query("COMMIT");
+  } catch (error) {
+    await owner.query("ROLLBACK");
+    throw error;
+  }
+}
 
 function portalDatabaseUrl(ownerUrl: string): string {
   const url = new URL(ownerUrl);

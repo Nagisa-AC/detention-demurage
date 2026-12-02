@@ -577,6 +577,8 @@ model FindingStatus {
   authorizedAt       DateTime? @map("authorized_at") @db.Timestamptz(6)
   /// The authorization the latest send carried. Written only by record_finding_send.
   sentAuthorizationId String? @map("sent_authorization_id") @db.Uuid
+  /// The send (FindingSubmission) the recorded reply answers. Written only by record_finding_reply.
+  replySubmissionId  String?  @map("reply_submission_id") @db.Uuid
   createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   customer      Customer      @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
