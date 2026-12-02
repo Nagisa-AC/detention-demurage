@@ -1,11 +1,13 @@
 "use client";
 
 import { useState } from "react";
-import { elementStateSummary, formatAmount } from "../../../review-format";
-import { approveInvoice, setReissueLink } from "./actions";
+import { elementStateSummary } from "../../../review-format";
+import type { ScreenModel } from "../../../review-screen-model";
+import { approveInvoice, markPageReviewed, setReissueLink } from "./actions";
 import type { ReissueChoice } from "../../../reissue";
 import { PdfPane } from "./pdf-pane";
 import { DecisionBar, type PartyChoice } from "./decision-bar";
+import { BlockerList, ConflictPick, DecisionList, HeaderPanel, LinesPanel, PiecesPanel, useRun } from "./review-forms";
 
 export type ScreenElement = {
   key: string;
@@ -16,7 +18,9 @@ export type ScreenElement = {
   text: string | null;
   page: number | null;
   storedState: string;
-  grounded: boolean | null;
+  canVerify: boolean;
+  /** Pages disagree and nobody picked yet. */
+  conflictOpen: boolean;
 };
 
 function pillClass(tone: ScreenElement["tone"]): string {
@@ -25,27 +29,8 @@ function pillClass(tone: ScreenElement["tone"]): string {
   return "st";
 }
 
-function shownState(element: ScreenElement): string {
-  if (element.pill === "Confirmed missing") return "confirmed_absent";
-  if (element.pill === "Export only" || element.storedState === "not_applicable") return "not_applicable";
-  return element.storedState;
-}
-
-export type ScreenLine = {
-  id: string;
-  container: string;
-  from: string;
-  to: string;
-  days: number;
-  rate: string;
-  amount: string;
-  currency: string;
-  grounded: boolean | null;
-};
-
 export function ReviewScreen({
   invoiceId,
-  reviewRevision,
   customerId,
   customer,
   invoiceNumber,
@@ -55,9 +40,9 @@ export function ReviewScreen({
   total,
   currency,
   position,
-  openCount,
   elements,
-  lines,
+  model,
+  signInAgain,
   approved,
   partyOptions,
   chosenPartyId,
@@ -67,7 +52,6 @@ export function ReviewScreen({
   rereadNote,
 }: {
   invoiceId: string;
-  reviewRevision: string;
   customerId: string;
   customer: string;
   invoiceNumber: string;
@@ -77,9 +61,9 @@ export function ReviewScreen({
   total: string | null;
   currency: string;
   position: string;
-  openCount: number;
   elements: ScreenElement[];
-  lines: ScreenLine[];
+  model: ScreenModel;
+  signInAgain: string | null;
   approved: boolean;
   partyOptions: readonly PartyChoice[];
   chosenPartyId: string | null;
@@ -89,12 +73,18 @@ export function ReviewScreen({
   rereadNote: string | null;
 }) {
   const [page, setPage] = useState(1);
-  const [viewed, setViewed] = useState<ReadonlySet<number>>(() => new Set());
   const [selectedKey, setSelectedKey] = useState(elements.find((element) => element.needsDecision)?.key ?? elements[0]?.key ?? "");
-  const [message, setMessage] = useState("");
+  const [message, setMessage] = useState(signInAgain ?? "");
+  const [marking, setMarking] = useState(false);
+  const [run, busy] = useRun(invoiceId, model.reviewRevision, setMessage);
   const selected = elements.find((element) => element.key === selectedKey) ?? null;
   const query = selected?.text ?? "";
-  const summary = elementStateSummary(elements.map(shownState));
+  const summary = elementStateSummary(elements.map((element) => element.storedState));
+  const openCount = elements.filter((element) => element.needsDecision).length;
+  const showPage = (next: number): void => {
+    if (next >= 1 && next <= pageCount) setPage(next);
+  };
+  const conflict = selected === null ? undefined : model.conflicts.find((item) => item.key === selected.key);
 
   function choose(element: ScreenElement): void {
     setSelectedKey(element.key);
@@ -115,10 +105,10 @@ export function ReviewScreen({
         </div>
         {rereadNote === null ? null : <p className="meta">{rereadNote}</p>}
         <div className="actions">
-          <span className={openCount === 0 ? "st" : "st warn"}>
-            {openCount === 0
-              ? "No elements need a decision"
-              : `${openCount} ${openCount === 1 ? "element needs" : "elements need"} a decision`}
+          <span className={model.blockers.length === 0 ? "st" : "st warn"}>
+            {model.blockers.length === 0
+              ? "Ready for approval"
+              : `${model.blockers.length} ${model.blockers.length === 1 ? "item" : "items"} before approval`}
           </span>
         </div>
       </div>
@@ -128,24 +118,29 @@ export function ReviewScreen({
           pageCount={pageCount}
           page={page}
           query={query}
-          onPage={(next) => {
-            if (next >= 1 && next <= pageCount) setPage(next);
+          onPage={showPage}
+          review={{
+            reviewed: model.acknowledged,
+            total: model.pages.length,
+            busy: marking,
+            onMark: (mark) => {
+              if (marking) return;
+              setMarking(true);
+              markPageReviewed(invoiceId, mark)
+                .then((result) => setMessage(result.message))
+                .finally(() => setMarking(false));
+            },
           }}
-          onViewed={(seen) => {
-            setViewed((current) => {
-              if (current.has(seen)) return current;
-              const next = new Set(current);
-              next.add(seen);
-              return next;
-            });
-          }}
-          viewedCount={viewed.size}
         />
-        <div>
+        <div className="stack">
+          <BlockerList blockers={model.blockers} />
+          <HeaderPanel headers={model.headers} run={run} busy={busy} onShowPage={showPage} />
           <section className="panel" aria-label="Required elements">
             <div className="ph">
               <h2>20 required elements</h2>
-              <div className="side">{summary}</div>
+              <div className="side">
+                {openCount === 0 ? summary : `${openCount} to check · ${summary}`}
+              </div>
             </div>
             {elements.map((element) => (
               <button
@@ -157,58 +152,64 @@ export function ReviewScreen({
               >
                 <span className="l">
                   {element.label}
-                  {element.text === null ? (
-                    element.pill === "Suggested missing" || element.pill === "Confirmed missing" ? (
+                  {element.text === null || element.text === "" ? (
+                    element.storedState === "suggested_absent" || element.storedState === "confirmed_absent" ? (
                       <span className="s">Not on the page</span>
                     ) : null
                   ) : (
                     <span className="s">{element.text}</span>
                   )}
                 </span>
-                <span className={pillClass(element.tone)}>{element.pill}</span>
+                <span className={pillClass(element.conflictOpen ? "flag" : element.tone)}>
+                  {element.conflictOpen ? "Pages disagree" : element.pill}
+                </span>
               </button>
             ))}
-          </section>
-          <section className="panel" style={{ marginTop: 20 }} aria-label="Charge lines">
-            <div className="ph">
-              <h2>Charge lines</h2>
-              <div className="side">
-                {lines.length} {lines.length === 1 ? "line" : "lines"}
+            {selected !== null && conflict !== undefined ? (
+              <div className="row">
+                <ConflictPick conflict={conflict} elementKey={selected.key} run={run} busy={busy} onShowPage={showPage} />
               </div>
-            </div>
-            {lines.length === 0 ? <p className="empty">No charge lines were read.</p> : null}
-            {lines.map((line) => (
-              <div key={line.id} className="row">
-                <span className="l mono2">
-                  {line.container}
-                  <span className="s">
-                    {line.from} to {line.to} · {line.days} × {formatAmount(line.rate)}
-                  </span>
-                </span>
-                <span className="line-amount">{formatAmount(line.amount)}</span>
-                <span className={line.grounded === true ? "st good" : line.grounded === false ? "st warn" : "st"}>
-                  {line.grounded === true ? "Grounded" : line.grounded === false ? "Not found on page" : "Not checked"}
-                </span>
-              </div>
-            ))}
+            ) : null}
           </section>
+          <LinesPanel lines={model.lines} liveLineIds={model.liveLineIds} run={run} busy={busy} onShowPage={showPage} />
+          <PiecesPanel pieces={model.pieces} liveLineIds={model.liveLineIds} run={run} busy={busy} onShowPage={showPage} />
+          {model.dismissed.length === 0 && model.pieces.length === 0 ? null : (
+            <DecisionList
+              title="Dismissed pieces"
+              empty="No pieces were dismissed."
+              decisions={model.dismissed}
+              references={[...model.liveLineIds, ...model.pieces.map((piece) => piece.occurrenceId)]}
+              run={run}
+              busy={busy}
+            />
+          )}
+          {model.removed.length === 0 ? null : (
+            <DecisionList
+              title="Removed lines"
+              empty="No lines were removed."
+              decisions={model.removed}
+              references={model.liveLineIds}
+              run={run}
+              busy={busy}
+            />
+          )}
           {reissue === null ? null : <ReissueForm invoiceId={invoiceId} choice={reissue} onMessage={setMessage} />}
         </div>
       </div>
       <DecisionBar
         invoiceId={invoiceId}
-        reviewRevision={reviewRevision}
+        customerId={customerId}
         selected={selected}
-        pageCount={pageCount}
         approved={approved}
-        openCount={openCount}
-        viewed={[...viewed]}
+        ready={model.blockers.length === 0}
         message={message}
         onMessage={setMessage}
         onApprove={async () => {
-          const result = await approveInvoice(invoiceId, [...viewed]);
+          const result = await approveInvoice(invoiceId);
           setMessage(result.message);
         }}
+        run={run}
+        busy={busy}
         printedName={billingParty}
         partyOptions={partyOptions}
         chosenPartyId={chosenPartyId}

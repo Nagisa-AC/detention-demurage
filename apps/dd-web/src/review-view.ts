@@ -70,7 +70,7 @@ const REVIEW_LABELS: Partial<Record<ElementKey, string>> = {
   cert_no_contribution: "Certification: no contribution",
 };
 
-function reviewLabel(key: ElementKey): string {
+export function reviewLabel(key: ElementKey): string {
   return REVIEW_LABELS[key] ?? ELEMENTS[key].label;
 }
 

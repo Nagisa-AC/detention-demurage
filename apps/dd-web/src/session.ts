@@ -4,7 +4,19 @@ import { logRequest } from "./log";
 export const SESSION_COOKIE = "dd_session";
 export const SESSION_TTL_SECONDS = 12 * 60 * 60;
 
-export type Session = { name: string };
+/** sub is the Cognito reviewer id. A cookie from before H2c has none and can only read. */
+export type Session = { name: string; sub: string | null };
+
+export type Reviewer = { name: string; sub: string };
+
+export const SIGN_IN_AGAIN = "Sign in again to review invoices.";
+
+export class ReviewerRequired extends Error {
+  constructor() {
+    super(SIGN_IN_AGAIN);
+    this.name = "ReviewerRequired";
+  }
+}
 
 export class SessionRequired extends Error {
   constructor() {
@@ -73,10 +85,14 @@ export async function clearSessionCookie(): Promise<void> {
   await clearCookie();
 }
 
-export function encodeSession(input: { name: string; exp: number; mfa: boolean }, secret: string): string {
-  const body = Buffer.from(JSON.stringify({ name: input.name, exp: input.exp, mfa: input.mfa }), "utf8").toString(
-    "base64url",
-  );
+export function encodeSession(
+  input: { name: string; sub: string; exp: number; mfa: boolean },
+  secret: string,
+): string {
+  const body = Buffer.from(
+    JSON.stringify({ name: input.name, sub: input.sub, exp: input.exp, mfa: input.mfa }),
+    "utf8",
+  ).toString("base64url");
   return `${body}.${sign(body, secret)}`;
 }
 
@@ -97,7 +113,8 @@ export function openSession(raw: string, secret: string, now = Date.now()): Sess
   if (record.mfa !== true) return null;
   if (typeof record.name !== "string" || record.name.trim() === "" || record.name.length > 200) return null;
   if (typeof record.exp !== "number" || !Number.isFinite(record.exp) || record.exp * 1000 <= now) return null;
-  return { name: record.name };
+  const sub = typeof record.sub === "string" && record.sub.trim() !== "" && record.sub.length <= 200 ? record.sub : null;
+  return { name: record.name, sub };
 }
 
 export async function readSession(now = Date.now()): Promise<Session | null> {
@@ -126,6 +143,20 @@ export async function requireSession(options?: { kind?: "page" | "route"; path?:
   }
   logRequest(path, true);
   return session;
+}
+
+/**
+ * Every review write calls this. The reviewer id comes only from the signed
+ * session cookie, never from a form, header, or URL.
+ */
+export async function requireReviewer(options?: { path?: string }): Promise<Reviewer> {
+  const session = await requireSession({ path: options?.path ?? "review" });
+  return reviewerOf(session);
+}
+
+export function reviewerOf(session: Session): Reviewer {
+  if (session.sub === null) throw new ReviewerRequired();
+  return { name: session.name, sub: session.sub };
 }
 
 function sign(body: string, secret: string): string {

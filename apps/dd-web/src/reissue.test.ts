@@ -72,7 +72,7 @@ describe("reissue links", () => {
     await owner.query(`TRUNCATE TABLE
       "InvoiceUnpaid", "InvoiceReissue", "DocumentConflict", "ContainerEvent", "EvidenceTrip", "Evidence",
       "ChargeAllocation", "ContainerTrip", "Shipment",
-      "FindingAuthorization", "PageAcknowledgement", "ElementConflictPick",
+      "FindingAuthorization", "PageAcknowledgement", "ElementConflictPick", "HeaderFieldEvent",
       "ReportExport", "Finding", "FindingStatus", "ProcessingRun",
       "ChargeLineVersion", "ChargeLineOrigin", "ElementValueVersion", "ElementValueOrigin",
       "ChargeLine", "ElementValue", "Invoice",
@@ -687,11 +687,30 @@ describe("reissue links", () => {
         [statusId],
       );
       expect(authorized.rows[0]?.amount).toMatch(/^\d+\.\d{2}$/);
+      // Review edits need an extract-v1 read. This fixture invoice has none, so give it one page.
+      await owner.query(
+        `UPDATE "Invoice" SET extraction_record = $2::jsonb WHERE id = $1`,
+        [other.invoiceId, JSON.stringify({
+          extraction_policy: "extract-v1",
+          extraction_id: randomUUID(),
+          page_set: { complete: true, pages: [1], pdf_page_count: 1, missing: [], duplicate: [], out_of_range: [] },
+        })],
+      );
       await app.query(`SELECT apply_line_edits($1::uuid, $2::jsonb)`, [
         world.customerId,
         JSON.stringify({
+          actor: "Ada",
+          reviewer_sub: "sub-ada",
           expected: [{ invoice_id: other.invoiceId, review_revision: Number(revision) }],
-          updates: [{ invoice_id: other.invoiceId, line_id: lineId, amount: "1.00", days: 1 }],
+          updates: [{
+            invoice_id: other.invoiceId,
+            line_id: lineId,
+            amount: "1.00",
+            amount_page: 1,
+            days: 1,
+            days_page: 1,
+            verification: "correct",
+          }],
           retire: [],
           insert: [],
         }),

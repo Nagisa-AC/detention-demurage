@@ -7,6 +7,7 @@ import { ReviewScreen } from "./app/(signed-in)/review/review-screen";
 import type { FindingDetail, FindingsBoard, FindingsTableRow } from "./findings-data";
 import { setLog } from "./log";
 import { encodeSession, setCookieReader } from "./session";
+import { emptyScreenModel } from "./review-screen-fixture";
 
 const found = vi.hoisted(() => ({ detail: null as FindingDetail | null }));
 
@@ -40,7 +41,7 @@ beforeEach(() => {
   delete process.env.DATABASE_URL;
   process.env.DD_SESSION_SECRET = SECRET;
   setLog(() => undefined);
-  const token = encodeSession({ name: "Ada", exp: Math.floor(Date.now() / 1000) + 3600, mfa: true }, SECRET);
+  const token = encodeSession({ name: "Ada", sub: "sub-ada", exp: Math.floor(Date.now() / 1000) + 3600, mfa: true }, SECRET);
   setCookieReader(async () => token);
   found.detail = finding();
 });
@@ -74,7 +75,6 @@ describe("reaching an approved invoice", () => {
     const review = renderToStaticMarkup(
       createElement(ReviewScreen, {
         invoiceId,
-        reviewRevision: "0",
         customerId,
         customer: "Harbor",
         invoiceNumber: "SYN-1006",
@@ -84,9 +84,9 @@ describe("reaching an approved invoice", () => {
         total: "100.00",
         currency: "USD",
         position: "Approved",
-        openCount: 0,
         elements: [],
-        lines: [],
+        model: emptyScreenModel(),
+        signInAgain: null,
         approved: true,
         partyOptions: [],
         chosenPartyId: "sample_line",

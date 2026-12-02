@@ -1,13 +1,15 @@
 import { notFound } from "next/navigation";
-import { ReviewError } from "dd-core";
+import { ELEMENT_KEYS } from "dd-core";
 import { readReissueChoice } from "../../../../reissue";
 import { readBillingChoice, readInvoice, readQueue, withReviewDb } from "../../../../review-data";
 import { formatAmount, sumAmounts } from "../../../../review-format";
-import { presentReview } from "../../../../review-view";
-import { requireSession } from "../../../../session";
+import { screenModel } from "../../../../review-screen-model";
+import { readReviewState } from "../../../../review-state";
+import { reviewLabel } from "../../../../review-view";
+import { SIGN_IN_AGAIN, requireSession } from "../../../../session";
 import { shellFrame } from "../../../../shell-frame";
 import { Shell } from "../../../../shell";
-import { ReviewScreen } from "../review-screen";
+import { ReviewScreen, type ScreenElement } from "../review-screen";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -22,34 +24,38 @@ export default async function InvoiceReviewPage({ params }: { params: Promise<{ 
     const queue = await readQueue(sql);
     const billing = await readBillingChoice(sql, invoice);
     const reissue = invoice.approved ? await readReissueChoice(sql, invoice.id) : null;
-    return { invoice, queue, billing, reissue };
+    // A session from before reviewer ids can read, but its acknowledgements are empty and every write asks to sign in again.
+    const state = await readReviewState(sql, invoice.id, session.sub ?? "");
+    return { invoice, queue, billing, reissue, state };
   });
-  if (loaded === null) notFound();
-  const { invoice, queue, billing, reissue } = loaded;
-  let replay: ReturnType<typeof presentReview>;
-  try {
-    replay = presentReview({
-      documentHash: invoice.documentHash,
-      header: {
-        invoiceNumber: invoice.invoiceNumber,
-        billingParty: invoice.billingParty,
-        billedParty: invoice.billedParty,
-        currency: invoice.currency,
-        pageCount: invoice.pageCount,
+  if (loaded === null || loaded.state === null) notFound();
+  const { invoice, queue, billing, reissue, state } = loaded;
+  const model = screenModel(state);
+  const conflicts = new Map(model.conflicts.map((conflict) => [conflict.key, conflict]));
+  const elements: ScreenElement[] = ELEMENT_KEYS.flatMap((key) => {
+    const field = model.elements[key];
+    if (field === undefined) return [];
+    const conflict = conflicts.get(key);
+    const conflictOpen = conflict !== undefined && conflict.picked === null;
+    return [
+      {
+        key,
+        label: reviewLabel(key),
+        pill: field.label,
+        tone: field.tone,
+        needsDecision: field.open || conflictOpen,
+        text: field.state === "confirmed_absent" ? null : field.value === "" ? null : field.value,
+        page: field.state === "confirmed_absent" ? null : field.page,
+        storedState: field.state,
+        canVerify: field.canVerify,
+        conflictOpen,
       },
-      rows: invoice.rows,
-      decisions: invoice.decisions,
-    });
-  } catch (error) {
-    if (error instanceof ReviewError) {
-      return (
-        <Shell session={session} active="review" theme={frame.theme} waiting={frame.waiting}>
-          <p className="empty">This invoice cannot be reviewed.</p>
-        </Shell>
-      );
-    }
-    throw error;
-  }
+    ];
+  });
+  elements.sort((left, right) => {
+    if (left.needsDecision !== right.needsDecision) return left.needsDecision ? -1 : 1;
+    return ELEMENT_KEYS.indexOf(left.key as (typeof ELEMENT_KEYS)[number]) - ELEMENT_KEYS.indexOf(right.key as (typeof ELEMENT_KEYS)[number]);
+  });
   const index = queue.invoices.findIndex((item) => item.id === invoice.id);
   const position = invoice.approved
     ? "Approved"
@@ -65,7 +71,6 @@ export default async function InvoiceReviewPage({ params }: { params: Promise<{ 
     <Shell session={session} active="review" theme={frame.theme} waiting={frame.waiting}>
       <ReviewScreen
         invoiceId={invoice.id}
-        reviewRevision={invoice.reviewRevision}
         customerId={invoice.customerId}
         customer={invoice.customer}
         invoiceNumber={invoice.invoiceNumber}
@@ -75,9 +80,9 @@ export default async function InvoiceReviewPage({ params }: { params: Promise<{ 
         total={total}
         currency={invoice.currency}
         position={position}
-        openCount={replay.openCount}
-        elements={replay.elements}
-        lines={invoice.lines}
+        elements={elements}
+        model={model}
+        signInAgain={session.sub === null ? SIGN_IN_AGAIN : null}
         approved={invoice.approved}
         partyOptions={billing.options}
         chosenPartyId={billing.chosenPartyId}

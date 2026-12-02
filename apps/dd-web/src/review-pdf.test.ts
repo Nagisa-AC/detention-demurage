@@ -98,7 +98,7 @@ describe("document key", () => {
 });
 
 function cookie(): string {
-  return encodeSession({ name: "Ibrahim", exp: Math.floor(Date.now() / 1000) + 3600, mfa: true }, SECRET);
+  return encodeSession({ name: "Ibrahim", sub: "sub-reviewer", exp: Math.floor(Date.now() / 1000) + 3600, mfa: true }, SECRET);
 }
 
 function recordingSource(storedKey: string, bytes = new Uint8Array([1])): PdfSource & {

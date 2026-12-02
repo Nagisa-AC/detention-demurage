@@ -528,6 +528,14 @@ function presentElement(
   return element;
 }
 
+/**
+ * A staff-entered element value, checked by type. text is what staff typed;
+ * value is the normalized form the database checks again. Text-only elements have no value.
+ */
+export function reviewElementValue(key: ElementKey, raw: string, currency?: string): { text: string; value?: string } {
+  return parseReviewValue(key, raw, undefined, currency);
+}
+
 function parseReviewValue(
   key: ElementKey,
   raw: string,

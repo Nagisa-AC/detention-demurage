@@ -97,6 +97,12 @@ model Invoice {
   approvedAt    DateTime? @map("approved_at") @db.Timestamptz(6)
   /// Verification of invoice number, billing party, billed party, and currency.
   headerVerification Json @default("{}") @map("header_verification") @db.JsonB
+  /// The four header values and pages as extracted. Written by store_extraction. A trigger refuses any change.
+  headerOrigin  Json      @map("header_origin") @db.JsonB
+  /// The unresolved line pieces as stitched. Written by store_extraction. A trigger refuses any change.
+  fragmentsOrigin Json    @map("fragments_origin") @db.JsonB
+  /// Append-only dismissals, removals, restores, and repoints. Written by apply_line_edits.
+  fragmentDecisions Json  @default("[]") @map("fragment_decisions") @db.JsonB
   /// Null when the billing party is not in this customer's config.
   billerId      String?   @map("biller_id") @db.Uuid
   /// Starts at 0. A review function increments it once per invoice it changes.
@@ -110,6 +116,7 @@ model Invoice {
   chargeLines   ChargeLine[]
   conflictPicks ElementConflictPick[]
   pageAcknowledgements PageAcknowledgement[]
+  headerFieldEvents HeaderFieldEvent[]
   runs          ProcessingRun[]
   findings        Finding[]
   findingStatuses FindingStatus[]
@@ -813,12 +820,40 @@ model ElementConflictPick {
   page       Int
   value      String
   pickedAt   DateTime @default(now()) @map("picked_at") @db.Timestamptz(6)
+  /// Required on new picks by a NOT VALID check.
+  reason       String?
+  pickedBy     String? @map("picked_by")
+  pickedByName String? @map("picked_by_name")
 
   invoice Invoice @relation(fields: [invoiceId, customerId], references: [id, customerId], onDelete: Restrict, onUpdate: Restrict)
 
   @@unique([invoiceId, elementKey])
   @@index([customerId])
   @@map("ElementConflictPick")
+}
+
+/// One header verify or correct. Append-only. Written by apply_line_edits.
+model HeaderFieldEvent {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId     String   @map("customer_id") @db.Uuid
+  invoiceId      String   @map("invoice_id") @db.Uuid
+  field          String
+  action         String
+  oldValue       String?  @map("old_value")
+  newValue       String   @map("new_value")
+  oldPage        Int?     @map("old_page")
+  newPage        Int      @map("new_page")
+  snapshot       Json     @db.JsonB
+  reviewerSub    String   @map("reviewer_sub")
+  reviewerName   String   @map("reviewer_name")
+  at             DateTime @default(dbgenerated("clock_timestamp()")) @db.Timestamptz(6)
+  reviewRevision BigInt   @map("review_revision")
+
+  invoice Invoice @relation(fields: [invoiceId, customerId], references: [id, customerId], onDelete: Restrict, onUpdate: Restrict)
+
+  @@index([customerId])
+  @@index([invoiceId])
+  @@map("HeaderFieldEvent")
 }
 
 /// One reviewer acknowledgement of one extraction page. Written by acknowledge_invoice_page.

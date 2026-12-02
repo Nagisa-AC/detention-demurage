@@ -21,12 +21,10 @@ import {
 import { readFindingMismatches } from "./finding-status";
 import {
   approvalDecision,
-  buildDecision,
   manualEntries,
   readDecisions,
   rereadNotes,
   reviewQueue,
-  type DecisionCommand,
   type FinishedRun,
   type ManualDocument,
   type QueueInvoice,
@@ -88,7 +86,6 @@ type HeaderRow = {
 };
 
 const NOT_FOUND = "That invoice was not found.";
-const STALE_INVOICE = "This invoice changed. Reload it and try again.";
 const NO_SETTINGS = "This customer has no settings.";
 const NO_PARTY = "Choose a billing party before approving.";
 const NOT_IN_SETTINGS = "That billing party is not in the current settings.";
@@ -228,70 +225,9 @@ export async function readInvoice(sql: ReviewSql, invoiceId: string): Promise<Lo
   return loadBody(sql, invoiceId, row);
 }
 
-export async function recordDecision(
-  sql: ReviewSql,
-  input: { invoiceId: string; actor: string; at: string; expectedRevision: number; command: DecisionCommand },
-): Promise<{ ok: true } | { ok: false; message: string }> {
-  if (!Number.isInteger(input.expectedRevision) || input.expectedRevision < 0) {
-    return { ok: false, message: STALE_INVOICE };
-  }
-  try {
-    await sql.query("BEGIN");
-    const header = await sql.query<HeaderRow>(
-      `SELECT i.customer_id, i.invoice_number, i.billing_party, i.billed_party, i.currency,
-              i.invoice_date::text AS invoice_date, i.page_count, i.review_revision::text AS review_revision, invoice_is_approved(i.customer_id, i.id) AS approved,
-              c.display_name, d.sha256
-       FROM "Invoice" i
-       JOIN "Customer" c ON c.id = i.customer_id
-       JOIN "Document" d ON d.id = i.document_id
-       WHERE i.id = $1`,
-      [input.invoiceId],
-    );
-    const row = header.rows[0];
-    if (row === undefined) {
-      await sql.query("ROLLBACK");
-      return { ok: false, message: NOT_FOUND };
-    }
-    const body = await loadBody(sql, input.invoiceId, row);
-    const decision = buildDecision({
-      documentHash: body.documentHash,
-      header: headerOf(body),
-      rows: body.rows,
-      prior: body.decisions,
-      approved: body.approved,
-      actor: input.actor,
-      at: input.at,
-      command: input.command,
-    });
-    const written = elementWrite(decision);
-    await sql.query(
-      `SELECT record_element_state($1::uuid, $2::uuid, $3::bigint, $4, $5, $6, $7, $8, $9, $10)`,
-      [
-        body.customerId,
-        input.invoiceId,
-        input.expectedRevision,
-        input.command.key,
-        written.state,
-        written.text,
-        written.value,
-        written.page,
-        input.actor,
-        input.at,
-      ],
-    );
-    await sql.query("COMMIT");
-    return { ok: true };
-  } catch (error) {
-    await rollback(sql);
-    const message = decisionMessage(error);
-    if (message !== null) return { ok: false, message };
-    throw error;
-  }
-}
-
 export async function recordApproval(
   sql: ReviewSql,
-  input: { invoiceId: string; actor: string; at: string; acknowledgedPages: readonly number[] },
+  input: { invoiceId: string; actor: string; reviewerSub: string; at: string },
 ): Promise<{ ok: true } | { ok: false; message: string }> {
   if (approvalPaused()) return { ok: false, message: APPROVAL_PAUSED };
   try {
@@ -302,13 +238,21 @@ export async function recordApproval(
       return { ok: false, message: NOT_FOUND };
     }
     const body = await loadBody(sql, input.invoiceId, locked);
+    // The pages come from this reviewer's saved acknowledgements, never from the browser.
+    const acknowledged = await sql.query<{ page: number }>(
+      `SELECT a.page FROM "PageAcknowledgement" a
+       JOIN "Invoice" i ON i.id = a.invoice_id
+       WHERE a.invoice_id = $1::uuid AND a.reviewer_sub = $2
+         AND a.extraction_id::text = i.extraction_record->>'extraction_id'`,
+      [input.invoiceId, input.reviewerSub],
+    );
     const decision = approvalDecision({
       documentHash: body.documentHash,
       header: headerOf(body),
       rows: body.rows,
       prior: body.decisions,
       approved: body.approved,
-      acknowledgedPages: input.acknowledgedPages,
+      acknowledgedPages: acknowledged.rows.map((row) => row.page),
       actor: input.actor,
       at: input.at,
     });
@@ -488,27 +432,6 @@ async function loadBody(sql: ReviewSql, invoiceId: string, row: HeaderRow): Prom
     decisions,
     approved: row.approved === true,
   };
-}
-
-function elementWrite(decision: SavedDecision): { state: string; text: string | null; value: string | null; page: number | null } {
-  if (decision.outcome === "confirmed_absent") {
-    return { state: "confirmed_absent", text: null, value: null, page: null };
-  }
-  if (decision.outcome === "present" || decision.outcome === "unreadable") {
-    return {
-      state: decision.outcome,
-      text: decision.text ?? null,
-      value: decision.value ?? null,
-      page: decision.page,
-    };
-  }
-  throw new ReviewError("That decision is not an element.");
-}
-
-function decisionMessage(error: unknown): string | null {
-  if (error instanceof ReviewError) return error.message;
-  if (error instanceof Error && error.message.includes(STALE_INVOICE)) return STALE_INVOICE;
-  return null;
 }
 
 async function insertDecision(

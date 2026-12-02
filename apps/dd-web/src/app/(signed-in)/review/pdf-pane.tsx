@@ -4,6 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { matchingIndexes } from "../../../review-format";
 
+const ATTESTATION = "Marking a page reviewed is your statement that you checked it. It is not proof that it was read.";
+
 const documents = new Map<string, Promise<PDFDocumentProxy>>();
 
 export function PdfPane({
@@ -13,8 +15,7 @@ export function PdfPane({
   query,
   queries,
   onPage,
-  onViewed,
-  viewedCount,
+  review,
   caption,
 }: {
   url: string;
@@ -23,19 +24,17 @@ export function PdfPane({
   query: string;
   queries?: readonly string[];
   onPage: (page: number) => void;
-  onViewed: (page: number) => void;
-  viewedCount: number;
+  /** The reviewer's own page acknowledgements. Viewing a page records nothing. */
+  review?: { reviewed: readonly number[]; total: number; busy: boolean; onMark: (page: number) => void };
   caption?: string;
 }) {
   const frameRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const layerRef = useRef<HTMLDivElement>(null);
-  const onViewedRef = useRef(onViewed);
   const [failed, setFailed] = useState(false);
   const [width, setWidth] = useState(0);
   const [zoom, setZoom] = useState<number | null>(null);
-  const every = viewedCount === pageCount;
-  onViewedRef.current = onViewed;
+  const marked = review?.reviewed.includes(page) === true;
 
   useEffect(() => {
     const frame = frameRef.current;
@@ -59,11 +58,7 @@ export function PdfPane({
     setFailed(false);
     const wanted = queries ?? [query];
     const drawing = drawPage(canvas, layer, url, page, wanted, width, setZoom);
-    drawing.done
-      .then(() => {
-        if (!drawing.cancelled()) onViewedRef.current(page);
-      })
-      .catch(() => {
+    drawing.done.catch(() => {
         if (!drawing.cancelled()) setFailed(true);
       });
     return () => drawing.cancel();
@@ -76,7 +71,8 @@ export function PdfPane({
           ‹ Prev
         </button>
         <span>
-          Page {page} of {pageCount} · {every ? "every page viewed" : `${viewedCount} of ${pageCount} viewed`}
+          Page {page} of {pageCount}
+          {review === undefined ? "" : ` · Reviewed ${review.reviewed.length} of ${review.total} pages`}
         </span>
         <button type="button" className="btn ghost" onClick={() => onPage(page + 1)} disabled={page >= pageCount}>
           Next ›
@@ -90,6 +86,19 @@ export function PdfPane({
           <div ref={layerRef} className="textLayer" />
         </div>
       </div>
+      {review === undefined ? null : (
+        <div className="toolbar">
+          <button
+            type="button"
+            className={marked ? "btn ghost" : "btn"}
+            disabled={marked || review.busy}
+            onClick={() => review.onMark(page)}
+          >
+            {marked ? `Page ${page} reviewed` : `Mark page ${page} reviewed`}
+          </button>
+          <span>{ATTESTATION}</span>
+        </div>
+      )}
       <p className="cap">{caption ?? "A blue outline marks where the selected value was read."}</p>
     </div>
   );

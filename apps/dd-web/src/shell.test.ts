@@ -43,7 +43,7 @@ afterEach(() => {
 });
 
 function useSession(name: string): void {
-  const token = encodeSession({ name, exp: Math.floor(Date.now() / 1000) + 3600, mfa: true }, SECRET);
+  const token = encodeSession({ name, sub: `sub-${name}`, exp: Math.floor(Date.now() / 1000) + 3600, mfa: true }, SECRET);
   setCookieReader(async () => token);
 }
 

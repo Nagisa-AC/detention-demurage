@@ -1,36 +1,45 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { APPROVAL_PAUSED, ELEMENT_KEYS, approvalPaused, type ElementKey } from "dd-core";
+import { APPROVAL_PAUSED, approvalPaused } from "dd-core";
 import { allocateInvoice } from "../../../allocate";
 import { logAllocateFailure } from "../../../log";
 import { saveReissueChoice } from "../../../reissue";
-import { recordApproval, recordBillingParty, recordDecision, withReviewDb } from "../../../review-data";
+import { acknowledgePage, parseReviewCommand, runReviewCommand } from "../../../review-actions";
+import { recordApproval, recordBillingParty, withReviewDb } from "../../../review-data";
 import { runChecksForInvoice } from "../../../rules-run";
-import type { DecisionCommand } from "../../../review-view";
-import { requireSession } from "../../../session";
+import { ReviewerRequired, SIGN_IN_AGAIN, requireReviewer, requireSession, type Reviewer } from "../../../session";
 
 export type ReviewActionState = { message: string };
 
 const NOT_CONFIGURED = "The database is not configured.";
 const NOT_SAVED = "The decision could not be saved.";
 
-export async function decideElement(
-  _previous: ReviewActionState,
-  formData: FormData,
+/**
+ * Runs one review action for the signed-in reviewer. The reviewer comes from the session only.
+ * The command is checked again here and in the database.
+ */
+export async function reviewAction(
+  invoiceId: string,
+  reviewRevision: string,
+  command: unknown,
 ): Promise<ReviewActionState> {
-  const session = await requireSession({ path: "/review/decision" });
-  const invoiceId = text(formData, "invoiceId");
-  const command = commandOf(formData);
-  if (command === null) return { message: "That element is not on the invoice." };
-  const expectedRevision = Number(text(formData, "reviewRevision"));
-  if (!Number.isInteger(expectedRevision) || expectedRevision < 0) {
+  let reviewer: Reviewer;
+  try {
+    reviewer = await requireReviewer({ path: "/review/action" });
+  } catch (error) {
+    if (error instanceof ReviewerRequired) return { message: SIGN_IN_AGAIN };
+    throw error;
+  }
+  const parsed = parseReviewCommand(command);
+  if (parsed === null) return { message: "That review action is not known." };
+  const expectedRevision = Number(reviewRevision);
+  if (!/^\d+$/.test(reviewRevision) || !Number.isSafeInteger(expectedRevision)) {
     return { message: "This invoice changed. Reload it and try again." };
   }
-  const at = new Date().toISOString();
   try {
     const result = await withReviewDb((sql) =>
-      recordDecision(sql, { invoiceId, actor: session.name, at, expectedRevision, command }),
+      runReviewCommand(sql, { invoiceId, reviewer, expectedRevision, command: parsed }),
     );
     if (result === null) return { message: NOT_CONFIGURED };
     if (!result.ok) return { message: result.message };
@@ -42,16 +51,39 @@ export async function decideElement(
   return { message: "" };
 }
 
-export async function approveInvoice(
-  invoiceId: string,
-  acknowledgedPages: readonly number[],
-): Promise<ReviewActionState> {
+/** Records that this reviewer checked one page of the current extraction. */
+export async function markPageReviewed(invoiceId: string, page: number): Promise<ReviewActionState> {
+  let reviewer: Reviewer;
+  try {
+    reviewer = await requireReviewer({ path: "/review/page" });
+  } catch (error) {
+    if (error instanceof ReviewerRequired) return { message: SIGN_IN_AGAIN };
+    throw error;
+  }
+  try {
+    const result = await withReviewDb((sql) => acknowledgePage(sql, { invoiceId, reviewer, page }));
+    if (result === null) return { message: NOT_CONFIGURED };
+    if (!result.ok) return { message: result.message };
+  } catch {
+    return { message: NOT_SAVED };
+  }
+  revalidatePath(`/review/${invoiceId}`);
+  return { message: "" };
+}
+
+export async function approveInvoice(invoiceId: string): Promise<ReviewActionState> {
   if (approvalPaused()) return { message: APPROVAL_PAUSED };
-  const session = await requireSession({ path: "/review/approve" });
+  let reviewer: Reviewer;
+  try {
+    reviewer = await requireReviewer({ path: "/review/approve" });
+  } catch (error) {
+    if (error instanceof ReviewerRequired) return { message: SIGN_IN_AGAIN };
+    throw error;
+  }
   const at = new Date().toISOString();
   try {
     const result = await withReviewDb((sql) =>
-      recordApproval(sql, { invoiceId, actor: session.name, at, acknowledgedPages }),
+      recordApproval(sql, { invoiceId, actor: reviewer.name, reviewerSub: reviewer.sub, at }),
     );
     if (result === null) return { message: NOT_CONFIGURED };
     if (!result.ok) return { message: result.message };
@@ -125,27 +157,4 @@ export async function setBillingParty(
   revalidatePath("/review");
   revalidatePath(`/review/${invoiceId}`);
   return { message: "" };
-}
-
-function commandOf(formData: FormData): DecisionCommand | null {
-  const key = text(formData, "elementKey");
-  if (!isElementKey(key)) return null;
-  const kind = text(formData, "command");
-  if (kind === "confirm_missing") return { kind, key };
-  if (kind === "keep") return { kind, key };
-  if (kind === "mark_present") {
-    const page = Number(text(formData, "page"));
-    return { kind, key, page, text: text(formData, "text") };
-  }
-  if (kind === "correct") return { kind, key, text: text(formData, "text") };
-  return null;
-}
-
-function text(formData: FormData, name: string): string {
-  const value = formData.get(name);
-  return typeof value === "string" ? value : "";
-}
-
-function isElementKey(value: string): value is ElementKey {
-  return (ELEMENT_KEYS as readonly string[]).includes(value);
 }
