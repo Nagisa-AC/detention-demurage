@@ -351,6 +351,12 @@
   padding: 16px 18px;
 }
 
+/* Only the contrast table scrolls sideways on a narrow screen, not the page. */
+.ratiosWrap {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
 .ratios {
   width: 100%;
   margin: 0;

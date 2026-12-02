@@ -1,9 +1,9 @@
-import type { AnchorHTMLAttributes, HTMLAttributes, ReactNode } from "react";
+import type { HTMLAttributes, ReactNode } from "react";
+import type { LinkComponent, LinkComponentProps } from "./link";
 import { Logo } from "./logo";
 import styles from "./styles";
 
-export type HeaderLink = Omit<AnchorHTMLAttributes<HTMLAnchorElement>, "children"> & {
-  href: string;
+export type HeaderLink = Omit<LinkComponentProps, "children"> & {
   label: string;
   current?: boolean;
   count?: number;
@@ -20,16 +20,19 @@ export type HeaderProps = Omit<HTMLAttributes<HTMLElement>, "children"> & {
   signOutAction: string | ((formData: FormData) => void | Promise<void>);
   /** Extra items before the name, such as an upload link. */
   extra?: ReactNode;
+  /** Renders each nav link instead of a plain <a>, for example next/link. */
+  linkComponent?: LinkComponent;
 };
 
 /** The navy bar: logo, nav links with the current page marked, and the user area. */
-export function Header({ label, links, userName, signOutAction, extra, className, ...rest }: HeaderProps) {
+export function Header({ label, links, userName, signOutAction, extra, linkComponent, className, ...rest }: HeaderProps) {
+  const Link = linkComponent ?? "a";
   return (
     <header {...rest} className={[styles.header, className].filter(Boolean).join(" ")}>
       {label === undefined ? <Logo variant="on-dark" /> : <Logo variant="on-dark" label={label} />}
       <nav className={styles.headerNav} aria-label="Main">
         {links.map(({ label: text, current = false, count, badge, className: linkClass, ...link }) => (
-          <a
+          <Link
             key={link.href}
             {...link}
             className={[styles.headerLink, linkClass].filter(Boolean).join(" ")}
@@ -38,7 +41,7 @@ export function Header({ label, links, userName, signOutAction, extra, className
             {text}
             {count === undefined ? null : <span className={styles.navCount}>{count}</span>}
             {badge}
-          </a>
+          </Link>
         ))}
       </nav>
       <div className={styles.headerUser}>

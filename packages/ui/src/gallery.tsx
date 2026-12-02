@@ -386,37 +386,39 @@ function ContrastTable() {
       <Eyebrow>Contrast</Eyebrow>
       <h1 className={styles.display}>Every pair</h1>
       <p className={styles.lede}>Text needs 4.5. A control boundary needs 3. Dividers stay the drawn line color.</p>
-      <table className={styles.ratios}>
-        <caption className={styles.lede}>Ratio of every recorded pair.</caption>
-        <thead>
-          <tr>
-            <th>Pair</th>
-            <th>Sample</th>
-            <th>Ratio</th>
-            <th>Needs</th>
-            <th>Note</th>
-          </tr>
-        </thead>
-        <tbody>
-          {pairs.map((pair) => {
-            const ratio = contrast(pair.fg, pair.bg);
-            const minimum = requiredRatio(pair.kind);
-            return (
-              <tr key={pair.name}>
-                <td>{pair.name}</td>
-                <td>
-                  <span className={styles.swatch} style={{ color: pair.fg, background: pair.bg }}>
-                    Sample
-                  </span>
-                </td>
-                <td>{formatRatio(ratio)}</td>
-                <td>{minimum === null ? "Shown" : minimum.toFixed(1)}</td>
-                <td>{pair.note}</td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
+      <div className={styles.ratiosWrap}>
+        <table className={styles.ratios}>
+          <caption className={styles.lede}>Ratio of every recorded pair.</caption>
+          <thead>
+            <tr>
+              <th>Pair</th>
+              <th>Sample</th>
+              <th>Ratio</th>
+              <th>Needs</th>
+              <th>Note</th>
+            </tr>
+          </thead>
+          <tbody>
+            {pairs.map((pair) => {
+              const ratio = contrast(pair.fg, pair.bg);
+              const minimum = requiredRatio(pair.kind);
+              return (
+                <tr key={pair.name}>
+                  <td>{pair.name}</td>
+                  <td>
+                    <span className={styles.swatch} style={{ color: pair.fg, background: pair.bg }}>
+                      Sample
+                    </span>
+                  </td>
+                  <td>{formatRatio(ratio)}</td>
+                  <td>{minimum === null ? "Shown" : minimum.toFixed(1)}</td>
+                  <td>{pair.note}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
     </section>
   );
 }

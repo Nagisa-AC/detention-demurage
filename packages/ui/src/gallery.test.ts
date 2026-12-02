@@ -146,6 +146,14 @@ describe("hover", () => {
   });
 });
 
+describe("contrast table", () => {
+  it("sits in its own scroll container, so a narrow screen scrolls the table, not the page", () => {
+    const html = renderToStaticMarkup(createElement(Gallery));
+    expect(html).toMatch(/<div class="_?ratiosWrap(_[a-z0-9]+)?"><table class="_?ratios(_[a-z0-9]+)?">/);
+    expect(css).toMatch(/\.ratiosWrap\s*\{[^}]*overflow-x:\s*auto/);
+  });
+});
+
 describe("css variables", () => {
   it("reads only variables the theme defines", () => {
     const known = new Set<string>([...Object.values(cssVarNames), "--tm-font-sans", "--tm-font-serif"]);

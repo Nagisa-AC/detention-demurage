@@ -6,6 +6,7 @@ export { Eyebrow } from "./eyebrow";
 export { Field, textTypes, type FieldProps, type TextType } from "./field";
 export { Gallery } from "./gallery";
 export { Header, type HeaderLink, type HeaderProps } from "./header";
+export type { LinkComponent, LinkComponentProps } from "./link";
 export { Logo } from "./logo";
 export { Money } from "./money";
 export { Notice, type NoticeProps, type NoticeTone } from "./notice";

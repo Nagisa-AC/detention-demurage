@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { act, createElement, type ReactNode } from "react";
+import { act, createElement, type AnchorHTMLAttributes, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Button } from "./button";
 import { Field, textTypes, type TextType } from "./field";
 import { Header } from "./header";
+import type { LinkComponent } from "./link";
 import { Notice } from "./notice";
 import { PageTitle } from "./page-title";
 import { Segmented } from "./segmented";
@@ -288,6 +289,71 @@ describe("Header", () => {
     const signOut = one<HTMLButtonElement>(form, "button");
     expect(signOut.type).toBe("submit");
     expect(signOut.textContent).toBe("Sign out");
+  });
+});
+
+describe("custom link component", () => {
+  // Stands in for next/link: renders its own anchor and records every prop it was given.
+  const received: Record<string, unknown>[] = [];
+  const CustomLink: LinkComponent = (props: AnchorHTMLAttributes<HTMLAnchorElement> & { href: string }) => {
+    received.push({ ...props });
+    return createElement("a", { ...props, "data-custom-link": "yes" });
+  };
+
+  // next/link must fit the prop type, so the apps can pass it as is.
+  const nextLinkFits: LinkComponent = null as unknown as typeof import("next/link").default;
+  void nextLinkFits;
+
+  afterEach(() => {
+    received.length = 0;
+  });
+
+  it("renders Header links through it, with href, class, aria-current, and native props", () => {
+    const view = render(
+      createElement(Header, {
+        links: [
+          { href: "/customers", label: "Customers", current: true },
+          { href: "/review", label: "Review queue", count: 1, target: "_self", "aria-label": "Review queue, 1 waiting" },
+        ],
+        userName: "Dana",
+        signOutAction: "/sign-out",
+        linkComponent: CustomLink,
+      }),
+    );
+    const links = all<HTMLAnchorElement>(one(view, "nav"), "a");
+    expect(links.map((link) => link.getAttribute("data-custom-link"))).toEqual(["yes", "yes"]);
+    expect(links.map((link) => link.getAttribute("href"))).toEqual(["/customers", "/review"]);
+    expect(links.map((link) => link.getAttribute("aria-current"))).toEqual(["page", null]);
+    expect(links.map((link) => link.className)).toEqual([styles.headerLink, styles.headerLink]);
+    expect(links[1]?.getAttribute("target")).toBe("_self");
+    expect(links[1]?.getAttribute("aria-label")).toBe("Review queue, 1 waiting");
+    expect(links[1]?.textContent).toBe("Review queue1");
+    expect(received[0]).toMatchObject({ href: "/customers", "aria-current": "page", className: styles.headerLink });
+  });
+
+  it("renders TabLinks through it, with href, class, aria-current, and native props", () => {
+    const view = render(
+      createElement(TabLinks, {
+        label: "Container record",
+        links: [
+          { href: "/record", label: "Record", current: true },
+          { href: "/invoices", label: "Invoices", count: 3, className: "extra" },
+        ],
+        linkComponent: CustomLink,
+      }),
+    );
+    const links = all<HTMLAnchorElement>(one(view, "nav"), "a");
+    expect(links.map((link) => link.getAttribute("data-custom-link"))).toEqual(["yes", "yes"]);
+    expect(links.map((link) => link.getAttribute("href"))).toEqual(["/record", "/invoices"]);
+    expect(links.map((link) => link.getAttribute("aria-current"))).toEqual(["page", null]);
+    expect(links[1]?.className).toBe(`${styles.tabLink} extra`);
+    expect(received[0]).toMatchObject({ href: "/record", "aria-current": "page", className: styles.tabLink });
+  });
+
+  it("uses a plain anchor when no link component is given", () => {
+    const view = render(createElement(TabLinks, { label: "Record", links: [{ href: "/record", label: "Record" }] }));
+    expect(one<HTMLAnchorElement>(view, "a").getAttribute("data-custom-link")).toBeNull();
+    expect(received).toEqual([]);
   });
 });
 
