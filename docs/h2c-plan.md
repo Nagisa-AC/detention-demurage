@@ -4,60 +4,70 @@ Plan only. No code in this pull.
 
 H2a and H2b are merged and deployed. The database can store and enforce a proper review, but staff have no screens to do it, so approval is still frozen in two places: `approvalPaused()` in `packages/dd-core/src/rules/moneyPolicy.ts`, and the first-line `RAISE` in `approve_invoice` (`20261202140000_review_approval`). H2c builds the staff actions and then lifts the freeze.
 
-This plan was written after reading `docs/h2b-plan.md` (including its "Notes for H2c"), the review screens under `apps/dd-web/src/app/(signed-in)/review/`, `review-data.ts`, `review-ready.ts`, `finding-status.ts`, the session code, and the functions in `20261202120000_review_storage` and `20261202140000_review_approval`.
+This plan was written after reading `docs/h2b-plan.md` (including its "Notes for H2c"), the review screens under `apps/dd-web/src/app/(signed-in)/review/`, `review-data.ts`, `review-ready.ts`, `finding-status.ts`, `allocate.ts`, `billing-party.ts`, `findings-data.ts`, `screen-data.ts`, the worker's `report/load.ts`, the session code, and the functions in `20261202120000_review_storage` and `20261202140000_review_approval`.
 
 Out of scope: re-reading old invoices (H4), report and portal invoice identity (H3), tenant keys (H5), the date convention, and any reskin.
 
+## Revision 2
+
+The architecture, the three-pull split, and the seven decisions in section 18 are approved. This revision adds:
+
+- the exact current approval and its carrier, for every reader (section 10);
+- approval and eligibility rules, including a refused duplicate approval (section 10);
+- one shared claim comparison, the acceptance cap conditions, submission history, `sent_authorization_id` protection, atomic first authorization, customer-sourced approvals, and the `readFindingMismatches` fix (section 11);
+- header field history and every consumer of a corrected value (section 5);
+- currency correction invalidating amount and rate (section 5);
+- dismissal and removal references, original fragments, and explicit join conflicts (section 7);
+- staff-entered labels (section 8);
+- verification details, including no dead end for a fresh invoice (section 4);
+- rollout with the staff app closed, no compatibility path, and an unconditional freeze (section 17);
+- the extra tests (section 15).
+
 ## 1. What the code does today
 
-These are the facts the plan builds on. Each one is something H2c has to change or work around.
-
-1. **The session has no Cognito `sub`.** `Session` is `{ name }`. `encodeSession` stores `name`, `exp`, and `mfa`. `sessionFromClaims` and `verifyIdToken` in `cognito.ts` return only a display name. Every review write passes `session.name` as the actor.
-2. **"Viewed" pages are tracked in the browser, not stored.** `PdfPane` calls `onViewed` whenever a page finishes drawing, and the toolbar shows "N of M viewed". `approveInvoice(invoiceId, acknowledgedPages)` takes that list from the client. Nothing calls `acknowledge_invoice_page`.
-3. **`acknowledge_invoice_page` is not idempotent.** A second call for the same page raises a unique violation on `(extraction_id, reviewer_sub, page)`.
-4. **There is no "verify" write.** `record_element_state` keeps `verification_status` unchanged for a present value (`ELSE verification_status`) and leaves the snapshot alone. A "Text is right" with no change writes only an audit row. A correction bumps `field_version` but keeps the old status, so a corrected field still says `automatic` or `ungrounded` and its snapshot no longer matches. That fails closed, but no screen action can make the field ready.
-5. **Nothing writes header verification after extraction.** `Invoice.header_verification` is set by `store_extraction` and the backfill only. No function corrects the invoice number, billing party, billed party, or currency. The backfill gave every pre-existing header field a null page, and `header_field_ready` needs a page.
-6. **`apply_line_edits` cannot verify, cannot change a page, and cannot resolve fragments.** Updates accept values only, not `*_page`. It never touches `Invoice.unresolved`. Inserted lines get `field_verification(NULL, …)`, which is `needs_reground`, so a line created by a join could never be approved. Its audit row uses the literal actor `'review'`.
-7. **Conflict picks have no reason and no actor.** `ElementConflictPick` stores key, page, value, and time. The review screen does not show `element_conflicts` at all.
-8. **The approve command never reaches `approve_invoice`.** `recordApproval` in `review-data.ts` builds an old-style decision and calls `insertDecision`. The `review_v1_guard` trigger would refuse that insert for `review-v1`. `approve_invoice(p_customer, p_invoice, p_reviewer)` takes no expected revision.
-9. **The approval event carries the carrier.** `recordApproval` stamps `party_id` and `settings_version`. `findings-data.ts`, `billing-party.ts` (`shownPartyId`), and the worker's `report/load.ts` read `party_id` from the approval event. `approve_invoice` writes neither. `savedDecisionSchema` is a strict object, so any new payload key that is not added to it makes readers silently skip the approval event.
-10. **Readiness is a boolean.** `invoice_review_ready` returns true or false, and `invoiceReviewReady` in `review-ready.ts` mirrors it. Neither says why. The decision bar's `openCount` comes from the old replay (`presentReview`), not from the stored verification state.
-11. **Authorization has no actor and no staff action.** `FindingAuthorization` has `created_at` but no actor. Nothing in TypeScript calls `set_finding_authorization`, so send and acceptance would refuse every finding even after the lift. `mismatch_note` is set by `apply_line_edits` and never cleared.
-12. **A finding status in `approved` has no staff exit.** `STAFF_EDGES.approved` is empty. If a later run no longer produces that finding, staff cannot drop it.
-13. **The money paths check `approvalPaused()` in TypeScript.** `review-data.ts`, `finding-status.ts` (acceptance and send), `report/export.ts`, `publish.ts`, and the worker's `report/run.ts`.
-14. **"CarrierNo settings yet".** In `decision-bar.tsx`, the label text `Carrier` is followed directly by `<span>No settings yet.</span>` with no space, and the sentence has no link to the settings page.
+1. **The session has no Cognito `sub`.** `Session` is `{ name }`. `encodeSession` stores `name`, `exp`, and `mfa`. `sessionFromClaims` and `verifyIdToken` return only a display name. Every review write passes `session.name` as the actor.
+2. **"Viewed" pages are tracked in the browser, not stored.** `PdfPane` calls `onViewed` whenever a page finishes drawing. `approveInvoice(invoiceId, acknowledgedPages)` takes that list from the client. Nothing calls `acknowledge_invoice_page`, and it is not idempotent (a second call for the same page raises a unique violation).
+3. **There is no "verify" write.** `record_element_state(uuid, uuid, bigint, text, text, text, text, integer, text, text, jsonb)` (11 arguments, the last being the conflict pick) keeps `verification_status` for a present value and leaves the snapshot alone. A correction bumps `field_version` but keeps the old status.
+4. **Nothing writes header fields after extraction**, and the backfill gave every pre-existing header field a null page.
+5. **`apply_line_edits` cannot verify, change a page, or resolve fragments.** Inserted lines start `needs_reground`. Its audit row uses the literal actor `'review'`.
+6. **On extract-v1 invoices, a field with a null grounding result is stored `needs_reground`** (`field_verification` and `element_stored_status` map null to `needs_reground`, and `unreadable` always to `needs_reground`). That would make a fresh invoice a dead end.
+7. **Conflict picks have no reason and no actor**, and the review screen does not show `element_conflicts`.
+8. **The approve command never reaches `approve_invoice`.** `recordApproval` builds an old-style decision and calls `insertDecision`. `approve_invoice` takes no expected revision and writes no carrier.
+9. **Approval-event readers pick an arbitrary approval.** `shownPartyId()` takes the first `approved` decision. `findings-data.ts` and the worker's `report/load.ts` take the last one for the document hash and ignore `invoice_id`. `screen-data.ts` takes the last `review-v1` event's time. `allocate.ts` reads the party from events and fills `Invoice.biller_id` only when it is null. `invoice_is_approved` accepts any `review-v1` event for the document, including one with no `invoice_id`.
+10. **`savedDecisionSchema` is a strict object.** A new payload key not added to it makes every reader silently skip the event.
+11. **Readiness is a boolean.** Neither `invoice_review_ready` nor `invoiceReviewReady` says why.
+12. **Authorization has no actor and no staff action.** Nothing calls `set_finding_authorization`. `FindingStatus.submission_id` is overwritten on each send. `STAFF_EDGES.approved` is empty. A customer-sourced finding approval stores no reference.
+13. **`readFindingMismatches` reads the latest successful run**, skipping a failed latest run.
+14. **Corrected element values have copies.** `Invoice.invoice_date` and `Invoice.due_date` are copied from the `invoice_date` and `invoice_due_date` elements at extraction. `Shipment.bl_number` and `port_of_discharge` are copied from the elements when allocation creates a shipment.
+15. **The money paths check `approvalPaused()` in TypeScript**: `review-data.ts`, `finding-status.ts`, `report/export.ts`, `publish.ts`, and the worker's `report/run.ts`.
+16. **The portal has no approve action.** Nothing in `apps/dd-portal` or `packages/portal` approves a finding or an invoice.
+17. **"CarrierNo settings yet"** in `decision-bar.tsx`: the label `Carrier` runs into `<span>No settings yet.</span>` with no space and no link.
 
 ## 2. Reviewer identity
 
-The reviewer is the Cognito `sub` from the signed session cookie. It is never read from a form, a header, or a URL.
+The reviewer is the Cognito `sub` from the signed session cookie, never from a form, header, or URL.
 
-- `sessionFromClaims` and `verifyIdToken` return `{ name, sub }`. `sub` must be a non-empty string of at most 200 characters, or sign-in fails.
-- `encodeSession` stores `sub`. `openSession` returns `{ name, sub: string | null }`. An old cookie without `sub` still opens, so staff can read.
-- A new `requireReviewer()` in `session.ts` returns `{ name, sub }`, or refuses with `Sign in again to review invoices.` Every review write and every money action that records an actor calls it: acknowledge, verify, correct, pick, join, dismiss, add line, approve, authorize.
-- Stored identity: `reviewer_sub` on acknowledgements, `approved_by` on the invoice, and a new `reviewer_sub` key in the approval event. The display name stays in `decided_by` and the audit `actor`, so screens read as they do today.
+- `sessionFromClaims` and `verifyIdToken` return `{ name, sub }`. `sub` is a non-empty string of at most 200 characters, or sign-in fails.
+- `encodeSession` stores `sub`. `openSession` returns `{ name, sub: string | null }`. An old cookie without `sub` still opens for reading.
+- `requireReviewer()` in `session.ts` returns `{ name, sub }`, or refuses with `Sign in again to review invoices.` Every review write and every money action that records an actor calls it.
+- Stored identity: `reviewer_sub` (and the display name) on every review record listed in this plan, `approved_by` (the `sub`) on the invoice, and `reviewer_sub` in the approval event. Display names stay in `decided_by` and the audit `actor`.
 
 ## 3. "Reviewed this page"
 
-- The PDF pane gets one explicit button under the page: **Mark page N reviewed**. It calls a server action that reads the session `sub` and calls `acknowledge_invoice_page(customer, invoice, sub, page)`. The extraction id is read inside the function from `Invoice.extraction_record`, not sent by the client.
-- Page navigation, drawing, scrolling, and search record nothing. `onViewed` and the "viewed" count are removed.
-- The toolbar shows `Reviewed N of M pages`, counting only the current reviewer's rows for the current extraction. Under it, one line: `Marking a page reviewed is your statement that you checked it. It is not proof that it was read.`
-- A reviewed page shows `Reviewed by you` in place of the button. There is no un-review: the table is insert-only and the plan does not add a delete.
-- `acknowledge_invoice_page` becomes idempotent: `ON CONFLICT (extraction_id, reviewer_sub, page) DO NOTHING`. It still does not bump `review_revision` or `eligibility_revision`.
-- Acknowledgements are scoped to the extraction, not the revision. Verifying, correcting, picking, joining, and dismissing do not ask for pages again. A new extraction (H4) starts at zero.
-- Another reviewer's acknowledgements do not count for you. `invoice_review_ready` already filters by `reviewer_sub`. The pane shows only yours.
-- Final approval attests the exact revision: the approval event stores `review_revision`, `extraction_id`, and the acknowledged pages (section 9).
+- The PDF pane has one explicit button: **Mark page N reviewed**. A server action reads the session `sub` and calls `acknowledge_invoice_page(customer, invoice, sub, page)`. The function reads the extraction id from `Invoice.extraction_record`; the client never sends it.
+- Navigation, drawing, scrolling, and search record nothing. `onViewed` and the "viewed" count are removed.
+- The toolbar shows `Reviewed N of M pages`, counting only the current reviewer's rows for the current extraction, with the line `Marking a page reviewed is your statement that you checked it. It is not proof that it was read.`
+- `acknowledge_invoice_page` becomes idempotent (`ON CONFLICT DO NOTHING`) and refuses a page outside the current extraction's page set. It still bumps neither revision.
+- Acknowledgements are scoped to the extraction. Other review actions never ask for pages again. Another reviewer's acknowledgements do not count. There is no un-review.
+- Final approval attests the exact revision (section 10).
 
 ## 4. Verify or correct each field
 
 ### Fields covered
 
-- 20 elements (`ElementValue`).
-- 4 header fields: invoice number, billing party, billed party, currency (`Invoice.header_verification`).
-- 7 line fields on each live line: container, charge type, charged from, charged to, days, rate, amount (`ChargeLine.field_verification`).
+20 elements, 4 header fields (invoice number, billing party, billed party, currency), and 7 line fields on each live line (container, charge type, charged from, charged to, days, rate, amount).
 
-### Status shown on screen
-
-Every field shows its stored status, not the old replay pill:
+### Status shown
 
 | Stored status | Label | Tone |
 | --- | --- | --- |
@@ -68,366 +78,462 @@ Every field shows its stored status, not the old replay pill:
 | `not_applicable` | Export only | export |
 | `ungrounded` | Check against the page | flag |
 | `needs_reground` | Read before the new checks | flag |
-| any status whose snapshot no longer matches | Changed since it was checked | flag |
+| snapshot no longer matches | Changed since it was checked | flag |
 
-The last row is computed from the same snapshot comparison the readiness check uses.
+Staff-entered values also show `Entered by <name>, page N` (section 8).
+
+### No dead end on a fresh invoice
+
+- `needs_reground` is only for invoices whose `extraction_policy` is not `extract-v1` (pre-H2a). Those show `This invoice was read before the new checks. It has to be read again before it can be approved.` with no button (H4).
+- On an `extract-v1` invoice, a field with no usable grounding result is `ungrounded`, so staff can verify or correct it against its page.
+  - `field_verification`, `element_stored_status`, and the line and header branches of `store_extraction` map a null grounding result to `ungrounded` when the invoice is `extract-v1`. An `unreadable` element is `ungrounded` too (it can only be corrected, never verified).
+  - The H2c-1 migration converts every existing `needs_reground` field on an `extract-v1` invoice to `ungrounded`, with a snapshot of the current value and field version. It does not touch the original grounding columns. Pre-H2a invoices are unchanged.
 
 ### Actions
 
-- **Verify**: the value is right on this page. Stores status `verified` and a snapshot of the current value, page, field version, and extraction. If the field has no page, the form asks for one; adding a page is a page change, so the field version goes up first and the snapshot is taken after.
-- **Correct**: a new value and a page, both required. Updates the value and page, bumps that field's version once, sets status `corrected`, and stores the snapshot of the new value.
-- `automatic` fields can also be verified or corrected. Correcting one never sets `automatic` (H2b section 10).
-- `needs_reground` fields offer no action. The field and the invoice show: `This invoice was read before the new checks. It has to be read again before it can be approved.` There is no button. Re-reading is H4.
-- An `unreadable` element offers Correct only (value plus page), which makes it `present` and `corrected`. Printed text on an unreadable element is never verified.
-- `suggested_absent` keeps the existing pair: Confirm missing, or It's on the page (which is a correction with a page).
+- **Verify**: the value is right on this page. Takes no value. The normalized value cannot change. It stores `verified` and a snapshot of the current normalized value, page, field version, and extraction. A field without a page takes a page; that page change bumps the field version before the snapshot.
+- **Correct**: a new value and a page, both required. The value is validated by field type in the database function, and the stored value is exactly the validated new value:
+  - dates: a valid ISO date (`YYYY-MM-DD`);
+  - days: a non-negative integer;
+  - rate and amount: a non-negative decimal with at most 2 places, stored as `numeric(12,2)`;
+  - currency: three uppercase letters;
+  - charge type: `demurrage` or `detention`;
+  - container: normalized in TypeScript with `dd-core/normalize/container`, then checked in SQL against `^[A-Z]{4}[0-9]{7}$`;
+  - text fields: trimmed, 1 to 2,000 characters.
+  It bumps that field's version once and stores `corrected` with a snapshot.
+- Every source page, for verify, correct, pick, join, fill, and add, must be in the current extraction's `page_set.pages`. A page that is in `1..page_count` but not in the page set is refused.
+- `suggested_absent` keeps Confirm missing, and It's on the page (a correction with a page).
+- `automatic` fields can be verified or corrected. Nothing but `store_extraction` sets `automatic`.
 
 ### Validity
 
-A verification stays valid while its own field's value, page, extraction id, and field version are unchanged. That is exactly `field_snapshot_matches`. Changing one field bumps only that field's version, so other fields' verifications stay valid. Every review write bumps `review_revision`, so any edit clears a current approval (`approved_revision` no longer equals `review_revision`) without touching other fields' verifications.
+A verification stays valid while its own field's value, page, extraction id, and field version are unchanged (`field_snapshot_matches`). Changing one field bumps only that field's version, so other verifications stay valid. Every review write bumps `review_revision`, which clears a current approval.
 
 ### Database changes (H2c-1 migration)
 
-The standing rule is that review rows are written only through `store_extraction`, `record_element_state`, and `apply_line_edits`. H2c keeps that rule and extends two of them rather than adding a fourth writer.
+Review rows are still written only through `store_extraction`, `record_element_state`, and `apply_line_edits` (decision 2).
 
-- **`record_element_state`** gains trailing parameters with defaults: `p_verification text DEFAULT NULL` (`'verify'` or `'correct'`), `p_reviewer_sub text DEFAULT NULL`, `p_reason text DEFAULT NULL`. Adding parameters needs `DROP FUNCTION` and `CREATE FUNCTION` in one migration, with grants restored. With the new parameters null, the body behaves exactly as today, so the old web code keeps working during rollout.
-  - `verify`: refuses unless the state is `present`, the page is in the page set, and the status is not `needs_reground`. Sets `verified` and the snapshot. A verify of an already-valid `verified` field with no change is a no-op and does not bump.
-  - `correct`: requires a value and a page in the page set. Sets `corrected` and the snapshot.
-  - A verification-only change bumps `review_revision` and `eligibility_revision` once and writes one version row (H2b section 9 and the part 2 corrections).
-  - Correcting a `needs_reground` element is refused with the reground sentence. Its value cannot be checked against a grounding result the database never stored.
-- **`apply_line_edits`** gains new keys in its JSON argument. Old callers send none of them and get today's behaviour.
-  - `actor` and `reviewer_sub` at the top level, required whenever any new key below is present. They replace the literal `'review'` in the audit row when present.
-  - `updates[].<field>_page`: a page change bumps that field's version, the same as a value change. `bump_changed_fields` gets the page comparison.
-  - `verify[]`: `{ invoice_id, line_id, field }`. Sets `verified` and the snapshot for that field.
-  - `updates[].verification`: `'correct'` marks every field that changed in this update as `corrected` with a fresh snapshot.
-  - `header[]`: `{ invoice_id, field, action: 'verify' | 'correct', value?, page }` for the four header fields. This lives in `apply_line_edits` because a currency correction has to change every live line's currency in the same operation (a line currency must equal the invoice currency, so neither can change alone). A currency correction updates `Invoice.currency` and every live line's `currency` together, writes their versions, and does not touch the seven line-field verifications, since `currency` is not one of them.
-  - Fragment and add-line keys are in sections 6 and 7.
-  - A `header` correction of invoice number, billing party, or billed party does not change identity elsewhere. Report and portal identity are H3.
+- **`record_element_state`**: the 11-argument function is dropped. The new one is `(p_customer, p_invoice, p_expected, p_key, p_action, p_text, p_value, p_page, p_pick, p_reason, p_reviewer_sub, p_reviewer_name, p_at)`, all required except `p_pick`, `p_value`, `p_text`, and `p_reason` where the action does not use them. `p_action` is one of `verify`, `correct`, `confirm_absent`, `mark_present`, `pick`. There is no call shape that writes a value without setting a verification status, so the old path cannot be used to get around provenance.
+  - When the element is `invoice_date` or `invoice_due_date`, the function also updates `Invoice.invoice_date` or `Invoice.due_date` in the same operation (null for a confirmed absence).
+  - When the element is `bl_number` or `port_of_discharge`, it marks the invoice's current allocations stale (section 10, carrier and allocation).
+- **`apply_line_edits`** keeps its `(uuid, jsonb)` signature, but `actor`, `reviewer_sub`, and `at` become required top-level keys, and every update must carry `verification: 'correct'`. A call without them is refused with `A review needs a name.` The old shape no longer works.
+  - `updates[].<field>_page`: a page change bumps that field's version.
+  - `verify[]`: `{ invoice_id, line_id, field, page? }`.
+  - `header[]`: `{ invoice_id, field, action: 'verify' | 'correct', value?, page }` for the four header fields.
+  - fragment keys (section 7), insert with `verification: 'correct'` (section 8), retire with a basis (section 8).
+- **Currency correction** updates `Invoice.currency` and every live line's `currency` in one operation, and bumps every live line's `amount` and `rate` field versions, so their verifications become "Changed since it was checked" and must be re-verified.
 
-## 5. Element conflicts
+## 5. Header field history and consumers
 
-`Invoice.element_conflicts` holds non-identity conflicts: one element read with different text on different pages. Identity conflicts never become invoices; the worker refuses them and the manual list says `Split the PDF. Each invoice is its own file.` That message stays.
+### History
 
-- The element row shows `Pages disagree` (flag tone) until a pick exists.
-- Selecting it lists every candidate: page number and the text exactly as stored, each with **Show page** (moves the PDF pane) and a radio button. No radio is selected by default.
-- A required **Reason** field. **Use this value** stays disabled until a candidate and a reason are chosen.
-- The action calls `record_element_state` with `p_pick = { page, value }` and the same text and page as the saved value. The database already refuses a pick whose saved text and page are not that candidate, and refuses a second pick.
-- The pick also verifies the element: status `verified`, snapshot of the picked text and page. The reviewer has just compared the candidates on their pages.
-- The H2c-1 migration adds `ElementConflictPick.reason text` and `picked_by text` (the `sub`), with `CHECK (reason IS NOT NULL AND btrim(reason) <> '' AND picked_by IS NOT NULL) NOT VALID`, so any row written before the migration is kept and every new row must have both. Production has no pick rows today, because nothing in TypeScript passes `p_pick`.
-- If the picked value turns out to be wrong, staff use Correct. That is a correction with its own verification record. The pick and the original conflict stay.
+- New column `Invoice.header_origin jsonb NOT NULL`, the four header values and pages as extracted. `store_extraction` writes it. The migration backfills it from the current columns and `header_verification` pages, which are still the extracted values because no header writer exists before H2c-1. A trigger refuses any change to it.
+- New table `HeaderFieldEvent`, append-only: `customer_id`, `invoice_id`, `field`, `action` (`verify` or `correct`), `old_value`, `new_value`, `old_page`, `new_page`, `snapshot`, `reviewer_sub`, `reviewer_name`, `at` (server time), `review_revision` (the revision the write produced). `dd_app` has no direct `INSERT`, `UPDATE`, or `DELETE`. A trigger refuses update and delete. `apply_line_edits` inserts one row per header action. This is the whole history: no new versioning system.
+- The review screen shows `Read as <original> on page N` under a corrected header field.
 
-## 6. Line pieces (fragments)
+### Consumers of corrected values
 
-`Invoice.unresolved` is the array of fragments from `stitch`. Each has `kind` (`open_head` or `orphan_tail`), `page`, `occurrence_id`, an optional `suggested_with`, and the text fields it carried.
+Every reader below reads the current column or element row, so a correction reaches it on the next read. The copied columns are kept in step inside the same review function.
+
+| Value | Consumers |
+| --- | --- |
+| `Invoice.invoice_number` | review queue and screen (`review-data.ts`), `screen-data.ts`, `findings-data.ts`, rules run (`rules-run.ts`, R5 duplicates), reissue candidates (`reissue.ts`), worker report loader, publish (copied into the published portal rows at publish time) |
+| `Invoice.billing_party` (printed text) | review screen, `screen-data.ts`, `findings-data.ts` carrier label, rules run, worker report loader carrier label. A correction also requires the carrier to be chosen again (section 10). |
+| `Invoice.billed_party` | review screen, rules run (billed-party basis), allocation |
+| `Invoice.currency` | every line (kept equal), rules run, findings, report, publish |
+| `Invoice.invoice_date` (copy of the `invoice_date` element) | `findings-data.ts` fallback, worker report loader, `reissue.ts` ordering, review header, publish. Updated by `record_element_state`. |
+| `Invoice.due_date` (copy of `invoice_due_date`) | stored for the same readers. Updated by `record_element_state`. |
+| `Shipment.bl_number`, `port_of_discharge` (copies made by allocation) | trip matching. Not rewritten; see section 10. |
+
+Published portal rows, report PDFs, submissions, and ledger rows are historical copies and are never rewritten. A later publish or export uses the corrected values.
+
+## 6. Element conflicts
+
+Non-identity conflicts in `Invoice.element_conflicts`. Identity conflicts never become invoices and keep `Split the PDF. Each invoice is its own file.`
+
+- The element row shows `Pages disagree` until a pick exists. Selecting it lists every candidate with page, exact stored text, **Show page**, and a radio. No default.
+- A required reason. **Use this value** is disabled until a candidate and a reason are chosen.
+- `record_element_state` with `p_action = 'pick'`: saves the candidate's text and page, sets `verified` with a snapshot, and inserts the pick. The database already refuses a different text or page and a second pick.
+- H2c-1 adds `ElementConflictPick.reason`, `picked_by` (the `sub`), and `picked_by_name`, with `CHECK (...) NOT VALID` so new rows must have them. Production has no pick rows.
+- A wrong pick is fixed with Correct. The pick and the conflict stay.
+
+## 7. Line pieces (fragments)
+
+### Originals
+
+- New column `Invoice.fragments_origin jsonb NOT NULL`, the unresolved fragments as stitched, with their pages and occurrence ids. `store_extraction` writes it. The migration backfills it from `Invoice.unresolved`, which nothing has changed since extraction. A trigger refuses any change.
+- `Invoice.unresolved` stays the current list. Every piece that leaves it is accounted for in exactly one place: a joined line's `occurrence_ids`, or an entry in `Invoice.fragment_decisions`.
 
 ### Screen
 
-A **Line pieces** section on the review screen, under Charge lines, shown when `unresolved` is not empty:
-
-- One row per piece: page, kind (`Start of a line` or `End of a line`), and every field it carries (container, charge type, dates, days, rate, amount).
-- **Show page** moves the PDF pane.
-- A piece with `suggested_with` shows `Looks like it continues on page N` and **Join with page N piece**. That posts both occurrence ids.
-- **Join manually**: choose a start piece and an end piece from the unresolved list. Only an `open_head` with a container and no amount can start; only an `orphan_tail` with an amount and no container can end. The same checks as `ReviewSession.join` in `dd-core`.
-- A joined line that would lack a required value (charge type, dates, days, or rate) asks for it with a page before saving. Those become `corrected` fields.
-- **Dismiss** (section 6.2).
-- A piece with no `occurrence_id` (an invoice read before occurrence ids existed) shows the reground sentence and offers no action, because it cannot be named exactly.
+A **Line pieces** section, shown when `unresolved` is not empty: page, kind (`Start of a line` or `End of a line`), every carried field, **Show page**, **Join with page N piece** when `suggested_with` is set, **Join manually**, and **Dismiss**. A **Dismissed pieces** list and a **Removed lines** list stay visible below, with page, amount, basis, reference, note, and who did it.
 
 ### Join
 
-- `apply_line_edits` gets `fragments[]`: `{ invoice_id, action: 'join', head: <occurrence_id>, tail: <occurrence_id>, fill?: {...} }`.
-- Inside the function: both occurrence ids must be in the invoice's current `unresolved` array, distinct, and the right kinds. Otherwise `That line piece is not on this revision. Reload it and try again.` Together with the expected `review_revision`, this rejects any command whose fragment is not in the current revision.
-- The function inserts the new line (next `ln_N`), sets `occurrence_ids` to `[head, tail]`, writes the origin row, removes both pieces from `unresolved`, and bumps once.
-- The new line's fields start as `ungrounded`, not `needs_reground`. The text came from an extract-v1 read, but the per-fragment grounding was not stored. `ungrounded` means staff verify each field against its page, which they can do. `needs_reground` would be a dead end.
+- `apply_line_edits` `fragments[]`: `{ invoice_id, action: 'join', head, tail, choose?, fill? }`. Both occurrence ids must be in the current `unresolved`, distinct, and the right kinds (`open_head` with a container and no amount; `orphan_tail` with an amount and no container). Otherwise `That line piece is not on this revision. Reload it and try again.`
+- **Conflicting values.** When head and tail both carry a field with different text, the join is refused unless `choose[field]` names `head` or `tail`, or `fill[field]` gives a value and a page. The screen shows both values with their pages and a radio with no default, plus Enter a value. Identical text on both sides is taken with the head's page.
+- **Statuses.** Fields carried from a fragment start `ungrounded` with that fragment's page. Fields staff fill in are `corrected` with the page they give, and labelled staff-entered (section 8). A missing required field (charge type, dates, days, rate) must be filled.
+- The new line gets the next `ln_N`, `occurrence_ids = [head, tail]`, an origin row, and one bump. Both pieces leave `unresolved`.
 
 ### Dismiss
 
-A dismissal must mean the piece is established as not an outstanding charge. It is not a way to clear something inconvenient. The screen makes that explicit:
+The form opens with: `Dismiss only if this piece is not a charge the customer owes. It will be left out of every check and every claim.` It needs a basis with no default, and a note of at least 10 characters:
 
-- **Dismiss** opens a short form with this sentence at the top: `Dismiss only if this piece is not a charge the customer owes. It will be left out of every check and every claim.`
-- A required choice of why, with no default:
-  - `It is not a charge` (a heading, subtotal, note, or carried-forward balance)
-  - `It is already counted in line …` (a select of live line ids; required with this choice)
-  - `It is printed twice` (a select of the other piece or line; required)
-- A required note of at least 10 characters.
-- A piece that carries an amount shows that amount in the form and in a **Dismissed pieces** list that stays on the review screen after the dismissal, with page, amount, reason, and who dismissed it.
-- On the finding page, an R4 total finding on an invoice with a dismissed amount-bearing piece lists that piece, so whoever validates the claim sees it.
-- `apply_line_edits` `fragments[]`: `{ invoice_id, action: 'dismiss', occurrence: <id>, basis, basis_ref?, note }`. The function checks the occurrence is in the current `unresolved`, the basis is one of the three, `basis_ref` names a live line or another piece when required, and the note is present. It removes the piece from `unresolved`, appends `{ occurrence_id, kind, page, fields, basis, basis_ref, note, reviewer_sub, at }` to a new append-only column `Invoice.dismissed_fragments jsonb NOT NULL DEFAULT '[]'`, and bumps once. A trigger refuses any change that removes or rewrites an entry of `dismissed_fragments`.
-- Dismissal is not undoable on screen. If it was wrong, staff use Add a missed line (section 7) with the piece's values and page.
+- `It is not a charge` (a heading, subtotal, note, or carried-forward balance);
+- `It is already counted in line …` (a live line on this invoice);
+- `It is printed twice` (another piece still in `unresolved`, or a live line).
 
-## 7. Charge type and line edits
+Rules:
 
-- Every charge line row shows its charge type: `Demurrage` or `Detention`, with the field's status beside it. Today the line row does not show it at all.
-- Each line row expands to its seven fields, each with its value, page, status, and Verify or Correct. Charge type is corrected with a two-option select plus a page.
-- A charge-type, container, or date change already marks the current allocation stale (H2b section 8). Unchanged.
-- A line's currency must equal the invoice's. The database already refuses otherwise. The line form has no currency control; the invoice currency is changed through the header (section 4).
-- **Add a missed line**: a form with all seven fields, each with a page. It calls `apply_line_edits` `insert[]` with `verification: 'correct'`, so every field is stored `corrected` with a snapshot. This is the clearing action for an invoice with no live lines and for a wrongly dismissed piece.
-- **Remove this line**: for a line the model read that is not a charge on the invoice. Without it, a line that is not on the page could never be verified, and the invoice would be stuck. It uses the existing `retire[]` in `apply_line_edits`, with the same rules as dismissing a piece: a sentence that removing means the line is not a charge the customer owes, a required basis (`It is not a charge`, `It is printed twice` with the other line named), and a required note. The retired line stays stored and is listed under **Removed lines** on the review screen with its amount, reason, and who removed it. `apply_line_edits` gets `retire[].basis`, `basis_ref`, and `note`, required whenever `reviewer_sub` is present, and records them in its audit row.
+- The reference must be a different, valid, live target: a live line id on this invoice, or an occurrence id currently in `unresolved` that is not the piece being dismissed. A dismissed or joined piece, a retired line, the piece itself, or a target on another invoice is refused. Because a target must be live at the time, two pieces cannot be dismissed against each other: the second dismissal finds the first is no longer live. That rules out loops.
+- `apply_line_edits` `fragments[]`: `{ invoice_id, action: 'dismiss', occurrence, basis, basis_ref?, note }`. It removes the piece from `unresolved`, appends `{ seq, occurrence_id, kind, page, fields, basis, basis_ref, note, reviewer_sub, reviewer_name, at, review_revision }` to `Invoice.fragment_decisions jsonb NOT NULL DEFAULT '[]'`, and bumps once. A trigger refuses any change that removes or rewrites an entry.
+- **Invalidated reference.** If a later removal retires the referenced line, or the referenced piece is dismissed, approval is blocked with blocker kind `dismissal_reference_invalid`. A reference to a piece that was later joined follows that piece to the joined line and stays valid. Clearing actions, both appended as new entries in `fragment_decisions`:
+  - **Restore this piece**: puts the original piece (from `fragments_origin`) back into `unresolved`;
+  - **Point it at another line**: a new basis reference, with the same rules.
+- **Never silently lost.** An amount-bearing piece is in `unresolved`, in a joined line, or in `fragment_decisions` with its amount shown in the Dismissed pieces list. An R4 total finding on an invoice with a dismissed amount-bearing piece lists that piece on the finding page.
 
-## 8. Readiness reasons
+## 8. Charge type, line edits, and staff-entered values
 
-The approve button must say exactly why it is disabled, from the same checks the database uses.
+- Every line shows its charge type (`Demurrage` or `Detention`) with its status. Each line expands to its seven fields, each with Verify or Correct. Charge type is corrected with a two-option select plus a page.
+- A line's currency always equals the invoice's (already enforced). The line form has no currency control.
+- **Add a missed line**: all seven fields, each with a page. `apply_line_edits` `insert[]` with `verification: 'correct'`. Every field is `corrected` and staff-entered. This clears `no_live_lines`.
+- **Remove this line**: `retire[]` with a basis (`It is not a charge`, or `It is printed twice` naming a different live line), a note, the reviewer, and the time, appended to `fragment_decisions` as a `remove_line` entry. Same reference rules as dismissal, so a removal referencing a line later removed raises `dismissal_reference_invalid`. The retired line is listed under **Removed lines**.
 
-- New SQL function `invoice_review_blockers(p_invoice uuid, p_reviewer text) RETURNS jsonb`, `STABLE SECURITY DEFINER`, granted to `dd_app`. It runs every check `invoice_review_ready` runs today, in the same order, and collects a blocker instead of returning early. Each blocker is `{ kind, target, pages? }`.
-- `invoice_review_ready` becomes `SELECT COALESCE(jsonb_array_length(invoice_review_blockers(p_invoice, p_reviewer)) = 0, false)`. A null result is a refusal.
-- `review-ready.ts` gets `reviewBlockers(input)`, returning the same list. `invoiceReviewReady` becomes `reviewBlockers(input).length === 0`.
-- The existing agreement test in `review-approval.test.ts` ("agrees with invoice_review_ready, including page, value, coverage, and missing rows") is extended to compare the full blocker list, kind by kind and target by target, on every fixture.
-- The review page reads blockers from the SQL function, so the screen cannot drift from the database. The TypeScript version stays as the tested mirror.
-- The decision bar replaces `N elements need a decision` with a grouped list, each item a link that selects the field or moves the PDF pane:
-  - `Mark pages reviewed: 3, 7, 12`
-  - `Check against the page: Invoice number, Rate on line ln_2`
-  - `Changed since it was checked: Total due`
-  - `Pick which page is right: Free time days`
-  - `Join or dismiss line pieces: 2`
-  - `Confirm missing or mark present: Dispute contact`
-  - `Enter the value: Rates (unreadable)`
-  - `This invoice has no charge lines.`
-  - the reground sentence, alone, when any blocker is `needs_reground`
+### Staff-entered labels
 
-Blocker kinds: `invoice_not_extract_v1`, `page_set_incomplete`, `page_not_acknowledged`, `header_field`, `element_missing_row`, `element_field`, `line_field`, `line_currency`, `no_live_lines`, `fragment_unresolved`, `conflict_unpicked`. Each `*_field` blocker carries the stored status, so the screen can tell `ungrounded`, `needs_reground`, and a stale snapshot apart.
+- Each field's verification object gains `source` (`extracted` or `staff`), `entered_by` (the `sub`), and `entered_by_name`. `source = 'staff'` is set for every field of an added line and every join `fill` value. A correction of an extracted value is `corrected` with `source = 'extracted'`, because the field still came from the read; its correction is in the version history.
+- The review screen shows `Entered by <name>, page N` on those fields.
+- The finding page shows `Includes a line entered by <name> from page N` for each line in the finding's `line_ids` that has any staff-entered field. Tested.
 
-## 9. Approval
+## 9. Readiness reasons
 
-### Command
+- New `invoice_review_blockers(p_invoice uuid, p_reviewer text) RETURNS jsonb`, `STABLE SECURITY DEFINER`, granted to `dd_app`. It keeps every check `invoice_review_ready` has today, in the same order, including the malformed-data checks (non-array `unresolved`, missing or malformed extraction record, page set not exact, non-object conflict entries, partial verification objects, non-string snapshots), and collects a blocker for each.
+- `invoice_review_ready` becomes `COALESCE(jsonb_array_length(invoice_review_blockers(...)) = 0, false)`. Null is a refusal.
+- `review-ready.ts` gets `reviewBlockers(input)`. The agreement test compares the full blocker list, kind and target, on every fixture.
+- The review page reads blockers from SQL. The TypeScript version is the tested mirror.
 
-- `approve_invoice` gets a new signature: `(p_customer uuid, p_invoice uuid, p_reviewer_sub text, p_reviewer_name text, p_expected bigint, p_party_id text, p_settings_version integer)`. The 3-argument version is dropped in the same migration, so the `review_v1_guard` lookup of the function's owner still finds exactly one function.
-- Order inside: the pause `RAISE` (until H2c-3), names present, lock customer, lock invoice, `review_revision IS DISTINCT FROM p_expected` refuses with `This invoice changed. Reload it and try again.`, `invoice_review_ready(p_invoice, p_reviewer_sub) IS NOT TRUE` refuses with `This invoice is not ready for approval.`, party present and a `Biller` row for this customer has that `party_id`, then write.
-- No live charge lines is already a readiness failure (`no_live_lines`).
-- The write sets `approved_revision`, `approved_by` (the `sub`), and `approved_at`, and inserts the `review-v1` event with: `document_hash`, `element_key: 'charge_lines'`, `outcome: 'approved'`, `decided_by` (name), `decided_at`, `review_policy`, `invoice_id`, `party_id`, `settings_version`, and new keys `reviewer_sub`, `review_revision`, `extraction_id`, `acknowledged_pages`. Those four keys are added to `savedDecisionSchema` as optional, so readers keep parsing the event.
-- The server action:
-  1. `requireReviewer()`.
-  2. Reads `reviewRevision` from the form. The page renders it into the form at load time, so an older tab carries an older number.
-  3. Opens a transaction, locks the customer (the H2b lock order), reads the settings and chosen billing party with the existing checks and sentences (`This customer has no settings.`, `Choose a billing party before approving.`, `That billing party is not in the current settings.`).
-  4. Calls `approve_invoice` with the session `sub` and name, the form's expected revision, and the party.
-  5. Commits, then runs allocation and the rules run as today.
-- `recordApproval` stops calling `approvalDecision` and `insertDecision`. The old path is deleted.
-- The TypeScript `approvalPaused()` check stays first in the action until H2c-3.
+Blocker kinds:
 
-### Readers that must keep working
+| Kind | Staff message |
+| --- | --- |
+| `invoice_not_extract_v1` | the reground sentence |
+| `malformed_record` | This invoice's stored read is incomplete. It has to be read again before it can be approved. |
+| `page_set_incomplete` | the reground sentence |
+| `page_not_acknowledged` | Mark pages reviewed: 3, 7 |
+| `element_missing_row` | The stored read is missing <element>. It has to be read again before it can be approved. |
+| `header_field`, `element_field`, `line_field` | by status: Check against the page / Changed since it was checked / the reground sentence / Enter the value / Confirm missing or mark present |
+| `line_currency` | A line's currency does not match the invoice. (Cannot be stored today; kept as a fail-closed check.) |
+| `no_live_lines` | This invoice has no charge lines. |
+| `fragment_unresolved` | Join or dismiss line pieces: N |
+| `dismissal_reference_invalid` | A dismissed piece points at a line that is no longer on the invoice. |
+| `conflict_unpicked` | Pick which page is right: <element> |
+| `carrier_unconfirmed` | The printed billing party changed. Choose the carrier again. |
 
-`invoice_is_approved` is unchanged. These readers already use it and are rechecked by test: rules run invoice set, freshness, allocation, findings data, invoice list, report export, reissue, review queue. The readers of `party_id` (`findings-data.ts`, `billing-party.ts`, worker `report/load.ts`) get the party from the new event. `screen-data.ts` shows `approvedAt` from the latest `review-v1` event only when `invoice_is_approved` is true; unchanged.
+`carrier_unconfirmed` is computed from stored data: the latest `HeaderFieldEvent` correcting `billing_party` is newer than the latest `billing_party_set` event for the invoice.
+
+## 10. Approval
+
+### Command and checks
+
+`approve_invoice(p_customer, p_invoice, p_reviewer_sub, p_reviewer_name, p_expected bigint, p_party_id text, p_settings_version integer)`. The 3-argument version is dropped, so `review_v1_guard` finds exactly one owner.
+
+In order:
+
+1. The pause `RAISE` (until H2c-3).
+2. Names present.
+3. Lock the customer, then the invoice. Lock order stays customer, invoice, finding status. `approve_invoice` locks no finding status.
+4. `review_revision IS DISTINCT FROM p_expected` refuses: `This invoice changed. Reload it and try again.`
+5. **Duplicate approval is refused**: if `invoice_is_approved` is true, `This invoice is already approved.` No event, no bump.
+6. `invoice_review_ready(p_invoice, p_reviewer_sub) IS NOT TRUE` refuses: `This invoice is not ready for approval.`
+7. **Carrier under the customer lock**: `p_settings_version` must equal the highest `CustomerConfigVersion.version` for the customer, and `p_party_id` must be in that version's `billing_parties.pursue` or `billing_parties.do_not_pursue` (the same test as `partyInConfig`), and a `Biller` row for this customer must have that `party_id`. Otherwise `That billing party is not in the current settings.`
+8. Insert the approval event, then set `approved_revision`, `approved_by`, `approved_at`, `approved_event_id` (new owner-only column), and `biller_id` to that `Biller` row.
+
+The approval event payload: `document_hash`, `element_key: 'charge_lines'`, `extracted_text: null`, `outcome: 'approved'`, `page: null`, `decided_by` (name), `decided_at`, `review_policy: 'review-v1'`, `invoice_id`, `party_id`, `settings_version`, and new keys `reviewer_sub`, `review_revision`, `extraction_id`, `acknowledged_pages`. Those four are added to `savedDecisionSchema` as optional keys.
+
+### Eligibility
+
+A successful approval bumps `Customer.eligibility_revision` exactly once, through the existing `eligibility_revision_on_audit` trigger on the inserted event. `approve_invoice` does not bump it itself. A refused approval (including a duplicate) inserts no event, so it does not bump.
+
+### The exact current approval
+
+- `invoice_is_approved(customer, invoice)` becomes: `approved_revision IS NOT NULL`, equal to `review_revision`, and `approved_event_id` names an `AuditEvent` for the same customer whose payload has `review_policy = 'review-v1'`, `outcome = 'approved'`, `invoice_id` equal to this invoice, `document_hash` equal to this invoice's document, `review_revision` equal to `approved_revision`, and `extraction_id` equal to the current extraction id. The branch that accepted an event without `invoice_id` is removed.
+- New `current_approval(customer, invoice) RETURNS jsonb`: that event's payload when `invoice_is_approved` is true, otherwise null.
+- Every reader of the approval event uses it, never the first, last, or any older event:
+  - `shownPartyId()` in `billing-party.ts`;
+  - `findings-data.ts` (party and approved flag);
+  - `screen-data.ts` (`approvedAt`);
+  - the worker's `report/load.ts` (party);
+  - `allocate.ts` (party and approved set).
+- When an invoice is not currently approved, readers show the latest `billing_party_set` choice as today, and nothing reads an old approval's party.
+
+### Carrier and allocation
+
+- **Biller assignment** follows the current approval. `approve_invoice` sets `Invoice.biller_id` from the approved carrier. `allocate.ts`'s `linkBillers` updates `biller_id` whenever the current approval's carrier differs from the stored one, not only when it is null.
+- **Re-approval under another carrier** changes every reader to the new carrier, because they all read `current_approval`.
+- **Billing party correction** (the printed header text) clears the approval through the revision bump and raises `carrier_unconfirmed` until staff choose the carrier again. It does not change allocations: allocation matches on container, BL, and dates, not carrier. The new carrier applies from the next approval. Findings that depend on the carrier change through the claim comparison (section 11).
+- **BL or port correction** marks this invoice's current allocations stale in the same operation (lock order step 4). Shipments are not edited or deleted: a shipment created from the old BL keeps it, because other invoices may match it. After re-approval, allocation matches the corrected BL to an existing shipment or creates one.
+- Historical allocations (stale rows), submissions, and ledger rows are never moved.
+
+### Server action
+
+1. `requireReviewer()`.
+2. Reads `reviewRevision` from the form, rendered at page load, so an older tab carries an older number.
+3. Reads `partyId` and `settingsVersion` from the form (the carrier select), and passes them to `approve_invoice`, which re-validates them under the customer lock. The TypeScript checks stay as early messages only.
+4. Calls `approve_invoice` with the session `sub` and name.
+5. Commits, then runs allocation and the rules run as today.
+
+`recordApproval`'s old path (`approvalDecision`, `insertDecision`) is deleted. The TypeScript `approvalPaused()` check stays first until H2c-3.
 
 ### After approval
 
-- The review screen shows `Approved at revision N by <name>.`
-- Corrections stay possible. Any review write shows `Saving this clears the approval.` above the save button on an approved invoice. After the save, `invoice_is_approved` is false, the invoice is back in the queue, the next rules run leaves it out, and any run that included it is stale for send, acceptance, export, and publish.
+The screen shows `Approved at revision N by <name>.` Corrections stay possible, with `Saving this clears the approval.` above the save button.
 
-## 10. Re-authorizing findings
+## 11. Authorization, send, and acceptance
 
-Terms: the finding **status** is the `FindingStatus.status` column (`identified`, `validated`, `approved`, `disputed`, …). The **authorization** is the stored claim (`authorized_*` columns plus a `FindingAuthorization` history row). They are separate.
+Terms: the finding **status** is `FindingStatus.status`. The **authorization** is the stored claim plus its history row.
+
+### One claim comparison
+
+- New SQL function `finding_claim(p_finding uuid) RETURNS jsonb` builds the claim from stored data: `convention`, `amount`, `currency`, `line_ids`, `evidence`, `expected`, `actual`, `contract_version_id`, `time_limit`, `file_by`, the `rule`, `ground`, and `part` of its status, and the carrier `party_id` of the invoice's current approval.
+- New `authorization_state(p_customer, p_status, p_convention) RETURNS text`: `none`, `current`, `changed`, `not_found`, or `waiting`, against the latest finished rules run only. `waiting` when that run failed or is not fresh.
+- `set_finding_authorization` stores `finding_claim` as `authorized_claim`. Send, acceptance, and the screen all call `authorization_state`. `assertAuthorized` in `finding-status.ts` is replaced by a call to it, so there is one comparison.
 
 ### Storage (H2c-2 migration)
 
-- `FindingAuthorization` gains `authorized_by text` (the `sub`) and `authorized_by_name text`, with `CHECK (authorized_by IS NOT NULL AND authorized_by_name IS NOT NULL) NOT VALID`. `created_at` is already the server timestamp. Production has no rows, because nothing calls `set_finding_authorization`.
-- `FindingStatus` gains `authorized_by` and `authorized_at`, protected from direct writes like the other `authorized_*` columns.
-- `FindingStatus` gains `sent_authorization_id uuid` referencing `FindingAuthorization`, set by send. It records which authorization the carrier actually received.
-- `set_finding_authorization` gets `p_reviewer_sub` and `p_reviewer_name` (drop and recreate; no current caller). It keeps every existing check: fresh latest run, finding on that run for that status, amount and claim taken from the stored finding. It also refuses a status in `identified`, `validated`, `accepted`, `realized`, or `dropped`, and clears `mismatch_note`.
+- `FindingAuthorization` gains `authorized_by`, `authorized_by_name`, `approval_source`, and `approval_reference`, with a `NOT VALID` check requiring them on new rows. `created_at` is the server timestamp. Production has no rows.
+- `FindingStatus` gains `authorized_by`, `authorized_at`, and `sent_authorization_id`, all owner-only (not in any `dd_app` grant).
+- `FindingAuthorization` gets `UNIQUE (id, customer_id, finding_status_id)`. `FindingStatus.sent_authorization_id` has a composite foreign key `(sent_authorization_id, customer_id, id)` to it, so it can only name an authorization for the same customer and status.
+- New table `FindingSubmission`, append-only: `customer_id`, `finding_status_id`, `submission_id`, `authorization_id`, `sent_by`, `sent_by_name`, `sent_at`. `dd_app` has no direct write. Each send inserts a row. `FindingStatus.submission_id` and `sent_authorization_id` point at the latest; earlier submissions and their authorizations stay.
+- Send goes through a new definer function `record_finding_send(p_customer, p_status, p_submission, p_reviewer_sub, p_reviewer_name)`. It locks customer, invoice, status; requires `authorization_state = 'current'`; sets `status`, `submission_id`, and `sent_authorization_id` to the status's current authorization; and inserts the `FindingSubmission` row.
 
-### Derived authorization state
+### Approving a finding writes its first authorization atomically
 
-Computed on every read against the latest finished rules run, never stored:
+Moving a status to `approved` and writing its first authorization happen in one transaction: the status update, then `set_finding_authorization` from the latest fresh run. If the authorization fails (stale run, finding not on the run), the transaction rolls back and the status stays `validated`.
 
-| State | When | Shown |
-| --- | --- | --- |
-| None | No `authorized_*` values | nothing extra |
-| Current | The latest run is fresh, and its finding for this status and convention has the same amount, currency, convention, and claim | `Authorized <amount> by <name>, <date>` |
-| Changed | Authorized, and the latest fresh run's finding differs in amount, currency, or claim | `Changed since it was authorized`, old amount, new amount, and the mismatch note if set (otherwise `The checks changed this finding.`) |
-| Not found | Authorized, and the latest fresh run has no finding for this status and convention | `The latest checks no longer find this.` |
-| Waiting | The latest run is stale or failed | `These checks are out of date. Run them again.` |
+### Customer-sourced approvals
 
-A new calculation never inherits an old authorization. An authorization covers one exact claim. A later run whose finding has the same amount, currency, convention, and claim is the same calculation, and the existing comparison in `assertAuthorized` accepts it. Anything different is a new calculation and starts as Changed. There is no path that copies an old authorization onto a new finding.
+The authorization's actor is always the staff member who recorded the instruction (`authorized_by` is their `sub`). `approval_source` is `customer` or `staff`. `approval_reference` is required for both: for `customer`, where the instruction came from (for example the email or call reference); for `staff`, the existing instruction note. A customer is never recorded as a staff `sub`. The portal has no approve action today, so every approval is recorded by staff. `planApproval` changes from "a customer approval has no staff note" to "every approval has a reference"; that test's behaviour changes on purpose.
 
 ### Status transitions
 
 | From | Action | To | Authorization |
 | --- | --- | --- | --- |
-| `validated` | Approve dispute (customer or staff instruction) | `approved` | Written in the same transaction from the latest fresh run. Refuses with `Run the checks again first` if stale. |
-| `approved`, Changed | Re-authorize | `approved` | New history row, `mismatch_note` cleared |
-| `approved`, Not found | Drop (new edge `approved → dropped`) | `dropped` | unchanged |
-| `approved`, Current | Send | `disputed` | `sent_authorization_id` set |
-| `disputed`, Changed | Re-authorize | `disputed` | New row. The carrier was sent the old claim, so acceptance caps the agreed amount at the lower of the sent and the current authorized amounts. |
-| `disputed`, Current | Accept / Reject | `accepted` / `rejected` | unchanged |
-| `rejected`, Changed | Re-authorize | `rejected` | New row. A re-send sends the new claim. |
-| `accepted`, Changed or Not found | Drop (existing edge) | `dropped` | unchanged |
-| any | A new rules run | unchanged | Never copied, never rewritten |
+| `validated` | Approve dispute | `approved` | First authorization in the same transaction; rolls back together |
+| `approved`, changed | Re-authorize | `approved` | New history row, `mismatch_note` cleared |
+| `approved`, not found | Drop (new edge) | `dropped` | unchanged |
+| `approved`, current | Send | `disputed` | `FindingSubmission` row, `sent_authorization_id` set |
+| `disputed`, changed | Re-authorize | `disputed` | New row; the sent one is kept |
+| `disputed`, current and same basis as sent | Accept / Reject | `accepted` / `rejected` | unchanged |
+| `disputed`, current but different basis | Send again (new edge `disputed → disputed`) | `disputed` | New `FindingSubmission`; previous kept |
+| `rejected`, changed | Re-authorize | `rejected` | New row |
+| `rejected`, current | Send again (existing edge) | `disputed` | New `FindingSubmission`; previous kept |
+| `accepted`, changed or not found | Drop (existing edge) | `dropped` | unchanged |
+| any | New rules run | unchanged | Never copied, never rewritten |
 
-Send and acceptance keep refusing anything but Current. The comparison in `assertAuthorized` stays the security check. The mismatch note stays a display aid.
+`set_finding_authorization` refuses `identified`, `validated` (except inside the approve transaction), `accepted`, `realized`, and `dropped`.
 
-### Screens
+### Acceptance cap
 
-- Customer findings table: a `Changed` pill (flag tone) next to the status for Changed and Not found.
-- Finding page: the old and new amounts, the note, and **Re-authorize <new amount>** (or **Drop** for Not found). The button posts the status id and the run id the page rendered from. `set_finding_authorization` refuses if that run is no longer the latest fresh one.
+The **basis** of an authorization is its claim without the amount-dependent fields (`amount`, `expected`, `actual`): convention, currency, carrier, line ids, evidence fields, contract version, time limit, file-by, rule, ground, and part.
 
-## 11. Lifting the freeze (H2c-3)
+- Acceptance requires `authorization_state = 'current'`.
+- If the current authorization is the sent one, the cap is its amount (today's rule).
+- If it was re-authorized after the send and the basis is the same, the cap is the lower of the sent and current amounts.
+- If the currency, carrier, or any other part of the basis differs, acceptance is refused, even if the amount is lower: `This finding changed after it was sent. Send it again before recording the reply.` The clearing action is Send again.
 
-### Changes
+### Display
 
-- Migration `…_lift_approval_pause`: `CREATE OR REPLACE FUNCTION approve_invoice(<new signature>)` with the same body minus the first `RAISE`. Nothing else.
-- `moneyPolicy.ts`: `let approvalIsPaused = false`. `approvalPaused()` stays, and so does `setApprovalPausedForTests` in `dd-core/testing`. The tests that need the frozen path set it to true.
-- `approvalPause.test.ts`: "starts paused in production" becomes "starts unpaused in production" and checks for `let approvalIsPaused = false`. The no-environment-variable and no-setter-outside-tests checks stay. This test's behaviour changes on purpose and is listed in the PR.
-- The `approvalPaused()` checks stay in the money paths as a kill switch that tests can flip.
+`readFindingMismatches` and the finding page use the latest finished run, not the latest successful one, so a failed latest run shows **Waiting** (`These checks are out of date. Run them again.`) and never falls back to an older run.
+
+| State | Shown |
+| --- | --- |
+| none | nothing extra |
+| current | `Authorized <amount> by <name>, <date>` |
+| changed | `Changed since it was authorized`, old and new amounts, and the mismatch note or `The checks changed this finding.` |
+| not found | `The latest checks no longer find this.` |
+| waiting | `These checks are out of date. Run them again.` |
+
+A new calculation never inherits an old authorization. A later run whose claim is identical is the same calculation (decision 3). There is no path that copies an authorization onto a different claim.
+
+## 12. Lifting the freeze (H2c-3)
+
+- Migration `…_lift_approval_pause`: `CREATE OR REPLACE FUNCTION approve_invoice(<signature>)` with the same body minus the first `RAISE`. Nothing else.
+- `moneyPolicy.ts`: `let approvalIsPaused = false`. `setApprovalPausedForTests` stays in `dd-core/testing`.
+- `approvalPause.test.ts` "starts paused in production" becomes "starts unpaused in production". Listed in the PR.
 
 ### Order safety
 
-Both deploy orders are safe because a money action needs a current `review-v1` approval, and only `approve_invoice` can write one (`review_v1_guard` checks the function owner).
+Both orders are safe because a money action needs the exact current `review-v1` approval (section 10), and only `approve_invoice` can write one.
 
-- **Migration first, old code running.** The database will approve, but the old code checks `approvalPaused()`, which is still true, before calling `approve_invoice`. Send, acceptance, export, and publish also refuse on `approvalPaused()`. The worker's report job refuses with the pause reason. Nothing changes until the code deploys.
-- **Code first, old migration.** The code no longer pauses, so the approve action calls `approve_invoice`, which still raises `Approval is paused while review checks are updated.` The screen shows that sentence. Send, acceptance, export, and publish now run their checks, but there are no current `review-v1` approvals, so the approved set is empty and every one of them refuses through the existing freshness and money-policy checks.
-- **Worker lag.** Until the worker is redeployed, report jobs refuse with the pause reason. Export from the web app queues them, and they fail closed. The owner's rollout redeploys the worker last.
+- **Migration first, old code running.** Old code checks `approvalPaused()`, still true, before calling `approve_invoice`, and every money path refuses on it. The worker refuses report jobs with the pause reason.
+- **Code first, old migration.** The approve action calls `approve_invoice`, which still raises the pause sentence. Money paths run their checks, find no current approval, and refuse.
+- **Worker lag.** Report jobs refuse with the pause reason until the worker is redeployed.
 
 ### After the lift
 
-Send, acceptance, report export, and publish work again, behind the existing checks: latest finished run only, `money-v1`, `review-v1`, matching eligibility revision, matching approved set, matching per-invoice review revisions, and (for send and acceptance) a Current authorization.
+Send, acceptance, report export, and publish work again, behind the existing freshness and money-policy checks and (for send and acceptance) a current authorization.
 
-### No money on anything but a current review-v1 approval
+### Nothing but the exact current approval
 
-Checked by test, one per path: send, acceptance, report export (web and worker), publish, allocation, rules run invoice set. Each refuses for:
+One test per money path (send, acceptance, report export web and worker, publish, allocation, rules run invoice set). Each refuses for an invoice with:
 
-- an invoice approved by an old event with no `review_policy`;
-- an invoice with a `review-v1` event but `approved_revision` behind `review_revision`;
-- an invoice with `approved_revision` set but no `review-v1` event;
-- an invoice whose only `review-v1` event names another invoice's id.
+- an old approval event with no `review_policy`;
+- a `review-v1` event whose `review_revision` is behind;
+- `approved_revision` set but no event, or `approved_event_id` naming another invoice's event;
+- a `review-v1` event with no `invoice_id`, or another invoice's id;
+- an event from an earlier extraction.
 
-## 12. Every blocking state and its clearing action
+## 13. Every blocking state and its clearing action
 
-| State | Message staff see | Clearing action | Screen |
+| State | Message | Clearing action | Screen |
 | --- | --- | --- | --- |
-| Session has no `sub` | Sign in again to review invoices. | Sign in again (link) | Any review action |
+| Session has no `sub` | Sign in again to review invoices. | Sign in again | Any review action |
 | Page not reviewed by you | Mark pages reviewed: 3, 7 | Mark page N reviewed | Review, PDF pane |
 | Field `ungrounded` | Check against the page: … | Verify or Correct | Review, field panel |
-| Field changed since checked | Changed since it was checked: … | Verify or Correct | Review, field panel |
-| Element `suggested_absent` | Confirm missing or mark present: … | Confirm missing / It's on the page | Review, decision bar |
-| Element `unreadable` | Enter the value: … | Correct (value and page) | Review, decision bar |
-| Field with no page | Add the page this was read from. | Verify with a page | Review, field panel |
-| Conflict not picked | Pick which page is right: … | Use this value (with reason) | Review, element row |
+| Field changed since checked (including amount and rate after a currency correction) | Changed since it was checked: … | Verify or Correct | Review, field panel |
+| Element `suggested_absent` | Confirm missing or mark present: … | Confirm missing / It's on the page | Review |
+| Element `unreadable` | Enter the value: … | Correct | Review |
+| Field with no page | Add the page this was read from. | Verify with a page | Review |
+| Conflict not picked | Pick which page is right: … | Use this value | Review, element row |
 | Unresolved line pieces | Join or dismiss line pieces: N | Join, Join manually, Dismiss | Review, Line pieces |
-| No live charge lines | This invoice has no charge lines. | Add a missed line, or Join pieces | Review, Charge lines |
-| No settings | No settings yet. Add them in customer settings. | Link to customer settings | Review, decision bar |
+| Join values disagree | Choose which value is right: … | Pick head, tail, or enter a value | Review, join form |
+| Dismissal reference invalid | A dismissed piece points at a line that is no longer on the invoice. | Restore this piece / Point it at another line | Review, Dismissed pieces |
+| No live charge lines | This invoice has no charge lines. | Add a missed line, or join pieces | Review, Charge lines |
+| Line not on the invoice | Check against the page: … | Remove this line | Review, Charge lines |
+| Carrier unconfirmed | The printed billing party changed. Choose the carrier again. | Carrier select | Review, decision bar |
+| No settings | No settings yet. Add them in customer settings. | Link to settings | Review, decision bar |
 | No billing party chosen | Choose a billing party before approving. | Carrier select | Review, decision bar |
-| Billing party not in settings | That billing party is not in the current settings. | Carrier select, or link to customer settings | Review, decision bar |
-| Line not on the invoice | Check against the page: … (the line's fields) | Remove this line (with reason) | Review, Charge lines |
+| Billing party not in settings | That billing party is not in the current settings. | Carrier select, or link to settings | Review, decision bar |
 | Stale form | This invoice changed. Reload it and try again. | Reload | Review |
+| Already approved | This invoice is already approved. | None needed | Review |
 | Approval cleared by a correction | This invoice changed after it was approved. Approve it again. | Approve invoice | Review |
-| Rules run out of date | These checks are out of date. Run them again. | Run checks | Customer page |
-| Authorization Changed | Changed since it was authorized | Re-authorize | Finding page |
-| Authorization Not found | The latest checks no longer find this. | Drop | Finding page |
-| Approval paused (until H2c-3) | Approval is paused while review checks are updated. | None until H2c-3 ships | Review |
-| `needs_reground` field or invoice | This invoice was read before the new checks. It has to be read again before it can be approved. | None (H4) | Review |
-| Piece with no occurrence id | Same reground sentence | None (H4) | Review, Line pieces |
-| Identity conflict | Split the PDF. Each invoice is its own file. | None (split the PDF) | Review queue, manual list |
+| Rules run out of date or failed | These checks are out of date. Run them again. | Run checks | Customer page, finding page |
+| Authorization changed | Changed since it was authorized | Re-authorize | Finding page |
+| Authorization not found | The latest checks no longer find this. | Drop | Finding page |
+| Changed after sending | This finding changed after it was sent. Send it again before recording the reply. | Send again | Finding page |
+| Approval paused (until H2c-3) | Approval is paused while review checks are updated. | None until H2c-3 | Review |
+| Pre-H2a invoice, field, or piece without an occurrence id | the reground sentence | None (H4) | Review |
+| Malformed stored read or missing element row | This invoice's stored read is incomplete. It has to be read again before it can be approved. | None (H4); cannot arise from `store_extraction` | Review |
+| Identity conflict | Split the PDF. Each invoice is its own file. | None (split the PDF) | Review queue |
 
-`page_set_incomplete` and `invoice_not_extract_v1` show the reground sentence. A line currency mismatch cannot be stored, so it has no screen state.
+## 14. Styling
 
-## 13. Styling
+Use the staff app's current classes in `apps/dd-web/src/app/globals.css`, not the new kit. B2 restyles everything afterwards.
 
-Use the staff app's current classes (`panel`, `row`, `st`, `st warn`, `bar`, `btn`, `fld`) in `apps/dd-web/src/app/globals.css`. Do not use the new kit. B2 restyles everything afterwards.
+Fix "CarrierNo settings yet": add the space, and make the sentence `No settings yet. Add them in customer settings.` with the last three words linking to `/customers/<id>/settings`. In H2c-1.
 
-Fix "CarrierNo settings yet": put a space between the label and the sentence, and make the sentence `No settings yet. Add them in customer settings.` with the last three words linking to `/customers/<id>/settings`. This is in H2c-1.
+## 15. Tests
 
-## 14. Tests
-
-Database tests run against CI's Postgres. They cannot run in a cloud session without it, so each PR's report will say which ran locally.
+Database tests run against CI's Postgres. Each PR's report says which ran locally.
 
 ### H2c-1
 
-- Several `ungrounded` fields (two elements, one header field, two line fields) verified one at a time. After each, the blocker list shrinks by exactly that field, other verifications stay valid, and the TypeScript and SQL blocker lists match.
-- A 20-page invoice: acknowledge all 20 pages once, then three confirmed absences, two element corrections, a line correction, a conflict pick, a join, and a dismissal. No page is acknowledged again, and the blocker list ends empty while the button still shows the pause sentence.
-- Another reviewer's acknowledgements do not count: reviewer A marks all pages; reviewer B's blocker list still names every page.
-- Navigating pages in the PDF pane writes no `PageAcknowledgement` row (component test with the action mocked and asserted not called).
-- `acknowledge_invoice_page` twice for the same page succeeds and stores one row.
-- A verification stays valid after an edit to a different field, and becomes stale after a page-only change to its own field.
-- A currency correction updates the invoice and every live line in one operation, with one bump.
-- Conflict pick: with no candidate chosen the action is refused; a pick without a reason is refused; a pick whose saved text or page differs is refused by the database.
-- Join with `suggested_with`, join manually, and dismiss each go through `apply_line_edits`; a command naming an occurrence id that is not in the current `unresolved` is refused; a stale expected revision is refused.
-- A dismissal without a basis or note is refused, and the dismissed piece stays listed.
-- A joined line's fields start `ungrounded` and can be verified to ready.
-- Add a missed line clears `no_live_lines`. Remove this line without a basis or note is refused, and the removed line stays listed.
-- The old 10-argument `record_element_state` call still works after the migration (rollout window).
-- A session without `sub` can load the review page and is refused on every write.
+- Several `ungrounded` fields (two elements, one header, two line fields) verified one at a time; after each, the blocker list shrinks by exactly that field and TypeScript and SQL agree.
+- A 20-page invoice: acknowledge all 20 pages once, then three confirmed absences, two element corrections, a line correction, a conflict pick, a join, and a dismissal, with no page acknowledged again; the blocker list ends empty while approval stays paused.
+- Another reviewer's acknowledgements do not count.
+- Navigating pages writes no acknowledgement. A repeated acknowledgement stores one row. A page outside the page set is refused.
+- A fresh `extract-v1` invoice with a null grounding result shows `ungrounded` and can be verified. A pre-H2a invoice shows the reground sentence.
+- Verify cannot change the normalized value. A correction with an invalid date, days, money, currency, charge type, or container is refused, and a valid one stores exactly the validated value.
+- A verification stays valid after an edit to a different field and goes stale after a page-only change to its own field.
+- A currency correction updates the invoice and every live line in one operation, and every live line's `amount` and `rate` show "Changed since it was checked".
+- Header correction keeps `header_origin` and appends a `HeaderFieldEvent` with old and new values, pages, snapshot, `sub`, time, and revision; `header_origin` cannot be updated.
+- Correcting `invoice_date` and `invoice_due_date` updates `Invoice.invoice_date` and `due_date`.
+- Correcting `bl_number` marks the invoice's current allocations stale and leaves the shipment and stale allocations unchanged.
+- Conflict pick: no default, reason required, wrong text or page refused.
+- Join with `suggested_with` and manually; a join with conflicting head and tail values is refused until a side is chosen or a value entered; carried fields are `ungrounded`, filled fields are `corrected` and staff-entered.
+- A command naming an occurrence id not in the current `unresolved` is refused; a stale revision is refused.
+- Dismissal refuses a self-reference, a loop (two pieces against each other), a retired line, and a piece on another invoice. A later removal of the referenced line raises `dismissal_reference_invalid`, cleared by Restore and by Point it at another line. `fragments_origin` keeps the original pieces and pages.
+- Add a missed line clears `no_live_lines`; Remove this line needs a basis and note.
+- The old 11-argument `record_element_state` no longer exists, and `apply_line_edits` without actor, `sub`, and `verification` is refused.
+- Verification through a real `dd_app` connection: every function path sets status and snapshot with a bump; a direct write to any verification column, `header_origin`, `fragments_origin`, `fragment_decisions`, or `HeaderFieldEvent` is refused.
+- A session without `sub` is refused on every write.
 - "CarrierNo settings yet" renders with the space and the link.
-- Each new H2c-1 blocking state cleared by its action (one test per row in section 12 that H2c-1 adds).
+- Each H2c-1 blocking state in section 13 cleared by its action.
 
 ### H2c-2
 
-- An approval through the real server action reaches `approve_invoice` and comes back with the pause sentence from the database (TypeScript pause switched off with the test seam, SQL `RAISE` still in place).
-- An old form is refused: load at revision N, make a correction (revision N+1), submit the old form's approve; refused with the reload sentence.
-- `approve_invoice` with no live lines, with another reviewer's acknowledgements only, and with a missing party, each refused.
-- The approval event parses with `savedDecisionSchema`, and findings data, billing party, and the worker report loader read its `party_id`.
-- A re-authorization after a cross-invoice change: authorize a finding on invoice B, correct invoice A so the next run changes B's finding, see Changed with old and new amounts, re-authorize on the new run, and see send accept the new claim. The history keeps both rows with actor and timestamp.
-- Re-authorize refuses a run that is no longer the latest fresh run.
-- A disputed finding re-authorized at a higher amount caps acceptance at the sent amount.
-- `approved → dropped` for Not found.
-- Each new H2c-2 blocking state cleared by its action.
+- An approval through the real server action reaches `approve_invoice` and comes back with the database's pause sentence (TypeScript pause off through the test seam; SQL `RAISE` in place).
+- In an isolated test database only, the test replaces `approve_invoice` with the migration body minus the `RAISE` (the test strips exactly one statement and asserts that), then:
+  - approves under carrier A, corrects, re-approves under carrier B, and confirms `shownPartyId`, `findings-data`, `screen-data`, the worker report loader, and allocation all show B, and `biller_id` is B;
+  - approves twice at the same revision: the second is refused, with no extra event and no extra eligibility bump;
+  - a successful approval bumps eligibility exactly once;
+  - an old form is refused against a newer revision;
+  - no live lines, another reviewer's acknowledgements only, a stale settings version, and a party not in settings are each refused;
+  - the event parses with `savedDecisionSchema` and carries revision, extraction id, invoice id, `sub`, and pages.
+  Production has no bypass argument, environment flag, or alternate function.
+- A failed first authorization rolls back the `approved` status.
+- A re-authorization after a cross-invoice change: Changed with old and new amounts, re-authorize on the new run, send accepts the new claim, history keeps both rows with actor and time.
+- Acceptance refuses a changed currency, carrier, or claim basis even at a lower amount; with the same basis it caps at the lower amount.
+- A re-send keeps the previous `FindingSubmission` and its authorization.
+- `sent_authorization_id` cannot be written by `dd_app` and cannot name another status's authorization.
+- A customer-sourced approval records the staff `sub`, `approval_source = 'customer'`, and its reference.
+- A failed latest rules run shows Waiting on the finding page and in `readFindingMismatches`.
+- Re-authorize refuses a run that is no longer the latest fresh run. `approved → dropped` for not found.
+- A finding using a staff-entered line shows `Includes a line entered by <name> from page N`.
+- Each H2c-2 blocking state cleared by its action.
 
 ### H2c-3
 
-- An approval through the real server action into `approve_invoice` succeeds, writes `approved_revision`, `approved_by` as the `sub`, and the event with revision, extraction id, and pages.
-- A correction after approval clears it for the rules run invoice set, for freshness (send, acceptance, export, publish refuse), and for the review queue and invoice list.
-- Money actions work only after a `review-v1` approval and a fresh run: send, acceptance, export, and publish each refuse before approval, refuse after approval with a stale run, and succeed after a fresh run.
-- The four "not a current review-v1 approval" cases in section 11, for every money path.
-- Both rollout orders: run the H2c-3 code against the H2c-2 schema and confirm approve shows the pause sentence and money actions refuse; run the H2c-2 code against the H2c-3 schema and confirm nothing approves.
+- An approval through the real server action into `approve_invoice` succeeds in production code, with no test seam.
+- A correction after approval clears it for the rules run invoice set, for freshness (send, acceptance, export, publish refuse), and for the queue and invoice list.
+- Money actions work only after a `review-v1` approval and a fresh run.
+- The five "not the exact current approval" cases in section 12, for every money path.
+- Both rollout orders, as in section 12.
 
 ### Kept
 
-Every H1, H2a, and H2b money regression test stays as it is, including `money.test.ts`, `money.property.test.ts`, `review-storage.test.ts`, `review-revoke.test.ts`, `review-approval.test.ts`, `rules-run.test.ts`, `report.test.ts`, and the publish and send tests. Tests that change behaviour on purpose are listed in each PR: `approvalPause.test.ts` (H2c-3), the TS/SQL agreement test (extended to blocker lists, H2c-1), and "pauses every approval" in `review-approval.test.ts`, which moves to the new signature in H2c-2 and is replaced by the approval success test in H2c-3.
+Every H1, H2a, and H2b money regression test stays. Tests whose behaviour changes on purpose are listed in each PR: the TS/SQL agreement test (extended to blocker lists, H2c-1); tests calling the 11-argument `record_element_state` or the old `apply_line_edits` shape (moved to the new signatures, H2c-1); `planApproval`'s customer-note test (H2c-2); "pauses every approval" in `review-approval.test.ts` (new signature in H2c-2, replaced in H2c-3); `approvalPause.test.ts` (H2c-3).
 
-## 15. Split
-
-The whole change is likely over 2,500 lines with tests. Three pulls, so the lift is small and reviewed on its own:
+## 16. Split
 
 | Pull | Contents | Estimate |
 | --- | --- | --- |
-| **H2c-1** | Session `sub`, page acknowledgements, field verification and correction for elements, headers, and lines, conflict picks, line pieces, add a missed line, charge type on screen, blocker list in SQL and TypeScript, the Carrier fix. Freeze on. | ~1,600 to 1,900 |
-| **H2c-2** | The approve command into the new `approve_invoice` (still raising), authorization actor and history, re-authorize, Changed and Not found states, `approved → dropped`, sent authorization, acceptance cap. Freeze on. | ~900 to 1,100 |
-| **H2c-3** | Remove the `RAISE`, set `approvalPaused()` false, and the end-to-end money tests. | ~300 to 500 |
+| **H2c-1** | Session `sub`, acknowledgements, verification and correction for elements, headers, and lines, header history, fragment originals and decisions, conflict picks, joins, dismissals, add and remove lines, staff-entered labels on the review screen, the blocker list, the Carrier fix. Freeze on. | ~2,000 to 2,400 |
+| **H2c-2** | Approve command into the new `approve_invoice` (still raising), the exact current approval and its readers, carrier and allocation rules, the claim comparison, authorization and submission history, re-authorize and send again, acceptance cap, customer-sourced approvals, `readFindingMismatches`, the finding-page staff-entered label. Freeze on. | ~1,300 to 1,600 |
+| **H2c-3** | Remove the `RAISE`, set `approvalPaused()` false, end-to-end money tests. | ~300 to 500 |
 
-The request's example had two pulls. Moving the approve command into its own frozen pull follows the H2b note that the real approve command should call `approve_invoice` before the freeze lifts, and lets the owner confirm in production that the button reaches the database and gets the pause sentence back before anything can approve.
+Every intermediate deploy stays frozen and safe, and every blocking state a pull adds has its clearing action in the same pull.
 
-Every intermediate deploy stays frozen and safe:
-
-- After H2c-1, staff can do the whole review except approve. Every blocking state H2c-1 adds has its clearing action in the same pull. The approve button stays disabled with the pause sentence.
-- After H2c-2, the approve button posts to the real function and shows the pause sentence. Re-authorize exists but has nothing to act on until approvals exist.
-- After H2c-3, approval and money actions work behind their checks.
-
-## 16. Rollout
+## 17. Rollout
 
 The owner applies migrations by hand. Nothing here is merged by an agent. Test with fresh synthetic uploads: pre-H2a invoices are `needs_reground` until H4.
 
+For each H2c migration, the staff app is closed during the window and reopened only after the compatible web deploy. Old review commands are not expected to work in the window, and no compatibility path for them remains after H2c.
+
 ### H2c-1
 
-- Migration `…_review_actions`: `record_element_state` dropped and recreated with defaulted trailing parameters; `apply_line_edits` replaced (same signature); `acknowledge_invoice_page` replaced (same signature, idempotent); `invoice_review_blockers` created; `invoice_review_ready` replaced to use it; `ElementConflictPick.reason` and `picked_by`; `Invoice.dismissed_fragments` and its trigger; grants restored to `dd_app` and revoked from `PUBLIC`.
-- Worker: no change. Run `pnpm worker:bundle` to confirm.
-- Order: apply the migration, merge. No worker stop needed.
-- Window: old web code against the new schema works, because the old calls resolve to the same behaviour. New web code against the old schema fails closed: writes return `The decision could not be saved.`, and the review page catches the missing `invoice_review_blockers` and shows `Approval checks are not available yet.`
-- Staff must sign in again to get a `sub` in their cookie before they can write.
-- Check afterwards: upload a synthetic invoice with an ungrounded field, a conflict, and a split line. Mark every page reviewed, verify, pick, join, and dismiss. Confirm the blocker list ends empty while approval stays paused, `review_revision` went up once per action, and no acknowledgement bumped it.
+- Migration `…_review_actions`: drops the 11-argument `record_element_state` and creates the new one; replaces `apply_line_edits` (required actor, `sub`, and verification); replaces `store_extraction` (null grounding on extract-v1 is `ungrounded`; writes `header_origin` and `fragments_origin`); replaces `acknowledge_invoice_page`; creates `invoice_review_blockers` and replaces `invoice_review_ready`; converts existing extract-v1 `needs_reground` fields to `ungrounded`; adds `header_origin`, `fragments_origin`, `fragment_decisions`, `HeaderFieldEvent`, and the pick columns, with their triggers and grants.
+- Worker: no code change. `store_extraction` changes, so the worker is stopped during the migration and started after.
+- Order: stop the worker, close the staff app, apply the migration, start the worker, merge, wait for the web deploy, reopen the staff app. Staff sign in again to get a `sub`.
+- Window: an old web build calling the dropped function gets an error. The staff app is closed, so nobody sees it.
+- Check: upload a synthetic invoice with an ungrounded field, a conflict, and a split line. Mark every page reviewed, verify, pick, join, dismiss, and correct the currency. Confirm the blocker list ends empty while approval stays paused, `review_revision` went up once per action, acknowledgements did not bump it, and amount and rate went stale after the currency correction.
 
 ### H2c-2
 
-- Migration `…_approve_command`: `approve_invoice` 3-argument version dropped, new signature created with the `RAISE` still first; `set_finding_authorization` dropped and recreated with actor parameters; `FindingAuthorization.authorized_by`, `authorized_by_name`; `FindingStatus.authorized_by`, `authorized_at`, `sent_authorization_id`; grants.
-- Worker: the bundle changes, because `savedDecisionSchema` gains optional keys. Order: stop the worker, apply the migration, merge, deploy the worker.
-- Window: old web code calls the old `approve_invoice` only after its own pause check, which is still true, so it never calls. No `review-v1` events can exist, so an old worker that cannot parse the new keys has nothing to misread.
-- Check afterwards: on a fully reviewed synthetic invoice, the approve button is enabled only when the blocker list is empty, and pressing it shows `Approval is paused while review checks are updated.` In production the TypeScript pause answers first, so the database call is shown by the H2c-2 test, not by this check. Confirm no `approved_revision` is set, and that a finding page shows no Re-authorize button while nothing is approved.
+- Migration `…_approve_command`: `approve_invoice` 3-argument version dropped and the new one created with the `RAISE` first; `invoice_is_approved` replaced and `current_approval` created; `Invoice.approved_event_id`; `finding_claim`, `authorization_state`, `record_finding_send`; `set_finding_authorization` dropped and recreated; the authorization, status, and `FindingSubmission` columns and constraints; grants.
+- Worker: the bundle changes (`savedDecisionSchema` and the report loader's use of `current_approval`). Order: stop the worker, close the staff app, apply the migration, merge, wait for the web deploy, deploy the worker, reopen the staff app.
+- Window: no `review-v1` events can exist while frozen, so nothing can be misread.
+- Check: on a fully reviewed synthetic invoice, the approve button is enabled only when the blocker list is empty and shows the pause sentence when pressed. No `approved_revision` is set. A finding page shows no Re-authorize button while nothing is approved.
 
 ### H2c-3
 
 - Migration `…_lift_approval_pause`: `approve_invoice` replaced without the `RAISE`.
-- Worker: the bundle changes (`approvalPaused()` false). Order: stop the worker, apply the migration, merge, deploy the worker.
-- Window: see section 11. Both orders are safe.
-- Check afterwards: approve a fresh synthetic invoice, run checks, authorize a finding, send it, export a report, and publish. Then correct one field on the approved invoice and confirm the invoice leaves the approved set, the customer page says the checks are out of date, and send, export, and publish refuse until it is approved again and checks are re-run.
+- Worker: the bundle changes. Order: stop the worker, close the staff app, apply the migration, merge, wait for the web deploy, deploy the worker, reopen the staff app.
+- Check: approve a fresh synthetic invoice, run checks, approve and authorize a finding, send it, export a report, and publish. Correct one field on the approved invoice and confirm it leaves the approved set, the customer page says the checks are out of date, and send, export, and publish refuse until it is approved again and checks are re-run. Re-approve under a different carrier and confirm every screen shows it.
 
-## 17. Decisions for the owner
+## 18. Approved decisions
 
-1. **Three pulls instead of two** (section 15).
-2. **Header and element verification go through `apply_line_edits` and `record_element_state`**, not a fourth function, to keep the standing rule in CLAUDE.md. The alternative is a `record_field_verification` function, which would need that rule updated.
-3. **Same claim, same authorization.** A later run with an identical amount, currency, convention, and claim keeps the authorization Current (today's `assertAuthorized` behaviour). The alternative is forcing re-authorization after every run, which would ask staff to re-authorize every finding whenever any invoice for the customer is edited.
-4. **Acceptance cap after a disputed re-authorization** is the lower of the sent and current amounts.
-5. **Approving a finding status writes its authorization** in the same transaction, so there is no separate first "Authorize" step.
-6. **Add a missed line and Remove this line** are included. Neither was asked for by name, but without them an invoice with no live lines, or with a line the model invented, would be a dead end.
-7. **Acknowledgements cannot be withdrawn** on screen.
+1. Three pulls (section 16).
+2. Header and element verification go through `apply_line_edits` and `record_element_state`, not a fourth writer.
+3. Same claim, same authorization.
+4. Acceptance cap after a disputed re-authorization is the lower amount, only on the same basis (section 11).
+5. Approving a finding status writes its first authorization atomically.
+6. Add a missed line and Remove this line are included.
+7. Acknowledgements cannot be withdrawn.
 
-## 18. Found while planning, outside H2c
+Added in revision 2 and open for review: a duplicate approval is refused rather than a no-op; `disputed → disputed` (Send again) is a new send edge.
 
-Listed, not fixed here.
+## 19. Found while planning, outside H2c
 
-- `readFindingMismatches` in `finding-status.ts` reads the latest successful rules run, not the latest finished run. It is a display, but it can disagree with the freshness rule that send and acceptance use.
-- `findings-data.ts`, `screen-data.ts`, and the worker's `report/load.ts` match approval events by `document_hash` and ignore `invoice_id`. Two invoices from one document would share a party. `invoice_is_approved` does check `invoice_id`.
-- The `apply_line_edits` audit row (`{ invoice_id, outcome: 'edited' }`) does not parse as a `savedDecisionSchema` decision, so line edits never appear in decision history readers. H2c-1 adds an actor but keeps the shape; a readable history entry would be its own change.
+- `linkBillers` in `allocate.ts` uses `billingPartyListed` (which also accepts `authorization.covers`), while approval uses `partyInConfig` (which does not). H2c-2 makes allocation follow the approved carrier, so the difference no longer decides assignment, but the two helpers still disagree.
+- The `apply_line_edits` audit row does not parse as a `savedDecisionSchema` decision. H2c-1 makes the audit complete (actor, `sub`, time, and the header and fragment records); a line-edit history screen can wait.
