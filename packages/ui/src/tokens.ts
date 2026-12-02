@@ -71,6 +71,8 @@ export type ThemeTokens = {
   navy2: string;
   teal: string;
   blueBg: string;
+  info: string;
+  infoInk: string;
   carrierInk: string;
   terminalInk: string;
   truckerInk: string;
@@ -106,6 +108,8 @@ const shared = {
   navy2: brand.navy2,
   teal: brand.teal,
   blueBg: brand.blueBg,
+  info: brand.blueBg,
+  infoInk: brand.navy3,
   carrierInk: brand.navy3,
   terminalInk: brand.warnInk,
   truckerInk: brand.goodInk,
@@ -165,6 +169,8 @@ export const cssVarNames: Record<keyof ThemeTokens, `--tm-${string}`> = {
   navy2: "--tm-navy-2",
   teal: "--tm-teal",
   blueBg: "--tm-blue-bg",
+  info: "--tm-info",
+  infoInk: "--tm-info-ink",
   carrierInk: "--tm-carrier-ink",
   terminalInk: "--tm-terminal-ink",
   truckerInk: "--tm-trucker-ink",
@@ -231,6 +237,30 @@ export const pairs: readonly ContrastPair[] = [
   { name: "Focus ring on cream", fg: brand.navy, bg: brand.cream, kind: "boundary", note: "Navy ring on the internal page." },
   { name: "Focus ring on white", fg: brand.navy, bg: brand.white, kind: "boundary", note: "Navy ring on the portal page and on fields." },
   { name: "Focus ring on panel 2", fg: brand.navy, bg: brand.panel2, kind: "boundary", note: "" },
+  // Part 2: header, tabs, table, notices, and hover states.
+  { name: "White on navy 2", fg: brand.white, bg: brand.navy2, kind: "text", note: "Active header link and the primary button on hover." },
+  { name: "Secondary ink on panel 2", fg: internal.ink2, bg: internal.panel2, kind: "text", note: "A segment on hover." },
+  { name: "Ink on chip", fg: internal.ink, bg: internal.chip, kind: "text", note: "The quiet button on hover. Not drawn." },
+  { name: "Internal info notice", fg: internal.infoInk, bg: internal.info, kind: "text", note: "" },
+  { name: "Internal success notice", fg: internal.goodInk, bg: internal.good, kind: "text", note: "" },
+  { name: "Internal warn notice", fg: internal.warnInk, bg: internal.warn, kind: "text", note: "" },
+  { name: "Internal error notice", fg: internal.badInk, bg: internal.bad, kind: "text", note: "" },
+  { name: "Portal info notice", fg: portal.infoInk, bg: portal.info, kind: "text", note: "" },
+  { name: "Portal success notice", fg: portal.goodInk, bg: portal.good, kind: "text", note: "" },
+  { name: "Portal warn notice", fg: portal.warnInk, bg: portal.warn, kind: "text", note: "" },
+  { name: "Portal error notice", fg: portal.badInk, bg: portal.bad, kind: "text", note: "" },
+  { name: "Focus ring on navy 2", fg: brand.cream, bg: brand.navy2, kind: "boundary", note: "The active header link." },
+  { name: "Primary hover on cream", fg: brand.navy2, bg: brand.cream, kind: "boundary", note: "Not drawn. One step lighter navy." },
+  { name: "Primary hover on white", fg: brand.navy2, bg: brand.white, kind: "boundary", note: "" },
+  { name: "Destructive hover edge on cream", fg: internal.badInk, bg: brand.cream, kind: "boundary", note: "Not drawn. The edge takes the bad text color." },
+  { name: "Destructive hover edge on white", fg: internal.badInk, bg: brand.white, kind: "boundary", note: "" },
+  { name: "Control border on info", fg: brand.controlBorder, bg: brand.blueBg, kind: "boundary", note: "A notice action button." },
+  { name: "Control border on success", fg: brand.controlBorder, bg: brand.good, kind: "boundary", note: "" },
+  { name: "Control border on warn", fg: brand.controlBorder, bg: brand.warn, kind: "boundary", note: "" },
+  { name: "Control border on error", fg: brand.controlBorder, bg: brand.bad, kind: "boundary", note: "" },
+  { name: "Selected row inset", fg: brand.navy, bg: brand.panel2, kind: "boundary", note: "Navy inset on the selected row." },
+  { name: "Selected tab underline on cream", fg: brand.navy, bg: brand.cream, kind: "boundary", note: "Page tabs and the selected segment." },
+  { name: "Selected tab underline on white", fg: brand.navy, bg: brand.white, kind: "boundary", note: "" },
   { name: "Divider on white", fg: brand.line, bg: brand.white, kind: "divider", note: "Kept as drawn for cards, panels, and dividers." },
   { name: "Divider on cream", fg: brand.line, bg: brand.cream, kind: "divider", note: "" },
   { name: "Divider on panel 2", fg: brand.line, bg: brand.panel2, kind: "divider", note: "" },

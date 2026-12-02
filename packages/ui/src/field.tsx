@@ -11,9 +11,15 @@ type Common = {
 /** The kit sets these itself. */
 type Owned = keyof Common | "type" | "children";
 
+/** The text-like input types a text field may use. */
+export const textTypes = ["text", "email", "password", "number", "tel", "search", "url", "date"] as const;
+export type TextType = (typeof textTypes)[number];
+
 type TextField = Common &
   Omit<InputHTMLAttributes<HTMLInputElement>, Owned> & {
     kind: "text";
+    /** Defaults to "text". */
+    type?: TextType;
   };
 
 type SelectField = Common &
@@ -30,7 +36,8 @@ type CheckField = Common &
 export type FieldProps = TextField | SelectField | CheckField;
 
 /**
- * A labelled text input, select, or checkbox. Native props (required, disabled, autoComplete,
+ * A labelled text input, select, or checkbox. A text field takes a text-like `type`
+ * (text, email, password, number, tel, search, url, date), defaulting to text. Native props (required, disabled, autoComplete,
  * inputMode, aria-*, event handlers, and the rest) pass through to the control.
  */
 export function Field(props: FieldProps) {
@@ -98,9 +105,11 @@ function merge(kit: string | undefined, extra: string | undefined): string {
 }
 
 function TextControl({ field, control }: { field: TextField; control: Control }) {
-  const { className, ...native } = nativeOf(field);
+  const { className, type, ...native } = nativeOf(field);
   const uncontrolled = native.value === undefined && native.defaultValue === undefined ? { defaultValue: "" } : {};
-  return <input {...uncontrolled} {...native} {...control} type="text" className={merge(styles.input, className)} />;
+  // A caller without types could pass "checkbox" or "file". Anything outside the list stays "text".
+  const inputType = type !== undefined && (textTypes as readonly string[]).includes(type) ? type : "text";
+  return <input {...uncontrolled} {...native} {...control} type={inputType} className={merge(styles.input, className)} />;
 }
 
 function SelectControl({ field, control }: { field: SelectField; control: Control }) {

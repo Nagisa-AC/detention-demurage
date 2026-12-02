@@ -50,6 +50,11 @@
   align-items: center;
 }
 
+.stack {
+  display: grid;
+  gap: 12px;
+}
+
 .grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
@@ -120,6 +125,30 @@
   background: var(--tm-bad);
   border-color: var(--tm-control-border);
   color: var(--tm-bad-ink);
+}
+
+/*
+ * Hover. The Nov 28 screens draw no hover state, so each one is a small step that keeps
+ * contrast (listed in the PR). Hover applies only where the pointer can hover.
+ */
+@media (hover: hover) {
+  .buttonPrimary:hover:not(:disabled) {
+    background: var(--tm-navy-2);
+    border-color: var(--tm-navy-2);
+  }
+
+  .buttonSecondary:hover:not(:disabled) {
+    background: var(--tm-panel-2);
+    border-color: var(--tm-ink);
+  }
+
+  .buttonQuiet:hover:not(:disabled) {
+    background: var(--tm-chip);
+  }
+
+  .buttonDestructive:hover:not(:disabled) {
+    border-color: var(--tm-bad-ink);
+  }
 }
 
 .pill,
@@ -322,6 +351,12 @@
   padding: 16px 18px;
 }
 
+/* Only the contrast table scrolls sideways on a narrow screen, not the page. */
+.ratiosWrap {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
 .ratios {
   width: 100%;
   margin: 0;
@@ -387,4 +422,480 @@
   margin: 0 0 6px;
   font: 600 12px/1.3 var(--tm-font-sans), Inter, sans-serif;
   color: var(--tm-mute);
+}
+
+/* Header: the navy bar. Global `header`, `nav`, and `nav a` rules are overridden here. */
+.header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  min-height: 56px;
+  height: auto;
+  margin: 0;
+  padding: 8px 28px;
+  border: 0;
+  border-radius: 0;
+  background: var(--tm-header);
+  color: var(--tm-accent-ink);
+  font: 400 13px/1.3 var(--tm-font-sans), Inter, sans-serif;
+}
+
+.headerNav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--tm-header-link);
+  font: 400 13.5px/1.3 var(--tm-font-sans), Inter, sans-serif;
+}
+
+/* Two classes and an element outrank the apps' `nav a[aria-current="page"]`. */
+.headerNav > a.headerLink {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 7px 11px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--tm-header-link);
+  font: 400 13.5px/1.3 var(--tm-font-sans), Inter, sans-serif;
+  text-decoration: none;
+}
+
+.headerNav > a.headerLink[aria-current="page"] {
+  background: var(--tm-navy-2);
+  color: var(--tm-accent-ink);
+}
+
+.headerNav > a.headerLink > .navCount,
+.headerNav > a.headerLink[aria-current="page"] > .navCount {
+  margin: 0;
+  padding: 1px 7px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--tm-chip);
+  color: var(--tm-neutral-ink);
+  font: 500 11px/1.4 var(--tm-font-sans), Inter, sans-serif;
+}
+
+.headerUser {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 0 0 0 auto;
+  color: var(--tm-header-link);
+  font-size: 13px;
+}
+
+.headerName {
+  color: var(--tm-accent-ink);
+  font-weight: 500;
+}
+
+.headerForm {
+  display: contents;
+}
+
+.headerSignOut {
+  margin: 0;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--tm-header-link);
+  font: 400 13px/1.3 var(--tm-font-sans), Inter, sans-serif;
+  cursor: pointer;
+}
+
+.headerNav > a.headerLink:focus-visible,
+.headerSignOut:focus-visible {
+  outline: 2px solid var(--tm-focus-on-accent);
+  outline-offset: 2px;
+}
+
+@media (hover: hover) {
+  .headerNav > a.headerLink:hover,
+  .headerSignOut:hover {
+    color: var(--tm-accent-ink);
+  }
+
+  .headerSignOut:hover {
+    text-decoration: underline;
+  }
+}
+
+/* Page title */
+.pageTitle {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  margin: 0 0 18px;
+}
+
+.pageTitleText { min-width: 0; }
+
+.pageTitleLine {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+
+.pageTitleHeading {
+  margin: 4px 0 0;
+  padding: 0;
+  color: var(--tm-ink);
+  font: 400 30px/1.2 var(--tm-font-serif), Fraunces, serif;
+  letter-spacing: -0.01em;
+}
+
+.pageTitleMeta {
+  color: var(--tm-mute);
+  font-size: 13px;
+}
+
+.pageTitleActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-left: auto;
+}
+
+/* Table */
+.tableWrap {
+  overflow-x: auto;
+  background: var(--tm-panel);
+  border: 1px solid var(--tm-line);
+  border-radius: 12px;
+}
+
+.table {
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-collapse: collapse;
+  background: transparent;
+  color: var(--tm-ink);
+  font: 400 14px/1.45 var(--tm-font-sans), Inter, sans-serif;
+}
+
+/* Child selectors outrank the global `tr:last-child td`. */
+.table > thead > tr > th,
+.table > tbody > tr > td {
+  text-align: left;
+  margin: 0;
+  padding: 12px 16px;
+  border: 0;
+  border-bottom: 1px solid var(--tm-line-2);
+  vertical-align: middle;
+  font: 400 14px/1.45 var(--tm-font-sans), Inter, sans-serif;
+  font-variant-numeric: normal;
+  white-space: normal;
+  color: var(--tm-ink);
+  background: var(--tm-panel);
+}
+
+.table > thead > tr > th {
+  padding: 9px 16px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--tm-mute);
+  background: var(--tm-panel-2);
+}
+
+.table > tbody > tr:last-child > td { border-bottom: 0; }
+
+.table > thead > tr > th.numeric,
+.table > tbody > tr > td.numeric {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.table > tbody > tr[aria-current="true"] > td {
+  background: var(--tm-panel-2);
+}
+
+.table > tbody > tr[aria-current="true"] > td:first-child {
+  box-shadow: inset 3px 0 0 var(--tm-accent);
+}
+
+.table > tbody > tr > td.emptyCell {
+  padding: 36px 16px;
+  text-align: center;
+  color: var(--tm-mute);
+}
+
+@media (hover: hover) {
+  .table > tbody > tr:hover > td:not(.emptyCell) {
+    background: var(--tm-panel-2);
+  }
+}
+
+/* Tabs inside a page (ARIA tabs), drawn as on the I03 invoice list. */
+.tabs {
+  overflow: hidden;
+  background: var(--tm-panel);
+  border: 1px solid var(--tm-line);
+  border-radius: 12px;
+}
+
+.tabList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--tm-line);
+  background: var(--tm-panel);
+}
+
+.tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  padding: 9px 14px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--tm-mute);
+  font: 400 14px/1.2 var(--tm-font-sans), Inter, sans-serif;
+  cursor: pointer;
+}
+
+.tab[aria-selected="true"] {
+  background: var(--tm-accent);
+  color: var(--tm-accent-ink);
+  font-weight: 600;
+}
+
+.tabCount {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--tm-chip);
+  color: var(--tm-neutral-ink);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.tab[aria-selected="true"] > .tabCount {
+  background: transparent;
+  color: var(--tm-accent-ink);
+  font-weight: 600;
+}
+
+.tab:focus-visible,
+.tabPanel:focus-visible {
+  outline: 2px solid var(--tm-focus);
+  outline-offset: 2px;
+}
+
+.tabPanel {
+  padding: 16px;
+  background: var(--tm-panel);
+}
+
+/* Page tabs (links), drawn as on the P04 container record. */
+.tabLinks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px solid var(--tm-line);
+  background: transparent;
+  color: var(--tm-mute);
+  font: 400 14px/1.3 var(--tm-font-sans), Inter, sans-serif;
+}
+
+/* Two classes and an element outrank the apps' `nav a[aria-current="page"]`. */
+.tabLinks > a.tabLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 -1px;
+  padding: 10px 14px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--tm-mute);
+  font: 400 14px/1.3 var(--tm-font-sans), Inter, sans-serif;
+  text-decoration: none;
+}
+
+.tabLinks > a.tabLink[aria-current="page"] {
+  border-bottom-color: var(--tm-accent);
+  background: transparent;
+  color: var(--tm-ink);
+  font-weight: 500;
+}
+
+.tabLinkCount {
+  color: var(--tm-mute);
+  font-size: 12.5px;
+}
+
+.tabLinks > a.tabLink:focus-visible {
+  outline: 2px solid var(--tm-focus);
+  outline-offset: -2px;
+}
+
+@media (hover: hover) {
+  .tab[aria-selected="false"]:hover {
+    background: var(--tm-panel-2);
+    color: var(--tm-ink);
+  }
+
+  .tabLinks > a.tabLink:not([aria-current="page"]):hover {
+    border-bottom-color: var(--tm-control-border);
+    color: var(--tm-ink);
+  }
+}
+
+/* Segmented control, drawn as on P03. Native radios underneath. */
+.segmented {
+  display: inline-flex;
+  max-width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--tm-control-border);
+  border-radius: 7px;
+  background: var(--tm-panel);
+}
+
+.segment {
+  position: relative;
+  display: flex;
+  margin: 0;
+  border-right: 1px solid var(--tm-line);
+}
+
+.segment:last-child { border-right: 0; }
+
+.segmentInput {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--tm-ink);
+  font: 12.5px/1 var(--tm-font-sans), Inter, sans-serif;
+}
+
+.segmentFace {
+  padding: 6px 11px;
+  color: var(--tm-ink-2);
+  font-size: 12.5px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.segmentInput:checked + .segmentFace {
+  background: var(--tm-bg-2);
+  color: var(--tm-ink);
+  font-weight: 600;
+  box-shadow: inset 0 -2px 0 var(--tm-accent);
+}
+
+.segmentInput:focus-visible + .segmentFace {
+  outline: 2px solid var(--tm-focus);
+  outline-offset: -2px;
+}
+
+.segmentInput:disabled + .segmentFace {
+  opacity: 0.45;
+  cursor: default;
+}
+
+@media (hover: hover) {
+  .segmentInput:not(:checked):not(:disabled) + .segmentFace:hover {
+    background: var(--tm-panel-2);
+  }
+}
+
+/* Stat tiles, drawn as the strip on the P01 overview. */
+.statTiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 1px;
+  overflow: hidden;
+  background: var(--tm-line-2);
+  border: 1px solid var(--tm-line);
+  border-radius: 12px;
+}
+
+.statTile {
+  min-width: 0;
+  padding: 16px 20px;
+  background: var(--tm-panel);
+}
+
+.statLabel {
+  margin: 0;
+  color: var(--tm-mute);
+  font: 500 11.5px/1.3 var(--tm-font-sans), Inter, sans-serif;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.statValue {
+  margin: 4px 0 0;
+  color: var(--tm-ink);
+  font: 400 30px/1.2 var(--tm-font-serif), Fraunces, serif;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+}
+
+.statSub {
+  margin: 4px 0 0;
+  color: var(--tm-mute);
+  font-size: 12.5px;
+}
+
+/* Notice banner */
+.notice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  padding: 12px 16px;
+  border: 1px solid var(--tm-line);
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+.noticeInfo { background: var(--tm-info); color: var(--tm-info-ink); }
+.noticeSuccess { background: var(--tm-good); color: var(--tm-good-ink); }
+.noticeWarn { background: var(--tm-warn); color: var(--tm-warn-ink); }
+.noticeError { background: var(--tm-bad); color: var(--tm-bad-ink); }
+
+.noticeText {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.noticeTitle {
+  margin: 0;
+  font-weight: 600;
+}
+
+.noticeBody { margin: 2px 0 0; }
+
+.noticeAction {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
 }
