@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { FindingStatusError } from "dd-core";
 import { normalizeAmount } from "../../../amount-input";
-import { disputeFromSendGate, reauthorizeFinding, transitionFinding } from "../../../finding-status";
+import { disputeFromSendGate, reauthorizeFinding, recordLedgerEntry, transitionFinding } from "../../../finding-status";
 import { withReviewDb } from "../../../review-data";
 import { ReviewerRequired, SIGN_IN_AGAIN, requireSession, reviewerOf, type Reviewer } from "../../../session";
 
@@ -153,6 +153,68 @@ export async function dropFindingAction(
       step: { to: "dropped", actor: reviewer.name, reason: text(formData, "reason") },
     }),
   );
+}
+
+const MONEY_KINDS = ["refund_confirmed", "credit_issued", "prepayment_reduction_confirmed"] as const;
+
+/**
+ * Record money received on an accepted or realized finding: a refund, a credit, or a prepayment reduction,
+ * with its proof. record_ledger_entry checks the cap, the currency, the proof, and the customer.
+ */
+export async function recordMoneyAction(
+  _previous: FindingStatusFormState,
+  formData: FormData,
+): Promise<FindingStatusFormState> {
+  const reviewer = await reviewerFor("/customers/finding/money");
+  if (reviewer === null) return { message: SIGN_IN_AGAIN };
+  const ids = statusIds(formData);
+  if (ids === null) return { message: NOT_SAVED };
+  const kind = text(formData, "kind");
+  if (!(MONEY_KINDS as readonly string[]).includes(kind)) {
+    return { message: "Choose a refund, a credit, or a prepayment reduction." };
+  }
+  // 350 and 350.5 are stored as 350.00 and 350.50. dd-core and the database still check two decimals.
+  const amount = normalizeAmount(text(formData, "amount"));
+  if (!amount.ok) return { message: amount.message };
+  const currency = text(formData, "currency").toUpperCase();
+  if (!/^[A-Z]{3}$/.test(currency)) return { message: "A currency is three letters, for example USD." };
+  return save(ids.customerId, async (sql) => {
+    await recordLedgerEntry(sql, {
+      ...ids,
+      kind,
+      amount: amount.amount,
+      currency,
+      proofRef: text(formData, "proofRef"),
+      recordedBy: reviewer.name,
+      recordedBySub: reviewer.sub,
+    });
+  });
+}
+
+/** Reverse part or all of one entry, with a reason. The reversal is a new entry; nothing is deleted. */
+export async function reverseEntryAction(
+  _previous: FindingStatusFormState,
+  formData: FormData,
+): Promise<FindingStatusFormState> {
+  const reviewer = await reviewerFor("/customers/finding/reverse");
+  if (reviewer === null) return { message: SIGN_IN_AGAIN };
+  const ids = statusIds(formData);
+  const entryId = text(formData, "entryId");
+  if (ids === null || !UUID.test(entryId)) return { message: NOT_SAVED };
+  const amount = normalizeAmount(text(formData, "amount"));
+  if (!amount.ok) return { message: amount.message };
+  return save(ids.customerId, async (sql) => {
+    await recordLedgerEntry(sql, {
+      ...ids,
+      kind: "reversed",
+      // The database writes the reversal in the currency of the entry it undoes.
+      amount: amount.amount,
+      reversesEntryId: entryId,
+      reason: text(formData, "reason"),
+      recordedBy: reviewer.name,
+      recordedBySub: reviewer.sub,
+    });
+  });
 }
 
 async function save(

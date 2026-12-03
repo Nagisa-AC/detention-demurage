@@ -646,7 +646,9 @@ model LedgerEntry {
   currency         String   @db.VarChar(3)
   kind             String
   recordedBy       String   @map("recorded_by")
+  recordedBySub    String?  @map("recorded_by_sub")
   proofRef         String?  @map("proof_ref")
+  reason           String?
   reversesEntryId  String?  @map("reverses_entry_id") @db.Uuid
   createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
@@ -660,6 +662,7 @@ model LedgerEntry {
   @@index([customerId])
   @@index([findingStatusId])
   @@index([chargeLineId])
+  @@index([reversesEntryId])
   @@map("LedgerEntry")
 }
 

@@ -4,6 +4,8 @@ import { MAX_PDF_BYTES } from "../../../../intake/limits";
 import { readUploadRefusals } from "../../../../intake/refusals";
 import { readLatestChecks } from "../../../../rules-run";
 import { readFindingsBoard } from "../../../../findings-data";
+import { readRecovered } from "../../../../finding-status";
+import { withReviewDb } from "../../../../review-data";
 import { requireSession } from "../../../../session";
 import { feePercent, formatSavedAt, readCustomerSettings } from "../../../../settings";
 import { shellFrame } from "../../../../shell-frame";
@@ -30,6 +32,7 @@ export default async function CustomerPage({ params }: { params: Promise<{ custo
   if (customer === undefined) notFound();
   const checks = (await readLatestChecks()).get(customer.id) ?? null;
   const board = await readFindingsBoard(customer.id);
+  const recovered = await withReviewDb((sql) => readRecovered(sql, customer.id));
   const exported = await exportStatus(customer.id);
   const publication = await readPublishState(customer.id);
   const current = customer.versions[0];
@@ -67,7 +70,7 @@ export default async function CustomerPage({ params }: { params: Promise<{ custo
           <span>Checks failed — run again. {checks.message}</span>
         </div>
       ) : null}
-      {board === null ? <p className="empty">No invoices yet.</p> : <FindingsTable customerId={customer.id} board={board} />}
+      {board === null ? <p className="empty">No invoices yet.</p> : <FindingsTable customerId={customer.id} board={board} recovered={recovered?.byCustomer.get(customer.id) ?? []} />}
       <section className="panel trips-panel" aria-label="Container trips">
         <div className="ph">
           <h2>Container trips</h2>

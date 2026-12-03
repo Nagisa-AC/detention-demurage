@@ -6,6 +6,7 @@ import {
   RUN_CHECKS_FOR_MONEY,
   newYorkDate,
   LEDGER_KINDS,
+  QUALIFYING_LEDGER_KINDS,
   findingIdentity,
   findingMismatches,
   isQualifyingKind,
@@ -215,6 +216,11 @@ async function newSubmission(sql: Sql, customerId: string): Promise<string> {
   return id;
 }
 
+/**
+ * Records money received on an accepted or realized finding, or reverses part of an earlier entry.
+ * The TypeScript plan is the early message. record_ledger_entry and reverse_ledger_entry decide:
+ * dd_app cannot insert into "LedgerEntry" directly.
+ */
 export async function recordLedgerEntry(
   sql: Sql,
   input: {
@@ -222,26 +228,34 @@ export async function recordLedgerEntry(
     findingStatusId?: string;
     chargeLineId?: string;
     amount: string;
-    currency: string;
+    /** Required for money received. A reversal takes the currency of the entry it undoes. */
+    currency?: string;
     kind: string;
     recordedBy: string;
+    /** The Cognito sub of who recorded it. */
+    recordedBySub: string;
     proofRef?: string;
     reversesEntryId?: string;
+    /** Required for a reversal. */
+    reason?: string;
   },
 ): Promise<string> {
   if (!(LEDGER_KINDS as readonly string[]).includes(input.kind)) {
     throw new FindingStatusError("That ledger kind is not one of the recorded kinds.");
   }
   const kind = input.kind as LedgerKind;
-  if (input.findingStatusId === undefined && input.chargeLineId === undefined) {
-    throw new FindingStatusError("A ledger entry names a finding or a charge line.");
+  if (kind !== "reversed" && !isQualifyingKind(kind)) {
+    throw new FindingStatusError("Choose a refund, a credit, or a prepayment reduction.");
+  }
+  if (input.findingStatusId === undefined) {
+    throw new FindingStatusError("A ledger entry names a finding.");
   }
   const recordedBy = input.recordedBy.trim();
   if (recordedBy === "") throw new FindingStatusError("A ledger entry needs the name of who recorded it.");
+  const findingStatusId = input.findingStatusId;
   return transaction(sql, async () => {
-    if (kind === "reversed") return insertReversal(sql, input, recordedBy);
-    if (isQualifyingKind(kind)) return insertQualifying(sql, input, kind, recordedBy);
-    return insertEntry(sql, { ...input, kind, recordedBy, proofRef: clean(input.proofRef) });
+    if (kind === "reversed") return insertReversal(sql, { ...input, findingStatusId }, recordedBy);
+    return insertQualifying(sql, { ...input, findingStatusId }, kind, recordedBy);
   });
 }
 
@@ -312,6 +326,25 @@ export type AuthorizationView = {
   sends: SentView[];
   /** The carrier's reply while the finding is accepted, rejected or realized. Null otherwise. */
   reply: ReplyView | null;
+  /** Money received on this finding and its reversals, oldest first. Nothing is edited or deleted. */
+  ledger: LedgerEntryView[];
+};
+
+/**
+ * One ledger entry on the finding page. For a refund, credit or prepayment reduction, `left` is what
+ * a reversal can still undo. A reversal names the entry it undoes in `reversesId`.
+ */
+export type LedgerEntryView = {
+  id: string;
+  kind: string;
+  amount: string;
+  currency: string;
+  proofRef: string | null;
+  reason: string | null;
+  byName: string;
+  at: string;
+  reversesId: string | null;
+  left: string | null;
 };
 
 /**
@@ -395,7 +428,87 @@ export async function readAuthorization(
     sentIsCurrent: row.sent_is_current === true,
     sends: await readSends(sql, customerId, findingStatusId),
     reply: await readReply(sql, customerId, findingStatusId),
+    ledger: await readLedger(sql, customerId, findingStatusId),
   };
+}
+
+/** The finding's ledger entries, oldest first, with what is left to reverse on each qualifying one. */
+export async function readLedger(sql: Sql, customerId: string, findingStatusId: string): Promise<LedgerEntryView[]> {
+  const found = await sql.query<{
+    id: string;
+    kind: string;
+    amount: string;
+    currency: string;
+    proof_ref: string | null;
+    reason: string | null;
+    recorded_by: string;
+    created_at: Date | string;
+    reverses_entry_id: string | null;
+  }>(
+    `SELECT id, kind, amount::text AS amount, currency, proof_ref, reason, recorded_by, created_at, reverses_entry_id
+     FROM "LedgerEntry"
+     WHERE customer_id = $1::uuid AND finding_status_id = $2::uuid
+     ORDER BY created_at, id`,
+    [customerId, findingStatusId],
+  );
+  return found.rows.map((row) => {
+    const reversed = found.rows
+      .filter((other) => other.kind === "reversed" && other.reverses_entry_id === row.id)
+      .map((other) => other.amount);
+    return {
+      id: row.id,
+      kind: row.kind,
+      amount: row.amount,
+      currency: row.currency,
+      proofRef: row.proof_ref,
+      reason: row.reason,
+      byName: row.recorded_by,
+      at: row.created_at instanceof Date ? row.created_at.toISOString() : row.created_at,
+      reversesId: row.reverses_entry_id,
+      left: isQualifyingKind(row.kind) ? reversalRoom(row.amount, reversed) : null,
+    };
+  });
+}
+
+export type RecoveredTotal = { currency: string; amount: string };
+
+export type RecoveredTotals = {
+  /** Each customer's totals, one per currency. A customer with no entries is absent. */
+  byCustomer: Map<string, RecoveredTotal[]>;
+  /** Every customer read, added up per currency. */
+  all: RecoveredTotal[];
+};
+
+/**
+ * Recovered money per customer and currency: refunds, credits and prepayment reductions,
+ * less the reversals that point at them. A reversal counts in the currency of the entry it undoes.
+ * With a customer id, only that customer's entries are read.
+ */
+export async function readRecovered(sql: Sql, customerId?: string): Promise<RecoveredTotals> {
+  const found = await sql.query<{ customer_id: string | null; currency: string; amount: string }>(
+    `SELECT l.customer_id, COALESCE(t.currency, l.currency) AS currency,
+            sum(CASE WHEN l.kind = 'reversed' THEN -l.amount ELSE l.amount END)::numeric(14, 2)::text AS amount
+     FROM "LedgerEntry" l
+     LEFT JOIN "LedgerEntry" t ON t.id = l.reverses_entry_id AND t.customer_id = l.customer_id
+     WHERE ($1::uuid IS NULL OR l.customer_id = $1::uuid)
+       AND (l.kind = ANY($2::text[]) OR (l.kind = 'reversed' AND t.kind = ANY($2::text[])))
+     GROUP BY GROUPING SETS ((l.customer_id, COALESCE(t.currency, l.currency)), (COALESCE(t.currency, l.currency)))
+     ORDER BY l.customer_id NULLS FIRST, 2`,
+    [customerId ?? null, [...QUALIFYING_LEDGER_KINDS]],
+  );
+  const byCustomer = new Map<string, RecoveredTotal[]>();
+  const all: RecoveredTotal[] = [];
+  for (const row of found.rows) {
+    const total = { currency: row.currency, amount: row.amount };
+    if (row.customer_id === null) {
+      all.push(total);
+      continue;
+    }
+    const list = byCustomer.get(row.customer_id) ?? [];
+    list.push(total);
+    byCustomer.set(row.customer_id, list);
+  }
+  return { byCustomer, all };
 }
 
 /** The reply that moved the finding to accepted or rejected, and who recorded it when. */
@@ -557,43 +670,36 @@ async function insertQualifying(
   sql: Sql,
   input: {
     customerId: string;
-    findingStatusId?: string;
-    chargeLineId?: string;
+    findingStatusId: string;
     amount: string;
-    currency: string;
+    currency?: string;
+    recordedBySub: string;
     proofRef?: string;
-    reversesEntryId?: string;
   },
   kind: LedgerKind,
   recordedBy: string,
 ): Promise<string> {
   const proofRef = clean(input.proofRef);
   if (proofRef === null) throw new FindingStatusError("A qualifying entry needs a proof reference.");
-  if (input.findingStatusId === undefined) {
-    return insertEntry(sql, { ...input, kind, recordedBy, proofRef });
-  }
+  await lockCustomer(sql, input.customerId, input.findingStatusId);
   const row = await lockStatus(sql, input.customerId, input.findingStatusId);
   if (row.agreed_amount === null || row.agreed_currency === null) {
     throw new FindingStatusError(`A finding cannot go from ${row.status} to realized.`);
   }
-  if (input.currency !== row.agreed_currency) {
+  const currency = input.currency ?? "";
+  if (currency !== row.agreed_currency) {
     throw new FindingStatusError("The entry currency does not match the agreement.");
   }
   const entries = await ledgerViews(sql, input.customerId, row.id);
-  const next = planQualifyingEntry(asStatus(row.status), row.agreed_amount, entries, input.amount);
-  const id = await insertEntry(sql, { ...input, kind, recordedBy, proofRef, findingStatusId: row.id });
-  if (row.status !== next) {
-    await sql.query(`UPDATE "FindingStatus" SET status = 'realized' WHERE id = $1::uuid`, [row.id]);
-    await insertAudit(sql, {
-      customerId: input.customerId,
-      actor: recordedBy,
-      findingStatusId: row.id,
-      invoiceId: row.invoice_id,
-      from: row.status,
-      to: "realized",
-      ledgerEntryId: id,
-    });
-  }
+  planQualifyingEntry(asStatus(row.status), row.agreed_amount, entries, input.amount);
+  // record_ledger_entry checks all of this again, writes the entry, and moves accepted to realized with its history row.
+  const saved = await dbCall<{ id: string }>(
+    sql,
+    `SELECT record_ledger_entry($1::uuid, $2::uuid, $3, $4::numeric, $5, $6, $7, $8) AS id`,
+    [input.customerId, row.id, kind, input.amount, currency, proofRef, input.recordedBySub, recordedBy],
+  );
+  const id = saved.rows[0]?.id;
+  if (id === undefined) throw new FindingStatusError("The ledger entry was not saved.");
   return id;
 }
 
@@ -601,18 +707,20 @@ async function insertReversal(
   sql: Sql,
   input: {
     customerId: string;
-    findingStatusId?: string;
-    chargeLineId?: string;
+    findingStatusId: string;
     amount: string;
-    currency: string;
-    proofRef?: string;
+    recordedBySub: string;
     reversesEntryId?: string;
+    reason?: string;
   },
   recordedBy: string,
 ): Promise<string> {
-  if (input.findingStatusId === undefined || input.reversesEntryId === undefined) {
+  if (input.reversesEntryId === undefined) {
     throw new FindingStatusError("A reversal names the entry it undoes.");
   }
+  const reason = clean(input.reason);
+  if (reason === null) throw new FindingStatusError("A reversal needs a reason.");
+  await lockCustomer(sql, input.customerId, input.findingStatusId);
   const row = await lockStatus(sql, input.customerId, input.findingStatusId);
   const entries = await ledgerViews(sql, input.customerId, row.id);
   const target = entries.find((entry) => entry.id === input.reversesEntryId);
@@ -623,49 +731,13 @@ async function insertReversal(
     .filter((entry) => entry.kind === "reversed" && entry.reversesId === target.id)
     .map((entry) => entry.amount);
   planReversal(reversalRoom(target.amount, already), input.amount);
-  return insertEntry(sql, {
-    ...input,
-    kind: "reversed",
-    recordedBy,
-    proofRef: clean(input.proofRef),
-    findingStatusId: row.id,
-    reversesEntryId: target.id,
-  });
-}
-
-async function insertEntry(
-  sql: Sql,
-  input: {
-    customerId: string;
-    findingStatusId?: string;
-    chargeLineId?: string;
-    amount: string;
-    currency: string;
-    kind: LedgerKind;
-    recordedBy: string;
-    proofRef: string | null;
-    reversesEntryId?: string;
-  },
-): Promise<string> {
-  const inserted = await sql.query<{ id: string }>(
-    `INSERT INTO "LedgerEntry" (
-       customer_id, finding_status_id, charge_line_id, amount, currency, kind, recorded_by, proof_ref, reverses_entry_id
-     ) VALUES (
-       $1::uuid, $2::uuid, $3::uuid, $4::numeric, $5, $6, $7, $8, $9::uuid
-     ) RETURNING id`,
-    [
-      input.customerId,
-      input.findingStatusId ?? null,
-      input.chargeLineId ?? null,
-      input.amount,
-      input.currency,
-      input.kind,
-      input.recordedBy,
-      input.proofRef,
-      input.reversesEntryId ?? null,
-    ],
+  // reverse_ledger_entry checks the entry belongs to this finding and customer, and the amount left, again.
+  const saved = await dbCall<{ id: string }>(
+    sql,
+    `SELECT reverse_ledger_entry($1::uuid, $2::uuid, $3::uuid, $4::numeric, $5, $6, $7) AS id`,
+    [input.customerId, row.id, target.id, input.amount, reason, input.recordedBySub, recordedBy],
   );
-  const id = inserted.rows[0]?.id;
+  const id = saved.rows[0]?.id;
   if (id === undefined) throw new FindingStatusError("The ledger entry was not saved.");
   return id;
 }
@@ -841,7 +913,6 @@ async function insertAudit(
     from: string;
     to: string;
     submissionId?: string;
-    ledgerEntryId?: string;
   },
 ): Promise<void> {
   const payload: Record<string, string> = {
@@ -851,7 +922,6 @@ async function insertAudit(
     to: input.to,
   };
   if (input.submissionId !== undefined) payload.submission_id = input.submissionId;
-  if (input.ledgerEntryId !== undefined) payload.ledger_entry_id = input.ledgerEntryId;
   await sql.query(
     `INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
      VALUES ($1::uuid, $2, 'finding_status', $3::jsonb)`,

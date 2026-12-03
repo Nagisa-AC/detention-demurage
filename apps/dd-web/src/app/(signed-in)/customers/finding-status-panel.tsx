@@ -1,12 +1,16 @@
-import type { ReplyView } from "../../../finding-status";
+import { realizedNet, reversalRoom } from "dd-core";
+import type { LedgerEntryView, ReplyView } from "../../../finding-status";
 import type { FindingDetail } from "../../../findings-data";
+import { MONEY_KIND_NAMES } from "../../../recovered-view";
 import { formatAmount } from "../../../review-format";
 import { formatSavedAt } from "../../../settings";
 import {
   ApproveFindingForm,
   DropFindingForm,
   ReauthorizeForm,
+  RecordMoneyForm,
   RecordReplyForm,
+  ReverseEntryForm,
   SendFindingForm,
   ValidateFindingForm,
 } from "./finding-status-forms";
@@ -64,6 +68,9 @@ export function StatusPanel({ customerId, finding }: { customerId: string; findi
         </p>
       ))}
       {view.reply === null ? null : <ReplyLines reply={view.reply} sends={sends} amount={amount} />}
+      {status === "accepted" || status === "realized" || view.ledger.length > 0 ? (
+        <MoneyReceived ids={ids} status={status} reply={view.reply} ledger={view.ledger} />
+      ) : null}
       {status === "identified" ? <ValidateFindingForm {...ids} /> : null}
       {status === "validated" ? <ApproveFindingForm {...ids} runId={finding.runId} choices={finding.approveChoices} /> : null}
       {canSend ? <SendFindingForm {...ids} again={status === "disputed"} /> : null}
@@ -100,6 +107,76 @@ function ReplyLines({
         Reply reference {reply.ref}.{recorded}
       </p>
       {answered === undefined ? null : <p className="why-body">Answers the send of {answered.label}.</p>}
+    </>
+  );
+}
+
+/**
+ * Money received on the finding: every entry with its proof, who recorded it and when, and each reversal
+ * beside the entry it undoes. Nothing here edits or deletes an entry. The form is shown while the finding
+ * is accepted or realized and something is left under the agreed amount.
+ */
+function MoneyReceived({
+  ids,
+  status,
+  reply,
+  ledger,
+}: {
+  ids: { customerId: string; findingStatusId: string };
+  status: string;
+  reply: ReplyView | null;
+  ledger: readonly LedgerEntryView[];
+}) {
+  const agreed = reply?.agreedAmount ?? null;
+  const currency = reply?.agreedCurrency ?? ledger[0]?.currency ?? "";
+  const recovered = realizedNet(ledger);
+  const room = agreed === null ? null : reversalRoom(agreed, [recovered]);
+  const open = status === "accepted" || status === "realized";
+  const entries = ledger.filter((entry) => entry.kind !== "reversed");
+  const reversalsOf = (id: string) => ledger.filter((entry) => entry.kind === "reversed" && entry.reversesId === id);
+  return (
+    <>
+      <div className="ph">
+        <h2>Money received</h2>
+        <div className="side">
+          Recovered {formatAmount(recovered)} {currency}
+          {agreed === null ? "" : ` of ${formatAmount(agreed)} agreed`}
+        </div>
+      </div>
+      {entries.length === 0 ? <p className="why-body">No money recorded yet.</p> : null}
+      {entries.map((entry) => (
+        <div key={entry.id}>
+          <div className="row">
+            <span className="l">
+              {MONEY_KIND_NAMES[entry.kind] ?? entry.kind}: {formatAmount(entry.amount)} {entry.currency}
+              <span className="s">
+                {entry.proofRef === null ? "No proof reference" : `Proof ${entry.proofRef}`}. Recorded by {entry.byName},{" "}
+                {formatSavedAt(entry.at)}.
+              </span>
+            </span>
+            {entry.left === "0.00" ? <span className="st out">Reversed</span> : null}
+            {entry.left !== null && entry.left !== "0.00" && entry.left !== entry.amount ? (
+              <span className="st warn">Partly reversed</span>
+            ) : null}
+          </div>
+          {reversalsOf(entry.id).map((reversal) => (
+            <div key={reversal.id} className="row">
+              <span className="l">
+                Reversed {formatAmount(reversal.amount)} {reversal.currency} of this entry
+                <span className="s">
+                  Reason: {reversal.reason ?? "none recorded"}. Recorded by {reversal.byName}, {formatSavedAt(reversal.at)}.
+                </span>
+              </span>
+            </div>
+          ))}
+          {open && entry.left !== null && entry.left !== "0.00" ? (
+            // Keyed by what is left, so a saved reversal closes the form.
+            <ReverseEntryForm key={`${entry.id}-${entry.left}`} {...ids} entryId={entry.id} left={entry.left} currency={entry.currency} />
+          ) : null}
+        </div>
+      ))}
+      {open && room !== null && room !== "0.00" ? <RecordMoneyForm {...ids} currency={currency} room={room} /> : null}
+      {open && room === "0.00" ? <p className="why-body">The agreed amount has been recovered in full.</p> : null}
     </>
   );
 }

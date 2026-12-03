@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import { initials } from "../../../initials";
 import { formatAmount } from "../../../review-format";
+import { RECOVERED_NOTE, RecoveredValue, recoveredText, type RecoveredAmount } from "../../../recovered-view";
 import type { LatestChecks } from "../../../rules-run";
 import { AddCustomerDrawer } from "./add-customer-form";
 
@@ -17,9 +18,11 @@ export type CustomerListRow = {
   invoiceCount: number;
   approvedCount: number;
   checks: LatestChecks | null;
+  /** Recovered for this customer, one total per currency. Empty when nothing was recorded. */
+  recovered: RecoveredAmount[];
 };
 
-export function CustomersView({ rows }: { rows: CustomerListRow[] }) {
+export function CustomersView({ rows, recovered }: { rows: CustomerListRow[]; recovered: RecoveredAmount[] }) {
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState("disputable");
   const [adding, setAdding] = useState(false);
@@ -67,8 +70,8 @@ export function CustomersView({ rows }: { rows: CustomerListRow[] }) {
         </div>
         <div className="stat">
           <div className="k mono">Recovered</div>
-          <div className="v word">—</div>
-          <div className="s">—</div>
+          <RecoveredValue totals={recovered} />
+          <div className="s">{RECOVERED_NOTE}</div>
         </div>
       </section>
       <div className="filters">
@@ -131,7 +134,7 @@ export function CustomersView({ rows }: { rows: CustomerListRow[] }) {
                   <td>{settingsCell(row)}</td>
                   <td className="r">{row.invoiceCount}</td>
                   <td className="r">{disputableCell(row.checks)}</td>
-                  <td className="r none">—</td>
+                  <td className="r">{recoveredText(row.recovered)}</td>
                   <td>{row.validUntil === null ? <span className="none">—</span> : `Valid to ${row.validUntil}`}</td>
                   <td className="none">—</td>
                 </tr>

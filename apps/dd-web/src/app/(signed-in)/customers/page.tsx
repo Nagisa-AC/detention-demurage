@@ -1,3 +1,5 @@
+import { readRecovered } from "../../../finding-status";
+import { withReviewDb } from "../../../review-data";
 import { readLatestChecks } from "../../../rules-run";
 import { feePercent, readCustomerSettings } from "../../../settings";
 import { listInvoices } from "../../../screen-data";
@@ -15,6 +17,7 @@ export default async function CustomersPage() {
   const settings = await readCustomerSettings();
   const checks = await readLatestChecks();
   const invoices = (await listInvoices()) ?? [];
+  const recovered = await withReviewDb((sql) => readRecovered(sql));
   const rows: CustomerListRow[] = settings.map((customer) => {
     const current = customer.versions[0];
     const owned = invoices.filter((invoice) => invoice.customerId === customer.id);
@@ -29,11 +32,12 @@ export default async function CustomersPage() {
       invoiceCount: owned.length,
       approvedCount: owned.filter((invoice) => invoice.approved).length,
       checks: checks.get(customer.id) ?? null,
+      recovered: recovered?.byCustomer.get(customer.id) ?? [],
     };
   });
   return (
     <Shell session={session} active="customers" theme={frame.theme} waiting={frame.waiting}>
-      <CustomersView rows={rows} />
+      <CustomersView rows={rows} recovered={recovered?.all ?? []} />
     </Shell>
   );
 }

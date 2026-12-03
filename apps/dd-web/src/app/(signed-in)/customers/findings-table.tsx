@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useKeptForm } from "../kept-form";
 import { deadlineState, newYorkDate } from "dd-core/time-limits";
 import { amountsDiffer, groupOf, limitLines } from "../../../findings-view";
+import { RECOVERED_NOTE, RecoveredValue, type RecoveredAmount } from "../../../recovered-view";
 import { formatAmount, minusAmount } from "../../../review-format";
 import type { FindingsBoard, FindingsTableRow } from "../../../findings-data";
 import { saveUnpaidAction, type UnpaidFormState } from "./unpaid-action";
@@ -16,10 +17,13 @@ type Sort = "dispute" | "number" | "date" | "days";
 export function FindingsTable({
   customerId,
   board,
+  recovered = [],
   today,
 }: {
   customerId: string;
   board: FindingsBoard;
+  /** Recovered for this customer only, one total per currency. */
+  recovered?: readonly RecoveredAmount[];
   today?: string;
 }) {
   const asOf = today ?? newYorkDate();
@@ -87,8 +91,8 @@ export function FindingsTable({
         </div>
         <div className="stat">
           <div className="k mono">Recovered</div>
-          <div className="v word">—</div>
-          <div className="s">—</div>
+          <RecoveredValue totals={recovered} />
+          <div className="s">{RECOVERED_NOTE}</div>
         </div>
       </section>
       <div className="filters">
