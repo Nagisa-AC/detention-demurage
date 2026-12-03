@@ -13,7 +13,7 @@ import { seedApproval } from "./test-approval";
 import { lookupPortalCustomer, resolvePortalCustomer, withPortalQuery } from "portal";
 import { loadHome, loadInvoice } from "../../../dd-portal/src/model";
 import { HomeView, InvoiceDetailView, MissingInvoice, ReportListView } from "../../../dd-portal/src/views";
-import { downloadReport, loadReports } from "../../../dd-portal/src/reports";
+import { downloadReport, loadReport, loadReports } from "../../../dd-portal/src/reports";
 import { MONEY_POLICY, RUN_CHECKS_FOR_MONEY } from "dd-core";
 import { publishState, recordPublication } from "../publish";
 
@@ -769,6 +769,22 @@ describe("portal database", () => {
       const ownB = await downloadReport(`http://portal.test/api/reports/TMR-2026-004?format=${format}`, "TMR-2026-004", signedIn("sub-b"));
       expect(ownB.status).toBe(200);
     }
+    // The viewer's inline PDF goes through the same check: A's own report inline, B's and unknown numbers 404.
+    const view = (number: string, sub: string) =>
+      downloadReport(`http://portal.test/api/reports/${number}?format=pdf&view=1`, number, signedIn(sub));
+    const ownView = await view("TMR-2026-003", "sub-a");
+    expect(ownView.status).toBe(200);
+    expect(ownView.headers.get("cache-control")).toBe("private, no-store");
+    expect(ownView.headers.get("content-disposition")).toBe('inline; filename="TMR-2026-003.pdf"');
+    expect(await ownView.text()).toBe(aReportKey);
+    const otherView = await view("TMR-2026-004", "sub-a");
+    const missingView = await view("TMR-2026-099", "sub-a");
+    expect([otherView.status, missingView.status, (await view("TMR-2026-001", "sub-a")).status]).toEqual([404, 404, 404]);
+    expect(await otherView.text()).toBe(await missingView.text());
+    // The report page's header reads the same view: A sees its own report and not B's.
+    expect((await loadReport(accountA!.customer, "TMR-2026-003"))?.reportNumber).toBe("TMR-2026-003");
+    expect(await loadReport(accountA!.customer, "TMR-2026-004")).toBeNull();
+
     // A's requests never reached B's files.
     // Only B's own two requests read B's files.
     expect(store.keys).toEqual([
@@ -776,6 +792,7 @@ describe("portal database", () => {
       bReportKey,
       aReportKey.replace(".pdf", ".csv"),
       bReportKey.replace(".pdf", ".csv"),
+      aReportKey,
     ]);
 
     // Signed out, or a token whose user is unknown: 401 in both formats.
@@ -788,6 +805,12 @@ describe("portal database", () => {
       });
       expect(signedOut.status).toBe(401);
     }
+    const signedOutView = await downloadReport("http://portal.test/api/reports/TMR-2026-003?format=pdf&view=1", "TMR-2026-003", {
+      account: () => resolvePortalCustomer(null, { verify: async () => null, lookup: async () => null }),
+      store: () => store,
+    });
+    expect(signedOutView.status).toBe(401);
+    expect((await view("TMR-2026-003", "sub-unknown")).status).toBe(401);
   });
 
   it("does not list or download unpublished, failed, unfinished or non-money-v1 reports, in either format", async () => {
@@ -824,7 +847,14 @@ describe("portal database", () => {
         expect(refused.status, `${number} ${format}`).toBe(404);
       }
     }
-    expect(store.keys.length).toBe(2);
+    const shownView = await downloadReport("http://portal.test/api/reports/TMR-2026-040?format=pdf&view=1", "TMR-2026-040", deps);
+    expect(shownView.status).toBe(200);
+    for (const [number] of cases.slice(1)) {
+      const refused = await downloadReport(`http://portal.test/api/reports/${number}?format=pdf&view=1`, number, deps);
+      expect(refused.status, `${number} view`).toBe(404);
+      expect(await loadReport(account!.customer, number), number).toBeNull();
+    }
+    expect(store.keys.length).toBe(3);
   });
 
   it("checks the report again at download time, not from the list", async () => {
@@ -850,6 +880,8 @@ describe("portal database", () => {
       const response = await downloadReport(`http://portal.test/api/reports/TMR-2026-050?format=${format}`, "TMR-2026-050", deps);
       expect(response.status).toBe(404);
     }
+    const viewed = await downloadReport("http://portal.test/api/reports/TMR-2026-050?format=pdf&view=1", "TMR-2026-050", deps);
+    expect(viewed.status).toBe(404);
   });
 
   it("shows the empty state to a customer with no reports", async () => {
