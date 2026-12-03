@@ -1,9 +1,14 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
+import { Button, Checkbox } from "ui";
 import { setBillingParty } from "./actions";
 import type { Run } from "./review-forms";
 import type { ScreenElement } from "./review-screen";
+import styles from "./review.module.css";
+
+/** A selected header or line field: its name, its pill, and its Verify and Correct controls. */
+export type SelectedField = { label: string; pill: string; form: ReactNode };
 
 export type PartyChoice = { id: string; label: string };
 
@@ -12,6 +17,7 @@ export function DecisionBar({
   reviewRevision,
   customerId,
   selected,
+  selectedField = null,
   approved,
   approvedNote = null,
   ready,
@@ -32,6 +38,8 @@ export function DecisionBar({
   reviewRevision: string;
   customerId: string;
   selected: ScreenElement | null;
+  /** Set instead of `selected` when a header or line field is selected. */
+  selectedField?: SelectedField | null;
   approved: boolean;
   approvedNote?: string | null;
   ready: boolean;
@@ -49,15 +57,19 @@ export function DecisionBar({
 }) {
   const [approving, setApproving] = useState(false);
   // Element decisions stay open after approval. A change clears the approval in the database.
-  const showForm = selected !== null && hasActions(selected);
+  const showForm = selectedField === null && selected !== null && hasActions(selected);
   // approve_invoice checks all of this again. Until H2c-3 it answers with the pause sentence.
   const canApprove = ready && chosenPartyId !== null && !carrierUnconfirmed && !approving && !busy;
 
   return (
-    <div className="bar">
-      <span className="bar-note">
+    <div className={styles.bar} role="region" aria-label="Decision">
+      <span className={styles.note}>
         {approved ? (
           (approvedNote ?? "This invoice is approved.")
+        ) : selectedField !== null ? (
+          <>
+            Selected: <strong>{selectedField.label}</strong> · {selectedField.pill}
+          </>
         ) : selected === null ? (
           "Select an element."
         ) : (
@@ -66,10 +78,11 @@ export function DecisionBar({
           </>
         )}
       </span>
-      {approved && showForm ? <span className="bar-note">Saving this clears the approval.</span> : null}
-      {message === "" ? null : <span className="bar-message">{message}</span>}
+      {approved && (showForm || selectedField !== null) ? <span className={styles.note}>Saving this clears the approval.</span> : null}
+      {message === "" ? null : <span className={styles.message}>{message}</span>}
+      {selectedField !== null ? selectedField.form : null}
       {showForm && selected !== null ? <ElementForm key={selected.key} selected={selected} run={run} busy={busy} /> : null}
-      <div className="bar-approve grow">
+      <div className={styles.barRight}>
           <BillingParty
             invoiceId={invoiceId}
             reviewRevision={reviewRevision}
@@ -84,9 +97,8 @@ export function DecisionBar({
             onMessage={onMessage}
           />
           {approved ? null : (
-            <button
-              type="button"
-              className={canApprove ? "btn primary" : "btn primary dis"}
+            <Button
+              variant="primary"
               disabled={!canApprove}
               onClick={() => {
                 if (!canApprove) return;
@@ -95,7 +107,7 @@ export function DecisionBar({
               }}
             >
               Approve invoice
-            </button>
+            </Button>
           )}
       </div>
     </div>
@@ -128,29 +140,29 @@ function ElementForm({ selected, run, busy }: { selected: ScreenElement; run: Ru
     if (saved) setMode(state === "unreadable" ? "enter" : "buttons");
   };
   const noteField = (
-    <div className="fld bar-field">
+    <div className={styles.fld}>
       <label htmlFor={`element-note-${key}`}>Note</label>
-      <input id={`element-note-${key}`} value={note} maxLength={2000} onChange={(event) => setNote(event.target.value)} />
+      <input id={`element-note-${key}`} className={styles.input} value={note} maxLength={2000} onChange={(event) => setNote(event.target.value)} />
     </div>
   );
 
   if (mode === "remove") {
     return (
       <form
-        className="bar-form"
+        className={styles.inline}
         onSubmit={(event) => {
           event.preventDefault();
           void run({ kind: "element", key, action: "remove_value", note: note.trim() }).then(done);
         }}
       >
-        <span className="bar-note">Remove this value only if it is not on the page at all.</span>
+        <span className={styles.note}>Remove this value only if it is not on the page at all.</span>
         {noteField}
-        <button type="submit" className="btn primary" disabled={busy || !noteReady}>
+        <Button type="submit" variant="primary" disabled={busy || !noteReady}>
           Not on the page
-        </button>
-        <button type="button" className="btn" onClick={() => setMode("buttons")}>
+        </Button>
+        <Button variant="secondary" onClick={() => setMode("buttons")}>
           Cancel
-        </button>
+        </Button>
       </form>
     );
   }
@@ -158,71 +170,66 @@ function ElementForm({ selected, run, busy }: { selected: ScreenElement; run: Ru
   if (mode === "not_printed") {
     return (
       <form
-        className="bar-form"
+        className={styles.inline}
         onSubmit={(event) => {
           event.preventDefault();
           void run({ kind: "element", key, action: "attest_not_printed", note: note.trim() }).then(done);
         }}
       >
-        <label className="choice">
-          <input type="checkbox" checked={attested} onChange={(event) => setAttested(event.target.checked)} /> I checked the
-          page and nothing is printed for this item.
-        </label>
+        <Checkbox checked={attested} onChange={(event) => setAttested(event.target.checked)}>
+          I checked the page and nothing is printed for this item.
+        </Checkbox>
         {noteField}
-        <button type="submit" className="btn primary" disabled={busy || !attested || !noteReady}>
+        <Button type="submit" variant="primary" disabled={busy || !attested || !noteReady}>
           Nothing is printed
-        </button>
-        <button type="button" className="btn" onClick={() => setMode("enter")}>
+        </Button>
+        <Button variant="secondary" onClick={() => setMode("enter")}>
           Cancel
-        </button>
+        </Button>
       </form>
     );
   }
 
   if (mode === "buttons") {
     return (
-      <div className="bar-form">
+      <div className={styles.inline}>
         {absent ? (
           <>
-            <button type="button" className="btn" onClick={() => setMode("enter")}>
+            <Button variant="secondary" onClick={() => setMode("enter")}>
               It&apos;s on the page
-            </button>
+            </Button>
             {state === "suggested_absent" ? (
-              <button
-                type="button"
-                className="btn primary"
+              <Button variant="primary"
                 disabled={busy}
                 onClick={() => void run({ kind: "element", key, action: "confirm_absent" })}
               >
                 Confirm missing
-              </button>
+              </Button>
             ) : null}
           </>
         ) : (
           <>
             {selected.page === null && selected.canVerify ? (
-              <span className="fld bar-field page">
+              <span className={styles.fld}>
                 <label htmlFor={`verify-page-${key}`}>Page</label>
-                <input id={`verify-page-${key}`} inputMode="numeric" value={page} onChange={(event) => setPage(event.target.value)} />
+                <input id={`verify-page-${key}`} className={`${styles.input} ${styles.pageInput}`} inputMode="numeric" value={page} onChange={(event) => setPage(event.target.value)} />
               </span>
             ) : null}
-            <button type="button" className="btn" onClick={() => setMode("enter")}>
+            <Button variant="secondary" onClick={() => setMode("enter")}>
               Correct
-            </button>
-            <button type="button" className="btn" onClick={() => setMode("remove")}>
+            </Button>
+            <Button variant="secondary" onClick={() => setMode("remove")}>
               Not on the page
-            </button>
+            </Button>
             {selected.canVerify ? (
-              <button
-                type="button"
-                className="btn primary"
+              <Button variant="primary"
                 disabled={busy || (selected.page === null && page.trim() === "")}
                 onClick={() =>
                   void run({ kind: "element", key, action: "verify", page: selected.page === null ? Number(page) : null })
                 }
               >
                 Verify
-              </button>
+              </Button>
             ) : null}
           </>
         )}
@@ -232,32 +239,32 @@ function ElementForm({ selected, run, busy }: { selected: ScreenElement; run: Ru
 
   return (
     <form
-      className="bar-form"
+      className={styles.inline}
       onSubmit={(event) => {
         event.preventDefault();
         void run({ kind: "element", key, action: absent ? "mark_present" : "correct", text, page: Number(page) }).then(done);
       }}
     >
-      {state === "unreadable" ? <span className="bar-note">Something is printed but hard to read. Enter what it says.</span> : null}
-      <div className="fld bar-field">
+      {state === "unreadable" ? <span className={styles.note}>Something is printed but hard to read. Enter what it says.</span> : null}
+      <div className={styles.fld}>
         <label htmlFor={`element-text-${key}`}>Text</label>
-        <input id={`element-text-${key}`} value={text} autoComplete="off" onChange={(event) => setText(event.target.value)} />
+        <input id={`element-text-${key}`} className={styles.input} value={text} autoComplete="off" onChange={(event) => setText(event.target.value)} />
       </div>
-      <div className="fld bar-field page">
+      <div className={styles.fld}>
         <label htmlFor={`element-page-${key}`}>Page</label>
-        <input id={`element-page-${key}`} inputMode="numeric" value={page} autoComplete="off" onChange={(event) => setPage(event.target.value)} />
+        <input id={`element-page-${key}`} className={`${styles.input} ${styles.pageInput}`} inputMode="numeric" value={page} autoComplete="off" onChange={(event) => setPage(event.target.value)} />
       </div>
-      <button type="submit" className="btn primary" disabled={busy || text.trim() === "" || page.trim() === ""}>
+      <Button type="submit" variant="primary" disabled={busy || text.trim() === "" || page.trim() === ""}>
         Save
-      </button>
+      </Button>
       {state === "unreadable" ? (
-        <button type="button" className="btn" onClick={() => setMode("not_printed")}>
+        <Button variant="secondary" onClick={() => setMode("not_printed")}>
           Nothing is printed for this
-        </button>
+        </Button>
       ) : (
-        <button type="button" className="btn" onClick={() => setMode("buttons")}>
+        <Button variant="secondary" onClick={() => setMode("buttons")}>
           Cancel
-        </button>
+        </Button>
       )}
     </form>
   );
@@ -302,7 +309,7 @@ function BillingParty({
   if (approved && !canBackfill) {
     // Another carrier moves the review revision, which clears the approval. Approve again to record it.
     return (
-      <div className="billing-party">
+      <div className={styles.carrier}>
         <label>
           Carrier
           {partyOptions.length === 0 || known === undefined ? (
@@ -317,7 +324,7 @@ function BillingParty({
             />
           )}
         </label>
-        <span className="bar-note">Choosing another carrier clears the approval.</span>
+        <span className={styles.note}>Choosing another carrier clears the approval.</span>
         {missing}
         {printed}
       </div>
@@ -325,7 +332,7 @@ function BillingParty({
   }
   if (approved && canBackfill) {
     return (
-      <div className="billing-party">
+      <div className={styles.carrier}>
         <span>Carrier: not set</span>
         {missing}
         {printed}
@@ -338,7 +345,7 @@ function BillingParty({
     );
   }
   return (
-    <div className="billing-party">
+    <div className={styles.carrier}>
       <label>
         Carrier
         {partyOptions.length === 0 ? (
@@ -378,11 +385,10 @@ function ConfirmCarrier({
 }) {
   const [busy, setBusy] = useState(false);
   return (
-    <span className="bar-actions">
-      <span className="bar-message">The printed billing party changed. Is the carrier still {label}?</span>
-      <button
-        type="button"
-        className="btn"
+    <span className={styles.actions}>
+      <span className={styles.message}>The printed billing party changed. Is the carrier still {label}?</span>
+      <Button
+        variant="secondary"
         disabled={busy}
         onClick={() => {
           setBusy(true);
@@ -392,7 +398,7 @@ function ConfirmCarrier({
         }}
       >
         Confirm carrier
-      </button>
+      </Button>
     </span>
   );
 }
@@ -417,6 +423,8 @@ function PartySelect({
   return (
     <>
       <select
+        id="review-carrier"
+        className={styles.select}
         aria-label="Carrier"
         value={value}
         disabled={busy}
@@ -445,7 +453,7 @@ function PartySelect({
           </option>
         ))}
       </select>
-      {status === "" ? null : <span role="status">{status}</span>}
+      {status === "" ? null : <span role="status" className={status === "✓ Saved" ? styles.saved : styles.message}>{status}</span>}
     </>
   );
 }
@@ -467,6 +475,8 @@ function Backfill({
   return (
     <>
       <select
+        id="review-carrier"
+        className={styles.select}
         aria-label="Carrier"
         value={partyId}
         disabled={busy}
@@ -482,9 +492,8 @@ function Backfill({
           </option>
         ))}
       </select>
-      <button
-        type="button"
-        className="btn"
+      <Button
+        variant="secondary"
         disabled={partyId === "" || busy}
         onClick={() => {
           if (partyId === "" || busy) return;
@@ -499,8 +508,8 @@ function Backfill({
         }}
       >
         Set billing party
-      </button>
-      {status === "" ? null : <span role="status">{status}</span>}
+      </Button>
+      {status === "" ? null : <span role="status" className={status === "✓ Saved" ? styles.saved : styles.message}>{status}</span>}
     </>
   );
 }

@@ -1,0 +1,432 @@
+/*
+ * The review queue and the review screen in the Tidemark INTERNAL theme (I05, I06).
+ * Every color is a --tm-* variable from packages/ui/src/tokens.ts. Selectors stay inside
+ * .frame so nothing reaches the staff pages that still use globals.css.
+ */
+
+.frame {
+  min-height: 100vh;
+  background: var(--tm-bg);
+  color: var(--tm-ink);
+  font: 400 14px/1.45 var(--tm-font-sans), Inter, sans-serif;
+}
+
+.frame *,
+.frame *::before,
+.frame *::after { box-sizing: border-box; }
+
+.frame a { color: inherit; }
+
+.headerLink {
+  color: var(--tm-header-link);
+  font-size: 13px;
+  text-decoration: none;
+}
+
+.headerLink:hover { color: var(--tm-accent-ink); }
+
+.frame :global(.theme) {
+  display: flex;
+  overflow: hidden;
+  border: 1px solid var(--tm-header-link);
+  border-radius: 999px;
+}
+
+.frame :global(.theme) button {
+  margin: 0;
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  color: var(--tm-header-link);
+  font: 400 12px/1 var(--tm-font-sans), Inter, sans-serif;
+  letter-spacing: normal;
+  text-transform: none;
+  cursor: pointer;
+}
+
+.frame :global(.theme) button[aria-pressed="true"] { background: var(--tm-navy-2); color: var(--tm-accent-ink); }
+.frame :global(.theme) button:focus-visible { outline: 2px solid var(--tm-focus-on-accent); outline-offset: -2px; }
+
+.page { padding: 22px 32px 40px; }
+
+.reviewPage { padding-bottom: 140px; }
+
+.crumb {
+  margin: 0 0 4px;
+  color: var(--tm-mute);
+  font-size: 13px;
+}
+
+.crumb a { color: var(--tm-ink-2); text-decoration: none; }
+.crumb a:hover { text-decoration: underline; }
+
+.mono {
+  font-family: ui-monospace, monospace;
+  font-size: 13px;
+}
+
+/* Review queue (I05) */
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 16px;
+  margin: 0 0 18px;
+}
+
+.filter { display: flex; flex-direction: column; gap: 8px; }
+
+.filterLabel {
+  color: var(--tm-mute);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.filters .search { width: 340px; }
+.frame .filters .select { height: 34px; min-width: 220px; }
+
+.count { margin-left: auto; color: var(--tm-mute); font-size: 13px; }
+
+.queueCard {
+  overflow: hidden;
+  border: 1px solid var(--tm-line);
+  border-radius: 12px;
+  background: var(--tm-panel);
+  box-shadow: var(--tm-shadow-soft);
+}
+
+.queueCard > div:first-child { border: 0; border-radius: 0; }
+
+.queueCard [role="tabpanel"] { padding: 0; }
+
+.queueCard [role="tabpanel"] > div {
+  border: 0;
+  border-radius: 0;
+}
+
+.queueFoot {
+  padding: 14px 16px;
+  border-top: 1px solid var(--tm-line-2);
+  color: var(--tm-mute);
+  font-size: 13px;
+}
+
+.inv {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  color: var(--tm-ink);
+  text-decoration: none;
+}
+
+.badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  background: var(--tm-blue-bg);
+  color: var(--tm-carrier-ink);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.invNumber { display: flex; align-items: center; gap: 10px; font-weight: 500; }
+.sub { display: block; margin-top: 2px; color: var(--tm-mute); font-size: 13px; }
+.dash { color: var(--tm-dim); }
+
+/* Review screen (I06) */
+
+.grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 420px;
+  gap: 24px;
+  align-items: start;
+}
+
+.pdfCol {
+  position: sticky;
+  top: 16px;
+  min-width: 0;
+}
+
+.stack { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+
+@media (max-width: 1100px) {
+  .grid { grid-template-columns: minmax(0, 1fr); }
+  .pdfCol { position: static; }
+  .page { padding-left: 16px; padding-right: 16px; }
+}
+
+/* The PDF pane keeps its markup, which the finding page shares. Only its look changes here. */
+.pdfCol :global(.toolbar) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 12px;
+  color: var(--tm-mute);
+  font-size: 13px;
+}
+
+.pdfCol :global(.toolbar) + :global(.paper) { margin-top: 0; }
+.pdfCol :global(.paper) + :global(.toolbar) { margin: 12px 0 0; }
+
+.pdfCol :global(.btn) {
+  display: inline-flex;
+  align-items: center;
+  height: 34px;
+  margin: 0;
+  padding: 0 14px;
+  border: 1px solid var(--tm-control-border);
+  border-radius: 999px;
+  background: var(--tm-panel);
+  color: var(--tm-ink);
+  font: 500 13px/1 var(--tm-font-sans), Inter, sans-serif;
+  cursor: pointer;
+}
+
+.pdfCol :global(.btn):not(:global(.ghost)) {
+  border-color: var(--tm-accent);
+  background: var(--tm-accent);
+  color: var(--tm-accent-ink);
+}
+
+.pdfCol :global(.btn):disabled { opacity: 0.45; cursor: default; }
+
+.pdfCol :global(.btn):focus-visible { outline: 2px solid var(--tm-focus); outline-offset: 2px; }
+
+.pdfCol :global(.paper) {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid var(--tm-line);
+  border-radius: 8px;
+  background: var(--tm-panel);
+  box-shadow: var(--tm-shadow-soft);
+}
+
+.pdfCol :global(.textLayer) :global(.hit) {
+  background: transparent;
+  outline: 2px solid var(--tm-header);
+  border-radius: 2px;
+}
+
+.pdfCol :global(.pdf-error) { margin: 0; padding: 16px; color: var(--tm-bad-ink); }
+.pdfCol :global(.cap) { margin: 10px 0 0; color: var(--tm-mute); font-size: 12.5px; }
+
+/* Panel rows */
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  margin: 0;
+  padding: 11px 16px;
+  border: 0;
+  border-bottom: 1px solid var(--tm-line-2);
+  border-radius: 0;
+  background: var(--tm-panel);
+  color: var(--tm-ink);
+  font: 400 13.5px/1.4 var(--tm-font-sans), Inter, sans-serif;
+  text-align: left;
+}
+
+.row:last-child { border-bottom: 0; }
+
+button.row { cursor: pointer; }
+
+button.row:focus-visible,
+.row:focus-visible {
+  outline: 2px solid var(--tm-focus);
+  outline-offset: -2px;
+}
+
+.row[aria-pressed="true"] {
+  background: var(--tm-panel-2);
+  box-shadow: inset 3px 0 0 var(--tm-accent);
+}
+
+@media (hover: hover) {
+  button.row:hover { background: var(--tm-panel-2); }
+}
+
+.rowText { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.rowName { display: block; }
+.rowSub { display: block; margin-top: 2px; color: var(--tm-mute); font-size: 12.5px; }
+.rowPage { flex: none; color: var(--tm-mute); font-size: 12px; white-space: nowrap; }
+.rowGo { flex: none; color: var(--tm-mute); font-size: 12px; white-space: nowrap; }
+
+.amount { flex: none; font-variant-numeric: tabular-nums; }
+
+.blockerDot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--tm-warn-ink);
+}
+
+.empty { margin: 0; padding: 16px; color: var(--tm-mute); font-size: 13px; }
+
+/* Each charge line's fields sit together under the line. */
+.lineGroup {
+  margin: 0 12px 12px;
+  overflow: hidden;
+  border: 1px solid var(--tm-line);
+  border-radius: 8px;
+}
+
+.lineGroup .row:last-child { border-bottom: 0; }
+
+.lineBlock { border-bottom: 1px solid var(--tm-line-2); }
+.lineBlock:last-of-type { border-bottom: 0; }
+
+.subhead {
+  margin: 0;
+  padding: 10px 16px 6px;
+  color: var(--tm-mute);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+/* Forms inside panels and in the bar */
+
+.formBox {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 16px 16px;
+  border-bottom: 1px solid var(--tm-line-2);
+}
+
+.inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.fld { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.fld > label { color: var(--tm-ink-2); font-size: 12px; font-weight: 500; }
+
+.frame .input,
+.frame .select,
+.frame .textarea {
+  height: 36px;
+  min-width: 0;
+  margin: 0;
+  padding: 0 10px;
+  border: 1px solid var(--tm-control-border);
+  border-radius: 8px;
+  background: var(--tm-panel);
+  color: var(--tm-ink);
+  font: 400 13.5px/1 var(--tm-font-sans), Inter, sans-serif;
+}
+
+.frame .textarea { height: auto; min-height: 72px; padding: 8px 10px; line-height: 1.4; resize: vertical; }
+.frame .pageInput { width: 64px; }
+
+.frame .input:focus-visible,
+.frame .select:focus-visible,
+.frame .textarea:focus-visible {
+  outline: 2px solid var(--tm-focus);
+  outline-offset: 2px;
+}
+
+.frame .input::placeholder { color: var(--tm-dim-readable); }
+
+.fieldset {
+  margin: 0;
+  padding: 8px 12px 10px;
+  border: 1px solid var(--tm-line);
+  border-radius: 8px;
+}
+
+.fieldset legend { padding: 0 4px; color: var(--tm-ink-2); font-size: 12.5px; }
+
+.choice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0;
+  font-size: 13.5px;
+}
+
+.choice input { margin: 0; accent-color: var(--tm-accent); }
+
+.help { color: var(--tm-dim-readable); font-size: 12px; }
+.note { color: var(--tm-mute); font-size: 13px; }
+.note strong { color: var(--tm-ink); font-weight: 600; }
+
+.message {
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: var(--tm-warn);
+  color: var(--tm-warn-ink);
+  font-size: 13px;
+}
+
+.saved { color: var(--tm-good-ink); font-size: 12.5px; }
+
+/* The decision bar (I06) */
+
+.bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 20;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  max-height: 45vh;
+  overflow-y: auto;
+  padding: 12px 32px;
+  border-top: 1px solid var(--tm-line);
+  background: var(--tm-panel);
+  box-shadow: var(--tm-shadow-soft);
+}
+
+.barRight {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+}
+
+.carrier {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  color: var(--tm-mute);
+  font-size: 13px;
+}
+
+.carrier label { display: inline-flex; align-items: center; gap: 8px; }
+
+.carrier a { color: var(--tm-ink); text-decoration: underline; }
+
+@media (max-width: 760px) {
+  .bar { padding: 12px 16px; }
+  .filters .search { width: 100%; }
+}

@@ -36,6 +36,8 @@ export const brand = {
   charged: "#7F98B3",
   controlBorder: "#75869B",
   shadow: "0 6px 24px rgba(11, 35, 64, 0.15)",
+  /** Added for the review screen: a lighter lift for stacked panels. */
+  shadowSoft: "0 1px 3px rgba(11, 35, 64, 0.08)",
 } as const;
 
 export type ThemeName = "internal" | "portal";
@@ -80,6 +82,7 @@ export type ThemeTokens = {
   charged: string;
   redBar: string;
   shadow: string;
+  shadowSoft: string;
 };
 
 const shared = {
@@ -117,6 +120,7 @@ const shared = {
   charged: brand.charged,
   redBar: brand.redBar,
   shadow: brand.shadow,
+  shadowSoft: brand.shadowSoft,
 } as const;
 
 export const themes: Record<ThemeName, ThemeTokens> = {
@@ -178,6 +182,7 @@ export const cssVarNames: Record<keyof ThemeTokens, `--tm-${string}`> = {
   charged: "--tm-charged",
   redBar: "--tm-red-bar",
   shadow: "--tm-shadow",
+  shadowSoft: "--tm-shadow-soft",
 };
 
 export type PairKind = "text" | "boundary" | "divider" | "decorative" | "measured";
@@ -303,6 +308,7 @@ export const dark = {
   free: "#4A6076",
   charged: "#7F98B3",
   shadow: "0 6px 24px rgba(0, 0, 0, 0.45)",
+  shadowSoft: "0 1px 3px rgba(0, 0, 0, 0.35)",
 } as const;
 
 export const portalDark: ThemeTokens = {
@@ -345,6 +351,7 @@ export const portalDark: ThemeTokens = {
   charged: dark.charged,
   redBar: brand.redBar,
   shadow: dark.shadow,
+  shadowSoft: dark.shadowSoft,
 };
 
 const d = portalDark;
@@ -415,4 +422,27 @@ export const portalPairs: readonly ContrastPair[] = [
   { name: "Portal secondary ink on cream", fg: portal.ink2, bg: portal.bg2, kind: "text", note: "" },
   { name: "Header link on navy 2", fg: portal.headerLink, bg: portal.navy2, kind: "text", note: "The sign-in container strip caption." },
   { name: "Control border on cream, portal", fg: portal.controlBorder, bg: portal.bg2, kind: "boundary", note: "The title-row search box." },
+];
+
+/**
+ * The staff tool in dark mode. Not drawn. The staff tool uses the same dark set as the portal, so
+ * `darkPairs` covers it; the pairs the review screen adds are in `staffPairs`.
+ */
+export const internalDark: ThemeTokens = portalDark;
+
+const di = internalDark;
+
+/** Pairs the staff review screen adds, light and dark, held to the same ratios as `pairs`. */
+export const staffPairs: readonly ContrastPair[] = [
+  { name: "Staff: invoice badge", fg: internal.carrierInk, bg: internal.blueBg, kind: "text", note: "The initials badge in the review queue." },
+  { name: "Staff: check mark on a checked box", fg: internal.accentInk, bg: internal.accent, kind: "boundary", note: "The drawn check in a Checkbox." },
+  { name: "Staff: control border on panel 2", fg: internal.controlBorder, bg: internal.panel2, kind: "boundary", note: "Inputs inside a grouped charge line." },
+  { name: "Staff: mute on selected row", fg: internal.mute, bg: internal.panel2, kind: "text", note: "The value under a selected field." },
+  { name: "Staff: warn pill on panel 2", fg: internal.warnInk, bg: internal.warn, kind: "text", note: "A pill on a selected row keeps its own fill." },
+  { name: "Staff: value outline on the page", fg: internal.header, bg: brand.white, kind: "boundary", note: "The outline where a selected value was read. The PDF page is white and the header navy in both themes." },
+  { name: "Staff dark: invoice badge", fg: di.carrierInk, bg: di.blueBg, kind: "text", note: "" },
+  { name: "Staff dark: check mark on a checked box", fg: di.accentInk, bg: di.accent, kind: "boundary", note: "" },
+  { name: "Staff dark: mute on selected row", fg: di.mute, bg: di.panel2, kind: "text", note: "" },
+  { name: "Staff dark: ink on selected row", fg: di.ink, bg: di.panel2, kind: "text", note: "" },
+  { name: "Staff dark: control border on panel 2", fg: di.controlBorder, bg: di.panel2, kind: "boundary", note: "" },
 ];

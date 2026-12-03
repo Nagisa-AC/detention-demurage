@@ -63,14 +63,14 @@ describe("shell", () => {
   it("renders the header for a completed MFA session and marks the active tab", async () => {
     useSession("Ibrahim");
     const review = renderToStaticMarkup(await ReviewPage());
-    expect(review).toContain("D&amp;D Recovery");
+    expect(review).toContain("Tidemark");
     expect(review).toContain("Ibrahim · MFA on");
     expect(review).toContain("Sign out");
     expect(review).toContain("Customers");
     expect(review).toContain("Review queue");
     expect(review).toContain("Cases");
     expect(review).toContain('aria-label="Main"');
-    expect(review).toContain('href="/review" aria-current="page"');
+    expect(review).toMatch(/href="\/review"[^>]* aria-current="page"/);
     expect(review).not.toContain('href="/customers" aria-current');
     expect(review.split('aria-current="page"').length - 1).toBe(1);
     expect(logs).toEqual(["path /review session yes"]);

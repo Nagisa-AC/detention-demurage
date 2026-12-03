@@ -1,13 +1,31 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { Button, ListPanel, Notice, PageTitle, StatusPill } from "ui";
 import { elementStateSummary } from "../../../review-format";
-import type { ScreenModel } from "../../../review-screen-model";
+import type { BlockerTarget, ScreenField, ScreenModel } from "../../../review-screen-model";
 import { approveInvoice, markPageReviewed, setReissueLink } from "./actions";
 import type { ReissueChoice } from "../../../reissue";
 import { PdfPane } from "./pdf-pane";
-import { DecisionBar, type PartyChoice } from "./decision-bar";
-import { BlockerList, ConflictPick, DecisionList, HeaderPanel, LinesPanel, PiecesPanel, useRun } from "./review-forms";
+import { DecisionBar, type PartyChoice, type SelectedField } from "./decision-bar";
+import {
+  BlockerList,
+  CHARGE_CHOICES,
+  ConflictPick,
+  DecisionsPanel,
+  FieldActions,
+  HeaderPanel,
+  LinesPanel,
+  PANEL_IDS,
+  PiecesPanel,
+  lineValue,
+  pillTone,
+  selectionId,
+  useRun,
+  type Run,
+  type Selection,
+} from "./review-forms";
+import styles from "./review.module.css";
 
 export type ScreenElement = {
   key: string;
@@ -22,12 +40,6 @@ export type ScreenElement = {
   /** Pages disagree and nobody picked yet. */
   conflictOpen: boolean;
 };
-
-function pillClass(tone: ScreenElement["tone"]): string {
-  if (tone === "flag") return "st warn";
-  if (tone === "export") return "st out";
-  return "st";
-}
 
 export function ReviewScreen({
   invoiceId,
@@ -79,126 +91,176 @@ export function ReviewScreen({
   rereadNote: string | null;
 }) {
   const [page, setPage] = useState(1);
-  const [selectedKey, setSelectedKey] = useState(elements.find((element) => element.needsDecision)?.key ?? elements[0]?.key ?? "");
+  const firstKey = elements.find((element) => element.needsDecision)?.key ?? elements[0]?.key;
+  const [selection, setSelection] = useState<Selection | null>(firstKey === undefined ? null : { kind: "element", key: firstKey });
+  // The row a "Before approval" click asked for. Scrolled to after the render that shows it.
+  const [scrollTo, setScrollTo] = useState<string | null>(null);
   const [message, setMessage] = useState(signInAgain ?? "");
   const [marking, setMarking] = useState(false);
   const [run, busy] = useRun(invoiceId, model.reviewRevision, setMessage);
-  const selected = elements.find((element) => element.key === selectedKey) ?? null;
-  const query = selected?.text ?? "";
+  const selectedElement = selection?.kind === "element" ? (elements.find((element) => element.key === selection.key) ?? null) : null;
+  const selectedField = fieldOf(model, selection);
+  const query = selectedElement?.text ?? selectedField?.value ?? "";
   const summary = elementStateSummary(elements.map((element) => element.storedState));
   const openCount = elements.filter((element) => element.needsDecision).length;
   const showPage = (next: number): void => {
     if (next >= 1 && next <= pageCount) setPage(next);
   };
-  const conflict = selected === null ? undefined : model.conflicts.find((item) => item.key === selected.key);
+  const conflict = selectedElement === null ? undefined : model.conflicts.find((item) => item.key === selectedElement.key);
 
-  function choose(element: ScreenElement): void {
-    setSelectedKey(element.key);
-    if (element.page !== null) setPage(element.page);
+  useEffect(() => {
+    if (scrollTo === null) return;
+    const target = document.getElementById(scrollTo);
+    target?.scrollIntoView?.({ block: "center", behavior: "smooth" });
+    target?.focus({ preventScroll: true });
+    setScrollTo(null);
+  }, [scrollTo]);
+
+  /** Selects a field and shows the page its value was read from. */
+  function select(next: Selection): void {
+    setSelection(next);
+    const field = next.kind === "element" ? elements.find((element) => element.key === next.key) : fieldOf(model, next);
+    const shown = field === undefined || field === null ? null : "suggestedPage" in field ? (field.page ?? field.suggestedPage) : field.page;
+    if (shown !== null) showPage(shown);
+  }
+
+  function jump(target: BlockerTarget): void {
+    switch (target.kind) {
+      case "header":
+      case "element":
+      case "line": {
+        const next: Selection =
+          target.kind === "header"
+            ? { kind: "header", field: target.field }
+            : target.kind === "element"
+              ? { kind: "element", key: target.key }
+              : { kind: "line", lineId: target.lineId, field: target.field };
+        select(next);
+        setScrollTo(selectionId(next));
+        return;
+      }
+      case "page":
+        showPage(target.page);
+        setScrollTo(PANEL_IDS.pdf);
+        return;
+      case "panel":
+        if (target.page !== null) showPage(target.page);
+        setScrollTo(PANEL_IDS[target.panel]);
+        return;
+      case "carrier":
+        setScrollTo("review-carrier");
+        return;
+    }
   }
 
   return (
-    <div className="review">
-      <div className="crumb">
+    <div className={styles.reviewPage}>
+      <div className={styles.crumb}>
         <a href="/review">Review queue</a> / {customer} / {position}
       </div>
-      <div className="title">
-        <h1 className="mono">{invoiceNumber}</h1>
-        <div className="meta">
-          {billingParty} · {pageCount} {pageCount === 1 ? "page" : "pages"}
-          {invoiceDate === null ? "" : ` · invoice date ${invoiceDate}`}
-          {total === null ? "" : ` · ${total} ${currency}`}
+      <PageTitle
+        title={invoiceNumber}
+        meta={
+          <>
+            {billingParty} · {pageCount} {pageCount === 1 ? "page" : "pages"}
+            {invoiceDate === null ? "" : ` · invoice date ${invoiceDate}`}
+            {total === null ? "" : ` · ${total} ${currency}`}
+          </>
+        }
+        actions={
+          model.blockers.length === 0 ? (
+            <StatusPill tone="good">Ready for approval</StatusPill>
+          ) : (
+            <StatusPill tone="warn">
+              {model.blockers.length} {model.blockers.length === 1 ? "item" : "items"} before approval
+            </StatusPill>
+          )
+        }
+      />
+      {rereadNote === null ? null : (
+        <Notice tone="warn" style={{ marginBottom: 18 }}>
+          {rereadNote}
+        </Notice>
+      )}
+      <div className={styles.grid}>
+        <div className={styles.pdfCol} id={PANEL_IDS.pdf} tabIndex={-1} aria-label="Invoice pages">
+          <PdfPane
+            url={`/api/review/${customerId}/invoices/${invoiceId}/pdf`}
+            pageCount={pageCount}
+            page={page}
+            query={query}
+            onPage={showPage}
+            review={{
+              reviewed: model.acknowledged,
+              total: model.pages.length,
+              busy: marking,
+              onMark: (mark) => {
+                if (marking) return;
+                setMarking(true);
+                markPageReviewed(invoiceId, mark)
+                  .then((result) => setMessage(result.message))
+                  .finally(() => setMarking(false));
+              },
+            }}
+          />
         </div>
-        {rereadNote === null ? null : <p className="meta">{rereadNote}</p>}
-        <div className="actions">
-          <span className={model.blockers.length === 0 ? "st" : "st warn"}>
-            {model.blockers.length === 0
-              ? "Ready for approval"
-              : `${model.blockers.length} ${model.blockers.length === 1 ? "item" : "items"} before approval`}
-          </span>
-        </div>
-      </div>
-      <div className="grid2">
-        <PdfPane
-          url={`/api/review/${customerId}/invoices/${invoiceId}/pdf`}
-          pageCount={pageCount}
-          page={page}
-          query={query}
-          onPage={showPage}
-          review={{
-            reviewed: model.acknowledged,
-            total: model.pages.length,
-            busy: marking,
-            onMark: (mark) => {
-              if (marking) return;
-              setMarking(true);
-              markPageReviewed(invoiceId, mark)
-                .then((result) => setMessage(result.message))
-                .finally(() => setMarking(false));
-            },
-          }}
-        />
-        <div className="stack">
-          <BlockerList blockers={model.blockers} />
-          <HeaderPanel headers={model.headers} run={run} busy={busy} onShowPage={showPage} />
-          <section className="panel" aria-label="Required elements">
-            <div className="ph">
-              <h2>20 required elements</h2>
-              <div className="side">
-                {openCount === 0 ? summary : `${openCount} to check · ${summary}`}
-              </div>
-            </div>
-            {elements.map((element) => (
-              <button
-                key={element.key}
-                type="button"
-                className={element.key === selectedKey ? "row sel" : "row"}
-                onClick={() => choose(element)}
-                aria-pressed={element.key === selectedKey}
-              >
-                <span className="l">
-                  {element.label}
-                  {element.text === null || element.text === "" ? (
-                    element.storedState === "suggested_absent" || element.storedState === "confirmed_absent" ? (
-                      <span className="s">Not on the page</span>
-                    ) : null
-                  ) : (
-                    <span className="s">{element.text}</span>
-                  )}
-                </span>
-                <span className={pillClass(element.conflictOpen ? "flag" : element.tone)}>
-                  {element.conflictOpen ? "Pages disagree" : element.pill}
-                </span>
-              </button>
-            ))}
-            {selected !== null && conflict !== undefined ? (
-              <div className="row">
-                <ConflictPick conflict={conflict} elementKey={selected.key} run={run} busy={busy} onShowPage={showPage} />
-              </div>
+        <div className={styles.stack}>
+          <BlockerList items={model.blockerItems} onJump={jump} />
+          <HeaderPanel headers={model.headers} selected={selection} onSelect={(field) => select({ kind: "header", field })} />
+          <ListPanel
+            aria-label="Required elements"
+            title="20 required elements"
+            side={openCount === 0 ? summary : `${openCount} to check · ${summary}`}
+          >
+            {elements.map((element) => {
+              const on = selection?.kind === "element" && selection.key === element.key;
+              return (
+                <button
+                  key={element.key}
+                  id={selectionId({ kind: "element", key: element.key })}
+                  type="button"
+                  className={styles.row}
+                  onClick={() => select({ kind: "element", key: element.key })}
+                  aria-pressed={on}
+                >
+                  <span className={styles.rowText}>
+                    <span className={styles.rowName}>{element.label}</span>
+                    {element.text === null || element.text === "" ? (
+                      element.storedState === "suggested_absent" || element.storedState === "confirmed_absent" ? (
+                        <span className={styles.rowSub}>Not on the page</span>
+                      ) : null
+                    ) : (
+                      <span className={styles.rowSub}>{element.text}</span>
+                    )}
+                  </span>
+                  <StatusPill tone={element.conflictOpen ? "warn" : pillTone(element.tone)}>
+                    {element.conflictOpen ? "Pages disagree" : element.pill}
+                  </StatusPill>
+                </button>
+              );
+            })}
+            {selectedElement !== null && conflict !== undefined ? (
+              <ConflictPick conflict={conflict} elementKey={selectedElement.key} run={run} busy={busy} onShowPage={showPage} />
             ) : null}
-          </section>
-          <LinesPanel lines={model.lines} liveLineIds={model.liveLineIds} run={run} busy={busy} onShowPage={showPage} />
+          </ListPanel>
+          <LinesPanel
+            lines={model.lines}
+            liveLineIds={model.liveLineIds}
+            run={run}
+            busy={busy}
+            selected={selection}
+            onSelect={(lineId, field) => select({ kind: "line", lineId, field })}
+          />
           <PiecesPanel pieces={model.pieces} liveLineIds={model.liveLineIds} run={run} busy={busy} onShowPage={showPage} />
-          {model.dismissed.length === 0 && model.pieces.length === 0 ? null : (
-            <DecisionList
-              title="Dismissed pieces"
-              empty="No pieces were dismissed."
-              decisions={model.dismissed}
-              references={[...model.liveLineIds, ...model.pieces.map((piece) => piece.occurrenceId)]}
-              run={run}
-              busy={busy}
-            />
-          )}
-          {model.removed.length === 0 ? null : (
-            <DecisionList
-              title="Removed lines"
-              empty="No lines were removed."
-              decisions={model.removed}
-              references={model.liveLineIds}
-              run={run}
-              busy={busy}
-            />
-          )}
+          <DecisionsPanel
+            dismissed={model.dismissed}
+            removed={model.removed}
+            showDismissed={model.dismissed.length > 0 || model.pieces.length > 0}
+            dismissedReferences={[...model.liveLineIds, ...model.pieces.map((piece) => piece.occurrenceId)]}
+            removedReferences={model.liveLineIds}
+            run={run}
+            busy={busy}
+          />
           {reissue === null ? null : <ReissueForm invoiceId={invoiceId} choice={reissue} onMessage={setMessage} />}
         </div>
       </div>
@@ -206,7 +268,8 @@ export function ReviewScreen({
         invoiceId={invoiceId}
         reviewRevision={model.reviewRevision}
         customerId={customerId}
-        selected={selected}
+        selected={selectedElement}
+        selectedField={barField(selection, selectedField, run, busy)}
         approved={approved}
         ready={model.blockers.length === 0}
         message={message}
@@ -234,6 +297,54 @@ export function ReviewScreen({
   );
 }
 
+/** The header or line field a selection names, from the model. */
+function fieldOf(model: ScreenModel, selection: Selection | null): (ScreenField & { name: string }) | null {
+  if (selection === null || selection.kind === "element") return null;
+  if (selection.kind === "header") return model.headers.find((header) => header.field === selection.field) ?? null;
+  const line = model.lines.find((item) => item.lineId === selection.lineId);
+  return line?.fields.find((item) => item.field === selection.field) ?? null;
+}
+
+/** The bar's Verify and Correct for a selected header or line field. The commands are the ones the panels sent before. */
+function barField(selection: Selection | null, field: (ScreenField & { name: string }) | null, run: Run, busy: boolean): SelectedField | null {
+  if (selection === null || selection.kind === "element" || field === null) return null;
+  if (selection.kind === "header") {
+    const id = `header-${selection.field}`;
+    return {
+      label: field.name,
+      pill: field.label,
+      form: (
+        <FieldActions
+          key={id}
+          id={id}
+          field={field}
+          run={run}
+          busy={busy}
+          onVerify={(page) => ({ kind: "header", field: selection.field, action: "verify", page: page ?? field.page })}
+          onCorrect={(value, page) => ({ kind: "header", field: selection.field, action: "correct", value, page })}
+        />
+      ),
+    };
+  }
+  const id = `${selection.lineId}-${selection.field}`;
+  return {
+    label: `${selection.lineId} · ${field.name}`,
+    pill: `${lineValue({ field: selection.field, value: field.value })} · ${field.label}`,
+    form: (
+      <FieldActions
+        key={id}
+        id={id}
+        field={field}
+        run={run}
+        busy={busy}
+        choices={selection.field === "charge" ? CHARGE_CHOICES : undefined}
+        onVerify={(page) => ({ kind: "line_verify", lineId: selection.lineId, field: selection.field, page })}
+        onCorrect={(value, page) => ({ kind: "line_correct", lineId: selection.lineId, field: selection.field, value, page })}
+      />
+    ),
+  };
+}
+
 function ReissueForm({
   invoiceId,
   choice,
@@ -248,14 +359,9 @@ function ReissueForm({
   const [busy, setBusy] = useState(false);
   const replaced = choice.replacedByNumber === null ? null : `Replaced by ${choice.replacedByNumber}`;
   return (
-    <section className="panel" style={{ marginTop: 20 }} aria-label="Replaces invoice">
-      <div className="ph">
-        <h2>Replaces invoice</h2>
-      </div>
-      <p className="why-body">Set this on the corrected invoice. Choose the invoice it replaces.</p>
+    <ListPanel aria-label="Replaces invoice" title="Replaces invoice">
       <form
-        className="bar-form"
-        style={{ padding: 16 }}
+        className={styles.formBox}
         onSubmit={(event) => {
           event.preventDefault();
           if (busy) return;
@@ -265,10 +371,10 @@ function ReissueForm({
             .finally(() => setBusy(false));
         }}
       >
-        <label className="mono" htmlFor="replaces-invoice">
-          Replaces
-        </label>
-        <select id="replaces-invoice" value={originalId} onChange={(event) => setOriginalId(event.target.value)}>
+        <p className={styles.note}>Set this on the corrected invoice. Choose the invoice it replaces.</p>
+        <span className={styles.fld}>
+          <label htmlFor="replaces-invoice">Replaces</label>
+          <select id="replaces-invoice" className={styles.select} value={originalId} onChange={(event) => setOriginalId(event.target.value)}>
           <option value="">Does not replace an invoice</option>
           {choice.candidates.map((candidate) => (
             <option key={candidate.id} value={candidate.id}>
@@ -276,19 +382,23 @@ function ReissueForm({
               {candidate.invoiceDate === null ? "" : ` · ${candidate.invoiceDate}`}
             </option>
           ))}
-        </select>
-        <input
-          aria-label="Reason"
-          value={note}
-          onChange={(event) => setNote(event.target.value)}
-          placeholder="Reason"
-          maxLength={500}
-        />
-        <button type="submit" className={busy ? "btn dis" : "btn"} disabled={busy}>
-          Save link
-        </button>
-        {replaced === null ? null : <span className="bar-note">{replaced}</span>}
+          </select>
+        </span>
+        <span className={styles.inline}>
+          <input
+            aria-label="Reason"
+            className={styles.input}
+            value={note}
+            onChange={(event) => setNote(event.target.value)}
+            placeholder="Reason"
+            maxLength={500}
+          />
+          <Button type="submit" variant="secondary" disabled={busy}>
+            Save link
+          </Button>
+        </span>
+        {replaced === null ? null : <span className={styles.note}>{replaced}</span>}
       </form>
-    </section>
+    </ListPanel>
   );
 }

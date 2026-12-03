@@ -4,7 +4,7 @@ import { isSameEtDay, listInvoices } from "../../../screen-data";
 import { requireSession } from "../../../session";
 import { formatSavedAt } from "../../../settings";
 import { shellFrame } from "../../../shell-frame";
-import { Shell } from "../../../shell";
+import { StaffFrame } from "./staff-frame";
 import { QueueView, type ApprovedRow, type ManualRow, type QueueRow } from "./queue-view";
 
 export const dynamic = "force-dynamic";
@@ -56,8 +56,8 @@ export default async function ReviewPage() {
       note: queue.rereadNotes[invoice.id] ?? null,
     }));
   return (
-    <Shell session={session} active="review" theme={frame.theme} waiting={frame.waiting}>
+    <StaffFrame session={session} theme={frame.theme} waiting={frame.waiting}>
       <QueueView waiting={waiting} manual={manual} approved={approved} />
-    </Shell>
+    </StaffFrame>
   );
 }

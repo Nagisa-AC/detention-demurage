@@ -9,7 +9,7 @@ import { readReviewState } from "../../../../review-state";
 import { reviewLabel } from "../../../../review-view";
 import { SIGN_IN_AGAIN, requireSession } from "../../../../session";
 import { shellFrame } from "../../../../shell-frame";
-import { Shell } from "../../../../shell";
+import { StaffFrame } from "../staff-frame";
 import { ReviewScreen, type ScreenElement } from "../review-screen";
 
 export const dynamic = "force-dynamic";
@@ -69,7 +69,7 @@ export default async function InvoiceReviewPage({ params }: { params: Promise<{ 
       ? formatAmount(totalDue.value)
       : sumAmounts(invoice.lines.map((line) => line.amount));
   return (
-    <Shell session={session} active="review" theme={frame.theme} waiting={frame.waiting}>
+    <StaffFrame session={session} theme={frame.theme} waiting={frame.waiting}>
       <ReviewScreen
         invoiceId={invoice.id}
         customerId={invoice.customerId}
@@ -94,7 +94,7 @@ export default async function InvoiceReviewPage({ params }: { params: Promise<{ 
         reissue={reissue}
         rereadNote={queue.rereadNotes[invoice.id] ?? null}
       />
-    </Shell>
+    </StaffFrame>
   );
 }
 
