@@ -16,6 +16,7 @@ export function Shell({
 }) {
   const path = usePathname();
   const invoices = path.startsWith("/invoices");
+  const reports = path.startsWith("/reports");
   return (
     <header className="bar">
       <div className="logo">
@@ -28,6 +29,9 @@ export function Shell({
         </a>
         <a className={invoices ? "on" : ""} href="/invoices">
           Invoices
+        </a>
+        <a className={reports ? "on" : ""} href="/reports">
+          Reports
         </a>
       </nav>
       <div className="user">

@@ -32,6 +32,8 @@ export type PortalViews = {
   invoices(): Promise<PortalInvoice[]>;
   findings(): Promise<PortalFinding[]>;
   reports(): Promise<PortalReport[]>;
+  /** One report by its number, from the same view as reports(). Null when the customer can't see it. */
+  report(reportNumber: string): Promise<PortalReport | null>;
   profile(): Promise<PortalProfile | null>;
 };
 
@@ -70,6 +72,15 @@ export async function withPortalQuery<T>(customer: PortalCustomer, run: (views: 
              FROM portal_report ORDER BY report_number`,
           )
         ).rows,
+      report: async (reportNumber) => {
+        const result = await client.query<PortalReport>(
+          `SELECT report_number, issued_on::text AS issued_on, total_amount::text AS total_amount,
+                  currency, storage_key, csv_key
+           FROM portal_report WHERE report_number = $1`,
+          [reportNumber],
+        );
+        return result.rows.length === 1 ? (result.rows[0] ?? null) : null;
+      },
       profile: async () => {
         const result = await client.query<PortalProfile>(`SELECT display_name FROM portal_profile`);
         return result.rows[0] ?? null;

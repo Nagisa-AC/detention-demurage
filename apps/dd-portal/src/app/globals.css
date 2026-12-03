@@ -154,6 +154,13 @@ tr:last-child td { border-bottom: 0; }
 .theme button { height: 28px; padding: 0 8px; border: 0; background: transparent; color: var(--mute); cursor: pointer; }
 .theme button[aria-pressed="true"] { background: var(--chip); color: var(--ink); }
 .empty { padding: 20px; color: var(--mute); }
+.scroll { overflow-x: auto; }
+.nowrap { white-space: nowrap; }
+th.num, td.num { white-space: nowrap; }
+th.num, td.num { text-align: right; font-variant-numeric: tabular-nums; }
+td.actions { text-align: right; white-space: nowrap; }
+td.actions .btn + .btn { margin-left: 8px; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 @media (max-width: 800px) {
   header.bar, .wrap { padding-left: 16px; padding-right: 16px; }
   .stats { grid-template-columns: 1fr; }

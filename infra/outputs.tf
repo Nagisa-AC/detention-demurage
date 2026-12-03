@@ -7,6 +7,11 @@ output "web_user_name" {
   value       = aws_iam_user.dd_web.name
 }
 
+output "portal_user_name" {
+  description = "IAM user for the customer portal's report downloads. Create its access key with the CLI in README.md."
+  value       = aws_iam_user.dd_portal.name
+}
+
 output "worker_instance_id" {
   value = aws_instance.worker.id
 }

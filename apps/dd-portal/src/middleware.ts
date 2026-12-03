@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { verifyPortalIdToken } from "portal/verify";
 import { refreshTokens, type CognitoTokens } from "./auth/cognito";
 import { ID_COOKIE, ACCESS_COOKIE, REFRESH_COOKIE, sessionCookieOptions } from "./auth/cookies";
-import { unsignedRedirect } from "./auth/gate";
+import { isApiPath, unsignedRedirect } from "./auth/gate";
 
 export async function middleware(request: NextRequest): Promise<NextResponse> {
   const pathname = request.nextUrl.pathname;
@@ -20,6 +20,11 @@ export async function middleware(request: NextRequest): Promise<NextResponse> {
   }
 
   const signedIn = verified !== null;
+  if (!signedIn && isApiPath(pathname)) {
+    const refused = new NextResponse(null, { status: 401, headers: { "cache-control": "private, no-store" } });
+    clear(refused);
+    return refused;
+  }
   const target = unsignedRedirect(pathname, signedIn);
   if (target !== null) {
     const redirected = NextResponse.redirect(new URL(target, request.url));
