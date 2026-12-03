@@ -117,6 +117,8 @@ describe("portal database", () => {
     ]);
     const hidden = await asCustomer(world.b, `SELECT count(*)::int AS n FROM portal_finding`);
     expect(hidden[0]?.n).toBe(0);
+    const unpublishedReports = await asCustomer(world.b, `SELECT report_number FROM portal_report`);
+    expect(unpublishedReports).toEqual([]);
     const failed = await asCustomer(world.c, `SELECT status FROM portal_invoice`);
     expect(failed).toEqual([{ status: "Being checked" }]);
   });
@@ -183,6 +185,8 @@ describe("portal database", () => {
       `SELECT status, disputable::text AS disputable FROM portal_invoice WHERE invoice_number = 'B-CHECKED'`,
     );
     expect(checked).toEqual([{ status: "Checked", disputable: "8.00" }]);
+    const reports = await asCustomer(world.b, `SELECT report_number, storage_key FROM portal_report`);
+    expect(reports).toEqual([{ report_number: "TMR-2026-002", storage_key: "reports/b.pdf" }]);
     const skipped = await asCustomer(world.a, `SELECT plain_text FROM portal_finding`);
     expect(skipped.map((row) => row.plain_text)).not.toContain("Do not show this.");
     expect(skipped.map((row) => row.plain_text)).not.toContain("Day zero only.");
@@ -275,6 +279,10 @@ describe("portal database", () => {
     expect(account?.email).toBe("a@example.com");
     const seen = await withPortalQuery(account!.customer, async (views) => (await views.invoices()).map((row) => row.invoice_number));
     expect(seen).toEqual(["A-CHECKED", "A-OPEN", "A-RECEIVED", "A-SKIP"]);
+    const reports = await withPortalQuery(account!.customer, async (views) => await views.reports());
+    expect(reports.map((row) => [row.report_number, row.total_amount, row.storage_key])).toEqual([
+      ["TMR-2026-001", "8.00", "reports/a.pdf"],
+    ]);
     await app.query(
       `INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
        SELECT customer_id, 'Staff', 'portal_user_disabled', jsonb_build_object('portal_user_id', id::text)
@@ -587,6 +595,120 @@ describe("portal database", () => {
     expect(summed).toEqual([{ invoices: 1, disputable: "8.00" }]);
   });
 
+  it("shows a report built the way the worker builds it to that customer only, once its run is published", async () => {
+    const customerId = await insertCustomer("worker_report", "Worker Report");
+    const otherId = await insertCustomer("other_report", "Other Report");
+    const totals = {
+      total_disputable: {
+        day0: [{ currency: "USD", amount: "10.00" }],
+        day1: [{ currency: "USD", amount: "8.00" }],
+      },
+    };
+    const run = await app.query<{ id: string }>(
+      `INSERT INTO "ProcessingRun" (customer_id, kind, started_at, finished_at, page_records)
+       VALUES ($1, 'rules', now() - interval '1 hour', now() - interval '1 hour', $2::jsonb)
+       RETURNING id`,
+      [customerId, JSON.stringify({ ...currentRun(), ...totals })],
+    );
+    const runId = run.rows[0]?.id;
+    if (runId === undefined) throw new Error("missing rules run");
+    const firmId = await insertFirm(10);
+    // The worker's insert (apps/dd-worker/src/report/run.ts): as dd_app, with the rules run id, through report_export_guard.
+    const hash = createHash("sha256").update("TMR-2026-010").digest("hex");
+    await app.query(
+      `INSERT INTO "ReportExport" (
+         customer_id, processing_run_id, firm_profile_id, report_number, series, year, sequence,
+         settings_version, firm_version, convention, pdf_sha256, csv_sha256, pdf_key, csv_key, created_by
+       ) VALUES (
+         $1, $2, $3, 'TMR-2026-010', 'TMR', 2026, 10,
+         1, 10, 'day1', $4, $4, 'reports/worker.pdf', 'reports/worker.csv', 'Staff'
+       )`,
+      [customerId, runId, firmId, hash],
+    );
+    const before = await asCustomer(customerId, `SELECT report_number FROM portal_report`);
+    expect(before).toEqual([]);
+
+    expect(await recordPublication(appSql(), customerId, "Reviewer")).toBe(true);
+    const shown = await asCustomer(
+      customerId,
+      `SELECT report_number, total_amount::text AS total_amount, currency, storage_key, csv_key FROM portal_report`,
+    );
+    expect(shown).toEqual([
+      {
+        report_number: "TMR-2026-010",
+        total_amount: "8.00",
+        currency: "USD",
+        storage_key: "reports/worker.pdf",
+        csv_key: "reports/worker.csv",
+      },
+    ]);
+    const other = await asCustomer(otherId, `SELECT report_number FROM portal_report`);
+    expect(other).toEqual([]);
+    const unset = await portal.query<{ n: number }>(`SELECT count(*)::int AS n FROM portal_report`);
+    expect(unset.rows[0]?.n).toBe(0);
+
+    // A later published run does not hide a report already shown.
+    await app.query(
+      `INSERT INTO "ProcessingRun" (customer_id, kind, finished_at, page_records)
+       VALUES ($1, 'rules', now(), $2::jsonb)`,
+      [customerId, JSON.stringify({ ...currentRun(), ...totals })],
+    );
+    expect(await recordPublication(appSql(), customerId, "Reviewer")).toBe(true);
+    const kept = await asCustomer(customerId, `SELECT report_number FROM portal_report`);
+    expect(kept).toEqual([{ report_number: "TMR-2026-010" }]);
+  });
+
+  it("keeps a report run that names its rules run, and hides reports whose rules run is not a published money-v1 run of that customer", async () => {
+    const customerId = await insertCustomer("report_limits", "Report Limits");
+    const otherId = await insertCustomer("report_limits_other", "Report Limits Other");
+    const records = (extra: Record<string, unknown>) => ({
+      ...currentRun(),
+      total_disputable: { day0: [], day1: [{ currency: "USD", amount: "8.00" }] },
+      ...extra,
+    });
+    const published = await insertRulesRecord(customerId, records({}), true);
+    const unpublished = await insertRulesRecord(customerId, records({}), false);
+    const oldPolicy = await insertRulesRecord(customerId, records({ money_policy: "money-v0" }), true);
+    const noPolicy = await insertRulesRecord(customerId, records({ money_policy: null }), true);
+    const failed = await insertRulesRecord(customerId, records({ failed: true }), true);
+    const unfinished = await insertRulesRecord(customerId, records({}), true, false);
+
+    await insertReport(customerId, published, "TMR-2026-020", 20, "reports/run.pdf", "report");
+    await insertReport(customerId, published, "TMR-2026-021", 21, "reports/rules.pdf");
+    await insertReport(customerId, unpublished, "TMR-2026-022", 22, "reports/unpublished.pdf");
+    await insertReport(customerId, oldPolicy, "TMR-2026-023", 23, "reports/old.pdf");
+    await insertReport(customerId, noPolicy, "TMR-2026-024", 24, "reports/none.pdf");
+    await insertReport(customerId, failed, "TMR-2026-025", 25, "reports/failed.pdf");
+    await insertReport(customerId, unfinished, "TMR-2026-026", 26, "reports/unfinished.pdf");
+    // Another customer's report row that points at this customer's published run, directly or through a report run.
+    await insertReport(otherId, published, "TMR-2026-027", 27, "reports/cross.pdf");
+    await insertReport(otherId, published, "TMR-2026-028", 28, "reports/cross-run.pdf", "report");
+    // A report run whose rules_run_id is not a run id.
+    const firmId = await insertFirm(29);
+    const odd = await owner.query<{ id: string }>(
+      `INSERT INTO "ProcessingRun" (customer_id, kind, finished_at, page_records)
+       VALUES ($1, 'report', now(), '{"rules_run_id":"not-a-uuid"}'::jsonb) RETURNING id`,
+      [customerId],
+    );
+    await asFixture(owner, () =>
+      owner.query(
+        `INSERT INTO "ReportExport" (
+           customer_id, processing_run_id, firm_profile_id, report_number, series, year, sequence,
+           settings_version, firm_version, convention, pdf_sha256, csv_sha256, pdf_key, csv_key, created_by
+         ) VALUES ($1, $2, $3, 'TMR-2026-029', 'TMR', 2026, 29, 1, 29, 'day1', $4, $4, 'reports/odd.pdf', 'reports/odd.csv', 'Staff')`,
+        [customerId, odd.rows[0]?.id, firmId, createHash("sha256").update("odd").digest("hex")],
+      ),
+    );
+
+    const shown = await asCustomer(customerId, `SELECT report_number, storage_key FROM portal_report ORDER BY report_number`);
+    expect(shown).toEqual([
+      { report_number: "TMR-2026-020", storage_key: "reports/run.pdf" },
+      { report_number: "TMR-2026-021", storage_key: "reports/rules.pdf" },
+    ]);
+    const other = await asCustomer(otherId, `SELECT report_number FROM portal_report`);
+    expect(other).toEqual([]);
+  });
+
   it("exposes only the portal columns and keeps the views security invoker", async () => {
     const columns = await owner.query<{ table_name: string; column_name: string }>(
       `SELECT table_name, column_name FROM information_schema.columns
@@ -809,23 +931,69 @@ describe("portal database", () => {
     );
   }
 
-  async function insertReport(customerId: string, rulesRunId: string, number: string, sequence: number, key: string): Promise<void> {
+  async function insertFirm(version: number): Promise<string> {
     const firm = await owner.query<{ id: string }>(
       `INSERT INTO "FirmProfileVersion" (version, firm_name, city_state, reply_to, signer_name, signer_title, created_by)
        VALUES ($1, 'Tidemark Recovery', 'New Haven, CT', 'disputes@tidemark.example', 'Ibrahim Kebbeh', 'Principal', 'seed')
        ON CONFLICT (version) DO UPDATE SET version = EXCLUDED.version
        RETURNING id`,
-      [sequence],
+      [version],
     );
     const firmId = firm.rows[0]?.id;
     if (firmId === undefined) throw new Error("missing firm");
-    const reportRun = await owner.query<{ id: string }>(
+    return firmId;
+  }
+
+  /** A fixture rules run, optionally published. The publish guard is skipped: these runs are not meant to be fresh. */
+  async function insertRulesRecord(
+    customerId: string,
+    records: Record<string, unknown>,
+    published: boolean,
+    finished = true,
+  ): Promise<string> {
+    const inserted = await owner.query<{ id: string }>(
       `INSERT INTO "ProcessingRun" (customer_id, kind, finished_at, page_records)
-       VALUES ($1, 'report', now(), $2::jsonb) RETURNING id`,
-      [customerId, JSON.stringify({ rules_run_id: rulesRunId, firm_profile_version: sequence, actor: "Staff" })],
+       VALUES ($1, 'rules', CASE WHEN $3::boolean THEN now() END, $2::jsonb) RETURNING id`,
+      [customerId, JSON.stringify(records), finished],
     );
-    const reportRunId = reportRun.rows[0]?.id;
-    if (reportRunId === undefined) throw new Error("missing report run");
+    const id = inserted.rows[0]?.id;
+    if (id === undefined) throw new Error("missing rules run");
+    if (published) {
+      await asFixture(owner, () =>
+        owner.query(
+          `INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
+           VALUES ($1, 'Staff', 'results_published', jsonb_build_object('processing_run_id', $2::text))`,
+          [customerId, id],
+        ),
+      );
+    }
+    return id;
+  }
+
+  /**
+   * Writes a report the way the worker does: ReportExport.processing_run_id is the rules run it was built from.
+   * With `via: "report"` it names a report run whose page_records.rules_run_id is the rules run instead.
+   */
+  async function insertReport(
+    customerId: string,
+    rulesRunId: string,
+    number: string,
+    sequence: number,
+    key: string,
+    via: "rules" | "report" = "rules",
+  ): Promise<void> {
+    const firmId = await insertFirm(sequence);
+    let runId = rulesRunId;
+    if (via === "report") {
+      const reportRun = await owner.query<{ id: string }>(
+        `INSERT INTO "ProcessingRun" (customer_id, kind, finished_at, page_records)
+         VALUES ($1, 'report', now(), $2::jsonb) RETURNING id`,
+        [customerId, JSON.stringify({ rules_run_id: rulesRunId, firm_profile_version: sequence, actor: "Staff" })],
+      );
+      const reportRunId = reportRun.rows[0]?.id;
+      if (reportRunId === undefined) throw new Error("missing report run");
+      runId = reportRunId;
+    }
     const hash = createHash("sha256").update(number).digest("hex");
     await asFixture(owner, () => owner.query(
       `INSERT INTO "ReportExport" (
@@ -835,7 +1003,7 @@ describe("portal database", () => {
          $1, $2, $3, $4, 'TMR', 2026, $5,
          1, $5, 'day1', $6, $6, $7, $8, 'Staff'
        )`,
-      [customerId, reportRunId, firmId, number, sequence, hash, key, key.replace(".pdf", ".csv")],
+      [customerId, runId, firmId, number, sequence, hash, key, key.replace(".pdf", ".csv")],
     ));
   }
 });
