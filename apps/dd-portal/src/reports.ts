@@ -10,7 +10,8 @@ export type ReportRow = {
   currency: string;
 };
 
-export type ReportFile = { bytes: Uint8Array; filename: string; contentType: string };
+/** The body is the S3 object's stream, passed to the response as is. */
+export type ReportFile = { body: ReadableStream<Uint8Array>; filename: string; contentType: string };
 
 const NUMBER = /^[A-Z][A-Z0-9]{0,15}-\d{4}-\d{3,6}$/;
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
@@ -47,10 +48,10 @@ export async function openCustomerReport(
   if (row === null || row.report_number !== reportNumber) return null;
   const key = format === "pdf" ? row.storage_key : row.csv_key;
   if (!isCustomerReportKey(customer.customerId, key, format)) return null;
-  const bytes = await store.get(key);
-  if (bytes === null) return null;
+  const body = await store.get(key);
+  if (body === null) return null;
   return {
-    bytes,
+    body,
     filename: `${row.report_number}.${format}`,
     contentType: format === "pdf" ? "application/pdf" : "text/csv; charset=utf-8",
   };
@@ -82,7 +83,8 @@ export async function downloadReport(url: string, reportNumber: string, deps: Do
     return new Response(null, { status: 500, headers: PRIVATE });
   }
   if (file === null) return new Response(null, { status: 404, headers: PRIVATE });
-  return new Response(Buffer.from(file.bytes), {
+  // Streamed: the S3 body goes straight into the response, never buffered.
+  return new Response(file.body, {
     status: 200,
     headers: {
       ...PRIVATE,

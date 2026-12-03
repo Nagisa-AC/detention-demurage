@@ -12,7 +12,31 @@ async function accountFor(customerId: string): Promise<PortalAccount> {
   return account;
 }
 
-const store = () => ({ get: async () => new Uint8Array([1]) });
+const store = () => ({ get: async () => streamOf(1, 1) });
+
+/** A stream of `chunks` chunks of `size` bytes, made only as the reader pulls. `pulled` counts chunks made so far. */
+function lazyStream(chunks: number, size: number): { stream: ReadableStream<Uint8Array>; pulled(): number } {
+  let made = 0;
+  const stream = new ReadableStream<Uint8Array>(
+    {
+      pull(controller) {
+        if (made === chunks) {
+          controller.close();
+          return;
+        }
+        const chunk = new Uint8Array(size).fill(made % 251);
+        made += 1;
+        controller.enqueue(chunk);
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  return { stream, pulled: () => made };
+}
+
+function streamOf(chunks: number, size: number): ReadableStream<Uint8Array> {
+  return lazyStream(chunks, size).stream;
+}
 
 describe("report download route", () => {
   it("sends PDF and CSV through the same check with the signed-in customer", async () => {
@@ -23,7 +47,7 @@ describe("report download route", () => {
       store,
       open: async (customer: PortalCustomer, number: string, format: ReportFormat) => {
         calls.push({ customer, number, format });
-        return { bytes: new Uint8Array([1, 2]), filename: `${number}.${format}`, contentType: format === "pdf" ? "application/pdf" : "text/csv; charset=utf-8" };
+        return { body: streamOf(1, 2), filename: `${number}.${format}`, contentType: format === "pdf" ? "application/pdf" : "text/csv; charset=utf-8" };
       },
     };
     const pdf = await downloadReport("http://portal.test/api/reports/TMR-2026-001?format=pdf", "TMR-2026-001", deps);
@@ -81,6 +105,38 @@ describe("report download route", () => {
     });
     expect(refused.status).toBe(404);
     expect(opened).toBe(1);
+  });
+
+  it("streams a body over 5 MB through the route in full without buffering it first", async () => {
+    const account = await accountFor(A);
+    const chunk = 64 * 1024;
+    const chunks = 96; // 6 MiB
+    const source = lazyStream(chunks, chunk);
+    const response = await downloadReport("http://portal.test/api/reports/TMR-2026-001?format=pdf", "TMR-2026-001", {
+      account: async () => account,
+      store,
+      open: async () => ({ body: source.stream, filename: "TMR-2026-001.pdf", contentType: "application/pdf" }),
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-disposition")).toBe('attachment; filename="TMR-2026-001.pdf"');
+    // The route returned before reading the file: at most one chunk has been made.
+    expect(source.pulled()).toBeLessThanOrEqual(1);
+    const reader = response.body!.getReader();
+    let total = 0;
+    let index = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      for (let offset = 0; offset < value.length; offset += 4096) {
+        expect(value[offset]).toBe(Math.floor((total + offset) / chunk) % 251);
+      }
+      total += value.length;
+      index += 1;
+    }
+    expect(total).toBe(chunks * chunk);
+    expect(total).toBeGreaterThan(5 * 1024 * 1024);
+    expect(source.pulled()).toBe(chunks);
+    expect(index).toBeGreaterThan(1);
   });
 
   it("answers 500 without details when storage fails", async () => {

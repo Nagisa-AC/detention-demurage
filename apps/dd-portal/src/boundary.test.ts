@@ -58,6 +58,11 @@ describe("portal boundary", () => {
     expect(portalPackage).not.toContain("s3-request-presigner");
     const reports = fs.readFileSync(path.join(appRoot, "src/reports.ts"), "utf8");
     expect(reports).not.toMatch(/amazonaws|presign|getSignedUrl|location/i);
+    // Streamed, never buffered: Vercel caps a buffered function response at 4.5 MB.
+    expect(store).toContain("transformToWebStream()");
+    for (const source of [store, reports]) {
+      expect(source).not.toMatch(/transformToByteArray|transformToString|arrayBuffer\(|Buffer\.from|\.blob\(\)|\.text\(\)/);
+    }
   });
 
   it("keeps the error page free of internal details", () => {

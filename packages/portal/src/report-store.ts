@@ -1,8 +1,11 @@
 import { GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
 
-/** Reads a stored report file. Null when the object is missing. */
+/**
+ * Opens a stored report file as a stream. Null when the object is missing.
+ * The body is never read into memory here: Vercel caps a buffered function response at 4.5 MB.
+ */
 export type PortalReportStore = {
-  get(key: string): Promise<Uint8Array | null>;
+  get(key: string): Promise<ReadableStream<Uint8Array> | null>;
 };
 
 const REGION = "us-east-2";
@@ -25,8 +28,8 @@ export function s3ReportStore(client: S3Client, bucket: string): PortalReportSto
       if (!key.startsWith("reports/")) return null;
       try {
         const out = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
-        if (out.Body === undefined || out.Body === null || typeof out.Body.transformToByteArray !== "function") return null;
-        return await out.Body.transformToByteArray();
+        if (out.Body === undefined || out.Body === null || typeof out.Body.transformToWebStream !== "function") return null;
+        return out.Body.transformToWebStream();
       } catch (error) {
         if (isMissing(error)) return null;
         throw error;

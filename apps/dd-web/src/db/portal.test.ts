@@ -1166,13 +1166,13 @@ describe("portal database", () => {
 });
 
 /** Hands back the key it was asked for as the file body, and records every key read. */
-function recordingStore(): { keys: string[]; get(key: string): Promise<Uint8Array> } {
+function recordingStore(): { keys: string[]; get(key: string): Promise<ReadableStream<Uint8Array>> } {
   const keys: string[] = [];
   return {
     keys,
     async get(key) {
       keys.push(key);
-      return new TextEncoder().encode(key);
+      return new Blob([key]).stream();
     },
   };
 }
