@@ -1,5 +1,7 @@
 "use client";
 
+import { Button } from "ui";
+
 export function CreatePasskey() {
   async function create(): Promise<void> {
     const started = await fetch("/passkey/start", { method: "POST" });
@@ -23,8 +25,8 @@ export function CreatePasskey() {
   }
 
   return (
-    <button className="btn primary full" type="button" onClick={() => void create()}>
-      Create passkey
-    </button>
+    <Button className="full-link" variant="primary" onClick={() => void create()}>
+      Create a passkey
+    </Button>
   );
 }

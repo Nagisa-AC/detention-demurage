@@ -21,7 +21,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   return (
     <>
       <Shell company={company} email={account.email} theme={theme} />
-      <div className="wrap">{children}</div>
+      <main className="wrap">{children}</main>
     </>
   );
 }

@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { contrast, requiredRatio } from "./contrast";
-import { brand, pairs } from "./tokens";
+import { brand, darkPairs, pairs, portalDark, portalPairs, themes, type ThemeTokens } from "./tokens";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -48,6 +48,30 @@ describe("contrast", () => {
     const ratio = contrast(brand.navy, brand.white);
     expect(ratio).toBeGreaterThan(15.8);
     expect(ratio).toBeLessThan(15.81);
+  });
+});
+
+describe("portal reskin contrast", () => {
+  it("keeps every dark and added light text pair at 4.5 and every control boundary at 3", () => {
+    const failures = [...darkPairs, ...portalPairs].flatMap((pair) => {
+      const minimum = requiredRatio(pair.kind);
+      if (minimum === null) return [];
+      const ratio = contrast(pair.fg, pair.bg);
+      return ratio + 1e-9 < minimum ? [`${pair.name} ${ratio.toFixed(2)} needs ${minimum}`] : [];
+    });
+    expect(failures).toEqual([]);
+  });
+
+  it("lists each added pair once, under a name the existing pairs do not use", () => {
+    const names = [...darkPairs, ...portalPairs].map((pair) => pair.name);
+    expect(new Set(names).size).toBe(names.length);
+    const light = new Set(pairs.map((pair) => pair.name));
+    expect(names.filter((name) => light.has(name))).toEqual([]);
+  });
+
+  it("defines every token the light portal theme defines", () => {
+    const keys = (tokens: ThemeTokens) => Object.keys(tokens).sort();
+    expect(keys(portalDark)).toEqual(keys(themes.portal));
   });
 });
 

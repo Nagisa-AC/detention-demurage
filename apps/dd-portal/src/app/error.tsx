@@ -1,20 +1,17 @@
 "use client";
 
+import { Button } from "ui";
+import { AuthScreen } from "./auth-screen";
+
 export default function ErrorPage({ error, reset }: { error: { digest?: string }; reset: () => void }) {
   void error;
   return (
-    <main className="center">
-      <div className="auth">
-        <div className="logo">
-          <i />
-          Tidemark Recovery
-        </div>
-        <h2>Something went wrong</h2>
-        <p>Please try again.</p>
-        <button className="btn primary full" type="button" onClick={() => reset()}>
-          Try again
-        </button>
-      </div>
-    </main>
+    <AuthScreen>
+      <h1 className="auth-title">Something went wrong</h1>
+      <p className="auth-lede">Please try again.</p>
+      <Button className="full-link" variant="primary" onClick={() => reset()}>
+        Try again
+      </Button>
+    </AuthScreen>
   );
 }

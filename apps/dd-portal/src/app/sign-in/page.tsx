@@ -1,3 +1,5 @@
+import { Notice } from "ui";
+import { AuthScreen } from "../auth-screen";
 import { SignInForm } from "./form";
 
 export default async function SignInPage({
@@ -7,22 +9,18 @@ export default async function SignInPage({
 }) {
   const notice = (await searchParams).notice;
   return (
-    <main className="center">
-      <div className="auth">
-        <div className="logo">
-          <i />
-          Tidemark Recovery
-        </div>
-        <h2>Sign in</h2>
-        <p>Customer portal. Accounts are created by invitation.</p>
-        {notice === "refused" ? <p className="notice">We couldn&apos;t sign you in. Contact us.</p> : null}
-        <SignInForm emailNotice={notice === "email"} passkeyNotice={notice === "passkey"} />
-        <div className="small">
-          No account? Accounts come with a Tidemark engagement.
-          <br />
-          <a href="mailto:disputes@tidemark.example">Contact us</a>
-        </div>
-      </div>
-    </main>
+    <AuthScreen>
+      <h1 className="auth-title">Sign in</h1>
+      <p className="auth-lede">Customer portal. Accounts are created by invitation.</p>
+      {notice === "refused" ? (
+        <Notice className="auth-notice" tone="error" role="alert">
+          We couldn&apos;t sign you in. Contact us.
+        </Notice>
+      ) : null}
+      <SignInForm emailNotice={notice === "email"} passkeyNotice={notice === "passkey"} />
+      <p className="auth-note">
+        No account? Accounts come with a Tidemark engagement. <a href="mailto:disputes@tidemark.example">Contact us</a>
+      </p>
+    </AuthScreen>
   );
 }

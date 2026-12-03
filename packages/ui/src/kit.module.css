@@ -899,3 +899,215 @@
   gap: 8px;
   margin-left: auto;
 }
+
+/* Added for the portal reskin (workstream 5). */
+
+/* Screen-reader-only text. */
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* A link drawn as a button. The host's `a` rules set color and decoration, so both are set here. */
+a.buttonLink {
+  text-decoration: none;
+  box-sizing: border-box;
+}
+
+a.buttonLink.buttonPrimary { color: var(--tm-accent-ink); }
+a.buttonLink.buttonSecondary,
+a.buttonLink.buttonQuiet { color: var(--tm-ink); }
+a.buttonLink.buttonDestructive { color: var(--tm-bad-ink); }
+
+a.buttonLink:focus-visible {
+  outline: 2px solid var(--tm-focus);
+  outline-offset: 2px;
+}
+
+a.buttonLink.buttonPrimary:focus-visible {
+  outline-color: var(--tm-focus-on-accent);
+  outline-offset: -4px;
+}
+
+@media (hover: hover) {
+  a.buttonLink.buttonPrimary:hover {
+    background: var(--tm-navy-2);
+    border-color: var(--tm-navy-2);
+  }
+
+  a.buttonLink.buttonSecondary:hover {
+    background: var(--tm-panel-2);
+    border-color: var(--tm-ink);
+  }
+
+  a.buttonLink.buttonQuiet:hover {
+    background: var(--tm-chip);
+  }
+}
+
+/* Status dot, drawn as the P05 status column. */
+.statusDot {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  color: var(--tm-ink-2);
+  font-size: 12.5px;
+}
+
+/* A long label wraps beside the dot on a narrow screen instead of widening the table. */
+.dot {
+  display: inline-block;
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  transform: translateY(-1px);
+}
+
+.dotGood { background: var(--tm-good-ink); }
+.dotWarn { background: var(--tm-warn-ink); }
+.dotBad { background: var(--tm-bad-ink); }
+.dotInfo { background: var(--tm-info-ink); }
+.dotNeutral { background: var(--tm-dim); }
+
+/* Progress steps, drawn as the P02 first batch. */
+.steps {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 18px 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.step { min-width: 0; }
+
+.stepHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.stepMark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--tm-chip);
+  color: var(--tm-neutral-ink);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.stepDone .stepMark { background: var(--tm-teal); color: var(--tm-accent-ink); }
+.stepCurrent .stepMark { background: var(--tm-accent); color: var(--tm-accent-ink); }
+
+.stepLabel {
+  color: var(--tm-ink);
+  font-weight: 600;
+}
+
+.stepBar {
+  height: 3px;
+  margin: 12px 0 10px;
+  border-radius: 2px;
+  background: var(--tm-line-2);
+}
+
+.stepDone .stepBar { background: var(--tm-teal); }
+.stepCurrent .stepBar { background: var(--tm-accent); }
+
+.stepSub {
+  color: var(--tm-mute);
+  font-size: 12.5px;
+}
+
+/* Sign-in layout, drawn as portal-signin and O02. */
+.split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  min-height: 100vh;
+  background: var(--tm-panel);
+  color: var(--tm-ink);
+  font-family: var(--tm-font-sans), Inter, sans-serif;
+}
+
+.splitSide {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  padding: 48px 56px;
+  background: var(--tm-header);
+  color: var(--tm-accent-ink);
+}
+
+.splitText {
+  margin-top: auto;
+  max-width: 440px;
+}
+
+.splitHeadline {
+  margin: 0;
+  font: 300 40px/1.1 var(--tm-font-serif), Fraunces, serif;
+  letter-spacing: -0.02em;
+}
+
+.splitAside {
+  margin-top: 14px;
+  color: var(--tm-header-link);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.splitFoot {
+  margin-top: auto;
+  color: var(--tm-header-link);
+  font-size: 12px;
+}
+
+.splitMain {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 40px 24px;
+  background: var(--tm-panel);
+}
+
+.splitBody {
+  width: 100%;
+  max-width: 380px;
+}
+
+@media (max-width: 760px) {
+  .split {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
+  }
+
+  .splitSide {
+    gap: 14px;
+    padding: 20px 16px;
+  }
+
+  .splitText { margin-top: 0; }
+
+  .splitHeadline { font-size: 24px; }
+
+  .splitAside,
+  .splitFoot { display: none; }
+
+  .splitMain {
+    align-items: flex-start;
+    padding: 28px 16px 40px;
+  }
+}
