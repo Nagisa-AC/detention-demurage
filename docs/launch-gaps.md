@@ -120,7 +120,7 @@ The worker renders this PDF: a react-pdf front (cover letter, summary, findings 
 
 ## Proposed PRs
 
-22 workstreams, 27 PRs where a workstream is split. Line counts are estimates of added and changed lines, tests included. "First customer" uses the launch definition at the top of this document, with one line of reasoning each. The number in the first column names the workstream; the table is in build order.
+22 workstreams, 27 PRs where a workstream is split, plus the launch check (LC), which has no code and no PR. Line counts are estimates of added and changed lines, tests included. "First customer" uses the launch definition at the top of this document, with one line of reasoning each. The number in the first column names the workstream; the table is in build order.
 
 | Order | # | Workstream | Covers | Est. lines | First customer? | Why |
 |---|---|---|---|---|---|---|
@@ -131,7 +131,7 @@ The worker renders this PDF: a react-pdf front (cover letter, summary, findings 
 | 5 | 5 | Portal reskin | 11, 14, 15, 16, 19, 20 restyled with `packages/ui`, new header and nav (only built routes shown) | ~1,200 | Needed | It is the only part of the product the customer sees, and launch means it is in the Tidemark design. |
 | 6 | 6 | Report PDF reskin and by-container page | 32a to 32f | ~1,000 | Needed | The report PDF is what the customer receives and forwards, and launch means it is in the Tidemark design. |
 | 7 | 8 | Staff reskin, part 2: the review screen | 52, 53 | ~1,200 | Needed | Launch includes the review screen reskinned; it is where every invoice is confirmed, and it should move on its own. |
-| 8 | 21 | Free sample audit | 6, 7, 51 | Two PRs, ~1,400 each | Can follow | A sales tool that can be done by hand from staff upload; its automation is a build decision (see below). |
+| 8 | LC | Launch check (internal end-to-end audit) | Staff run test invoices through every screen, button, status and refusal before launch. The checklist is written separately. | No code | Needed | Launch should not wait on a customer to find what the production test found; every path gets exercised once by staff first. |
 | 9 | 7 | Staff reskin, part 1 | 46, 47, 48 (layout only), 49, 56, 57 with the new shell | ~1,400 | Can follow | Internal only; works today. |
 | 10 | 9 | Review timer and average review time | 52, 53 (migration, timer start and stop, queue average) | ~500 | Can follow | Useful for pricing and staffing, not for the customer. |
 | 11 | 10 | Portal money statuses | 16 (identified to realized, Needs your decision, by charge type), 20 (rule version, amount, PDF), 19 (biller, container, billed, statuses); new portal views | ~1,400 | Can follow, soon after | The customer will ask "how much have I got back", but the report and staff updates can answer that for a first customer. |
@@ -145,11 +145,12 @@ The worker renders this PDF: a react-pdf front (cover letter, summary, findings 
 | 19 | 18 | Reports: scorecard and cost report | 25, then 24 | ~800 and ~1,200 | Can follow | Retention features; they need months of data to say anything. |
 | 20 | 19 | Check before pay | 22 | Two PRs, ~1,400 each | Can follow | A separate product line with a weekly email and PDF; its pricing is still open. |
 | 21 | 20 | Public site | 1 to 5, 8, 9 (new app) | ~1,400 | Can follow | A first customer reached directly doesn't need the site; the second one probably does. |
-| 22 | 22 | Dispute letter and automated delivery | Rest of gap 2 (carrier-facing letter or package, sent from the app) | ~1,500 | Can follow | Staff send by hand and record it under workstream 3 until this is decided and built. |
+| 22 | 21 | Free sample audit | 6, 7, 51 | Two PRs, ~1,400 each | Can follow | A sales tool for prospects that can be done by hand from staff upload; its automation is a build decision (see below). |
+| 23 | 22 | Dispute letter and automated delivery | Rest of gap 2 (carrier-facing letter or package, sent from the app) | ~1,500 | Can follow | Staff send by hand and record it under workstream 3 until this is decided and built. |
 
 Workstreams 1 to 4 are independent, but 2 should land before 3 because both touch the finding status panel. 5 should follow 4 so the new nav can link to Reports. 10 builds on the views from 4.
 
-The split workstreams are 15, 17, 18, 19 and 21, two PRs each, which makes 27 PRs.
+The split workstreams are 15, 17, 18, 19 and 21, two PRs each, which makes 27 PRs. The launch check (LC) runs after workstreams 1 to 6 and 8 are merged and deployed; its checklist is a separate document.
 
 ## Acceptance criteria for workstreams 1 to 4
 
@@ -157,17 +158,22 @@ These are what a reviewer should be able to check in each PR, each with a test u
 
 ### 1. Finding status form fixes
 
-- The approve form states the convention it will approve ("Day 0" or "Day 1") and its amount, and lets staff choose the other one when the latest run has a finding for it. The chosen convention and the run id are both sent, and `approve_finding` stays the only writer.
+- The day 0 or day 1 choice is explicit: the approve form states the convention it will approve ("Day 0" or "Day 1") and its amount, and lets staff choose the other one when the latest run has a finding for it. Nothing is approved under a convention the form did not show. The chosen convention and the run id are both sent, and `approve_finding` stays the only writer.
 - When only one convention has a finding, the form says so and offers only that one.
-- After an error, every field in the approve, re-authorize, drop and reply forms keeps what was typed, and the error message shows. After a success the form may clear.
+- A refused submit keeps every field in the approve, re-authorize, drop and reply forms as typed, and the error message shows. After a success the form may clear.
 - The seven other files that use `useActionState` (`firm-form.tsx`, `settings-form.tsx`, `trip-forms.tsx`, `add-customer-form.tsx`, `real-documents-form.tsx`, `export-button.tsx`, `findings-table.tsx`) are checked for the same reset. Each one is fixed or listed in the PR as not affected, with the reason.
-- `350`, `350.5` and `350.50` are accepted at the form and stored as `350.00` and `350.50`. Negative numbers, more than two decimals, thousands separators and blanks are refused with a plain message. The strict check in `dd-core` is unchanged, and the normalizer is one shared function with its own tests.
-- An accepted finding shows the agreed amount and currency, the reply reference, which send it answers, who recorded it and when. A rejected finding shows the reply reference, who and when. All read from stored data: `FindingStatus` and the `AuditEvent` for the move.
+- `350` and `350.5` are normalized to `350.00` and `350.50` before the strict check, and `350.50` passes unchanged. Negative numbers, more than two decimals, thousands separators and blanks are refused with a plain message. The strict check in `dd-core` is unchanged, and the normalizer is one shared function with its own tests.
+- Accepted and rejected states show the reply reference and who recorded the reply, and when. Accepted also shows the agreed amount and currency and which send it answers. All read from stored data: `FindingStatus` and the `AuditEvent` for the move.
 
 ### 2. Record refunds and credits
 
 - The finding page has a form for a ledger entry with kind (refund confirmed, credit issued, prepayment reduction confirmed), amount, currency and proof reference. It calls `recordLedgerEntry`; no new write path.
-- Shown only for an accepted or realized finding. The database checks stay the authority: currency must match the agreement, the total can't pass the agreed amount, a proof reference is required.
+- Shown only for an accepted or realized finding. The existing checks stay the authority, each with a test through the form:
+  - A recovery can't exceed the authorized amount. The total of qualifying entries is capped at the agreed amount, which `record_finding_reply` already caps at the amount of the send, which carries the authorization.
+  - A currency that differs from the agreement is refused.
+  - A missing proof reference is refused.
+  - A reversal can't exceed the realized amount of the entry it undoes, less earlier reversals of it.
+  - Finding and customer scoping is enforced: the entry's finding must belong to the customer in the URL, and the composite `(id, customer_id)` keys refuse a finding or entry from another customer.
 - The first qualifying entry moves the finding to Realized, with its audit row. A later entry up to the agreed amount is allowed.
 - Every entry is listed with who recorded it, when, and its proof. A reversal names the entry it undoes and is shown beside it. Nothing is edited or deleted.
 - The amount uses the same normalizer as workstream 1.
@@ -175,8 +181,9 @@ These are what a reviewer should be able to check in each PR, each with a test u
 
 ### 3. Record how a dispute was delivered
 
-- Delivery is recorded on the exact `FindingSubmission` it delivers, by id. Fields: channel (email, carrier portal, mail, other), recipient, the date sent, a reference (message id, ticket or tracking number), and an optional note. Who recorded it and when are written by the database.
-- Append-only: a correction is a new row that names the row it corrects. `dd_app` has no UPDATE or DELETE on the table.
+- The record is tied to the exact `FindingSubmission` it delivers, by id. Fields: channel (email, carrier portal, mail, other), recipient, the date sent, a reference (message id, ticket or tracking number), and an optional note. Who recorded it and when are written by the database.
+- Earlier records can't be changed: `dd_app` has no UPDATE or DELETE on the table, with a test that tries both.
+- Recording again doesn't overwrite history: a second record for the same send, or a correction that names the row it corrects, is a new row, and both stay listed.
 - A submission from another customer is refused, enforced in the database by the composite `(id, customer_id)` key, not only in TypeScript. A submission id that does not exist is refused.
 - Written through a controlled database function, like the other review writes. The migration survives the rollout order: old web code never reads the new table.
 - The finding page shows each send with its delivery records, newest first. A send with no delivery record says "Not recorded as delivered."
@@ -185,9 +192,10 @@ These are what a reviewer should be able to check in each PR, each with a test u
 ### 4. Portal reports page and download
 
 - The Reports page lists the customer's reports from `views.reports()` only.
-- Downloads for PDF and CSV are served by a server route that resolves the customer from the verified portal session, reads the report row through `withPortalQuery`, and streams the file. The storage key comes only from that row, never from the request. Another customer's report number returns 404, the same as a missing one.
+- PDF and CSV go through the same customer-scoped check: one server route resolves the customer from the verified portal session, reads the report row through `withPortalQuery`, and streams the file. The storage key comes only from that row, never from the request.
+- Customer A can't download customer B's report: a test signs in as A, asks for B's report number in both formats, and gets 404, the same as a missing one.
 - No public or presigned S3 URL is sent to the browser. Responses carry `cache-control: private, no-store`, `nosniff` and an attachment filename, like the staff route `apps/dd-web/src/app/api/reports/[customerId]/[exportId]/route.ts`.
-- An unpublished, failed, unfinished or non-money-v1 report is neither listed nor downloadable. The download route checks again at request time through the same view, not a cached list.
+- Unpublished, failed, unfinished and non-money-v1 reports can't be listed or downloaded, in either format, each with a test. The download route checks again at request time through the same view, not a cached list.
 - The portal's S3 access is read-only and limited to the report prefix. Any Terraform change is written for the owner to apply.
 - Signed out returns 401 for the route and the sign-in page for the page.
 
