@@ -6,6 +6,12 @@ Design source: `design/tidemark/Tidemark - Every Screen (Nov 28).pdf` (screen in
 
 This document changes no code.
 
+## Launch definition
+
+First paying customer means customer-facing delivery: the portal with Reports, the portal and report PDF in the Tidemark design, and the review screen reskinned. Staff send disputes by hand and record it in the app.
+
+Every "Needed" and "Can follow" below is judged against this definition.
+
 ## How to read this
 
 **The 44 Launch screens.** The PDF index tags 39 entries Launch. One of them, "Audit report · All pages" (32), is six report pages (`renders/R0.jpg` to `R5.jpg`). Counting those pages one by one gives the 44. Each page has its own row below (32a to 32f).
@@ -20,7 +26,7 @@ This document changes no code.
 
 **Size**: S (under about 300 lines), M (about 300 to 800), L (more than 800, or new infrastructure). These are estimates.
 
-**A note on the reskin.** The design kit (`packages/ui`) is merged, but no app page uses it yet. The only importer is the staff gallery at `apps/dd-web/src/app/(signed-in)/design/page.tsx`. Both apps still use their own `globals.css`, the staff header still says "D&D Recovery" (`apps/dd-web/src/shell.tsx`) and the portal header says "Tidemark Recovery" with Home and Invoices only (`apps/dd-portal/src/shell.tsx`). So every row, including Built ones, still needs the reskin. The reskin is grouped into its own PRs below rather than counted in every row.
+**A note on the reskin.** No product screen uses the design kit (`packages/ui`) yet. The only consumer is the staff `/design` gallery (`apps/dd-web/src/app/(signed-in)/design/page.tsx`). Both apps still use their own `globals.css`, the staff header still says "D&D Recovery" (`apps/dd-web/src/shell.tsx`) and the portal header says "Tidemark Recovery" with Home and Invoices only (`apps/dd-portal/src/shell.tsx`). So every row, including Built ones, still needs the reskin. The reskin is grouped into its own PRs below rather than counted in every row.
 
 **Summary**: 9 Built, 14 Partly built, 21 Missing.
 
@@ -46,7 +52,7 @@ There is no public site app in this repository (`apps/` holds only `dd-web`, `dd
 
 | # | Screen | Design file | Status | Needs | Size | Code |
 |---|---|---|---|---|---|---|
-| 10 | Invite email | `O01-invite-email.html` | Missing | Backend and UI: an invite email with a one-time link that expires in 7 days. Today `dd portal-user add` creates the Cognito user with `MessageAction: "SUPPRESS"`, so no email is sent; the person then signs in with an email code. There is no outbound email code in the repo apart from Cognito's own sign-in codes. | M | `apps/dd-cli/src/portal-user.ts`, `portal-user-cognito.ts`, `portal-user-db.ts` |
+| 10 | Invite email | `O01-invite-email.html` | Missing | Backend and UI: an invite email with a one-time link that expires in 7 days. Today `dd portal-user add` creates the Cognito user with `MessageAction: "SUPPRESS"`, so no email is sent; the person then signs in with an email code. There is no application-managed outbound email. The only user-facing email is Cognito's managed sign-in code. | M | `apps/dd-cli/src/portal-user.ts`, `portal-user-cognito.ts`, `portal-user-db.ts` |
 | 11 | Set up a passkey | `O02-set-up-passkey.html` | Built | Reskin only. The design calls it "Step 1 of 3"; that step count only means something once 12 and 13 exist. | S | `apps/dd-portal/src/app/passkey/` (page, start and finish routes) |
 | 12 | Sign the letter of authorization | `O03-sign-authorization.html` | Missing | Backend and UI: LOA text, signer name and title, a signature, a stored signed copy, and writing the authorization into the customer's settings. Today staff type the authorization dates and covered carriers into customer settings by hand. | L | Authorization lives in `packages/dd-core/src/config.ts` (`authorization`), edited in `apps/dd-web/src/app/(signed-in)/customers/settings-form.tsx` |
 | 13 | Send us your invoices | `O04-connect-invoices.html` | Missing | Backend and UI: a forwarding inbox per customer (inbound email to S3), customer upload (see 21), a "draft the request to your forwarder" email, and contract upload. None exists. | L | None |
@@ -106,7 +112,7 @@ The worker renders this PDF: a react-pdf front (cover letter, summary, findings 
 | # | Gap | Status | Size | What the code does today |
 |---|---|---|---|---|
 | 1 | No way to record a refund, credit or prepayment reduction, so a finding can't reach Realized | Partly built (backend only) | M | `recordLedgerEntry` in `apps/dd-web/src/finding-status.ts` writes a `LedgerEntry`, checks the kind, the proof reference, the currency and the agreed-amount cap, moves the finding to `realized` and writes the audit row. Reversals work. It is covered by `db/schema.test.ts` and `approve-command.test.ts`. No page, server action or CLI command calls it. Needs a form on the finding page (kind, amount, currency, proof reference), a list of entries with reversal, and the realized totals on the customer pages (47, 56). |
-| 2 | "Send" records a send but delivers nothing to the carrier | Confirmed. Delivery is missing. | S to record delivery, L to write and deliver | **What exists:** `record_finding_send` and `FindingSubmission` record who sent which authorization and when (`disputeFromSendGate` in `finding-status.ts`). The finding page shows the reason, the math, citations and the invoice page. The worker's audit report is written to the customer, not the carrier; its next steps say "We send each dispute to Sample Line's dispute contact with the invoice pages attached." The dispute contact, dispute link and dispute timeframes are read from each invoice as required elements (`packages/dd-core/src/elements.ts`). **What does not exist:** a carrier-facing letter or package (the Dispute package screen 59 is tagged After attorney), any outbound email (no SES send or mail code outside Cognito sign-in codes), a stored carrier contact, and a record of how, where and when the dispute was delivered. |
+| 2 | "Send" records a send but delivers nothing to the carrier | Confirmed. Delivery is missing. | S to record delivery, L to write and deliver | **What exists:** `record_finding_send` and `FindingSubmission` record who sent which authorization and when (`disputeFromSendGate` in `finding-status.ts`). The finding page shows the reason, the math, citations and the invoice page. The worker's audit report is written to the customer, not the carrier; its next steps say "We send each dispute to Sample Line's dispute contact with the invoice pages attached." The dispute contact, dispute link and dispute timeframes are read from each invoice as required elements (`packages/dd-core/src/elements.ts`). **What does not exist:** a carrier-facing letter or package (the Dispute package screen 59 is tagged After attorney), any application-managed outbound email (the only user-facing email is Cognito's managed sign-in code), a stored carrier contact, and a record of how, where and when the dispute was delivered. |
 | 3 | The Approve finding form doesn't show or let you pick day 0 or day 1 | Confirmed | S | `ApproveFindingForm` sends the convention as a hidden input, taken from the finding row the page opened (`finding-status-forms.tsx`). The form does not say which one. The only way to approve the day 0 version is to tick "Day 0 count" on the customer page before opening the finding (`findings-table.tsx`). The page shows the other count only when the amounts differ. |
 | 4 | The reply form clears every field after an error | Confirmed by reading the code; not reproduced here | S | Every field in `finding-status-forms.tsx` is uncontrolled (`defaultValue`) and posted through a React 19 form action (`useActionState`, React `^19.3.1`). React resets an uncontrolled form after the action finishes, whatever it returns, so the error shows above emptied fields. The same pattern is in the approve, re-authorize and drop forms on that page. Seven other staff files use `useActionState` (`firm-form.tsx`, `settings-form.tsx`, `trip-forms.tsx`, `add-customer-form.tsx`, `real-documents-form.tsx`, `export-button.tsx`, `findings-table.tsx`) and should be checked for the same effect. |
 | 5 | Amounts must be typed with two decimals; `350` is refused | Confirmed | S | `packages/dd-core/src/finding-status.ts` checks every amount against `^(?:0\|[1-9]\d*)\.\d{2}$` and refuses with "An amount is two decimal places." That covers the agreed amount, and it will cover ledger amounts once gap 1 has a form. Suggested fix: normalize at the form (`350` and `350.5` become `350.00` and `350.50`), keep the strict check in `dd-core`. |
@@ -114,43 +120,92 @@ The worker renders this PDF: a react-pdf front (cover letter, summary, findings 
 
 ## Proposed PRs
 
-In order. Line counts are estimates of added and changed lines, tests included. "First customer" says whether a first paying customer truly needs it, with one line of reasoning.
+22 workstreams, 27 PRs where a workstream is split. Line counts are estimates of added and changed lines, tests included. "First customer" uses the launch definition at the top of this document, with one line of reasoning each. The number in the first column names the workstream; the table is in build order.
 
-| Order | PR | Covers | Est. lines | First customer? | Why |
-|---|---|---|---|---|---|
-| 1 | Finding status form fixes | Gaps 3, 4, 5, 6 | ~400 | Needed | Staff hit these every time they approve or record a reply; each one risks a wrong amount or convention in a dispute. |
-| 2 | Record refunds and credits | Gap 1; Recovered on 47 and 56 | ~700 | Needed | Without it no finding reaches Realized, and the fee is 25% of what is recovered, so there is nothing to bill from. |
-| 3 | Record how a dispute was delivered | Part of gap 2: on Send, record channel, recipient address and reference, shown on the finding page | ~300 (migration) | Needed | Staff will send by hand at first; the app should hold proof of what went where, for the carrier's reply and any FMC filing. |
-| 4 | Portal reports page and download | 23 (page, customer-scoped PDF and CSV download, status) | ~600 | Needed | The audit report is the product the customer pays for; today only staff can download it. |
-| 5 | Portal reskin | 11, 14, 15, 16, 19, 20 restyled with `packages/ui`, new header and nav (only built routes shown) | ~1,200 | Needed | It is the only part of the product the customer sees; the current look predates the brand. |
-| 6 | Report PDF reskin and by-container page | 32a to 32f | ~1,000 | Can follow | The current PDF is correct and readable; this is presentation. |
-| 7 | Staff reskin, part 1 | 46, 47, 48 (layout only), 49, 56, 57 with the new shell | ~1,400 | Can follow | Internal only; works today. |
-| 8 | Staff reskin, part 2 | 52, 53 | ~1,200 | Can follow | Internal only; the review screen is large and should move on its own. |
-| 9 | Review timer and average review time | 52, 53 (migration, timer start and stop, queue average) | ~500 | Can follow | Useful for pricing and staffing, not for the customer. |
-| 10 | Portal money statuses | 16 (identified to realized, Needs your decision, by charge type), 20 (rule version, amount, PDF), 19 (biller, container, billed, statuses); new portal views | ~1,400 | Can follow, soon after | The customer will ask "how much have I got back", but the report and staff updates can answer that for a first customer. |
-| 11 | Invite from the staff app | 10, 48 (invite button, SES email, one-time link, expiry) | ~800 plus Terraform | Can follow | The CLI plus email-code sign-in already gets a first customer in. |
-| 12 | Manual entry | 54 (entry screen, a controlled database function to store typed values, queue link) | ~1,500 | Unsure | Needed only if the first customer's invoices include scans with no text layer; check their files first. |
-| 13 | Container matching queue | 55 | ~700 | Can follow | Allocation is automatic; the queue only matters once some lines fail to match. |
-| 14 | Contract terms screen | 50 (page per term, needs-second-look status, contract file) | ~1,200 | Can follow | Terms can already be entered in settings and are versioned. |
-| 15 | Portal containers | 17, then 18 as its own PR | ~800 and ~1,400 | Can follow | Nice view of the same findings; not needed to recover money. |
-| 16 | Customer upload | 21 | ~1,200 plus Terraform | Can follow | Staff can upload for a first customer. |
-| 17 | Onboarding: LOA and invoice intake | 12, 13 (LOA e-sign, forwarding inbox, forwarder request), 31 launch subset | Two PRs, ~1,400 each, plus Terraform | Can follow (LOA blocked on legal) | A first customer can sign a PDF LOA by hand and send invoices by email to staff. |
-| 18 | Reports: scorecard and cost report | 25, then 24 | ~800 and ~1,200 | Can follow | Retention features; they need months of data to say anything. |
-| 19 | Check before pay | 22 | Two PRs, ~1,400 each | Can follow (blocked on pricing) | A separate product line with weekly email and PDF; pricing is still open. |
-| 20 | Public site | 1 to 5, 8, 9 (new app) | ~1,400 | Can follow | A first customer reached directly doesn't need the site; the second one probably does. |
-| 21 | Free sample audit | 6, 7, 51 | Two PRs, ~1,400 each | Can follow | A sales tool; it can be done by hand from staff upload. |
-| 22 | Dispute letter and delivery | Rest of gap 2 (carrier-facing letter or package, sent from the app) | ~1,500 | Can follow (blocked on legal) | Staff can write and send by hand under PR 3 until the attorney signs off on the letter and the sending. |
+| Order | # | Workstream | Covers | Est. lines | First customer? | Why |
+|---|---|---|---|---|---|---|
+| 1 | 1 | Finding status form fixes | Gaps 3, 4, 5, 6; checks the seven other `useActionState` files for the reset bug | ~400 | Needed | Staff hit these every time they approve or record a reply; each one risks a wrong amount or convention in a dispute. |
+| 2 | 2 | Record refunds and credits | Gap 1; Recovered on 47 and 56 | ~700 | Needed | Without it no finding reaches Realized, and the fee is 25% of what is recovered, so there is nothing to bill from. |
+| 3 | 3 | Record how a dispute was delivered | Part of gap 2: record channel, recipient and reference on a send, shown on the finding page | ~300 (migration) | Needed | Staff send by hand at launch; the app must hold proof of what went where, for the carrier's reply and any FMC filing. |
+| 4 | 4 | Portal reports page and download | 23 (page, customer-scoped PDF and CSV download, status) | ~600 | Needed | The audit report is the product the customer pays for; today only staff can download it. |
+| 5 | 5 | Portal reskin | 11, 14, 15, 16, 19, 20 restyled with `packages/ui`, new header and nav (only built routes shown) | ~1,200 | Needed | It is the only part of the product the customer sees, and launch means it is in the Tidemark design. |
+| 6 | 6 | Report PDF reskin and by-container page | 32a to 32f | ~1,000 | Needed | The report PDF is what the customer receives and forwards, and launch means it is in the Tidemark design. |
+| 7 | 8 | Staff reskin, part 2: the review screen | 52, 53 | ~1,200 | Needed | Launch includes the review screen reskinned; it is where every invoice is confirmed, and it should move on its own. |
+| 8 | 21 | Free sample audit | 6, 7, 51 | Two PRs, ~1,400 each | Can follow | A sales tool that can be done by hand from staff upload; its automation is a build decision (see below). |
+| 9 | 7 | Staff reskin, part 1 | 46, 47, 48 (layout only), 49, 56, 57 with the new shell | ~1,400 | Can follow | Internal only; works today. |
+| 10 | 9 | Review timer and average review time | 52, 53 (migration, timer start and stop, queue average) | ~500 | Can follow | Useful for pricing and staffing, not for the customer. |
+| 11 | 10 | Portal money statuses | 16 (identified to realized, Needs your decision, by charge type), 20 (rule version, amount, PDF), 19 (biller, container, billed, statuses); new portal views | ~1,400 | Can follow, soon after | The customer will ask "how much have I got back", but the report and staff updates can answer that for a first customer. |
+| 12 | 11 | Invite from the staff app | 10, 48 (invite button, SES email, one-time link, expiry) | ~800 plus Terraform | Can follow | The CLI plus email-code sign-in already gets a first customer in. |
+| 13 | 12 | Manual entry | 54 (entry screen, a controlled database function to store typed values, queue link) | ~1,500 | Unsure | Needed only if the first customer's invoices include scans with no text layer; check their files first. |
+| 14 | 13 | Container matching queue | 55 | ~700 | Can follow | Allocation is automatic; the queue only matters once some lines fail to match. |
+| 15 | 14 | Contract terms screen | 50 (page per term, needs-second-look status, contract file) | ~1,200 | Can follow | Terms can already be entered in settings and are versioned. |
+| 16 | 15 | Portal containers | 17, then 18 as its own PR | ~800 and ~1,400 | Can follow | A nice view of the same findings; not needed to recover money. |
+| 17 | 16 | Customer upload | 21 | ~1,200 plus Terraform | Can follow | Staff can upload for a first customer. |
+| 18 | 17 | Onboarding: LOA and invoice intake | 12, 13 (LOA e-sign, forwarding inbox, forwarder request), 31 launch subset | Two PRs, ~1,400 each, plus Terraform | Can follow | A first customer can sign the LOA outside the app and send invoices to staff, once the LOA gate is cleared. |
+| 19 | 18 | Reports: scorecard and cost report | 25, then 24 | ~800 and ~1,200 | Can follow | Retention features; they need months of data to say anything. |
+| 20 | 19 | Check before pay | 22 | Two PRs, ~1,400 each | Can follow | A separate product line with a weekly email and PDF; its pricing is still open. |
+| 21 | 20 | Public site | 1 to 5, 8, 9 (new app) | ~1,400 | Can follow | A first customer reached directly doesn't need the site; the second one probably does. |
+| 22 | 22 | Dispute letter and automated delivery | Rest of gap 2 (carrier-facing letter or package, sent from the app) | ~1,500 | Can follow | Staff send by hand and record it under workstream 3 until this is decided and built. |
 
-PRs 1 to 4 are independent and could go in any order, but 2 should land before 3 because both touch the finding status panel. PR 5 should follow 4 so the new nav can link to Reports. PR 10 builds on the views from 4.
+Workstreams 1 to 4 are independent, but 2 should land before 3 because both touch the finding status panel. 5 should follow 4 so the new nav can link to Reports. 10 builds on the views from 4.
 
-## Decisions needed before building
+The split workstreams are 15, 17, 18, 19 and 21, two PRs each, which makes 27 PRs.
 
-- **Delivering disputes to carriers (gap 2, PR 22).** Who the letter comes from, what it says, whether Tidemark sends it as the customer's agent under the LOA, from which address, and what it attaches. The design tags Dispute package (59) and Cases (58) After attorney. Until then, PR 3 lets staff record a manual send.
-- **The letter of authorization (12).** The LOA text, what it covers, and whether a typed name and checkbox is a valid signature for it. This needs the attorney.
-- **Fee invoicing (62, After attorney).** What proof counts for a fee (refund wire, credit note, prepayment reduction), when the fee is billed, and how a reversed refund is handled. A `FeeInvoice` table exists with no code. This also decides which ledger kinds PR 2 shows and what "proof reference" must hold.
-- **Customer approval of disputes.** The Overview (16) asks the customer to approve, but Approve disputes (26) is After attorney. For launch, staff record the customer's instruction with a reference ("Instruction from: the customer" on the approve form). Decide whether that is enough, and what record of the customer's yes staff must keep.
-- **Check before pay (22).** The PDF says its pricing is still open. "Dispute before paying" is also advice about whether to pay a bill, which is worth a legal read.
-- **Free sample audit (6, 7, 51).** Terms for a prospect's files without an engagement or LOA, the 30-day deletion promise, and whether the result shows amounts.
-- **D&D cost report (24).** Most of the drawn numbers come from Protect (Later). Decide what a launch version shows from audit data alone, or move it to Later.
-- **Public site copy (1 to 9).** The Nov 28 legal review changed the copy. Confirm it is final, especially the rules page and the pricing page.
-- **Forwarding inbox (13, 21).** The domain for customer addresses (`harbor@in.tidemark.example` in the design) and inbound email handling are a business and infrastructure choice.
+## Acceptance criteria for workstreams 1 to 4
+
+These are what a reviewer should be able to check in each PR, each with a test unless it says otherwise.
+
+### 1. Finding status form fixes
+
+- The approve form states the convention it will approve ("Day 0" or "Day 1") and its amount, and lets staff choose the other one when the latest run has a finding for it. The chosen convention and the run id are both sent, and `approve_finding` stays the only writer.
+- When only one convention has a finding, the form says so and offers only that one.
+- After an error, every field in the approve, re-authorize, drop and reply forms keeps what was typed, and the error message shows. After a success the form may clear.
+- The seven other files that use `useActionState` (`firm-form.tsx`, `settings-form.tsx`, `trip-forms.tsx`, `add-customer-form.tsx`, `real-documents-form.tsx`, `export-button.tsx`, `findings-table.tsx`) are checked for the same reset. Each one is fixed or listed in the PR as not affected, with the reason.
+- `350`, `350.5` and `350.50` are accepted at the form and stored as `350.00` and `350.50`. Negative numbers, more than two decimals, thousands separators and blanks are refused with a plain message. The strict check in `dd-core` is unchanged, and the normalizer is one shared function with its own tests.
+- An accepted finding shows the agreed amount and currency, the reply reference, which send it answers, who recorded it and when. A rejected finding shows the reply reference, who and when. All read from stored data: `FindingStatus` and the `AuditEvent` for the move.
+
+### 2. Record refunds and credits
+
+- The finding page has a form for a ledger entry with kind (refund confirmed, credit issued, prepayment reduction confirmed), amount, currency and proof reference. It calls `recordLedgerEntry`; no new write path.
+- Shown only for an accepted or realized finding. The database checks stay the authority: currency must match the agreement, the total can't pass the agreed amount, a proof reference is required.
+- The first qualifying entry moves the finding to Realized, with its audit row. A later entry up to the agreed amount is allowed.
+- Every entry is listed with who recorded it, when, and its proof. A reversal names the entry it undoes and is shown beside it. Nothing is edited or deleted.
+- The amount uses the same normalizer as workstream 1.
+- Recovered on the customers list (47) and the customer page (56) is the sum of qualifying entries minus reversals per currency, for that customer only. It shows "0.00" when there are none, not a dash.
+
+### 3. Record how a dispute was delivered
+
+- Delivery is recorded on the exact `FindingSubmission` it delivers, by id. Fields: channel (email, carrier portal, mail, other), recipient, the date sent, a reference (message id, ticket or tracking number), and an optional note. Who recorded it and when are written by the database.
+- Append-only: a correction is a new row that names the row it corrects. `dd_app` has no UPDATE or DELETE on the table.
+- A submission from another customer is refused, enforced in the database by the composite `(id, customer_id)` key, not only in TypeScript. A submission id that does not exist is refused.
+- Written through a controlled database function, like the other review writes. The migration survives the rollout order: old web code never reads the new table.
+- The finding page shows each send with its delivery records, newest first. A send with no delivery record says "Not recorded as delivered."
+- No email is sent. This records a manual send only.
+
+### 4. Portal reports page and download
+
+- The Reports page lists the customer's reports from `views.reports()` only.
+- Downloads for PDF and CSV are served by a server route that resolves the customer from the verified portal session, reads the report row through `withPortalQuery`, and streams the file. The storage key comes only from that row, never from the request. Another customer's report number returns 404, the same as a missing one.
+- No public or presigned S3 URL is sent to the browser. Responses carry `cache-control: private, no-store`, `nosniff` and an attachment filename, like the staff route `apps/dd-web/src/app/api/reports/[customerId]/[exportId]/route.ts`.
+- An unpublished, failed, unfinished or non-money-v1 report is neither listed nor downloadable. The download route checks again at request time through the same view, not a cached list.
+- The portal's S3 access is read-only and limited to the report prefix. Any Terraform change is written for the owner to apply.
+- Signed out returns 401 for the route and the sign-in page for the page.
+
+## Decisions
+
+### Launch gates (before real use)
+
+- **The LOA's scope and wording.** What it covers (billers, charge types, dates), how long it lasts, and how it is revoked.
+- **Tidemark's authority to dispute on the customer's behalf.** Whether Tidemark acts as the customer's agent with carriers under the LOA, and what it may say and accept for the customer.
+- **The contingency-fee terms.** When the fee is earned (refund received, credit issued, prepayment reduced), when it is charged, what proof counts, and what happens when a refund is reversed. This also decides which ledger kinds workstream 2 shows and what a proof reference must hold. A `FeeInvoice` table exists with no code.
+- **What counts as the customer's authorization for a dispute.** Today staff record "Instruction from: the customer" with a reference on the approve form. Decide whether that is enough and what record of the customer's yes staff must keep. Approve disputes (26) is After attorney.
+- **Whether manual dispute sending is acceptable.** Launch assumes staff send disputes by hand and record it with workstream 3.
+
+### Build decisions (can follow)
+
+- **E-signature** for the LOA in the app (screen 12).
+- **Automated carrier delivery**: a carrier-facing letter or package sent from the app (workstream 22; Dispute package 59 and Cases 58 are After attorney).
+- **Check-before-pay pricing** (22). The PDF says it is still open. "Dispute before paying" is also advice on whether to pay a bill, which is worth a legal read when it is built.
+- **Sample-audit automation** (6, 7, 51): terms for a prospect's files, the 30-day deletion promise, and whether the result shows amounts.
+- **The cost report** (24): most of its drawn numbers come from Protect (Later). Decide what a version without Protect shows, or move it to Later.
+- **The forwarding inbox** (13, 21): the domain for customer addresses (`harbor@in.tidemark.example` in the design) and inbound email handling.
