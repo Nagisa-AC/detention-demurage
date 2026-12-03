@@ -1,5 +1,6 @@
 import type { HomeModel, InvoiceDetail, InvoiceRow, Status } from "./model";
 import { formatMoney, statusLabel } from "./model";
+import { reportHref, type ReportRow } from "./reports";
 
 export function HomeView({ model }: { model: HomeModel }) {
   return (
@@ -113,6 +114,56 @@ export function InvoiceDetailView({ detail }: { detail: InvoiceDetail }) {
           )}
         </div>
       ) : null}
+    </>
+  );
+}
+
+export function ReportListView({ rows }: { rows: ReportRow[] }) {
+  return (
+    <>
+      <h1>Reports</h1>
+      <div className="sub">One report per audit, once we&apos;ve published it.</div>
+      <div className="card">
+        {rows.length === 0 ? (
+          <div className="empty">No reports yet.</div>
+        ) : (
+          <div className="scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Report</th>
+                  <th>Date</th>
+                  <th className="num">Total disputable</th>
+                  <th>Status</th>
+                  <th>
+                    <span className="sr">Downloads</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((row) => (
+                  <tr key={row.reportNumber}>
+                    <td className="mono nowrap">{row.reportNumber}</td>
+                    <td className="nowrap">{formatDate(row.issuedOn)}</td>
+                    <td className="num">{formatMoney(row.totalAmount, row.currency)}</td>
+                    <td>
+                      <span className="pill p-ok">Published</span>
+                    </td>
+                    <td className="actions">
+                      <a className="btn" href={reportHref(row.reportNumber, "pdf")} aria-label={`Download PDF of ${row.reportNumber}`}>
+                        Download PDF
+                      </a>
+                      <a className="btn" href={reportHref(row.reportNumber, "csv")} aria-label={`Download CSV of ${row.reportNumber}`}>
+                        Download CSV
+                      </a>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
     </>
   );
 }

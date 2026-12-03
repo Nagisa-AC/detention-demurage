@@ -1,0 +1,107 @@
+import { withPortalQuery, type PortalAccount, type PortalCustomer, type PortalReport } from "portal";
+import type { PortalReportStore } from "portal/report-store";
+
+export type ReportFormat = "pdf" | "csv";
+
+export type ReportRow = {
+  reportNumber: string;
+  issuedOn: string;
+  totalAmount: string;
+  currency: string;
+};
+
+export type ReportFile = { bytes: Uint8Array; filename: string; contentType: string };
+
+const NUMBER = /^[A-Z][A-Z0-9]{0,15}-\d{4}-\d{3,6}$/;
+const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+const PRIVATE = { "cache-control": "private, no-store" };
+
+/** The Reports page reads the customer's reports from views.reports() only. */
+export async function loadReports(customer: PortalCustomer): Promise<ReportRow[]> {
+  const rows = await withPortalQuery(customer, (views) => views.reports());
+  return rows.map(toRow).sort((left, right) => (left.reportNumber < right.reportNumber ? 1 : -1));
+}
+
+export function isReportFormat(value: string | null): value is ReportFormat {
+  return value === "pdf" || value === "csv";
+}
+
+export function reportHref(reportNumber: string, format: ReportFormat): string {
+  return `/api/reports/${encodeURIComponent(reportNumber)}?format=${format}`;
+}
+
+/**
+ * The one check for both formats. The customer comes from the verified portal session.
+ * The row is read at request time from the same portal_report view the page lists,
+ * so another customer's report, or an unpublished, failed, unfinished or non-money-v1 one, is not found.
+ * The storage key comes only from that row, and must be this customer's report key for that format.
+ */
+export async function openCustomerReport(
+  customer: PortalCustomer,
+  reportNumber: string,
+  format: ReportFormat,
+  store: PortalReportStore,
+): Promise<ReportFile | null> {
+  if (!NUMBER.test(reportNumber)) return null;
+  const row = await withPortalQuery(customer, (views) => views.report(reportNumber));
+  if (row === null || row.report_number !== reportNumber) return null;
+  const key = format === "pdf" ? row.storage_key : row.csv_key;
+  if (!isCustomerReportKey(customer.customerId, key, format)) return null;
+  const bytes = await store.get(key);
+  if (bytes === null) return null;
+  return {
+    bytes,
+    filename: `${row.report_number}.${format}`,
+    contentType: format === "pdf" ? "application/pdf" : "text/csv; charset=utf-8",
+  };
+}
+
+/** The worker writes reports/<customer id>/<export id>.<format>. Nothing else is read. */
+export function isCustomerReportKey(customerId: string, key: string, format: ReportFormat): boolean {
+  return new RegExp(`^reports/${uuidChars(customerId.toLowerCase())}/${UUID}\\.${format}$`).test(key);
+}
+
+export type DownloadDeps = {
+  account(): Promise<PortalAccount | null>;
+  store(): PortalReportStore | null;
+  open?: typeof openCustomerReport;
+};
+
+/** The download route. 401 signed out, 404 for anything the customer can't see, the same as a missing report. */
+export async function downloadReport(url: string, reportNumber: string, deps: DownloadDeps): Promise<Response> {
+  const account = await deps.account();
+  if (account === null) return new Response(null, { status: 401, headers: PRIVATE });
+  const format = new URL(url).searchParams.get("format");
+  if (!isReportFormat(format)) return new Response(null, { status: 404, headers: PRIVATE });
+  const store = deps.store();
+  if (store === null) return new Response(null, { status: 404, headers: PRIVATE });
+  let file: ReportFile | null;
+  try {
+    file = await (deps.open ?? openCustomerReport)(account.customer, reportNumber, format, store);
+  } catch {
+    return new Response(null, { status: 500, headers: PRIVATE });
+  }
+  if (file === null) return new Response(null, { status: 404, headers: PRIVATE });
+  return new Response(Buffer.from(file.bytes), {
+    status: 200,
+    headers: {
+      ...PRIVATE,
+      "content-type": file.contentType,
+      "content-disposition": `attachment; filename="${file.filename}"`,
+      "x-content-type-options": "nosniff",
+    },
+  });
+}
+
+function toRow(report: PortalReport): ReportRow {
+  return {
+    reportNumber: report.report_number,
+    issuedOn: report.issued_on,
+    totalAmount: report.total_amount,
+    currency: report.currency,
+  };
+}
+
+function uuidChars(value: string): string {
+  return value.replace(/[^0-9a-f-]/g, "");
+}

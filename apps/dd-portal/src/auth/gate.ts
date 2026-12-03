@@ -7,3 +7,8 @@ export function unsignedRedirect(pathname: string, hasIdToken: boolean): string 
   if (!hasIdToken) return "/sign-in";
   return null;
 }
+
+/** Download routes answer 401 when signed out, instead of sending the browser to sign-in. */
+export function isApiPath(pathname: string): boolean {
+  return pathname === "/api" || pathname.startsWith("/api/");
+}

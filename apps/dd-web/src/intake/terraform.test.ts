@@ -130,8 +130,10 @@ describe("terraform plan", () => {
     expect(types).not.toContain("aws_iam_user_policy_attachment");
     expect(types).not.toContain("aws_iam_user_group_membership");
     expect(types).not.toContain("aws_iam_openid_connect_provider");
-    expect(types.filter((type) => type === "aws_iam_user")).toEqual(["aws_iam_user"]);
-    expect(types.filter((type) => type === "aws_iam_user_policy")).toEqual(["aws_iam_user_policy"]);
+    const users = (plan.resource_changes ?? []).filter((change) => change.type === "aws_iam_user").map((change) => change.name);
+    expect(users.sort()).toEqual(["dd_portal", "dd_web"]);
+    const userPolicies = (plan.resource_changes ?? []).filter((change) => change.type === "aws_iam_user_policy").map((change) => change.name);
+    expect(userPolicies.sort()).toEqual(["dd_portal", "dd_web"]);
 
     const user = resource("aws_iam_user", "dd_web");
     expect(user.name).toBe("dd-web");
@@ -162,6 +164,18 @@ describe("terraform plan", () => {
     expect(policy).toContain("s3:if-none-match");
     expect(policy).toContain("arn:aws:s3:::dd-recovery-plan-test/evidence/*");
     expect(policy).toContain("DenyEvidencePutWithoutIfNoneMatch");
+  });
+
+  it("gives dd-portal a read of reports only, with no other policy and no login", () => {
+    const user = resource("aws_iam_user", "dd_portal");
+    expect(user.name).toBe("dd-portal");
+    expect(user.permissions_boundary ?? null).toBeNull();
+    const policyResource = resource("aws_iam_user_policy", "dd_portal");
+    expect(policyResource.user).toBe("dd-portal");
+    expect(policyResource.name).toBe("dd-portal-reports");
+    const portal = statements(String(policyResource.policy));
+    expect(portal.flatMap((statement) => statement.actions)).toEqual(["s3:GetObject"]);
+    expect(actions(portal, "s3:GetObject")).toEqual(["arn:aws:s3:::dd-recovery-plan-test/reports/*"]);
   });
 
   it("gives the worker a public address, no inbound rule, and no secret in user data", () => {

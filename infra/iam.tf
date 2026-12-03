@@ -62,6 +62,28 @@ resource "aws_iam_user_policy" "dd_web" {
   policy = data.aws_iam_policy_document.web.json
 }
 
+# The customer portal streams published reports. It can read reports/ and nothing else.
+# Which report a customer may read is decided by the portal_report view, not by this policy.
+data "aws_iam_policy_document" "portal" {
+  statement {
+    sid       = "ReadReports"
+    effect    = "Allow"
+    actions   = ["s3:GetObject"]
+    resources = ["${local.bucket_arn}/reports/*"]
+  }
+}
+
+# No login profile and no access key here, the same as dd-web. Create the key with the CLI in README.md.
+resource "aws_iam_user" "dd_portal" {
+  name = "dd-portal"
+}
+
+resource "aws_iam_user_policy" "dd_portal" {
+  name   = "dd-portal-reports"
+  user   = aws_iam_user.dd_portal.name
+  policy = data.aws_iam_policy_document.portal.json
+}
+
 data "aws_iam_policy_document" "worker_trust" {
   statement {
     effect  = "Allow"

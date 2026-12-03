@@ -226,6 +226,9 @@ importers:
 
   packages/portal:
     dependencies:
+      '@aws-sdk/client-s3':
+        specifier: ^3.1169.0
+        version: 3.1169.0
       jose:
         specifier: ^6.2.17
         version: 6.2.17

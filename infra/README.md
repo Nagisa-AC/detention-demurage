@@ -70,4 +70,21 @@ pnpm --filter dd-web exec prisma migrate deploy
 terraform -chdir=infra plan
 ```
 
+### Report downloads
+
+The portal streams a customer's published report through its own server route. It never sends an S3 link to the browser. It reads S3 as the IAM user `dd-portal`, whose only policy is `s3:GetObject` on `reports/*`. No write, no delete, no list, and no other prefix. Which report a customer may download is decided by the `portal_report` view; the storage key comes only from that view's row.
+
+After `terraform apply`, create the key:
+
+```sh
+aws iam create-access-key --user-name dd-portal
+```
+
+On the portal's Vercel project only (not the staff app's), set these. Mark each one Sensitive and Production-only:
+
+- `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (the `dd-portal` key)
+- `PORTAL_REPORT_BUCKET` (the `bucket_name` output)
+
+Until these are set, the download links answer "not found" and the Reports page still lists reports. Rotate the key every 90 days the same way as `dd-web`.
+
 Set the `dd_portal` password in Neon after the role exists. Do not put it in the repo. The portal app reads `PORTAL_DATABASE_URL`, `PORTAL_COGNITO_USER_POOL_ID`, and `PORTAL_COGNITO_CLIENT_ID`. `PORTAL_COGNITO_REGION` defaults to us-east-2. The pool id and client id are the `portal_user_pool_id` and `portal_client_id` outputs.

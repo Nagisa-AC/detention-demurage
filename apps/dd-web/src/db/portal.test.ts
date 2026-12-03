@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -12,7 +12,8 @@ import { allowDdAppLogin } from "./test-role";
 import { seedApproval } from "./test-approval";
 import { lookupPortalCustomer, resolvePortalCustomer, withPortalQuery } from "portal";
 import { loadHome, loadInvoice } from "../../../dd-portal/src/model";
-import { HomeView, InvoiceDetailView, MissingInvoice } from "../../../dd-portal/src/views";
+import { HomeView, InvoiceDetailView, MissingInvoice, ReportListView } from "../../../dd-portal/src/views";
+import { downloadReport, loadReports } from "../../../dd-portal/src/reports";
 import { MONEY_POLICY, RUN_CHECKS_FOR_MONEY } from "dd-core";
 import { publishState, recordPublication } from "../publish";
 
@@ -709,6 +710,162 @@ describe("portal database", () => {
     expect(other).toEqual([]);
   });
 
+  it("lists and downloads only the signed-in customer's reports, in both formats through the same check", async () => {
+    const world = await seed();
+    const bReportKey = `reports/${world.b}/${randomUUID()}.pdf`;
+    const aReportKey = `reports/${world.a}/${randomUUID()}.pdf`;
+    const aRun = await owner.query<{ processing_run_id: string }>(
+      `SELECT processing_run_id FROM "ReportExport" WHERE report_number = 'TMR-2026-001'`,
+    );
+    await insertReport(world.a, aRun.rows[0]!.processing_run_id, "TMR-2026-003", 3, aReportKey);
+    await insertReport(world.b, world.bRun, "TMR-2026-004", 4, bReportKey);
+    await asFixture(owner, () =>
+      owner.query(
+        `INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
+         VALUES ($1, 'Staff', 'results_published', jsonb_build_object('processing_run_id', $2::text))`,
+        [world.b, world.bRun],
+      ),
+    );
+    await owner.query(`INSERT INTO "PortalUser" (customer_id, cognito_sub, email) VALUES ($1, 'sub-b', 'b@example.com')`, [world.b]);
+    const store = recordingStore();
+    const signedIn = (sub: string) => ({
+      account: () => resolvePortalCustomer("portal-token", { verify: async () => ({ sub, email: null }), lookup: (s) => lookupPortalCustomer(s) }),
+      store: () => store,
+    });
+
+    // A lists only A's reports. TMR-2026-001 is a legacy fixture key and lists, but its key is not a worker key, so it does not download.
+    const accountA = await signedIn("sub-a").account();
+    const listA = await loadReports(accountA!.customer);
+    expect(listA.map((row) => row.reportNumber)).toEqual(["TMR-2026-003", "TMR-2026-001"]);
+    const html = renderToStaticMarkup(createElement(ReportListView, { rows: listA }));
+    expect(html).toContain("TMR-2026-003");
+    expect(html).toContain("/api/reports/TMR-2026-003?format=pdf");
+    expect(html).toContain("/api/reports/TMR-2026-003?format=csv");
+    expect(html).not.toContain("TMR-2026-004");
+    expect(html).not.toContain(world.a);
+    expect(html).not.toContain(aReportKey);
+    expect(html).not.toContain(".pdf");
+
+    for (const format of ["pdf", "csv"] as const) {
+      const own = await downloadReport(`http://portal.test/api/reports/TMR-2026-003?format=${format}`, "TMR-2026-003", signedIn("sub-a"));
+      expect(own.status).toBe(200);
+      expect(own.headers.get("cache-control")).toBe("private, no-store");
+      expect(own.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(own.headers.get("content-disposition")).toBe(`attachment; filename="TMR-2026-003.${format}"`);
+      expect(await own.text()).toBe(aReportKey.replace(".pdf", `.${format}`));
+
+      // A asks for B's report number: 404, the same as a report that does not exist.
+      const other = await downloadReport(`http://portal.test/api/reports/TMR-2026-004?format=${format}`, "TMR-2026-004", signedIn("sub-a"));
+      expect(other.status).toBe(404);
+      const missing = await downloadReport(`http://portal.test/api/reports/TMR-2026-099?format=${format}`, "TMR-2026-099", signedIn("sub-a"));
+      expect(missing.status).toBe(404);
+      expect(await other.text()).toBe(await missing.text());
+      expect(other.headers.get("cache-control")).toBe("private, no-store");
+
+      const legacy = await downloadReport(`http://portal.test/api/reports/TMR-2026-001?format=${format}`, "TMR-2026-001", signedIn("sub-a"));
+      expect(legacy.status).toBe(404);
+
+      // B gets B's own report through the same route.
+      const ownB = await downloadReport(`http://portal.test/api/reports/TMR-2026-004?format=${format}`, "TMR-2026-004", signedIn("sub-b"));
+      expect(ownB.status).toBe(200);
+    }
+    // A's requests never reached B's files.
+    // Only B's own two requests read B's files.
+    expect(store.keys).toEqual([
+      aReportKey,
+      bReportKey,
+      aReportKey.replace(".pdf", ".csv"),
+      bReportKey.replace(".pdf", ".csv"),
+    ]);
+
+    // Signed out, or a token whose user is unknown: 401 in both formats.
+    for (const format of ["pdf", "csv"] as const) {
+      const unknownUser = await downloadReport(`http://portal.test/api/reports/TMR-2026-003?format=${format}`, "TMR-2026-003", signedIn("sub-unknown"));
+      expect(unknownUser.status).toBe(401);
+      const signedOut = await downloadReport(`http://portal.test/api/reports/TMR-2026-003?format=${format}`, "TMR-2026-003", {
+        account: () => resolvePortalCustomer(null, { verify: async () => null, lookup: async () => null }),
+        store: () => store,
+      });
+      expect(signedOut.status).toBe(401);
+    }
+  });
+
+  it("does not list or download unpublished, failed, unfinished or non-money-v1 reports, in either format", async () => {
+    const customerId = await insertCustomer("report_downloads", "Report Downloads");
+    await owner.query(`INSERT INTO "PortalUser" (customer_id, cognito_sub, email) VALUES ($1, 'sub-d', 'd@example.com')`, [customerId]);
+    const records = (extra: Record<string, unknown>) => ({
+      ...currentRun(),
+      total_disputable: { day0: [], day1: [{ currency: "USD", amount: "8.00" }] },
+      ...extra,
+    });
+    const cases: [string, string][] = [
+      ["TMR-2026-040", await insertRulesRecord(customerId, records({}), true)],
+      ["TMR-2026-041", await insertRulesRecord(customerId, records({}), false)],
+      ["TMR-2026-042", await insertRulesRecord(customerId, records({ failed: true }), true)],
+      ["TMR-2026-043", await insertRulesRecord(customerId, records({}), true, false)],
+      ["TMR-2026-044", await insertRulesRecord(customerId, records({ money_policy: "money-v0" }), true)],
+      ["TMR-2026-045", await insertRulesRecord(customerId, records({ money_policy: null }), true)],
+    ];
+    for (const [index, [number, run]] of cases.entries()) {
+      await insertReport(customerId, run, number, 40 + index, `reports/${customerId}/${randomUUID()}.pdf`);
+    }
+    const store = recordingStore();
+    const deps = {
+      account: () => resolvePortalCustomer("portal-token", { verify: async () => ({ sub: "sub-d", email: null }), lookup: (s) => lookupPortalCustomer(s) }),
+      store: () => store,
+    };
+    const account = await deps.account();
+    expect((await loadReports(account!.customer)).map((row) => row.reportNumber)).toEqual(["TMR-2026-040"]);
+    for (const format of ["pdf", "csv"] as const) {
+      const shown = await downloadReport(`http://portal.test/api/reports/TMR-2026-040?format=${format}`, "TMR-2026-040", deps);
+      expect(shown.status).toBe(200);
+      for (const [number] of cases.slice(1)) {
+        const refused = await downloadReport(`http://portal.test/api/reports/${number}?format=${format}`, number, deps);
+        expect(refused.status, `${number} ${format}`).toBe(404);
+      }
+    }
+    expect(store.keys.length).toBe(2);
+  });
+
+  it("checks the report again at download time, not from the list", async () => {
+    const customerId = await insertCustomer("report_recheck", "Report Recheck");
+    await owner.query(`INSERT INTO "PortalUser" (customer_id, cognito_sub, email) VALUES ($1, 'sub-r', 'r@example.com')`, [customerId]);
+    const run = await insertRulesRecord(
+      customerId,
+      { ...currentRun(), total_disputable: { day0: [], day1: [{ currency: "USD", amount: "8.00" }] } },
+      true,
+    );
+    await insertReport(customerId, run, "TMR-2026-050", 50, `reports/${customerId}/${randomUUID()}.pdf`);
+    const deps = {
+      account: () => resolvePortalCustomer("portal-token", { verify: async () => ({ sub: "sub-r", email: null }), lookup: (s) => lookupPortalCustomer(s) }),
+      store: () => recordingStore(),
+    };
+    const account = await deps.account();
+    expect((await loadReports(account!.customer)).map((row) => row.reportNumber)).toEqual(["TMR-2026-050"]);
+    // The run stops counting after the page was listed (test setup writes as the owner with triggers off).
+    await asFixture(owner, () =>
+      owner.query(`UPDATE "ProcessingRun" SET page_records = page_records || '{"failed":true}'::jsonb WHERE id = $1`, [run]),
+    );
+    for (const format of ["pdf", "csv"] as const) {
+      const response = await downloadReport(`http://portal.test/api/reports/TMR-2026-050?format=${format}`, "TMR-2026-050", deps);
+      expect(response.status).toBe(404);
+    }
+  });
+
+  it("shows the empty state to a customer with no reports", async () => {
+    const customerId = await insertCustomer("no_reports", "No Reports");
+    await owner.query(`INSERT INTO "PortalUser" (customer_id, cognito_sub, email) VALUES ($1, 'sub-e', 'e@example.com')`, [customerId]);
+    const account = await resolvePortalCustomer("portal-token", {
+      verify: async () => ({ sub: "sub-e", email: null }),
+      lookup: (sub) => lookupPortalCustomer(sub),
+    });
+    const rows = await loadReports(account!.customer);
+    expect(rows).toEqual([]);
+    const html = renderToStaticMarkup(createElement(ReportListView, { rows }));
+    expect(html).toContain("No reports yet.");
+    expect(html).not.toContain("<table");
+  });
+
   it("exposes only the portal columns and keeps the views security invoker", async () => {
     const columns = await owner.query<{ table_name: string; column_name: string }>(
       `SELECT table_name, column_name FROM information_schema.columns
@@ -1007,6 +1164,18 @@ describe("portal database", () => {
     ));
   }
 });
+
+/** Hands back the key it was asked for as the file body, and records every key read. */
+function recordingStore(): { keys: string[]; get(key: string): Promise<Uint8Array> } {
+  const keys: string[] = [];
+  return {
+    keys,
+    async get(key) {
+      keys.push(key);
+      return new TextEncoder().encode(key);
+    },
+  };
+}
 
 /** Test setup only: the owner writes a fixture row with triggers off, the way seedApproval does. */
 async function asFixture(owner: Client, write: () => Promise<unknown>): Promise<void> {

@@ -27,7 +27,7 @@ describe("portal boundary", () => {
   });
 
   it("sends every unsigned page to sign-in", async () => {
-    for (const page of ["/", "/invoices", "/invoices/SYN-1003", "/passkey"]) {
+    for (const page of ["/", "/invoices", "/invoices/SYN-1003", "/reports", "/passkey"]) {
       expect(unsignedRedirect(page, false), page).toBe("/sign-in");
       const response = await middleware(new NextRequest(`http://portal.test${page}`));
       expect(response.status, page).toBe(307);
@@ -38,6 +38,26 @@ describe("portal boundary", () => {
     expect(unsignedRedirect("/", true)).toBeNull();
     const signIn = await middleware(new NextRequest("http://portal.test/sign-in"));
     expect(signIn.status).toBe(200);
+  });
+
+  it("answers 401 to a signed-out report download in either format, with no redirect", async () => {
+    for (const format of ["pdf", "csv"]) {
+      const response = await middleware(new NextRequest(`http://portal.test/api/reports/TMR-2026-001?format=${format}`));
+      expect(response.status, format).toBe(401);
+      expect(response.headers.get("location"), format).toBeNull();
+      expect(response.headers.get("cache-control"), format).toBe("private, no-store");
+    }
+  });
+
+  it("keeps the S3 read in the portal package, report keys only, and never sends a URL", () => {
+    const store = fs.readFileSync(path.join(appRoot, "../../packages/portal/src/report-store.ts"), "utf8");
+    expect(store).toContain("GetObjectCommand");
+    expect(store).not.toMatch(/PutObject|DeleteObject|ListObjects|CopyObject|getSignedUrl|presign/i);
+    expect(store).toContain(`key.startsWith("reports/")`);
+    const portalPackage = fs.readFileSync(path.join(appRoot, "../../packages/portal/package.json"), "utf8");
+    expect(portalPackage).not.toContain("s3-request-presigner");
+    const reports = fs.readFileSync(path.join(appRoot, "src/reports.ts"), "utf8");
+    expect(reports).not.toMatch(/amazonaws|presign|getSignedUrl|location/i);
   });
 
   it("keeps the error page free of internal details", () => {
