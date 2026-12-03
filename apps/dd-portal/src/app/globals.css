@@ -31,6 +31,7 @@ a { color: inherit; }
 .box-head h2 { margin: 0; font: 600 14px/1.3 var(--tm-font-sans), Inter, sans-serif; }
 .box-side { margin-left: auto; color: var(--tm-bad-ink); font: 400 18px/1.2 var(--tm-font-serif), Fraunces, serif; }
 .box-body { padding: 22px 24px; }
+.empty { padding: 36px 16px; color: var(--tm-mute); text-align: center; }
 
 .section-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; margin: 0 0 10px; }
 .section-head h2 { margin: 0; font: 600 14px/1.3 var(--tm-font-sans), Inter, sans-serif; }

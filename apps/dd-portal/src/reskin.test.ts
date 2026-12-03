@@ -99,7 +99,9 @@ describe("reports page", () => {
   });
 
   it("says so when there are none", () => {
-    expect(html(createElement(ReportListView, { rows: [] }))).toContain("No reports yet.");
+    const page = html(createElement(ReportListView, { rows: [] }));
+    expect(page).toContain("No reports yet.");
+    expect(page).not.toContain("<table");
   });
 });
 

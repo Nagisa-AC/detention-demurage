@@ -176,7 +176,11 @@ export function ReportListView({ rows }: { rows: ReportRow[] }) {
     <>
       <PageTitle eyebrow="Reports" title="One report per audit" />
       <p className="lede">Each report appears here once we&apos;ve published it.</p>
-      <Table label="Reports" columns={reportColumns} rows={rows} rowKey={(row) => row.reportNumber} empty="No reports yet." />
+      {rows.length === 0 ? (
+        <div className="box empty">No reports yet.</div>
+      ) : (
+        <Table label="Reports" columns={reportColumns} rows={rows} rowKey={(row) => row.reportNumber} empty="No reports yet." />
+      )}
     </>
   );
 }
