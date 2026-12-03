@@ -5,7 +5,7 @@ import { usePathname, useSearchParams } from "next/navigation";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { Button, ButtonLink } from "ui";
 import { reportHref, reportViewHref } from "./report-links";
-import { arrowStep, pageUrl, parsePage, scaleFor, stepPage, stepZoom, type Zoom } from "./viewer";
+import { arrowStep, pageUrl, parsePage, scaleFor, stepPage, stepZoom, type ViewerBox, type Zoom } from "./viewer";
 
 const documents = new Map<string, Promise<PDFDocumentProxy>>();
 
@@ -23,7 +23,7 @@ export function ReportViewer({ reportNumber }: { reportNumber: string }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null);
   const [failed, setFailed] = useState(false);
-  const [width, setWidth] = useState(0);
+  const [box, setBox] = useState<ViewerBox | null>(null);
   const [zoom, setZoom] = useState<Zoom>("fit");
   const [shown, setShown] = useState<number | null>(null);
   const pageCount = doc === null ? null : doc.numPages;
@@ -84,19 +84,30 @@ export function ReportViewer({ reportNumber }: { reportNumber: string }) {
     if (frame === null) return;
     const measure = (): void => {
       const style = getComputedStyle(frame);
-      const next = Math.floor(frame.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight));
-      setWidth((current) => (Math.abs(current - next) < 1 ? current : Math.max(0, next)));
+      const next: ViewerBox = {
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+        frameTop: Math.round(frame.getBoundingClientRect().top + window.scrollY),
+        frameWidth: frame.clientWidth,
+        padX: parseFloat(style.paddingLeft) + parseFloat(style.paddingRight),
+        padY: parseFloat(style.paddingTop) + parseFloat(style.paddingBottom),
+      };
+      setBox((current) => (current !== null && sameBox(current, next) ? current : next));
     };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(frame);
-    return () => observer.disconnect();
+    window.addEventListener("resize", measure);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", measure);
+    };
   }, [failed]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (doc === null || canvas === null || width < 1) return;
-    const drawing = drawPage(doc, page, canvas, zoom, width);
+    if (doc === null || canvas === null || box === null || box.frameWidth < 1) return;
+    const drawing = drawPage(doc, page, canvas, zoom, box);
     drawing.done
       .then((scale) => {
         if (!drawing.cancelled()) setShown(Math.round(scale * 100));
@@ -106,7 +117,7 @@ export function ReportViewer({ reportNumber }: { reportNumber: string }) {
       });
     if (page < doc.numPages) doc.getPage(page + 1).catch(() => undefined);
     return () => drawing.cancel();
-  }, [doc, page, zoom, width]);
+  }, [doc, page, zoom, box]);
 
   if (failed) {
     return (
@@ -137,7 +148,7 @@ export function ReportViewer({ reportNumber }: { reportNumber: string }) {
           <Button
             variant="quiet"
             className="viewer-percent"
-            aria-label={zoom === "fit" ? `Zoom ${shown ?? ""}%, fitted to width` : `Zoom ${shown ?? ""}%. Fit to width`}
+            aria-label={zoom === "fit" ? `Zoom ${shown ?? ""}%, fitted` : `Zoom ${shown ?? ""}%. Fit to screen`}
             aria-pressed={zoom === "fit"}
             disabled={shown === null}
             onClick={() => setZoom("fit")}
@@ -218,13 +229,14 @@ function drawPage(
   page: number,
   canvas: HTMLCanvasElement,
   zoom: Zoom,
-  width: number,
+  box: ViewerBox,
 ): { cancel: () => void; cancelled: () => boolean; done: Promise<number> } {
   let stopped = false;
   let task: { cancel: () => void } | null = null;
   const done = (async () => {
     const pdfPage = await doc.getPage(page);
-    const scale = scaleFor(zoom, pdfPage.getViewport({ scale: 1 }).width, width);
+    const base = pdfPage.getViewport({ scale: 1 });
+    const scale = scaleFor(zoom, { width: base.width, height: base.height }, box);
     if (stopped) return scale;
     const viewport = pdfPage.getViewport({ scale });
     const ratio = window.devicePixelRatio || 1;
@@ -255,4 +267,15 @@ function drawPage(
     cancelled: () => stopped,
     done,
   };
+}
+
+function sameBox(left: ViewerBox, right: ViewerBox): boolean {
+  return (
+    left.viewportWidth === right.viewportWidth &&
+    left.viewportHeight === right.viewportHeight &&
+    Math.abs(left.frameTop - right.frameTop) < 1 &&
+    Math.abs(left.frameWidth - right.frameWidth) < 1 &&
+    left.padX === right.padX &&
+    left.padY === right.padY
+  );
 }

@@ -21,6 +21,11 @@ function html(node: ReactElement): string {
   return renderToStaticMarkup(node).replace(/\b_([A-Za-z]+)_[a-z0-9]+\b/g, "$1");
 }
 
+/** A US letter page in points, and the viewer's box as measured in Chromium on the report page. */
+const LETTER = { width: 612, height: 792 };
+const DESKTOP = { viewportWidth: 1440, viewportHeight: 900, frameTop: 263, frameWidth: 1322, padX: 40, padY: 40 };
+const PHONE = { viewportWidth: 390, viewportHeight: 844, frameTop: 435, frameWidth: 356, padX: 20, padY: 20 };
+
 const report = { reportNumber: "TMR-2026-007", issuedOn: "2026-11-30", totalAmount: "1550.00", currency: "USD" };
 
 /** The buttons in rendered markup, in order, with whether each is disabled. */
@@ -81,14 +86,37 @@ describe("report viewer pages", () => {
     expect(key("ArrowRight", { target: { tagName: "BUTTON" } })).toBe(1);
   });
 
-  it("fits the page to the card's width by default, and steps zoom in and out", () => {
-    expect(scaleFor("fit", 612, 918)).toBe(1.5);
-    expect(scaleFor("fit", 612, 306)).toBe(0.5);
-    expect(scaleFor(125, 612, 918)).toBe(1.25);
+  it("opens a page whole on screen at 1440×900: the full page height fits under the toolbar", () => {
+    const scale = scaleFor("fit", LETTER, DESKTOP);
+    const drawnHeight = LETTER.height * scale;
+    const drawnWidth = LETTER.width * scale;
+    // The page's bottom edge, plus the frame's bottom padding, is inside the 900px window.
+    expect(DESKTOP.frameTop + DESKTOP.padY / 2 + drawnHeight + DESKTOP.padY / 2).toBeLessThanOrEqual(900);
+    // Height is the limit, not width: the page is narrower than the card.
+    expect(drawnWidth).toBeLessThan(DESKTOP.frameWidth - DESKTOP.padX);
+    expect(scale).toBeCloseTo((900 - DESKTOP.frameTop - DESKTOP.padY - 12) / 792, 6);
+    expect(Math.round(scale * 100)).toBe(74); // what the browser showed
+    // A landscape page on the same screen is limited by width instead.
+    expect(scaleFor("fit", { width: 1584, height: 612 }, DESKTOP)).toBeCloseTo((DESKTOP.frameWidth - DESKTOP.padX) / 1584, 6);
+  });
+
+  it("fits the width on a 390px phone, and switches at 700px", () => {
+    expect(scaleFor("fit", LETTER, PHONE)).toBeCloseTo((PHONE.frameWidth - PHONE.padX) / 612, 6);
+    expect(Math.round(scaleFor("fit", LETTER, PHONE) * 100)).toBe(55); // what the browser showed
+    expect(scaleFor("fit", LETTER, { ...DESKTOP, viewportWidth: 700 })).toBeCloseTo((DESKTOP.frameWidth - DESKTOP.padX) / 612, 6);
+    expect(scaleFor("fit", LETTER, { ...DESKTOP, viewportWidth: 701 })).toBe(scaleFor("fit", LETTER, DESKTOP));
+  });
+
+  it("steps zoom in and out from the shown percent, and a chosen zoom ignores the window", () => {
+    expect(scaleFor(125, LETTER, DESKTOP)).toBe(1.25);
+    expect(scaleFor(50, LETTER, PHONE)).toBe(0.5);
     expect(stepZoom(100, 1)).toBe(125);
     expect(stepZoom(100, -1)).toBe(75);
     expect(stepZoom(88, 1)).toBe(100);
     expect(stepZoom(88, -1)).toBe(75);
+    // From the desktop fit (74%), one click moves a visible amount, never to 75%.
+    expect(stepZoom(74, 1)).toBe(100);
+    expect(stepZoom(74, -1)).toBe(50);
     expect(stepZoom(300, 1)).toBe(300);
     expect(stepZoom(50, -1)).toBe(50);
   });

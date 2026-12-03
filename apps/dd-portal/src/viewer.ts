@@ -40,20 +40,45 @@ export function arrowStep(event: KeyLike): -1 | 1 | 0 {
   return 0;
 }
 
-/** Zoom levels in percent. "fit" fits the page to the card's width, and is the default. */
+/** Zoom levels in percent. "fit" is the default: the whole page on desktop, the width on a phone. */
 export type Zoom = "fit" | number;
 export const ZOOM_STEPS: readonly number[] = [50, 75, 100, 125, 150, 200, 300];
 
-/** The next zoom step in or out from the percent now shown. */
+/** The next zoom step in or out from the percent now shown, which after "fit" can fall between steps. */
 export function stepZoom(shown: number, direction: -1 | 1): number {
   const first = ZOOM_STEPS[0] ?? 50;
   const last = ZOOM_STEPS[ZOOM_STEPS.length - 1] ?? 300;
-  if (direction === 1) return ZOOM_STEPS.find((step) => step > shown) ?? last;
-  return [...ZOOM_STEPS].reverse().find((step) => step < shown) ?? first;
+  // A step within 5 points of the shown zoom would look like no change, so it is skipped.
+  if (direction === 1) return ZOOM_STEPS.find((step) => step > shown + 5) ?? last;
+  return [...ZOOM_STEPS].reverse().find((step) => step < shown - 5) ?? first;
 }
 
-/** The drawing scale for a page `pageWidth` points wide, in a frame `frameWidth` pixels wide. */
-export function scaleFor(zoom: Zoom, pageWidth: number, frameWidth: number): number {
-  if (zoom === "fit") return pageWidth > 0 && frameWidth > 0 ? frameWidth / pageWidth : 1;
-  return zoom / 100;
+/** Wider than this, "fit" fits the whole page on screen. At this width or less it fits the width. */
+export const FIT_PAGE_ABOVE = 700;
+/** Space kept below the page at the bottom of the window. */
+const BOTTOM_GAP = 12;
+
+/**
+ * Where the page is drawn. `frameTop` is the frame's top in the document (not the window), so the fit is
+ * the same wherever the page is scrolled: the page fits in the window under the toolbar when scrolled to the top.
+ */
+export type ViewerBox = {
+  viewportWidth: number;
+  viewportHeight: number;
+  frameTop: number;
+  frameWidth: number;
+  padX: number;
+  padY: number;
+};
+
+/** The drawing scale for a page of `page` points in `box`. */
+export function scaleFor(zoom: Zoom, page: { width: number; height: number }, box: ViewerBox): number {
+  if (zoom !== "fit") return zoom / 100;
+  if (page.width <= 0 || page.height <= 0) return 1;
+  const width = Math.max(box.frameWidth - box.padX, 1);
+  const byWidth = width / page.width;
+  if (box.viewportWidth <= FIT_PAGE_ABOVE) return byWidth;
+  // At least a quarter of the window tall, so a very short window still shows a readable page.
+  const height = Math.max(box.viewportHeight - box.frameTop - box.padY - BOTTOM_GAP, box.viewportHeight / 4);
+  return Math.min(byWidth, height / page.height);
 }
