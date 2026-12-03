@@ -153,6 +153,7 @@ function finding(): FindingDetail {
     runId: "run-1",
     findingStatusId: null,
     authorization: null,
+    approveChoices: [],
   };
 }
 

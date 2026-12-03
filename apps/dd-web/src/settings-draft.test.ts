@@ -117,6 +117,13 @@ describe("settings form draft", () => {
       rates: [{ charge: "detention", from_day: 1, to_day: 3, per_day: "10.00", currency: "USD" }],
     });
 
+    // A rate typed as 150 or 150.5 is saved with two decimals. One the normalizer refuses reaches the settings check as typed.
+    const typed = (perDay: string) =>
+      settingsYaml(patchRate(draft, 1, 0, { charge: "detention", fromDay: "1", toDay: "3", perDay, currency: "USD" }));
+    expect(parseCustomerConfig(typed("150"), "settings").contract_terms?.[1]?.rates[0]?.per_day).toBe("150.00");
+    expect(parseCustomerConfig(typed("150.5"), "settings").contract_terms?.[1]?.rates[0]?.per_day).toBe("150.50");
+    expect(() => parseCustomerConfig(typed("1,500.00"), "settings")).toThrow();
+
     const withoutTier = parseCustomerConfig(settingsYaml(removeRate(draft, 0, 1)), "settings");
     expect(withoutTier.contract_terms?.[0]?.rates).toHaveLength(1);
     expect(withoutTier.contract_terms?.[0]?.rates[0]?.to_day).toBe(4);

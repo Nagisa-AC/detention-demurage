@@ -1,9 +1,10 @@
 "use client";
 
-import { useActionState } from "react";
+import { useKeptForm } from "../kept-form";
 import { saveFirm, type FirmFormState } from "./save-firm";
 
 const initial: FirmFormState = { message: "" };
+const saved = (state: FirmFormState) => state.message.startsWith("Saved version") || state.message === "No change to save.";
 
 export function FirmForm({
   firmName,
@@ -18,10 +19,10 @@ export function FirmForm({
   signerName: string;
   signerTitle: string;
 }) {
-  const [state, action, pending] = useActionState(saveFirm, initial);
-  const tone = state.message.startsWith("Saved version") || state.message === "No change to save." ? "ok" : "err";
+  const [state, form, pending] = useKeptForm(saveFirm, initial, saved);
+  const tone = saved(state) ? "ok" : "err";
   return (
-    <form className="firm-form" action={action}>
+    <form className="firm-form" {...form}>
       <Field label="Firm name" name="firmName" defaultValue={firmName} autoComplete="organization" help="Printed at the top of the client's report." />
       <Field label="City and state" name="cityState" defaultValue={cityState} autoComplete="address-level2" help="Printed with the firm name." />
       <Field label="Reply-to email" name="replyTo" defaultValue={replyTo} autoComplete="email" help="The address on the report." />

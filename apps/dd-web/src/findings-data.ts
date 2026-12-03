@@ -128,7 +128,14 @@ export type FindingDetail = {
   findingStatusId: string | null;
   /** The status's authorization, compared against the latest finished run only. */
   authorization: AuthorizationView | null;
+  /**
+   * What Approve finding can approve from this run: one entry per convention that has a finding for this status,
+   * picked the way set_finding_authorization picks it. This page's convention comes first.
+   */
+  approveChoices: ApproveChoice[];
 };
+
+export type ApproveChoice = { convention: "day0" | "day1"; amount: string; currency: string };
 
 const ISO = /^\d{4}-\d{2}-\d{2}$/;
 const MONEY = /^\d+\.\d{2}$/;
@@ -332,7 +339,35 @@ export async function loadFindingDetail(sql: ReviewSql, customerId: string, find
     findingStatusId: row.finding_status_id,
     authorization:
       row.finding_status_id === null ? null : await readAuthorization(sql, customerId, row.finding_status_id),
+    approveChoices:
+      row.finding_status_id === null
+        ? []
+        : await approveChoices(sql, customerId, row.processing_run_id, row.finding_status_id, finding.convention),
   };
+}
+
+/** The finding set_finding_authorization would use for each convention: same run, same status, lowest id. */
+async function approveChoices(
+  sql: ReviewSql,
+  customerId: string,
+  runId: string,
+  findingStatusId: string,
+  shown: string | null | undefined,
+): Promise<ApproveChoice[]> {
+  const found = await sql.query<{ convention: string; amount: string; currency: string }>(
+    `SELECT DISTINCT ON (convention) convention, disputable_amount::text AS amount, currency
+     FROM "Finding"
+     WHERE customer_id = $1::uuid AND processing_run_id = $2::uuid AND finding_status_id = $3::uuid
+       AND convention IN ('day0', 'day1')
+     ORDER BY convention, id`,
+    [customerId, runId, findingStatusId],
+  );
+  const choices = found.rows.map((item) => ({
+    convention: item.convention === "day0" ? ("day0" as const) : ("day1" as const),
+    amount: item.amount,
+    currency: item.currency,
+  }));
+  return choices.sort((left, right) => Number(right.convention === shown) - Number(left.convention === shown));
 }
 
 const LINE_FIELD_ORDER = ["container", "charge", "charged_from", "charged_to", "days", "rate", "amount"];

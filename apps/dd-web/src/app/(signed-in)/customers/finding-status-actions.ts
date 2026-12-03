@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { FindingStatusError } from "dd-core";
+import { normalizeAmount } from "../../../amount-input";
 import { disputeFromSendGate, reauthorizeFinding, transitionFinding } from "../../../finding-status";
 import { withReviewDb } from "../../../review-data";
 import { ReviewerRequired, SIGN_IN_AGAIN, requireSession, reviewerOf, type Reviewer } from "../../../session";
@@ -92,6 +93,9 @@ export async function recordReplyAction(
     );
   }
   if (outcome !== "accepted") return { message: "Say whether the carrier accepted or rejected it." };
+  // 350 and 350.5 are stored as 350.00 and 350.50. dd-core still checks two decimals.
+  const agreed = normalizeAmount(text(formData, "agreedAmount"));
+  if (!agreed.ok) return { message: agreed.message };
   return save(ids.customerId, (sql) =>
     transitionFinding(sql, {
       ...ids,
@@ -101,7 +105,7 @@ export async function recordReplyAction(
         sub: reviewer.sub,
         findingSubmissionId,
         replyRef,
-        agreedAmount: text(formData, "agreedAmount"),
+        agreedAmount: agreed.amount,
       },
     }),
   );

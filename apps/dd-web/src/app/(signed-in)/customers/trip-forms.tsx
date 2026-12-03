@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState } from "react";
+import { useKeptForm } from "../kept-form";
 import {
   EVENT_LABELS,
   EVENT_TYPES,
@@ -15,6 +15,7 @@ import {
 import { addEvent, addUrlEvidence, type TripFormState } from "./trip-actions";
 
 const initial: TripFormState = { message: "" };
+const saved = (state: TripFormState) => state.message.endsWith("saved.");
 
 export function AddEventForm({
   customerId,
@@ -29,10 +30,10 @@ export function AddEventForm({
   evidence: TripChoice[];
   supersedes?: TripEventView;
 }) {
-  const [state, action, pending] = useActionState(addEvent, initial);
+  const [state, form, pending] = useKeptForm(addEvent, initial, saved);
   const correcting = supersedes !== undefined;
   return (
-    <form className="firm-form" action={action}>
+    <form className="firm-form" {...form}>
       <input type="hidden" name="customerId" value={customerId} />
       <input type="hidden" name="tripId" value={tripId} />
       <input type="hidden" name="supersedesId" value={supersedes?.id ?? ""} />
@@ -115,7 +116,7 @@ export function AddEventForm({
         {correcting ? "Correct" : "Add event"}
       </button>
       {state.message === "" ? null : (
-        <p className={`form-status ${state.message.endsWith("saved.") ? "ok" : "err"}`} role="status">
+        <p className={`form-status ${saved(state) ? "ok" : "err"}`} role="status">
           {state.message}
         </p>
       )}
@@ -124,9 +125,9 @@ export function AddEventForm({
 }
 
 export function AddUrlForm({ customerId, tripId }: { customerId: string; tripId: string }) {
-  const [state, action, pending] = useActionState(addUrlEvidence, initial);
+  const [state, form, pending] = useKeptForm(addUrlEvidence, initial, saved);
   return (
-    <form className="firm-form" action={action}>
+    <form className="firm-form" {...form}>
       <input type="hidden" name="customerId" value={customerId} />
       <input type="hidden" name="tripId" value={tripId} />
       <div className="fld">
@@ -151,7 +152,7 @@ export function AddUrlForm({ customerId, tripId }: { customerId: string; tripId:
         Add link
       </button>
       {state.message === "" ? null : (
-        <p className={`form-status ${state.message.endsWith("saved.") ? "ok" : "err"}`} role="status">
+        <p className={`form-status ${saved(state) ? "ok" : "err"}`} role="status">
           {state.message}
         </p>
       )}

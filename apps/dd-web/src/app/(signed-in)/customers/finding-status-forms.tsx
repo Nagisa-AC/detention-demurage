@@ -1,6 +1,8 @@
 "use client";
 
-import { useActionState } from "react";
+import { useState } from "react";
+import { formatAmount } from "../../../review-format";
+import { useKeptForm } from "../kept-form";
 import {
   approveFindingAction,
   dropFindingAction,
@@ -13,6 +15,9 @@ import {
 
 const initial: FindingStatusFormState = { message: "" };
 
+/** Every finding action returns an empty message on success. Only then is the form cleared. */
+const saved = (state: FindingStatusFormState) => state.message === "";
+
 export function ReauthorizeForm({
   customerId,
   findingStatusId,
@@ -22,9 +27,9 @@ export function ReauthorizeForm({
   findingStatusId: string;
   runId: string;
 }) {
-  const [state, action, pending] = useActionState(reauthorizeAction, initial);
+  const [state, form, pending] = useKeptForm(reauthorizeAction, initial, saved);
   return (
-    <form className="firm-form" action={action}>
+    <form className="firm-form" {...form}>
       <input type="hidden" name="customerId" value={customerId} />
       <input type="hidden" name="findingStatusId" value={findingStatusId} />
       <input type="hidden" name="runId" value={runId} />
@@ -50,9 +55,9 @@ export function ReauthorizeForm({
 }
 
 export function DropFindingForm({ customerId, findingStatusId }: { customerId: string; findingStatusId: string }) {
-  const [state, action, pending] = useActionState(dropFindingAction, initial);
+  const [state, form, pending] = useKeptForm(dropFindingAction, initial, saved);
   return (
-    <form className="firm-form" action={action}>
+    <form className="firm-form" {...form}>
       <input type="hidden" name="customerId" value={customerId} />
       <input type="hidden" name="findingStatusId" value={findingStatusId} />
       <div className="fld">
@@ -90,9 +95,9 @@ function StepButton({
   label: string;
   primary: boolean;
 }) {
-  const [state, action, pending] = useActionState(run, initial);
+  const [state, form, pending] = useKeptForm(run, initial, saved);
   return (
-    <form className="firm-form" action={action}>
+    <form className="firm-form" {...form}>
       <Ids {...ids} />
       <button type="submit" className={primary ? "btn primary" : "btn"} disabled={pending}>
         {label}
@@ -111,18 +116,56 @@ export function SendFindingForm({ again, ...ids }: StatusIds & { again: boolean 
   return <StepButton ids={ids} action={sendFindingAction} label={again ? "Send again" : "Send"} primary />;
 }
 
-/** Approves from the run this page shows, for the convention it shows. */
+export type ApproveChoice = { convention: "day0" | "day1"; amount: string; currency: string };
+
+const CONVENTION_NAMES = { day0: "Day 0", day1: "Day 1" } as const;
+
+/**
+ * Approves from the run this page shows, under the convention staff choose. The choices are the conventions
+ * that run has a finding for, this page's first. The form says which one it approves and sends only that one.
+ */
 export function ApproveFindingForm({
   runId,
-  convention,
+  choices,
   ...ids
-}: StatusIds & { runId: string; convention: "day0" | "day1" }) {
-  const [state, action, pending] = useActionState(approveFindingAction, initial);
+}: StatusIds & { runId: string; choices: readonly ApproveChoice[] }) {
+  const [state, form, pending] = useKeptForm(approveFindingAction, initial, saved);
+  const [convention, setConvention] = useState(choices[0]?.convention ?? null);
+  const chosen = choices.find((choice) => choice.convention === convention) ?? null;
+  if (chosen === null) return <p className="why-body">These checks have no Day 0 or Day 1 finding to approve.</p>;
+  const missing = chosen.convention === "day0" ? "day1" : "day0";
   return (
-    <form className="firm-form" action={action}>
+    <form className="firm-form" {...form}>
       <Ids {...ids} />
       <input type="hidden" name="runId" value={runId} />
-      <input type="hidden" name="convention" value={convention} />
+      {choices.length === 1 ? (
+        <>
+          <input type="hidden" name="convention" value={chosen.convention} />
+          <p>
+            Approves {CONVENTION_NAMES[chosen.convention]}: {formatAmount(chosen.amount)} {chosen.currency}.{" "}
+            {CONVENTION_NAMES[missing]} has no finding in these checks.
+          </p>
+        </>
+      ) : (
+        <fieldset className="fld">
+          <legend>Approve under</legend>
+          {choices.map((choice) => (
+            <label key={choice.convention} className="choice">
+              <input
+                type="radio"
+                name="convention"
+                value={choice.convention}
+                checked={choice.convention === chosen.convention}
+                onChange={() => setConvention(choice.convention)}
+              />{" "}
+              {CONVENTION_NAMES[choice.convention]}: {formatAmount(choice.amount)} {choice.currency}
+            </label>
+          ))}
+          <p className="help">
+            Approves {CONVENTION_NAMES[chosen.convention]}: {formatAmount(chosen.amount)} {chosen.currency}.
+          </p>
+        </fieldset>
+      )}
       <div className="fld">
         <label htmlFor="approve-source">Instruction from</label>
         <select id="approve-source" name="source" defaultValue="">
@@ -137,7 +180,7 @@ export function ApproveFindingForm({
         <p className="help">Where the instruction came from, for example the email or call.</p>
       </div>
       <button type="submit" className="btn primary" disabled={pending}>
-        Approve finding
+        Approve {CONVENTION_NAMES[chosen.convention]} finding
       </button>
       {state.message === "" ? null : <p role="status">{state.message}</p>}
     </form>
@@ -148,9 +191,9 @@ export type SendChoice = { id: string; label: string };
 
 /** The reply names the send it answers. The newest send is listed first. */
 export function RecordReplyForm({ sends, ...ids }: StatusIds & { sends: readonly SendChoice[] }) {
-  const [state, action, pending] = useActionState(recordReplyAction, initial);
+  const [state, form, pending] = useKeptForm(recordReplyAction, initial, saved);
   return (
-    <form className="firm-form" action={action}>
+    <form className="firm-form" {...form}>
       <Ids {...ids} />
       <div className="fld">
         <label htmlFor="reply-send">Reply to</label>
