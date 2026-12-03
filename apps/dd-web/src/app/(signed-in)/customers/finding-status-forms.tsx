@@ -2,12 +2,15 @@
 
 import { useState } from "react";
 import { formatAmount } from "../../../review-format";
+import { MONEY_KIND_NAMES } from "../../../recovered-view";
 import { useKeptForm } from "../kept-form";
 import {
   approveFindingAction,
   dropFindingAction,
   reauthorizeAction,
+  recordMoneyAction,
   recordReplyAction,
+  reverseEntryAction,
   sendFindingAction,
   validateFindingAction,
   type FindingStatusFormState,
@@ -226,6 +229,100 @@ export function RecordReplyForm({ sends, ...ids }: StatusIds & { sends: readonly
       <button type="submit" className="btn primary" disabled={pending}>
         Record reply
       </button>
+      {state.message === "" ? null : <p role="status">{state.message}</p>}
+    </form>
+  );
+}
+
+
+/**
+ * Money received on an accepted or realized finding. The first entry moves the finding to Realized.
+ * The total can't pass the agreed amount, and the currency must be the agreement's.
+ */
+export function RecordMoneyForm({ currency, room, ...ids }: StatusIds & { currency: string; room: string }) {
+  const [state, form, pending] = useKeptForm(recordMoneyAction, initial, saved);
+  return (
+    <form className="firm-form" aria-label="Record money received" {...form}>
+      <Ids {...ids} />
+      <div className="fld">
+        <label htmlFor="money-kind">Kind</label>
+        <select id="money-kind" name="kind" defaultValue="">
+          <option value="">Choose what was received</option>
+          {Object.entries(MONEY_KIND_NAMES).map(([value, label]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div className="field-row">
+        <div className="fld">
+          <label htmlFor="money-amount">Amount</label>
+          <input id="money-amount" name="amount" inputMode="decimal" placeholder="125.00" />
+          <p className="help">
+            Up to {formatAmount(room)} {currency} is left under the agreed amount.
+          </p>
+        </div>
+        <div className="fld">
+          <label htmlFor="money-currency">Currency</label>
+          <input id="money-currency" name="currency" maxLength={3} defaultValue={currency} autoCapitalize="characters" />
+          <p className="help">The agreement is in {currency}.</p>
+        </div>
+      </div>
+      <div className="fld">
+        <label htmlFor="money-proof">Proof reference</label>
+        <input id="money-proof" name="proofRef" maxLength={2000} required />
+        <p className="help">For example the wire reference or the credit note number.</p>
+      </div>
+      <button type="submit" className="btn primary" disabled={pending}>
+        Record money received
+      </button>
+      {state.message === "" ? null : <p role="status">{state.message}</p>}
+    </form>
+  );
+}
+
+/** Reverse part or all of one entry, with a reason. Shown only while some of the entry is left. */
+export function ReverseEntryForm({
+  entryId,
+  left,
+  currency,
+  ...ids
+}: StatusIds & { entryId: string; left: string; currency: string }) {
+  const [open, setOpen] = useState(false);
+  const [state, form, pending] = useKeptForm(reverseEntryAction, initial, saved);
+  if (!open) {
+    return (
+      <div style={{ padding: "8px 16px" }}>
+        <button type="button" className="btn" onClick={() => setOpen(true)}>
+          Reverse
+        </button>
+      </div>
+    );
+  }
+  return (
+    <form className="firm-form" aria-label="Reverse this entry" {...form}>
+      <Ids {...ids} />
+      <input type="hidden" name="entryId" value={entryId} />
+      <div className="fld">
+        <label htmlFor={`reverse-amount-${entryId}`}>Amount to reverse</label>
+        <input id={`reverse-amount-${entryId}`} name="amount" inputMode="decimal" defaultValue={left} />
+        <p className="help">
+          Up to {formatAmount(left)} {currency}.
+        </p>
+      </div>
+      <div className="fld">
+        <label htmlFor={`reverse-reason-${entryId}`}>Reason</label>
+        <input id={`reverse-reason-${entryId}`} name="reason" maxLength={2000} required />
+      </div>
+      <div style={{ display: "flex", gap: 8 }}>
+        <button type="submit" className="btn primary" disabled={pending}>
+          Reverse
+        </button>
+        <button type="button" className="btn" onClick={() => setOpen(false)}>
+          Cancel
+        </button>
+      </div>
       {state.message === "" ? null : <p role="status">{state.message}</p>}
     </form>
   );

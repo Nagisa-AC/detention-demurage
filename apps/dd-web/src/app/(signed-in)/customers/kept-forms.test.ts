@@ -14,7 +14,9 @@ vi.mock("./finding-status-actions", () => ({
   approveFindingAction: refuse,
   dropFindingAction: refuse,
   reauthorizeAction: refuse,
+  recordMoneyAction: refuse,
   recordReplyAction: refuse,
+  reverseEntryAction: refuse,
   sendFindingAction: refuse,
   validateFindingAction: refuse,
 }));
@@ -24,7 +26,9 @@ vi.mock("./save-real-documents", () => ({ saveRealDocuments: refuse }));
 vi.mock("./save-settings", () => ({ saveSettings: refuse }));
 vi.mock("./unpaid-action", () => ({ saveUnpaidAction: refuse }));
 
-const { ApproveFindingForm, DropFindingForm, ReauthorizeForm, RecordReplyForm } = await import("./finding-status-forms");
+const { ApproveFindingForm, DropFindingForm, ReauthorizeForm, RecordMoneyForm, RecordReplyForm, ReverseEntryForm } = await import(
+  "./finding-status-forms"
+);
 const { FirmForm } = await import("../firm/firm-form");
 const { AddEventForm, AddUrlForm } = await import("./trip-forms");
 const { RealDocumentsForm } = await import("./real-documents-form");
@@ -182,6 +186,29 @@ describe("finding status forms keep what staff typed after a refusal", () => {
       createElement(RecordReplyForm, { ...ids, sends: [{ id: SEND, label: "350.00 USD, sent May 3 by Ada" }] }),
       { findingSubmissionId: SEND, outcome: "accepted", agreedAmount: "350.555", replyRef: "Harbor reply 9" },
     );
+  });
+
+  it("money received keeps the kind, the amount, the currency and the proof", async () => {
+    const view = await keepsAfterRefusal(createElement(RecordMoneyForm, { ...ids, currency: "USD", room: "500.00" }), {
+      kind: "credit_issued",
+      amount: "600",
+      currency: "USD",
+      proofRef: "Credit note 88",
+    });
+    expect(view.textContent).toContain("Up to 500.00 USD is left under the agreed amount.");
+  });
+
+  it("reverse opens on request, starts at what is left, and keeps the amount and the reason", async () => {
+    const view = render(createElement(ReverseEntryForm, { ...ids, entryId: SEND, left: "200.00", currency: "USD" }));
+    expect(view.querySelector("form")).toBeNull();
+    const open = view.querySelector<HTMLButtonElement>('button[type="button"]');
+    act(() => open?.click());
+    expect(field(view, "amount").value).toBe("200.00");
+    fill(view, { amount: "250.00", reason: "Carrier took the credit back" });
+    await submit(view);
+    expect(view.textContent).toContain("Refused for the test.");
+    expect(valuesOf(view, ["amount", "reason"])).toEqual({ amount: "250.00", reason: "Carrier took the credit back" });
+    expect(calls.sent[0]?.get("entryId")).toBe(SEND);
   });
 
   it("clears the reply form only after a success", async () => {

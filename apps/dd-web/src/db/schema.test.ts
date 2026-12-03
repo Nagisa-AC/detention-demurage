@@ -170,10 +170,14 @@ describe("database", () => {
       [customerId],
     );
     const chargeLineId = await insertPlainChargeLine(customerId);
-    await app.query(
-      `INSERT INTO "LedgerEntry" (customer_id, charge_line_id, amount, currency, kind, recorded_by)
-       VALUES ($1, $2, numeric '1.00', 'USD', 'claimed', 'Reviewer')`,
-      [customerId, chargeLineId],
+    // dd_app cannot write the ledger directly. record_ledger_entry and reverse_ledger_entry are the only writers.
+    await expectSqlState(
+      app.query(
+        `INSERT INTO "LedgerEntry" (customer_id, charge_line_id, amount, currency, kind, recorded_by)
+         VALUES ($1, $2, numeric '1.00', 'USD', 'claimed', 'Reviewer')`,
+        [customerId, chargeLineId],
+      ),
+      "42501",
     );
     const kept = await app.query<{ actor: string }>(`SELECT actor FROM "AuditEvent" WHERE customer_id = $1`, [
       customerId,
@@ -848,6 +852,7 @@ describe("database", () => {
         currency: "USD",
         kind: "credit_issued",
         recordedBy: "Ada",
+        recordedBySub: "sub-ada",
         proofRef: "credit-1",
       }),
     ).rejects.toThrow("A finding cannot go from validated to realized.");
@@ -945,6 +950,7 @@ describe("database", () => {
       currency: "USD",
       kind: "credit_issued",
       recordedBy: "Ada",
+      recordedBySub: "sub-ada",
       proofRef: "credit-450",
     });
     const partial = await ledgerOf(seeded);
@@ -961,6 +967,7 @@ describe("database", () => {
       currency: "USD",
       kind: "refund_confirmed",
       recordedBy: "Ada",
+      recordedBySub: "sub-ada",
       proofRef: "stmt-300",
     });
     await recordLedgerEntry(sql, {
@@ -970,6 +977,7 @@ describe("database", () => {
       currency: "USD",
       kind: "prepayment_reduction_confirmed",
       recordedBy: "Ada",
+      recordedBySub: "sub-ada",
       proofRef: "pay-200",
     });
     await expect(
@@ -980,6 +988,7 @@ describe("database", () => {
         currency: "USD",
         kind: "credit_issued",
         recordedBy: "Ada",
+        recordedBySub: "sub-ada",
         proofRef: "credit-extra",
       }),
     ).rejects.toThrow("Recorded entries would pass the agreed amount.");
@@ -997,6 +1006,7 @@ describe("database", () => {
       currency: "USD",
       kind: "credit_issued",
       recordedBy: "Ada",
+      recordedBySub: "sub-ada",
       proofRef: "credit-500",
     });
     await recordLedgerEntry(sql, {
@@ -1006,6 +1016,8 @@ describe("database", () => {
       currency: "USD",
       kind: "reversed",
       recordedBy: "Ada",
+      recordedBySub: "sub-ada",
+      reason: "Carrier took the credit back",
       reversesEntryId: creditId,
     });
     const net = await ledgerOf(reversed);
@@ -1021,6 +1033,7 @@ describe("database", () => {
       currency: "USD",
       kind: "credit_issued",
       recordedBy: "Ada",
+      recordedBySub: "sub-ada",
       proofRef: "credit-replaced",
     });
     await recordLedgerEntry(sql, {
@@ -1030,6 +1043,8 @@ describe("database", () => {
       currency: "USD",
       kind: "reversed",
       recordedBy: "Ada",
+      recordedBySub: "sub-ada",
+      reason: "Carrier took the credit back",
       reversesEntryId: replacedCredit,
     });
     await recordLedgerEntry(sql, {
@@ -1039,6 +1054,7 @@ describe("database", () => {
       currency: "USD",
       kind: "credit_issued",
       recordedBy: "Ada",
+      recordedBySub: "sub-ada",
       proofRef: "credit-replaced-again",
     });
     expect(realizedNet((await ledgerOf(replaced)).entries)).toBe("500.00");
@@ -1052,6 +1068,7 @@ describe("database", () => {
       currency: "USD",
       kind: "credit_issued",
       recordedBy: "Ada",
+      recordedBySub: "sub-ada",
       proofRef: "credit-topped",
     });
     await recordLedgerEntry(sql, {
@@ -1061,6 +1078,8 @@ describe("database", () => {
       currency: "USD",
       kind: "reversed",
       recordedBy: "Ada",
+      recordedBySub: "sub-ada",
+      reason: "Carrier took the credit back",
       reversesEntryId: toppedCredit,
     });
     await recordLedgerEntry(sql, {
@@ -1070,6 +1089,7 @@ describe("database", () => {
       currency: "USD",
       kind: "credit_issued",
       recordedBy: "Ada",
+      recordedBySub: "sub-ada",
       proofRef: "credit-topped-again",
     });
     expect(realizedNet((await ledgerOf(topped)).entries)).toBe("500.00");
@@ -1083,6 +1103,7 @@ describe("database", () => {
       currency: "USD",
       kind: "credit_issued",
       recordedBy: "Ada",
+      recordedBySub: "sub-ada",
       proofRef: "credit-over",
     });
     await recordLedgerEntry(sql, {
@@ -1092,6 +1113,8 @@ describe("database", () => {
       currency: "USD",
       kind: "reversed",
       recordedBy: "Ada",
+      recordedBySub: "sub-ada",
+      reason: "Carrier took the credit back",
       reversesEntryId: overCredit,
     });
     await expect(
@@ -1102,6 +1125,7 @@ describe("database", () => {
         currency: "USD",
         kind: "credit_issued",
         recordedBy: "Ada",
+        recordedBySub: "sub-ada",
         proofRef: "credit-over-again",
       }),
     ).rejects.toThrow("Recorded entries would pass the agreed amount.");
@@ -1347,6 +1371,7 @@ describe("database", () => {
     currency: "USD",
     kind: "credit_issued",
     recordedBy: "Ada",
+    recordedBySub: "sub-ada",
     proofRef: "old-credit",
     });
     const after = await appQuery<{ page_records: unknown }>(`SELECT page_records FROM "ProcessingRun" WHERE id = $1`, [seeded.runId]);
@@ -1391,6 +1416,7 @@ describe("database", () => {
       currency: "USD",
       kind: "credit_issued",
       recordedBy: "Ada",
+      recordedBySub: "sub-ada",
       proofRef: "pre-h1-credit",
     });
     const ledger = await appQuery<{ amount: string }>(`SELECT amount::text AS amount FROM "LedgerEntry" WHERE id = $1`, [entryId]);

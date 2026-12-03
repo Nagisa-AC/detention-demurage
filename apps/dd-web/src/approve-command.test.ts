@@ -13,7 +13,9 @@ import { prepareReport } from "../../dd-worker/src/report/load";
 import { pagesFromFixture, textOf } from "../../dd-worker/src/synthetic-pages";
 import {
   approveFindingAction,
+  recordMoneyAction,
   recordReplyAction,
+  reverseEntryAction,
   sendFindingAction,
   validateFindingAction,
 } from "./app/(signed-in)/customers/finding-status-actions";
@@ -27,12 +29,14 @@ import {
   linkFinding,
   readAuthorization,
   readFindingMismatches,
+  readRecovered,
   reauthorizeFinding,
   recordLedgerEntry,
   transitionFinding,
 } from "./finding-status";
 import { dismissedPieces, loadFindingDetail, readFindingsBoard, staffLines } from "./findings-data";
 import { readBillingChoice, readInvoice, recordApproval, recordBillingParty, type ReviewSql } from "./review-data";
+import { recoveredText } from "./recovered-view";
 import { listInvoices } from "./screen-data";
 import { encodeSession, setCookieReader } from "./session";
 import { insertSettingsVersion } from "./settings";
@@ -198,6 +202,7 @@ describe("approve command", () => {
         currency: "USD",
         kind: "refund_confirmed",
         recordedBy: ADA.name,
+        recordedBySub: "sub-ada",
         proofRef: "Remittance 51",
       });
       expect(await statusOf(statusId)).toBe("realized");
@@ -1073,8 +1078,16 @@ describe("approve command", () => {
       await send(world, accepted.statusId);
       await accept(world, accepted.statusId, "20.00");
       const realize = () => app.query(`UPDATE "FindingStatus" SET status = 'realized' WHERE id = $1`, [accepted.statusId]);
-      const entry = (kind: string) =>
+      // dd_app cannot insert a ledger entry. These are written as the owner to test the status guard alone.
+      await expectDenied(
         app.query(
+          `INSERT INTO "LedgerEntry" (customer_id, finding_status_id, amount, currency, kind, recorded_by, proof_ref)
+           VALUES ($1, $2, 20.00, 'USD', 'refund_confirmed', 'Ada', 'Remittance 44')`,
+          [world.customerId, accepted.statusId],
+        ),
+      );
+      const entry = (kind: string) =>
+        owner.query(
           `INSERT INTO "LedgerEntry" (customer_id, finding_status_id, amount, currency, kind, recorded_by, proof_ref)
            VALUES ($1, $2, 20.00, 'USD', $3, 'Ada', 'Remittance 44')`,
           [world.customerId, accepted.statusId, kind],
@@ -1145,6 +1158,263 @@ describe("approve command", () => {
       expect((await fields()).rows[0]).toEqual(before);
       expect(await authorizationRows(statusId)).toEqual([]);
     });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Workstream 2: money received on a finding
+  // ---------------------------------------------------------------------------
+
+  describe("money received", () => {
+    const initial = { message: "" };
+    const OVER_AGREED = "A qualifying entry cannot exceed the agreed amount.";
+    const PAST_AGREED = "Recorded entries would pass the agreed amount.";
+    const WRONG_CURRENCY = "The entry currency does not match the agreement.";
+    const NO_PROOF = "A qualifying entry needs a proof reference.";
+    const OVER_LEFT = "A reversal cannot exceed the realized total.";
+    const NOT_FOUND = "That finding status was not found.";
+    const NOT_ITS_ENTRY = "A reversal names the entry it undoes.";
+
+    /** An accepted finding at the agreed amount, through the real send and reply steps. */
+    async function acceptedFinding(name: string, agreedAmount: string): Promise<{ world: World; statusId: string; findingId: string }> {
+      const world = await approvedInvoice(name);
+      const found = await approvedFinding(world, "500.00");
+      await send(world, found.statusId);
+      await accept(world, found.statusId, agreedAmount);
+      return { world, ...found };
+    }
+
+    const money = (customerId: string, findingStatusId: string, values: Record<string, string>) =>
+      recordMoneyAction(
+        initial,
+        form({ customerId, findingStatusId, kind: "refund_confirmed", amount: "100.00", currency: "USD", proofRef: "Wire 1", ...values }),
+      );
+    const reverse = (customerId: string, findingStatusId: string, entryId: string, values: Record<string, string>) =>
+      reverseEntryAction(initial, form({ customerId, findingStatusId, entryId, amount: "10.00", reason: "Carrier took it back", ...values }));
+    /** record_ledger_entry called straight as dd_app, with no TypeScript check in front of it. */
+    const direct = (customerId: string, statusId: string, kind: string, amount: string, currency: string, proof: string | null) =>
+      app.query(`SELECT record_ledger_entry($1, $2, $3, $4::numeric, $5, $6, $7, $8) AS id`, [
+        customerId,
+        statusId,
+        kind,
+        amount,
+        currency,
+        proof,
+        ADA.sub,
+        ADA.name,
+      ]);
+    const directReverse = (customerId: string, statusId: string, entryId: string, amount: string, reason: string | null) =>
+      app.query(`SELECT reverse_ledger_entry($1, $2, $3, $4::numeric, $5, $6, $7) AS id`, [
+        customerId,
+        statusId,
+        entryId,
+        amount,
+        reason,
+        ADA.sub,
+        ADA.name,
+      ]);
+    async function entries(statusId: string) {
+      const rows = await owner.query<{
+        id: string;
+        kind: string;
+        amount: string;
+        currency: string;
+        proof_ref: string | null;
+        reason: string | null;
+        recorded_by: string;
+        recorded_by_sub: string | null;
+        reverses_entry_id: string | null;
+      }>(
+        `SELECT id, kind, amount::text AS amount, currency, proof_ref, reason, recorded_by, recorded_by_sub, reverses_entry_id
+         FROM "LedgerEntry" WHERE finding_status_id = $1 ORDER BY created_at, id`,
+        [statusId],
+      );
+      return rows.rows;
+    }
+    async function recovered(customerId: string): Promise<string> {
+      const totals = await readRecovered(sqlOf(app), customerId);
+      return recoveredText(totals.byCustomer.get(customerId) ?? []);
+    }
+
+    it("refuses more than the agreed amount, through the form and in the database as dd_app", async () => {
+      const { world, statusId, findingId } = await acceptedFinding("money-cap", "300.00");
+      expect(await money(world.customerId, statusId, { amount: "300.01" })).toEqual({ message: OVER_AGREED });
+      await expect(direct(world.customerId, statusId, "refund_confirmed", "300.01", "USD", "Wire 1")).rejects.toThrow(OVER_AGREED);
+      expect(await statusOf(statusId)).toBe("accepted");
+      expect(await entries(statusId)).toEqual([]);
+
+      // A split is allowed up to the agreed amount, and no further.
+      expect(await money(world.customerId, statusId, { amount: "200" })).toEqual(initial);
+      expect(await money(world.customerId, statusId, { amount: "100.01", kind: "credit_issued" })).toEqual({ message: PAST_AGREED });
+      await expect(direct(world.customerId, statusId, "credit_issued", "100.01", "USD", "Credit 9")).rejects.toThrow(PAST_AGREED);
+      expect(await money(world.customerId, statusId, { amount: "100", kind: "credit_issued", proofRef: "Credit 9" })).toEqual(initial);
+      expect((await entries(statusId)).map((row) => `${row.kind} ${row.amount}`)).toEqual([
+        "refund_confirmed 200.00",
+        "credit_issued 100.00",
+      ]);
+      // Nothing is left, so the panel offers no form.
+      const detail = await loadFindingDetail(sqlOf(app), world.customerId, findingId);
+      const panel = renderToStaticMarkup(createElement(StatusPanel, { customerId: world.customerId, finding: required(detail) }));
+      expect(panel).toContain("The agreed amount has been recovered in full.");
+      expect(panel).not.toContain("Record money received");
+    });
+
+    it("refuses the wrong currency and a missing proof reference, through the form and in the database as dd_app", async () => {
+      const { world, statusId } = await acceptedFinding("money-currency-proof", "300.00");
+      expect(await money(world.customerId, statusId, { currency: "EUR" })).toEqual({ message: WRONG_CURRENCY });
+      await expect(direct(world.customerId, statusId, "refund_confirmed", "100.00", "EUR", "Wire 1")).rejects.toThrow(WRONG_CURRENCY);
+      await expect(direct(world.customerId, statusId, "refund_confirmed", "100.00", "", "Wire 1")).rejects.toThrow(WRONG_CURRENCY);
+
+      expect(await money(world.customerId, statusId, { proofRef: "" })).toEqual({ message: NO_PROOF });
+      expect(await money(world.customerId, statusId, { proofRef: "   " })).toEqual({ message: NO_PROOF });
+      await expect(direct(world.customerId, statusId, "refund_confirmed", "100.00", "USD", null)).rejects.toThrow(NO_PROOF);
+      await expect(direct(world.customerId, statusId, "refund_confirmed", "100.00", "USD", "  ")).rejects.toThrow(NO_PROOF);
+
+      // Only the three kinds that realize a finding, and not before it is accepted.
+      expect(await money(world.customerId, statusId, { kind: "claimed" })).toEqual({
+        message: "Choose a refund, a credit, or a prepayment reduction.",
+      });
+      await expect(direct(world.customerId, statusId, "claimed", "100.00", "USD", "Wire 1")).rejects.toThrow(
+        "Choose a refund, a credit, or a prepayment reduction.",
+      );
+      const disputed = await approvedFinding(world, "500.00", "ln_2");
+      await send(world, disputed.statusId);
+      expect(await money(world.customerId, disputed.statusId, {})).toEqual({ message: "A finding cannot go from disputed to realized." });
+      await expect(direct(world.customerId, disputed.statusId, "refund_confirmed", "100.00", "USD", "Wire 1")).rejects.toThrow(
+        "A finding cannot go from disputed to realized.",
+      );
+
+      expect(await statusOf(statusId)).toBe("accepted");
+      expect(await entries(statusId)).toEqual([]);
+      expect(await entries(disputed.statusId)).toEqual([]);
+      // A lower-case currency typed in the form is the agreement's currency.
+      expect(await money(world.customerId, statusId, { currency: "usd" })).toEqual(initial);
+    });
+
+    it("moves the finding to Realized on a valid refund, lists it on the panel, and updates the totals", async () => {
+      const { world, statusId, findingId } = await acceptedFinding("money-realize", "500.00");
+      expect(await recovered(world.customerId)).toBe("0.00");
+      const before = await loadFindingDetail(sqlOf(app), world.customerId, findingId);
+      const acceptedPanel = renderToStaticMarkup(createElement(StatusPanel, { customerId: world.customerId, finding: required(before) }));
+      expect(acceptedPanel).toContain("No money recorded yet.");
+      expect(acceptedPanel).toContain("Record money received");
+      expect(acceptedPanel).toContain("Recovered 0.00 USD of 500.00 agreed");
+
+      expect(await money(world.customerId, statusId, { amount: "350", proofRef: "Wire FT-2291" })).toEqual(initial);
+      expect(await statusOf(statusId)).toBe("realized");
+      const [entry] = await entries(statusId);
+      expect(entry).toMatchObject({
+        kind: "refund_confirmed",
+        amount: "350.00",
+        currency: "USD",
+        proof_ref: "Wire FT-2291",
+        recorded_by: ADA.name,
+        recorded_by_sub: ADA.sub,
+        reverses_entry_id: null,
+      });
+      const history = await owner.query<{ actor: string; payload: Record<string, string> }>(
+        `SELECT actor, payload FROM "AuditEvent"
+         WHERE action = 'finding_status' AND payload->>'finding_status_id' = $1 AND payload->>'to' = 'realized'`,
+        [statusId],
+      );
+      expect(history.rows).toEqual([
+        { actor: ADA.name, payload: expect.objectContaining({ from: "accepted", to: "realized", ledger_entry_id: required(entry).id }) },
+      ]);
+      expect(await recovered(world.customerId)).toBe("350.00 USD");
+
+      // A second entry keeps the finding realized and adds to the total. Only the first writes a history row.
+      expect(await money(world.customerId, statusId, { amount: "50.5", kind: "prepayment_reduction_confirmed", proofRef: "Remit 7" })).toEqual(initial);
+      expect(await statusOf(statusId)).toBe("realized");
+      expect(await recovered(world.customerId)).toBe("400.50 USD");
+      const realizedRows = await owner.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM "AuditEvent" WHERE action = 'finding_status' AND payload->>'finding_status_id' = $1 AND payload->>'to' = 'realized'`,
+        [statusId],
+      );
+      expect(realizedRows.rows[0]?.n).toBe(1);
+
+      const after = await loadFindingDetail(sqlOf(app), world.customerId, findingId);
+      const panel = renderToStaticMarkup(createElement(StatusPanel, { customerId: world.customerId, finding: required(after) }));
+      expect(panel).toContain("Refund confirmed: 350.00 USD");
+      expect(panel).toContain("Proof Wire FT-2291. Recorded by Ada, ");
+      expect(panel).toContain("Prepayment reduction confirmed: 50.50 USD");
+      expect(panel).toContain("Recovered 400.50 USD of 500.00 agreed");
+      expect(panel).toContain("Up to 99.50 USD is left under the agreed amount.");
+
+      // The customers list adds every customer's totals per currency.
+      const all = await readRecovered(sqlOf(app));
+      expect(all.byCustomer.get(world.customerId)).toEqual([{ currency: "USD", amount: "400.50" }]);
+      expect(all.all.find((total) => total.currency === "USD")).toBeDefined();
+    });
+
+    it("reverses with a reason up to what is left, keeps every row, and brings the totals back down", async () => {
+      const { world, statusId, findingId } = await acceptedFinding("money-reverse", "500.00");
+      expect(await money(world.customerId, statusId, { amount: "300.00", kind: "credit_issued", proofRef: "Credit note 88" })).toEqual(initial);
+      const [credit] = await entries(statusId);
+      const creditId = required(credit).id;
+
+      expect(await reverse(world.customerId, statusId, creditId, { amount: "300.01" })).toEqual({ message: OVER_LEFT });
+      await expect(directReverse(world.customerId, statusId, creditId, "300.01", "Carrier took it back")).rejects.toThrow(OVER_LEFT);
+      expect(await reverse(world.customerId, statusId, creditId, { reason: "" })).toEqual({ message: "A reversal needs a reason." });
+      await expect(directReverse(world.customerId, statusId, creditId, "10.00", null)).rejects.toThrow("A reversal needs a reason.");
+      expect(await recovered(world.customerId)).toBe("300.00 USD");
+
+      expect(await reverse(world.customerId, statusId, creditId, { amount: "100", reason: "Credit note withdrawn in part" })).toEqual(initial);
+      expect(await recovered(world.customerId)).toBe("200.00 USD");
+      // What is left is 200.00. A second reversal above it is refused, in the form and in the database.
+      expect(await reverse(world.customerId, statusId, creditId, { amount: "200.01" })).toEqual({ message: OVER_LEFT });
+      await expect(directReverse(world.customerId, statusId, creditId, "200.01", "Again")).rejects.toThrow(OVER_LEFT);
+      // A reversal cannot itself be reversed.
+      const reversalId = required((await entries(statusId))[1]).id;
+      await expect(directReverse(world.customerId, statusId, reversalId, "1.00", "Undo the undo")).rejects.toThrow(NOT_ITS_ENTRY);
+
+      expect(await reverse(world.customerId, statusId, creditId, { amount: "200.00", reason: "Carrier reversed the rest" })).toEqual(initial);
+      expect(await recovered(world.customerId)).toBe("0.00 USD");
+      expect(await statusOf(statusId)).toBe("realized");
+      const rows = await entries(statusId);
+      expect(rows.map((row) => [row.kind, row.amount, row.currency, row.reverses_entry_id, row.reason, row.recorded_by_sub])).toEqual([
+        ["credit_issued", "300.00", "USD", null, null, ADA.sub],
+        ["reversed", "100.00", "USD", creditId, "Credit note withdrawn in part", ADA.sub],
+        ["reversed", "200.00", "USD", creditId, "Carrier reversed the rest", ADA.sub],
+      ]);
+
+      const detail = await loadFindingDetail(sqlOf(app), world.customerId, findingId);
+      const panel = renderToStaticMarkup(createElement(StatusPanel, { customerId: world.customerId, finding: required(detail) }));
+      expect(panel).toContain("Credit issued: 300.00 USD");
+      expect(panel).toContain("Reversed 100.00 USD of this entry");
+      expect(panel).toContain("Reason: Credit note withdrawn in part. Recorded by Ada, ");
+      expect(panel).toContain(">Reversed</span>");
+      // Fully reversed: room under the agreement is back, so money can be recorded again.
+      expect(panel).toContain("Up to 500.00 USD is left under the agreed amount.");
+      expect(await money(world.customerId, statusId, { amount: "500.00", proofRef: "Wire 2" })).toEqual(initial);
+      expect(await recovered(world.customerId)).toBe("500.00 USD");
+
+      // Nothing is edited or deleted: dd_app has no update, delete, or insert on the ledger.
+      await expectDenied(app.query(`UPDATE "LedgerEntry" SET amount = 1 WHERE id = $1`, [creditId]));
+      await expectDenied(app.query(`DELETE FROM "LedgerEntry" WHERE id = $1`, [creditId]));
+    });
+
+    it("refuses another customer's finding and entry, through the form and in the database, and keeps totals per customer", async () => {
+      const mine = await acceptedFinding("money-scope-a", "300.00");
+      const theirs = await acceptedFinding("money-scope-b", "300.00");
+      expect(await money(theirs.world.customerId, theirs.statusId, { amount: "100.00" })).toEqual(initial);
+      const [theirEntry] = await entries(theirs.statusId);
+
+      // The customer in the URL is A, the finding is B's.
+      expect(await money(mine.world.customerId, theirs.statusId, {})).toEqual({ message: NOT_FOUND });
+      await expect(direct(mine.world.customerId, theirs.statusId, "refund_confirmed", "100.00", "USD", "Wire 1")).rejects.toThrow(NOT_FOUND);
+      expect(await reverse(mine.world.customerId, theirs.statusId, required(theirEntry).id, {})).toEqual({ message: NOT_FOUND });
+      await expect(directReverse(mine.world.customerId, theirs.statusId, required(theirEntry).id, "10.00", "Wrong")).rejects.toThrow(NOT_FOUND);
+      // A's own finding, naming B's entry.
+      expect(await money(mine.world.customerId, mine.statusId, { amount: "50.00" })).toEqual(initial);
+      expect(await reverse(mine.world.customerId, mine.statusId, required(theirEntry).id, {})).toEqual({ message: NOT_ITS_ENTRY });
+      await expect(directReverse(mine.world.customerId, mine.statusId, required(theirEntry).id, "10.00", "Wrong")).rejects.toThrow(NOT_ITS_ENTRY);
+
+      expect((await entries(theirs.statusId)).map((row) => row.kind)).toEqual(["refund_confirmed"]);
+      expect(await recovered(mine.world.customerId)).toBe("50.00 USD");
+      expect(await recovered(theirs.world.customerId)).toBe("100.00 USD");
+      const onlyMine = await readRecovered(sqlOf(app), mine.world.customerId);
+      expect([...onlyMine.byCustomer.keys()]).toEqual([mine.world.customerId]);
+    });
+
   });
 
   // ---------------------------------------------------------------------------
