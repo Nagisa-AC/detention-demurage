@@ -119,6 +119,12 @@ export function ReviewScreen({
   /** Selects a field and shows the page its value was read from. */
   function select(next: Selection): void {
     setSelection(next);
+    if (next.kind === "lineRow") {
+      // The page the line was read from, when its fields agree on one.
+      const shown = model.lines.find((line) => line.lineId === next.lineId)?.fields[0]?.suggestedPage ?? null;
+      if (shown !== null) showPage(shown);
+      return;
+    }
     const field = next.kind === "element" ? elements.find((element) => element.key === next.key) : fieldOf(model, next);
     const shown = field === undefined || field === null ? null : "suggestedPage" in field ? (field.page ?? field.suggestedPage) : field.page;
     if (shown !== null) showPage(shown);
@@ -126,6 +132,12 @@ export function ReviewScreen({
 
   function jump(target: BlockerTarget): void {
     switch (target.kind) {
+      case "lineRow": {
+        const next: Selection = { kind: "lineRow", lineId: target.lineId };
+        select(next);
+        setScrollTo(selectionId(next));
+        return;
+      }
       case "header":
       case "element":
       case "line": {
@@ -171,8 +183,9 @@ export function ReviewScreen({
           model.blockers.length === 0 ? (
             <StatusPill tone="good">Ready for approval</StatusPill>
           ) : (
+            // The same count as the "Before approval" panel. Readiness still comes from `blockers`.
             <StatusPill tone="warn">
-              {model.blockers.length} {model.blockers.length === 1 ? "item" : "items"} before approval
+              {model.blockerItems.length} {model.blockerItems.length === 1 ? "item" : "items"} before approval
             </StatusPill>
           )
         }
@@ -299,7 +312,7 @@ export function ReviewScreen({
 
 /** The header or line field a selection names, from the model. */
 function fieldOf(model: ScreenModel, selection: Selection | null): (ScreenField & { name: string }) | null {
-  if (selection === null || selection.kind === "element") return null;
+  if (selection === null || selection.kind === "element" || selection.kind === "lineRow") return null;
   if (selection.kind === "header") return model.headers.find((header) => header.field === selection.field) ?? null;
   const line = model.lines.find((item) => item.lineId === selection.lineId);
   return line?.fields.find((item) => item.field === selection.field) ?? null;
@@ -307,6 +320,10 @@ function fieldOf(model: ScreenModel, selection: Selection | null): (ScreenField 
 
 /** The bar's Verify and Correct for a selected header or line field. The commands are the ones the panels sent before. */
 function barField(selection: Selection | null, field: (ScreenField & { name: string }) | null, run: Run, busy: boolean): SelectedField | null {
+  if (selection?.kind === "lineRow") {
+    // A whole line, from a line-currency blocker. Its actions stay on the line in Charge lines.
+    return { label: `Line ${selection.lineId}`, pill: "Currency does not match the invoice", form: null };
+  }
   if (selection === null || selection.kind === "element" || field === null) return null;
   if (selection.kind === "header") {
     const id = `header-${selection.field}`;

@@ -33,12 +33,14 @@ export type Run = (command: unknown) => Promise<boolean>;
 export type Selection =
   | { kind: "element"; key: string }
   | { kind: "header"; field: HeaderField }
-  | { kind: "line"; lineId: string; field: LineField };
+  | { kind: "line"; lineId: string; field: LineField }
+  | { kind: "lineRow"; lineId: string };
 
 /** The id of a field's row, which a "Before approval" row scrolls to. */
 export function selectionId(selection: Selection): string {
   if (selection.kind === "element") return `review-element-${selection.key}`;
   if (selection.kind === "header") return `review-header-${selection.field}`;
+  if (selection.kind === "lineRow") return `review-line-${selection.lineId}`;
   return `review-line-${selection.lineId}-${selection.field}`;
 }
 
@@ -84,12 +86,15 @@ export function BlockerList({ items, onJump }: { items: readonly BlockerItem[]; 
     >
       {items.map((item) =>
         item.target === null ? (
-          <div key={item.message} className={styles.row}>
-            <span className={styles.blockerDot} aria-hidden="true" />
-            <span className={styles.rowText}>{item.message}</span>
+          <div key={item.key} className={`${styles.row} ${styles.rowPlain}`}>
+            <span className={styles.plainDot} aria-hidden="true" />
+            <span className={styles.rowText}>
+              <span className={styles.rowName}>{item.message}</span>
+              <span className={styles.rowSub}>Nothing to open here.</span>
+            </span>
           </div>
         ) : (
-          <button key={item.message} type="button" className={styles.row} onClick={() => onJump(item.target as BlockerTarget)}>
+          <button key={item.key} type="button" className={styles.row} onClick={() => onJump(item.target as BlockerTarget)}>
             <span className={styles.blockerDot} aria-hidden="true" />
             <span className={styles.rowText}>{item.message}</span>
             <span className={styles.rowGo} aria-hidden="true">
@@ -304,7 +309,13 @@ export function LinesPanel({
           liveLineIds={liveLineIds}
           run={run}
           busy={busy}
-          selectedField={selected?.kind === "line" && selected.lineId === line.lineId ? selected.field : null}
+          selectedField={
+            selected?.kind === "line" && selected.lineId === line.lineId
+              ? selected.field
+              : selected?.kind === "lineRow" && selected.lineId === line.lineId
+                ? "line"
+                : null
+          }
           onSelect={(field) => onSelect(line.lineId, field)}
         />
       ))}
@@ -333,7 +344,8 @@ function LineRow({
   liveLineIds: readonly string[];
   run: Run;
   busy: boolean;
-  selectedField: LineField | null;
+  /** The selected field on this line, or "line" when a blocker selected the whole line. */
+  selectedField: LineField | "line" | null;
   onSelect: (field: LineField) => void;
 }) {
   const [expanded, setExpanded] = useState(line.open);
@@ -349,7 +361,12 @@ function LineRow({
   const amount = field("amount");
   const chargeName = charge?.value === "demurrage" ? "Demurrage" : charge?.value === "detention" ? "Detention" : "Charge type not set";
   return (
-    <div className={styles.lineBlock}>
+    <div
+      className={`${styles.lineBlock} ${selectedField === "line" ? styles.lineSelected : ""}`}
+      id={selectionId({ kind: "lineRow", lineId: line.lineId })}
+      tabIndex={-1}
+      aria-current={selectedField === "line" ? "true" : undefined}
+    >
       <button type="button" className={styles.row} aria-expanded={expanded} onClick={() => setExpanded((current) => !current)}>
         <span className={styles.rowText}>
           <span className={`${styles.rowName} ${styles.mono}`}>

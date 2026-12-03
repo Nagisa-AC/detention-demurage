@@ -50,7 +50,8 @@
 
 .page { padding: 22px 32px 40px; }
 
-.reviewPage { padding-bottom: 140px; }
+.reviewPage { position: relative; }
+
 
 .crumb {
   margin: 0 0 4px;
@@ -273,6 +274,24 @@ button.row:focus-visible,
   background: var(--tm-warn-ink);
 }
 
+/* A blocker with nowhere to go: a hollow mark, muted text and no arrow, so it does not read as a link. */
+.rowPlain { color: var(--tm-ink-2); }
+
+.plainDot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border: 1.5px solid var(--tm-mute);
+  border-radius: 50%;
+}
+
+.lineSelected > .row:first-child {
+  background: var(--tm-panel-2);
+  box-shadow: inset 3px 0 0 var(--tm-accent);
+}
+
+.lineBlock:focus-visible { outline: 2px solid var(--tm-focus); outline-offset: -2px; }
+
 .empty { margin: 0; padding: 16px; color: var(--tm-mute); font-size: 13px; }
 
 /* Each charge line's fields sit together under the line. */
@@ -387,12 +406,16 @@ button.row:focus-visible,
 
 /* The decision bar (I06) */
 
+/*
+ * Sticky, not fixed: it stays at the bottom of the window while staff scroll, and at the end of the
+ * page it sits after the content, so a tall bar (a correction form on a phone) never covers the last rows.
+ * The margins take it to the page's edges.
+ */
 .bar {
-  position: fixed;
-  left: 0;
-  right: 0;
+  position: sticky;
   bottom: 0;
   z-index: 20;
+  margin: 24px -32px -40px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -425,6 +448,10 @@ button.row:focus-visible,
 .carrier label { display: inline-flex; align-items: center; gap: 8px; }
 
 .carrier a { color: var(--tm-ink); text-decoration: underline; }
+
+@media (max-width: 1100px) {
+  .bar { margin-left: -16px; margin-right: -16px; }
+}
 
 @media (max-width: 760px) {
   .bar { padding: 12px 16px; }

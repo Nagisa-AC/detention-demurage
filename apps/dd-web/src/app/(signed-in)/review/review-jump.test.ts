@@ -101,8 +101,8 @@ function state(): ReviewState {
   };
 }
 
-function render(): void {
-  const model = screenModel(state());
+function render(input: ReviewState = state()): void {
+  const model = screenModel(input);
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -307,11 +307,122 @@ describe("screen model", () => {
 
   it("gives each blocker its target and keeps the database's order", () => {
     expect(screenModel(state()).blockerItems).toEqual([
-      { message: "Mark page 3 reviewed", target: { kind: "page", page: 3 } },
-      { message: "Add the page this was read from: Billing party", target: { kind: "header", field: "billing_party" } },
-      { message: "Check against the page: Free time start", target: { kind: "element", key: "free_time_start" } },
-      { message: "Add the page this was read from: line ln_1, charge type", target: { kind: "line", lineId: "ln_1", field: "charge" } },
-      { message: "Join or dismiss line pieces: 1", target: { kind: "panel", panel: "pieces", page: 2 } },
+      { key: "page:3", message: "Mark page 3 reviewed", target: { kind: "page", page: 3 } },
+      {
+        key: "header_field:billing_party:no_page",
+        message: "Add the page this was read from: Billing party",
+        target: { kind: "header", field: "billing_party" },
+      },
+      {
+        key: "element_field:free_time_start:ungrounded",
+        message: "Check against the page: Free time start",
+        target: { kind: "element", key: "free_time_start" },
+      },
+      {
+        key: "line_field:ln_1.charge:no_page",
+        message: "Add the page this was read from: line ln_1, charge type",
+        target: { kind: "line", lineId: "ln_1", field: "charge" },
+      },
+      { key: "message:Join or dismiss line pieces: 1", message: "Join or dismiss line pieces: 1", target: { kind: "panel", panel: "pieces", page: 2 } },
     ]);
+  });
+});
+
+describe("review fixes", () => {
+  function plainRows(): string[] {
+    const panel = document.querySelector('[aria-label="Before approval"]');
+    return [...(panel?.querySelectorAll("div") ?? [])]
+      .filter((item) => item.parentElement?.closest("section") === panel && item.querySelector("span") !== null && item.closest("button") === null)
+      .map((item) => item.textContent ?? "");
+  }
+
+  it("gives two fields with the same sentence a row each, and each jumps to its own field", () => {
+    const input = state();
+    input.blockers = [
+      { kind: "header_field", target: "billing_party", status: "needs_reground" },
+      { kind: "header_field", target: "billed_party", status: "needs_reground" },
+      { kind: "invoice_not_extract_v1" },
+      { kind: "page_set_incomplete" },
+    ];
+    render(input);
+    click(blockerButton("Billing party: This invoice was read before the new checks"));
+    expect(document.getElementById("review-header-billing_party")?.getAttribute("aria-pressed")).toBe("true");
+    expect(scrolled).toEqual(["review-header-billing_party"]);
+    click(blockerButton("Billed party: This invoice was read before the new checks"));
+    expect(document.getElementById("review-header-billed_party")?.getAttribute("aria-pressed")).toBe("true");
+    expect(document.getElementById("review-header-billing_party")?.getAttribute("aria-pressed")).toBe("false");
+    expect(scrolled).toEqual(["review-header-billing_party", "review-header-billed_party"]);
+    // The two global blockers share one sentence and have nowhere to go: one plain row, not a button.
+    const plain = plainRows().filter((text) => text.startsWith("This invoice was read before the new checks"));
+    expect(plain).toHaveLength(1);
+    expect(screenModel(input).blockerItems).toHaveLength(3);
+  });
+
+  it("names a line-currency blocker's line and currencies, and jumps to that line", () => {
+    const input = state();
+    const line = input.lines[0];
+    if (line === undefined) throw new Error("no line");
+    line.currency = "EUR";
+    input.blockers = [{ kind: "line_currency", target: "ln_1" }];
+    render(input);
+    const summary = document.querySelector('button[aria-expanded="true"]');
+    if (summary !== null) click(summary);
+    expect(document.querySelector('[role="group"][aria-label="Line ln_1"]')).toBeNull();
+    click(blockerButton("Line ln_1: currency EUR does not match the invoice's USD."));
+    const block = document.getElementById("review-line-ln_1");
+    expect(block?.getAttribute("aria-current")).toBe("true");
+    expect(block?.querySelector('[role="group"]')?.getAttribute("aria-label")).toBe("Line ln_1");
+    expect(scrolled).toEqual(["review-line-ln_1"]);
+    expect(document.activeElement).toBe(block);
+    expect(pdfPage()).toBe("3");
+    expect(bar().textContent).toContain("Selected: Line ln_1");
+  });
+
+  it("shows the same count in the title pill and the panel for two unreviewed pages", () => {
+    const input = state();
+    input.acknowledged = [1];
+    input.blockers = [{ kind: "page_not_acknowledged", pages: [2, 3] }, ...input.blockers.slice(1)];
+    render(input);
+    const rows = document.querySelectorAll('[aria-label="Before approval"] button');
+    expect(rows).toHaveLength(6);
+    expect(document.body.textContent).toContain("6 items before approval");
+    expect(document.querySelector('[aria-label="Before approval"]')?.textContent).toContain("6 items");
+  });
+
+  it("focuses the carrier select from the carrier blocker", () => {
+    const input = state();
+    input.blockers = [{ kind: "carrier_unconfirmed" }];
+    render(input);
+    click(blockerButton("Choose the carrier again"));
+    expect(scrolled).toEqual(["review-carrier"]);
+    expect(document.activeElement?.id).toBe("review-carrier");
+    expect(document.activeElement?.tagName).toBe("SELECT");
+  });
+
+  it("takes an invalid dismissal reference to the Dismissed and removed panel", () => {
+    const input = state();
+    input.decisions = [
+      {
+        seq: 4,
+        kind: "dismiss",
+        occurrenceId: "occ-b",
+        lineId: "ln_9",
+        page: 2,
+        amount: null,
+        basis: "already_counted",
+        basisRef: "ln_9",
+        note: "",
+        reviewerName: "Avery",
+        at: "2026-12-01",
+        targetSeq: null,
+      },
+    ];
+    input.blockers = [{ kind: "dismissal_reference_invalid", seqs: [4] }];
+    render(input);
+    click(blockerButton("A dismissed piece points at a line"));
+    expect(scrolled).toEqual(["review-panel-decisions"]);
+    const panel = document.getElementById("review-panel-decisions");
+    expect(panel?.getAttribute("aria-label")).toBe("Dismissed and removed");
+    expect(document.activeElement).toBe(panel);
   });
 });

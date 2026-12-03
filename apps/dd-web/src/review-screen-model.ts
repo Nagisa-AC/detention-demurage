@@ -1,5 +1,5 @@
 import { HEADER_FIELDS, LINE_FIELDS, type HeaderField, type LineField } from "./review-actions";
-import { LINE_FIELD_NAMES, blockerMessage, fieldLabel, type LabelTone } from "./review-labels";
+import { LINE_FIELD_NAMES, blockerMessage, fieldLabel, targetName, type LabelTone } from "./review-labels";
 import type { Blocker } from "./review-ready";
 import type { FieldView, ReviewState } from "./review-state";
 
@@ -28,11 +28,13 @@ export type BlockerTarget =
   | { kind: "header"; field: HeaderField }
   | { kind: "element"; key: string }
   | { kind: "line"; lineId: string; field: LineField }
+  | { kind: "lineRow"; lineId: string }
   | { kind: "page"; page: number }
   | { kind: "panel"; panel: "lines" | "pieces" | "decisions"; page: number | null }
   | { kind: "carrier" };
 
-export type BlockerItem = { message: string; target: BlockerTarget | null };
+/** One "Before approval" row. `key` is the blocker's identity: two rows never share one. */
+export type BlockerItem = { key: string; message: string; target: BlockerTarget | null };
 
 export type ScreenHeader = ScreenField & { field: HeaderField; name: string };
 
@@ -223,7 +225,7 @@ export function screenModel(state: ReviewState): ScreenModel {
     removed: shownDecisions.filter((decision) => decision.kind === "remove_line"),
     conflicts: state.conflicts,
     blockers: [...new Set(blockers.map(blockerMessage))],
-    blockerItems: blockerItems(blockers, pieces),
+    blockerItems: blockerItems(blockers, pieces, state),
     liveLineIds: live.map((line) => line.lineId),
     carrierUnconfirmed: blockers.some((blocker) => blocker.kind === "carrier_unconfirmed"),
   };
@@ -261,27 +263,55 @@ function sharedPage(pages: readonly (number | null)[]): number | null {
 
 /**
  * The blockers as rows, in the database's order, each with the field, page or panel it names.
- * Rows with the same sentence are shown once, as `blockers` does.
+ * A row's identity is its kind and target (and status, for a field), so two fields with the same
+ * sentence get a row each. Blockers with no target are shown once per sentence, as `blockers` does.
  */
-function blockerItems(blockers: readonly Blocker[], pieces: readonly ScreenPiece[]): BlockerItem[] {
+function blockerItems(blockers: readonly Blocker[], pieces: readonly ScreenPiece[], state: ReviewState): BlockerItem[] {
   const items: BlockerItem[] = [];
   const seen = new Set<string>();
-  const add = (message: string, target: BlockerTarget | null): void => {
-    if (seen.has(message)) return;
-    seen.add(message);
-    items.push({ message, target });
+  const add = (key: string, message: string, target: BlockerTarget | null): void => {
+    if (seen.has(key)) return;
+    seen.add(key);
+    items.push({ key, message, target });
   };
   for (const blocker of blockers) {
-    if (blocker.kind === "page_not_acknowledged") {
-      for (const page of blocker.pages ?? []) add(`Mark page ${page} reviewed`, { kind: "page", page });
+    const pages = blocker.kind === "page_not_acknowledged" ? (blocker.pages ?? []) : [];
+    if (pages.length > 0) {
+      for (const page of pages) add(`page:${page}`, `Mark page ${page} reviewed`, { kind: "page", page });
       continue;
     }
-    add(blockerMessage(blocker), blockerTarget(blocker, pieces));
+    const message = itemMessage(blocker, state);
+    const key =
+      blocker.target === undefined
+        ? `message:${message}`
+        : FIELD_KINDS.has(blocker.kind)
+          ? `${blocker.kind}:${blocker.target}:${blocker.status ?? ""}`
+          : `${blocker.kind}:${blocker.target}`;
+    add(key, message, blockerTarget(blocker, pieces, state));
   }
   return items;
 }
 
-function blockerTarget(blocker: Blocker, pieces: readonly ScreenPiece[]): BlockerTarget | null {
+const FIELD_KINDS = new Set<Blocker["kind"]>(["header_field", "element_field", "line_field"]);
+
+/** The blocker's sentence, naming the field or line when the shared sentence does not. */
+function itemMessage(blocker: Blocker, state: ReviewState): string {
+  if (blocker.kind === "line_currency" && blocker.target !== undefined) {
+    const line = state.lines.find((item) => item.lineId === blocker.target);
+    const invoice = state.headers.currency.value;
+    return line === undefined
+      ? `Line ${blocker.target}: its currency does not match the invoice's ${invoice}.`
+      : `Line ${blocker.target}: currency ${line.currency} does not match the invoice's ${invoice}.`;
+  }
+  const message = blockerMessage(blocker);
+  if (FIELD_KINDS.has(blocker.kind) && (blocker.status === "needs_reground" || blocker.status === "malformed" || blocker.status === "bad_page")) {
+    const name = targetName(blocker.kind, blocker.target);
+    return `${name.charAt(0).toUpperCase()}${name.slice(1)}: ${message}`;
+  }
+  return message;
+}
+
+function blockerTarget(blocker: Blocker, pieces: readonly ScreenPiece[], state: ReviewState): BlockerTarget | null {
   const target = blocker.target;
   switch (blocker.kind) {
     case "header_field":
@@ -299,6 +329,10 @@ function blockerTarget(blocker: Blocker, pieces: readonly ScreenPiece[]): Blocke
         ? { kind: "line", lineId: target.slice(0, dot), field: field as LineField }
         : null;
     }
+    case "line_currency":
+      return target === undefined || !state.lines.some((line) => line.lineId === target && !line.retired)
+        ? null
+        : { kind: "lineRow", lineId: target };
     case "no_live_lines":
       return { kind: "panel", panel: "lines", page: null };
     case "fragment_unresolved":
