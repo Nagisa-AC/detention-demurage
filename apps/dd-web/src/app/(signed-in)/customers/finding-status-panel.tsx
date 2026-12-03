@@ -1,11 +1,13 @@
-import { realizedNet, reversalRoom } from "dd-core";
-import type { LedgerEntryView, ReplyView } from "../../../finding-status";
+import { newYorkDate, realizedNet, reversalRoom } from "dd-core";
+import { CHANNEL_NAMES } from "../../../delivery-input";
+import type { DeliveryView, LedgerEntryView, ReplyView, SentView } from "../../../finding-status";
 import type { FindingDetail } from "../../../findings-data";
 import { MONEY_KIND_NAMES } from "../../../recovered-view";
 import { formatAmount } from "../../../review-format";
 import { formatSavedAt } from "../../../settings";
 import {
   ApproveFindingForm,
+  DeliveryRecordForm,
   DropFindingForm,
   ReauthorizeForm,
   RecordMoneyForm,
@@ -47,6 +49,8 @@ export function StatusPanel({ customerId, finding }: { customerId: string; findi
     id: send.id,
     label: `${amount(send.amount, send.currency)}, sent ${formatSavedAt(send.at)} by ${send.byName}`,
   }));
+  const today = newYorkDate();
+  const recipient = finding.disputeContact ?? "";
   return (
     <section className="panel">
       <div className="ph">
@@ -62,10 +66,15 @@ export function StatusPanel({ customerId, finding }: { customerId: string; findi
       {view.state === "changed" && view.latestAmount !== null ? (
         <p className="why-body">The latest checks find {amount(view.latestAmount)}.</p>
       ) : null}
-      {sends.map((send) => (
-        <p key={send.id} className="why-body">
-          {send.label}.
-        </p>
+      {view.sends.map((send, index) => (
+        <SendDeliveries
+          key={send.id}
+          ids={ids}
+          send={send}
+          label={sends[index]?.label ?? ""}
+          recipient={recipient}
+          today={today}
+        />
       ))}
       {view.reply === null ? null : <ReplyLines reply={view.reply} sends={sends} amount={amount} />}
       {status === "accepted" || status === "realized" || view.ledger.length > 0 ? (
@@ -73,7 +82,7 @@ export function StatusPanel({ customerId, finding }: { customerId: string; findi
       ) : null}
       {status === "identified" ? <ValidateFindingForm {...ids} /> : null}
       {status === "validated" ? <ApproveFindingForm {...ids} runId={finding.runId} choices={finding.approveChoices} /> : null}
-      {canSend ? <SendFindingForm {...ids} again={status === "disputed"} /> : null}
+      {canSend ? <SendFindingForm {...ids} again={status === "disputed"} recipient={recipient} today={today} /> : null}
       {status === "disputed" && sends.length > 0 ? <RecordReplyForm {...ids} sends={sends} /> : null}
       {view.state === "changed" && view.latestRunId !== null && ["approved", "disputed", "rejected"].includes(status) ? (
         <ReauthorizeForm customerId={customerId} findingStatusId={findingStatusId} runId={view.latestRunId} />
@@ -83,6 +92,95 @@ export function StatusPanel({ customerId, finding }: { customerId: string; findi
       ) : null}
     </section>
   );
+}
+
+/**
+ * One send and how it was delivered: every delivery record newest first, with who recorded it and when.
+ * A correction is its own row and names the record it corrects; the corrected record stays and is marked.
+ */
+function SendDeliveries({
+  ids,
+  send,
+  label,
+  recipient,
+  today,
+}: {
+  ids: { customerId: string; findingStatusId: string };
+  send: SentView;
+  label: string;
+  recipient: string;
+  today: string;
+}) {
+  const corrected = new Set(send.deliveries.map((delivery) => delivery.correctsId).filter((id) => id !== null));
+  const byId = new Map(send.deliveries.map((delivery) => [delivery.id, delivery]));
+  return (
+    <div className="send-deliveries">
+      <p className="why-body">{label}.</p>
+      {send.deliveries.length === 0 ? (
+        <div className="row">
+          <span className="l">Not recorded as delivered.</span>
+          <span className="st warn">No delivery record</span>
+        </div>
+      ) : null}
+      {send.deliveries.map((delivery) => (
+        <div key={delivery.id}>
+          <div className="row">
+            <span className="l">
+              {deliveryLine(delivery)}
+              <span className="s">
+                {deliveryDetail(delivery, delivery.correctsId === null ? undefined : byId.get(delivery.correctsId))}
+              </span>
+            </span>
+            {corrected.has(delivery.id) ? <span className="st warn">Corrected</span> : null}
+            {delivery.correctsId === null ? null : <span className="st">Correction</span>}
+          </div>
+          <DeliveryRecordForm
+            key={`${delivery.id}-${send.deliveries.length}`}
+            {...ids}
+            findingSubmissionId={send.id}
+            correctsId={delivery.id}
+            defaults={{
+              channel: delivery.channel,
+              recipient: delivery.recipient,
+              sentOn: delivery.sentOn,
+              reference: delivery.reference,
+              note: delivery.note ?? "",
+            }}
+            today={today}
+          />
+        </div>
+      ))}
+      {send.deliveries.length === 0 ? (
+        <DeliveryRecordForm
+          key={`${send.id}-new`}
+          {...ids}
+          findingSubmissionId={send.id}
+          defaults={{ recipient, sentOn: today }}
+          today={today}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+/** "Email to disputes@carrier.example on 2026-12-03, reference Re: SYN-1008". */
+function deliveryLine(delivery: DeliveryView): string {
+  const channel = CHANNEL_NAMES[delivery.channel] ?? delivery.channel;
+  return `${channel} to ${delivery.recipient} on ${delivery.sentOn}, reference ${delivery.reference}`;
+}
+
+function deliveryDetail(delivery: DeliveryView, corrects: DeliveryView | undefined): string {
+  const parts = [];
+  if (delivery.correctsId !== null) {
+    parts.push(
+      corrects === undefined
+        ? "Corrects an earlier record."
+        : `Corrects the record by ${corrects.byName}, ${formatSavedAt(corrects.at)}.`,
+    );
+  }
+  if (delivery.note !== null) parts.push(`Note: ${delivery.note}.`);
+  parts.push(`Recorded by ${delivery.byName}, ${formatSavedAt(delivery.at)}.`);
+  return parts.join(" ");
 }
 
 /** The recorded reply: the agreed amount for an acceptance, the reference, who recorded it and when, and the send it answers. */

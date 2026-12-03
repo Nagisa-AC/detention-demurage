@@ -154,6 +154,7 @@ function finding(): FindingDetail {
     findingStatusId: null,
     authorization: null,
     approveChoices: [],
+    disputeContact: null,
   };
 }
 

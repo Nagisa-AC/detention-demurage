@@ -133,6 +133,8 @@ export type FindingDetail = {
    * picked the way set_finding_authorization picks it. This page's convention comes first.
    */
   approveChoices: ApproveChoice[];
+  /** The invoice's dispute contact as read, to pre-fill a delivery record's recipient. Null when none was read. */
+  disputeContact: string | null;
 };
 
 export type ApproveChoice = { convention: "day0" | "day1"; amount: string; currency: string };
@@ -302,6 +304,7 @@ export async function loadFindingDetail(sql: ReviewSql, customerId: string, find
   const approved = approval.rows[0]?.approved === true;
   const linesApproved = approved;
   const inputs = inputsOf(finding, elements.rows, lines.rows, decisions, approved, linesApproved);
+  const contact = elements.rows.find((element) => element.element_key === "dispute_contact" && element.state === "present");
   const page = citedPage(finding, row.page_count);
   const run = parseRun(row.page_records);
   return {
@@ -343,6 +346,7 @@ export async function loadFindingDetail(sql: ReviewSql, customerId: string, find
       row.finding_status_id === null
         ? []
         : await approveChoices(sql, customerId, row.processing_run_id, row.finding_status_id, finding.convention),
+    disputeContact: contact?.value?.trim() || contact?.text?.trim() || null,
   };
 }
 

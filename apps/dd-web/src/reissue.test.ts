@@ -27,6 +27,7 @@ import { saveReissueChoice } from "./reissue";
 import { saveUnpaidMark } from "./unpaid";
 import type { ReviewSql } from "./review-data";
 import { runCustomerChecks, setAfterInputsLoadedForTests, type RulesSummary } from "./rules-run";
+import { TEST_DELIVERY } from "./test-delivery";
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = path.resolve(webRoot, "../..");
@@ -72,7 +73,7 @@ describe("reissue links", () => {
     await owner.query(`TRUNCATE TABLE
       "InvoiceUnpaid", "InvoiceReissue", "DocumentConflict", "ContainerEvent", "EvidenceTrip", "Evidence",
       "ChargeAllocation", "ContainerTrip", "Shipment",
-      "FindingSubmission", "FindingAuthorization", "PageAcknowledgement", "ElementConflictPick", "HeaderFieldEvent",
+      "FindingDelivery", "FindingSubmission", "FindingAuthorization", "PageAcknowledgement", "ElementConflictPick", "HeaderFieldEvent",
       "ReportExport", "Finding", "FindingStatus", "ProcessingRun",
       "ChargeLineVersion", "ChargeLineOrigin", "ElementValueVersion", "ElementValueOrigin",
       "ChargeLine", "ElementValue", "Invoice",
@@ -377,6 +378,7 @@ describe("reissue links", () => {
     );
     await expect(
       disputeFromSendGate(sqlOf(app), {
+        delivery: TEST_DELIVERY,
         customerId: world.customerId,
         findingStatusId: randomUUID(),
         actor: "Send gate",
@@ -476,6 +478,7 @@ describe("reissue links", () => {
       await holder.query("BEGIN");
       await holder.query(`SELECT eligibility_revision FROM "Customer" WHERE id = $1 FOR UPDATE`, [ready.customerId]);
       const pending = disputeFromSendGate(sqlOf(sender), {
+        delivery: TEST_DELIVERY,
         customerId: ready.customerId,
         findingStatusId: ready.statusId,
         actor: "Send gate",
@@ -519,6 +522,7 @@ describe("reissue links", () => {
       const submissionId = await insertSubmission(ready.customerId);
       await holder.query("BEGIN");
       const pending = disputeFromSendGate(sqlOf(sender), {
+        delivery: TEST_DELIVERY,
         customerId: ready.customerId,
         findingStatusId: ready.statusId,
         actor: "Send gate",
@@ -870,6 +874,7 @@ async function authorizeFinding(customerId: string, statusId: string): Promise<v
 
 async function sendFinding(customerId: string, statusId: string): Promise<void> {
   await disputeFromSendGate(sqlOf(app), {
+    delivery: TEST_DELIVERY,
     customerId,
     findingStatusId: statusId,
     actor: "Send gate",

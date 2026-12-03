@@ -1,9 +1,10 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { FindingStatusError } from "dd-core";
+import { FindingStatusError, newYorkDate } from "dd-core";
 import { normalizeAmount } from "../../../amount-input";
-import { disputeFromSendGate, reauthorizeFinding, recordLedgerEntry, transitionFinding } from "../../../finding-status";
+import { parseDelivery } from "../../../delivery-input";
+import { disputeFromSendGate, reauthorizeFinding, recordDelivery, recordLedgerEntry, transitionFinding } from "../../../finding-status";
 import { withReviewDb } from "../../../review-data";
 import { ReviewerRequired, SIGN_IN_AGAIN, requireSession, reviewerOf, type Reviewer } from "../../../session";
 
@@ -59,7 +60,10 @@ export async function approveFindingAction(
   );
 }
 
-/** Send an approved or rejected finding, or send a disputed one again after it was authorized again. */
+/**
+ * Send an approved or rejected finding, or send a disputed one again after it was authorized again, with how
+ * and where staff sent it by hand. record_finding_send_delivery saves the send and its delivery record together.
+ */
 export async function sendFindingAction(
   _previous: FindingStatusFormState,
   formData: FormData,
@@ -68,7 +72,39 @@ export async function sendFindingAction(
   if (reviewer === null) return { message: SIGN_IN_AGAIN };
   const ids = statusIds(formData);
   if (ids === null) return { message: NOT_SAVED };
-  return save(ids.customerId, (sql) => disputeFromSendGate(sql, { ...ids, actor: reviewer.name, sub: reviewer.sub }));
+  const parsed = deliveryOf(formData);
+  if (!parsed.ok) return { message: parsed.message };
+  return save(ids.customerId, (sql) =>
+    disputeFromSendGate(sql, { ...ids, actor: reviewer.name, sub: reviewer.sub, delivery: parsed.delivery }),
+  );
+}
+
+/**
+ * Record how an existing send was delivered, for a send made before delivery records, or correct an earlier
+ * record. A correction is a new row naming the one it corrects. Nothing is overwritten.
+ */
+export async function recordDeliveryAction(
+  _previous: FindingStatusFormState,
+  formData: FormData,
+): Promise<FindingStatusFormState> {
+  const reviewer = await reviewerFor("/customers/finding/delivery");
+  if (reviewer === null) return { message: SIGN_IN_AGAIN };
+  const ids = statusIds(formData);
+  const findingSubmissionId = text(formData, "findingSubmissionId");
+  const correctsId = text(formData, "correctsId");
+  if (ids === null || !UUID.test(findingSubmissionId)) return { message: NOT_SAVED };
+  if (correctsId !== "" && !UUID.test(correctsId)) return { message: NOT_SAVED };
+  const parsed = deliveryOf(formData);
+  if (!parsed.ok) return { message: parsed.message };
+  return save(ids.customerId, async (sql) => {
+    await recordDelivery(sql, {
+      ...ids,
+      findingSubmissionId,
+      delivery: parsed.delivery,
+      ...(correctsId === "" ? {} : { correctsId }),
+      recorder: reviewer,
+    });
+  });
 }
 
 /** Record the carrier's reply to one send: accepted with the agreed amount, or rejected. */
@@ -247,6 +283,19 @@ function statusIds(formData: FormData): { customerId: string; findingStatusId: s
   const findingStatusId = text(formData, "findingStatusId");
   if (!UUID.test(customerId) || !UUID.test(findingStatusId)) return null;
   return { customerId, findingStatusId };
+}
+
+function deliveryOf(formData: FormData) {
+  return parseDelivery(
+    {
+      channel: text(formData, "channel"),
+      recipient: text(formData, "recipient"),
+      sentOn: text(formData, "sentOn"),
+      reference: text(formData, "reference"),
+      note: text(formData, "note"),
+    },
+    newYorkDate(),
+  );
 }
 
 function text(formData: FormData, key: string): string {

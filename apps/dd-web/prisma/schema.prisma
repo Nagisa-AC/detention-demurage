@@ -934,3 +934,29 @@ model FindingSubmission {
   @@index([findingStatusId])
   @@map("FindingSubmission")
 }
+
+/// How and where one send was delivered by hand. Append-only, written by record_finding_delivery and
+/// record_finding_send_delivery. Tied to (finding_submission_id, customer_id, finding_status_id) by a
+/// foreign key in the migration. A correction is a new row whose correctsId names the row it corrects.
+model FindingDelivery {
+  id                  String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId          String   @map("customer_id") @db.Uuid
+  findingStatusId     String   @map("finding_status_id") @db.Uuid
+  findingSubmissionId String   @map("finding_submission_id") @db.Uuid
+  /// email, carrier_portal, mail, or other.
+  channel             String
+  recipient           String
+  sentOn              DateTime @map("sent_on") @db.Date
+  reference           String
+  note                String?
+  correctsId          String?  @map("corrects_id") @db.Uuid
+  /// The staff Cognito sub, next to the name.
+  recordedBy          String   @map("recorded_by")
+  recordedByName      String   @map("recorded_by_name")
+  recordedAt          DateTime @default(now()) @map("recorded_at") @db.Timestamptz(6)
+
+  @@index([customerId])
+  @@index([findingSubmissionId])
+  @@index([findingStatusId])
+  @@map("FindingDelivery")
+}
