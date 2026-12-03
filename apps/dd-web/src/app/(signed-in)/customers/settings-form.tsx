@@ -1,6 +1,7 @@
 "use client";
 
 import { useId, useState, type ReactNode } from "react";
+import { Button } from "ui";
 import { useKeptForm } from "../kept-form";
 import type { CustomerConfig } from "dd-core";
 import type { SettingsProblem } from "../../../settings";
@@ -19,6 +20,7 @@ import {
   type SettingsDraft,
   type TermDraft,
 } from "../../../settings-draft";
+import styles from "./customers.module.css";
 import { saveSettings, type SettingsFormState } from "./save-settings";
 
 const initial: SettingsFormState = { message: "", problems: [] };
@@ -56,34 +58,33 @@ export function SettingsForm({
   }
 
   return (
-    <form className="settings-form" {...form}>
+    <form className={styles.form} {...form}>
       <input type="hidden" name="customerId" value={customerId} />
       <input type="hidden" name="draft" value={JSON.stringify(draft)} />
-      <div className="settings-toolbar">
-        <button
-          type="button"
-          className="btn"
+      <div className={styles.toolbar}>
+        <Button
+          variant="secondary"
           aria-pressed={yaml}
           onClick={() => setYaml((open) => !open)}
         >
           {yaml ? "Back to the form" : "View as YAML"}
-        </button>
-        <p className="help">Saving stores a new version and keeps the current one.</p>
+        </Button>
+        <p className={styles.help}>Saving stores a new version and keeps the current one.</p>
       </div>
       {yaml ? (
-        <div className="fld">
+        <div className={styles.fld}>
           <label htmlFor={`${base}-yaml`}>YAML</label>
           <textarea id={`${base}-yaml`} readOnly spellCheck={false} value={settingsYaml(draft)} />
-          <p className="help">Reference only. Edit the form, then save.</p>
+          <p className={styles.help}>Reference only. Edit the form, then save.</p>
         </div>
       ) : (
         <>
-          <section className="settings-section" aria-labelledby={`${base}-engagement`}>
+          <section className={styles.section} aria-labelledby={`${base}-engagement`}>
             <h3 id={`${base}-engagement`}>Engagement</h3>
             <Field id={`${base}-id`} label="Customer ID" help="Permanent. Settings always use this id.">
-              <input id={`${base}-id`} className="mono" value={draft.configId} readOnly />
+              <input id={`${base}-id`} className={styles.mono} value={draft.configId} readOnly />
             </Field>
-            <div className="field-row">
+            <div className={styles.fieldRow}>
               <Field id={`${base}-name`} label="Name" error={take("name")}>
                 <input
                   id={`${base}-name`}
@@ -112,7 +113,7 @@ export function SettingsForm({
                 />
               </Field>
             </div>
-            <div className="field-row">
+            <div className={styles.fieldRow}>
               <Field
                 id={`${base}-billed`}
                 label="Billed as (deprecated)"
@@ -141,38 +142,7 @@ export function SettingsForm({
                 </Field>
               ) : null}
             </div>
-            <h3>Authorization</h3>
-            <Field id={`${base}-document`} label="Document name" error={take("authorization.document")}>
-              <input
-                id={`${base}-document`}
-                value={draft.document}
-                aria-invalid={take("authorization.document") !== ""}
-                autoComplete="off"
-                onChange={(event) => setDraft({ ...draft, document: event.target.value })}
-              />
-            </Field>
-            <div className="field-row">
-              <Field id={`${base}-signed`} label="Signed on" error={take("authorization.signed_on")}>
-                <input
-                  id={`${base}-signed`}
-                  type="date"
-                  value={draft.signedOn}
-                  aria-invalid={take("authorization.signed_on") !== ""}
-                  onChange={(event) => setDraft({ ...draft, signedOn: event.target.value })}
-                />
-              </Field>
-              <Field id={`${base}-until`} label="Valid until" error={take("authorization.valid_until")}>
-                <input
-                  id={`${base}-until`}
-                  type="date"
-                  value={draft.validUntil}
-                  aria-invalid={take("authorization.valid_until") !== ""}
-                  onChange={(event) => setDraft({ ...draft, validUntil: event.target.value })}
-                />
-              </Field>
-            </div>
-            <p className="help">Carriers covered are the list in Carriers.</p>
-            <div className="field-row">
+            <div className={styles.fieldRow}>
               <Field
                 id={`${base}-retention`}
                 label="Retention days"
@@ -198,22 +168,55 @@ export function SettingsForm({
               <input id={`${base}-real`} value={draft.acceptsRealDocuments ? "On" : "Off"} readOnly />
             </Field>
           </section>
-          <section className="settings-section" aria-labelledby={`${base}-carriers`}>
-            <div className="repeat-head">
+          <section className={styles.section} aria-labelledby={`${base}-authorization`}>
+            <h3 id={`${base}-authorization`}>Authorization</h3>
+            <Field id={`${base}-document`} label="Document name" error={take("authorization.document")}>
+              <input
+                id={`${base}-document`}
+                value={draft.document}
+                aria-invalid={take("authorization.document") !== ""}
+                autoComplete="off"
+                onChange={(event) => setDraft({ ...draft, document: event.target.value })}
+              />
+            </Field>
+            <div className={styles.fieldRow}>
+              <Field id={`${base}-signed`} label="Signed on" error={take("authorization.signed_on")}>
+                <input
+                  id={`${base}-signed`}
+                  type="date"
+                  value={draft.signedOn}
+                  aria-invalid={take("authorization.signed_on") !== ""}
+                  onChange={(event) => setDraft({ ...draft, signedOn: event.target.value })}
+                />
+              </Field>
+              <Field id={`${base}-until`} label="Valid until" error={take("authorization.valid_until")}>
+                <input
+                  id={`${base}-until`}
+                  type="date"
+                  value={draft.validUntil}
+                  aria-invalid={take("authorization.valid_until") !== ""}
+                  onChange={(event) => setDraft({ ...draft, validUntil: event.target.value })}
+                />
+              </Field>
+            </div>
+            <p className={styles.help}>Carriers covered are the list in Carriers.</p>
+          </section>
+          <section className={styles.section} aria-labelledby={`${base}-carriers`}>
+            <div className={styles.repeatHead}>
               <h3 id={`${base}-carriers`}>Carriers</h3>
-              <button type="button" className="btn" onClick={() => setDraft(addCarrier(draft))}>
+              <Button variant="secondary" onClick={() => setDraft(addCarrier(draft))}>
                 Add carrier
-              </button>
+              </Button>
             </div>
             <SectionErrors
               problems={problems}
               paths={["authorization.covers", "billing_parties.pursue", "billing_parties.do_not_pursue"]}
               shown={shown}
             />
-            {draft.carriers.length === 0 ? <p className="help">No carriers yet.</p> : null}
+            {draft.carriers.length === 0 ? <p className={styles.help}>No carriers yet.</p> : null}
             {draft.carriers.map((carrier, index) => (
-              <div className="repeat" key={`carrier-${index}`}>
-                <div className="field-row">
+              <div className={styles.repeat} key={`carrier-${index}`}>
+                <div className={styles.fieldRow}>
                   <Field
                     id={`${base}-carrier-${index}`}
                     label="Carrier"
@@ -221,7 +224,7 @@ export function SettingsForm({
                   >
                     <input
                       id={`${base}-carrier-${index}`}
-                      className="mono"
+                      className={styles.mono}
                       value={carrier.id}
                       spellCheck={false}
                       autoComplete="off"
@@ -281,30 +284,30 @@ export function SettingsForm({
                     </select>
                   </Field>
                 </div>
-                <button type="button" className="btn" onClick={() => setDraft(removeCarrier(draft, index))}>
+                <Button variant="secondary" onClick={() => setDraft(removeCarrier(draft, index))}>
                   Remove carrier
-                </button>
+                </Button>
               </div>
             ))}
           </section>
-          <section className="settings-section" aria-labelledby={`${base}-terms`}>
-            <div className="repeat-head">
+          <section className={styles.section} aria-labelledby={`${base}-terms`}>
+            <div className={styles.repeatHead}>
               <h3 id={`${base}-terms`}>Contract terms</h3>
-              <button type="button" className="btn" onClick={() => setDraft(addTerm(draft))}>
+              <Button variant="secondary" onClick={() => setDraft(addTerm(draft))}>
                 Add contract term
-              </button>
+              </Button>
             </div>
             <SectionErrors problems={problems} paths={["contract_terms", "store_contract_terms"]} shown={shown} />
-            {draft.terms.length === 0 ? <p className="help">No contract terms.</p> : null}
+            {draft.terms.length === 0 ? <p className={styles.help}>No contract terms.</p> : null}
             {draft.terms.map((term, termIndex) => (
-              <div className="repeat" key={`term-${termIndex}`}>
-                <div className="repeat-head">
+              <div className={styles.repeat} key={`term-${termIndex}`}>
+                <div className={styles.repeatHead}>
                   <h3>{term.billingParty === "" ? `Term ${termIndex + 1}` : term.billingParty}</h3>
-                  <button type="button" className="btn" onClick={() => setDraft(removeTerm(draft, termIndex))}>
+                  <Button variant="secondary" onClick={() => setDraft(removeTerm(draft, termIndex))}>
                     Remove term
-                  </button>
+                  </Button>
                 </div>
-                <div className="field-row">
+                <div className={styles.fieldRow}>
                   <Field
                     id={`${base}-party-${termIndex}`}
                     label="Carrier"
@@ -312,7 +315,7 @@ export function SettingsForm({
                   >
                     <input
                       id={`${base}-party-${termIndex}`}
-                      className="mono"
+                      className={styles.mono}
                       value={term.billingParty}
                       spellCheck={false}
                       autoComplete="off"
@@ -327,7 +330,7 @@ export function SettingsForm({
                   >
                     <input
                       id={`${base}-contract-${termIndex}`}
-                      className="mono"
+                      className={styles.mono}
                       value={term.serviceContract}
                       spellCheck={false}
                       autoComplete="off"
@@ -354,7 +357,7 @@ export function SettingsForm({
                     </select>
                   </Field>
                 </div>
-                <fieldset className="choice">
+                <fieldset className={styles.choice}>
                   <legend>What does this save do?</legend>
                   <label>
                     <input
@@ -374,11 +377,11 @@ export function SettingsForm({
                     />
                     Fix a mistake in these terms
                   </label>
-                  <p className="help">
+                  <p className={styles.help}>
                     A date change starts a new version. A correction keeps these dates, and the previous version stays on file as superseded.
                   </p>
                 </fieldset>
-                <div className="field-row">
+                <div className={styles.fieldRow}>
                   <Field
                     id={`${base}-from-${termIndex}`}
                     label="Valid from"
@@ -406,8 +409,8 @@ export function SettingsForm({
                     />
                   </Field>
                 </div>
-                <p className="help">Valid from is the first day these terms apply. To change a number, set this to the day the change starts. Leave valid to empty when the terms have no end date.</p>
-                <div className="field-row">
+                <p className={styles.help}>Valid from is the first day these terms apply. To change a number, set this to the day the change starts. Leave valid to empty when the terms have no end date.</p>
+                <div className={styles.fieldRow}>
                   <Field
                     id={`${base}-demurrage-days-${termIndex}`}
                     label="Demurrage free days"
@@ -437,7 +440,7 @@ export function SettingsForm({
                     />
                   </Field>
                 </div>
-                <div className="field-row">
+                <div className={styles.fieldRow}>
                   <Field
                     id={`${base}-detention-days-${termIndex}`}
                     label="Detention free days"
@@ -467,17 +470,17 @@ export function SettingsForm({
                     />
                   </Field>
                 </div>
-                <div className="repeat-head">
+                <div className={styles.repeatHead}>
                   <h3>Rate tiers</h3>
-                  <button type="button" className="btn" onClick={() => setDraft(addRate(draft, termIndex))}>
+                  <Button variant="secondary" onClick={() => setDraft(addRate(draft, termIndex))}>
                     Add rate tier
-                  </button>
+                  </Button>
                 </div>
                 {term.rates.map((rate, rateIndex) => {
                   const prefix = `contract_terms.${termIndex}.rates.${rateIndex}`;
                   return (
-                    <div className="repeat" key={`rate-${termIndex}-${rateIndex}`}>
-                      <div className="field-row">
+                    <div className={styles.repeat} key={`rate-${termIndex}-${rateIndex}`}>
+                      <div className={styles.fieldRow}>
                         <Field id={`${base}-charge-${termIndex}-${rateIndex}`} label="Charge" error={take(`${prefix}.charge`)}>
                           <select
                             id={`${base}-charge-${termIndex}-${rateIndex}`}
@@ -494,7 +497,7 @@ export function SettingsForm({
                         <Field id={`${base}-currency-${termIndex}-${rateIndex}`} label="Currency" error={take(`${prefix}.currency`)}>
                           <input
                             id={`${base}-currency-${termIndex}-${rateIndex}`}
-                            className="mono"
+                            className={styles.mono}
                             value={rate.currency}
                             spellCheck={false}
                             autoComplete="off"
@@ -505,7 +508,7 @@ export function SettingsForm({
                           />
                         </Field>
                       </div>
-                      <div className="field-row">
+                      <div className={styles.fieldRow}>
                         <Field id={`${base}-from-day-${termIndex}-${rateIndex}`} label="From day" error={take(`${prefix}.from_day`)}>
                           <input
                             id={`${base}-from-day-${termIndex}-${rateIndex}`}
@@ -541,7 +544,7 @@ export function SettingsForm({
                       <Field id={`${base}-rate-${termIndex}-${rateIndex}`} label="Rate" error={take(`${prefix}.per_day`)} help="Two decimals, such as 150.00.">
                         <input
                           id={`${base}-rate-${termIndex}-${rateIndex}`}
-                          className="mono"
+                          className={styles.mono}
                           value={rate.perDay}
                           inputMode="decimal"
                           spellCheck={false}
@@ -552,9 +555,9 @@ export function SettingsForm({
                           }
                         />
                       </Field>
-                      <button type="button" className="btn" onClick={() => setDraft(removeRate(draft, termIndex, rateIndex))}>
+                      <Button variant="secondary" onClick={() => setDraft(removeRate(draft, termIndex, rateIndex))}>
                         Remove rate tier
-                      </button>
+                      </Button>
                     </div>
                   );
                 })}
@@ -563,12 +566,12 @@ export function SettingsForm({
           </section>
         </>
       )}
-      {saved ? <p className="ok">{state.message}</p> : null}
-      {!saved && state.message !== "" ? <p className="err">{state.message}</p> : null}
+      {saved ? <p className={styles.ok}>{state.message}</p> : null}
+      {!saved && state.message !== "" ? <p className={styles.err}>{state.message}</p> : null}
       <Unmapped problems={problems} shown={shown} />
-      <button type="submit" className="btn primary" disabled={pending || draft.carriers.some((carrier) => carrier.kind === "")}>
+      <Button type="submit" variant="primary" disabled={pending || draft.carriers.some((carrier) => carrier.kind === "")}>
         Save settings
-      </button>
+      </Button>
     </form>
   );
 }
@@ -610,11 +613,11 @@ function Field({
   children: ReactNode;
 }) {
   return (
-    <div className="fld">
+    <div className={styles.fld}>
       <label htmlFor={id}>{label}</label>
       {children}
-      {error !== "" ? <p className="err">{error}</p> : null}
-      {error === "" && help !== undefined ? <p className="help">{help}</p> : null}
+      {error !== "" ? <p className={styles.err}>{error}</p> : null}
+      {error === "" && help !== undefined ? <p className={styles.help}>{help}</p> : null}
     </div>
   );
 }
@@ -651,7 +654,7 @@ function SectionErrors({
   for (const problem of matched) shown.add(problem.path);
   if (matched.length === 0) return null;
   return (
-    <ul className="problems">
+    <ul className={styles.problems}>
       {matched.map((problem, index) => (
         <li key={`${problem.path}:${index}`}>{problem.message}</li>
       ))}
@@ -663,7 +666,7 @@ function Unmapped({ problems, shown }: { problems: SettingsProblem[]; shown: Set
   const rest = problems.filter((problem) => !shown.has(problem.path));
   if (rest.length === 0) return null;
   return (
-    <ul className="problems">
+    <ul className={styles.problems}>
       {rest.map((problem, index) => (
         <li key={`${problem.path}:${index}`}>
           <span>{problem.path}</span>: {problem.message}

@@ -1,11 +1,13 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { Button, Money, PageTitle, SearchInput, StatTile, StatTiles, StatusPill, Table, type Column } from "ui";
 import { initials } from "../../../initials";
 import { formatAmount } from "../../../review-format";
-import { RECOVERED_NOTE, RecoveredValue, recoveredText, type RecoveredAmount } from "../../../recovered-view";
+import { RECOVERED_NOTE, recoveredText, type RecoveredAmount } from "../../../recovered-view";
 import type { LatestChecks } from "../../../rules-run";
 import { AddCustomerDrawer } from "./add-customer-form";
+import styles from "./customers.module.css";
 
 export type CustomerListRow = {
   id: string;
@@ -38,150 +40,121 @@ export function CustomersView({ rows, recovered }: { rows: CustomerListRow[]; re
 
   return (
     <>
-      <div className="title" style={{ paddingTop: 26 }}>
-        <h1>Customers</h1>
-        <div className="meta">
-          {rows.length} {rows.length === 1 ? "customer" : "customers"}
-        </div>
-        <div className="actions">
-          <button type="button" className="btn primary" aria-expanded={adding} aria-haspopup="dialog" onClick={() => setAdding(true)}>
+      <PageTitle
+        title="Customers"
+        meta={`${rows.length} ${rows.length === 1 ? "customer" : "customers"}`}
+        actions={
+          <Button variant="primary" aria-expanded={adding} aria-haspopup="dialog" onClick={() => setAdding(true)}>
             Add customer
-          </button>
-        </div>
-      </div>
+          </Button>
+        }
+      />
       <AddCustomerDrawer open={adding} onClose={() => setAdding(false)} />
-      <section className="stats">
-        <div className="stat">
-          <div className="k mono">Disputable</div>
-          <StatValue amount={stats.disputable} currency={stats.currency} />
-          <div className="s">Day 1 · latest checks</div>
-        </div>
-        <div className="stat">
-          <div className="k mono">Invoices</div>
-          <div className="v">{stats.invoices}</div>
-          <div className="s">
-            {stats.approved} approved · {stats.waiting} waiting for review
-          </div>
-        </div>
-        <div className="stat">
-          <div className="k mono">Open cases</div>
-          <div className="v word">—</div>
-          <div className="s">—</div>
-        </div>
-        <div className="stat">
-          <div className="k mono">Recovered</div>
-          <RecoveredValue totals={recovered} />
-          <div className="s">{RECOVERED_NOTE}</div>
-        </div>
-      </section>
-      <div className="filters">
-        <div className="f" style={{ width: 340 }}>
-          <label className="mono" htmlFor="customer-search">
+      <StatTiles className={styles.tiles}>
+        <StatTile label="Disputable" value={<TileMoney amount={stats.disputable} currency={stats.currency} />} sub="Day 1 · latest checks" />
+        <StatTile
+          label="Invoices"
+          value={stats.invoices}
+          sub={`${stats.approved} approved · ${stats.waiting} waiting for review`}
+        />
+        <StatTile label="Open cases" value="—" sub="—" />
+        <StatTile label="Recovered" value={<RecoveredTile totals={recovered} />} sub={RECOVERED_NOTE} />
+      </StatTiles>
+      <div className={styles.filters}>
+        <div className={styles.filter}>
+          <span className={styles.filterLabel} aria-hidden="true">
             Search
-          </label>
-          <div className="input">
-            <SearchIcon />
-            <input
-              id="customer-search"
-              value={query}
-              placeholder="Customer or config id"
-              onChange={(event) => setQuery(event.target.value)}
-            />
-          </div>
+          </span>
+          <SearchInput
+            id="customer-search"
+            label="Search"
+            name="q"
+            className={styles.search}
+            value={query}
+            placeholder="Customer or config id"
+            onChange={(event) => setQuery(event.target.value)}
+          />
         </div>
-        <div className="f" style={{ width: 240 }}>
-          <label className="mono" htmlFor="customer-sort">
+        <div className={styles.filter}>
+          <label className={styles.filterLabel} htmlFor="customer-sort">
             Sort by
           </label>
-          <div className="input">
-            <select id="customer-sort" value={sort} onChange={(event) => setSort(event.target.value)}>
-              <option value="disputable">Most disputable</option>
-              <option value="name">Name</option>
-            </select>
-          </div>
+          <select id="customer-sort" className={styles.select} value={sort} onChange={(event) => setSort(event.target.value)}>
+            <option value="disputable">Most disputable</option>
+            <option value="name">Name</option>
+          </select>
         </div>
-        <div className="right">
+        <div className={styles.count}>
           {shown.length} {shown.length === 1 ? "customer" : "customers"}
         </div>
       </div>
-      <div className="card">
-        {shown.length === 0 ? <p className="empty">{rows.length === 0 ? "No customers yet." : "No customers match."}</p> : null}
-        {shown.length === 0 ? null : (
-          <table>
-            <thead>
-              <tr>
-                <th>Customer</th>
-                <th>Settings</th>
-                <th className="r">Invoices</th>
-                <th className="r">Disputable</th>
-                <th className="r">Recovered</th>
-                <th>Authorization</th>
-                <th>Next deadline</th>
-              </tr>
-            </thead>
-            <tbody>
-              {shown.map((row) => (
-                <tr key={row.id}>
-                  <td>
-                    <a className="inv" href={`/customers/${row.id}`}>
-                      <span className="badge">{initials(row.displayName)}</span>
-                      <span>
-                        <span className="n">{row.displayName}</span>
-                        <span className="sub mono2">{row.configId}</span>
-                      </span>
-                    </a>
-                  </td>
-                  <td>{settingsCell(row)}</td>
-                  <td className="r">{row.invoiceCount}</td>
-                  <td className="r">{disputableCell(row.checks)}</td>
-                  <td className="r">{recoveredText(row.recovered)}</td>
-                  <td>{row.validUntil === null ? <span className="none">—</span> : `Valid to ${row.validUntil}`}</td>
-                  <td className="none">—</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-        <div className="foot">Disputable uses the latest day 1 checks for each customer</div>
+      <div className={styles.tableCard}>
+        <Table
+          label="Customers"
+          columns={COLUMNS}
+          rows={shown}
+          rowKey={(row) => row.id}
+          empty={rows.length === 0 ? "No customers yet." : "No customers match."}
+        />
+        <div className={styles.foot}>Disputable uses the latest day 1 checks for each customer</div>
       </div>
     </>
   );
 }
 
-function SearchIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.5">
-      <circle cx="7" cy="7" r="4.25" />
-      <path d="M10.5 10.5 13.5 13.5" />
-    </svg>
-  );
+const dash = <span className={styles.dash}>—</span>;
+
+const COLUMNS: readonly Column<CustomerListRow>[] = [
+  {
+    key: "customer",
+    header: "Customer",
+    cell: (row) => (
+      <a className={styles.customer} href={`/customers/${row.id}`}>
+        <span className={styles.badge} aria-hidden="true">
+          {initials(row.displayName)}
+        </span>
+        <span>
+          <span className={styles.name}>{row.displayName}</span>
+          <span className={styles.configId}>{row.configId}</span>
+        </span>
+      </a>
+    ),
+  },
+  { key: "settings", header: "Settings", cell: (row) => settingsCell(row) },
+  { key: "invoices", header: "Invoices", kind: "numeric", cell: (row) => row.invoiceCount },
+  { key: "disputable", header: "Disputable", kind: "numeric", cell: (row) => disputableCell(row.checks) },
+  { key: "recovered", header: "Recovered", kind: "numeric", cell: (row) => recoveredText(row.recovered) },
+  { key: "authorization", header: "Authorization", cell: (row) => (row.validUntil === null ? dash : `Valid to ${row.validUntil}`) },
+  { key: "deadline", header: "Next deadline", cell: () => dash },
+];
+
+function TileMoney({ amount, currency }: { amount: string; currency: string | null }) {
+  if (amount === "—") return "—";
+  return <Money amount={amount} size="headline" {...(currency === null || currency === "" ? {} : { currency })} />;
 }
 
-function StatValue({ amount, currency }: { amount: string; currency: string | null }) {
-  if (amount === "—") return <div className="v word">—</div>;
-  return (
-    <div className="v">
-      {amount}
-      {currency === null || currency === "" ? null : <small>{currency}</small>}
-    </div>
-  );
+/** One currency shows like the other money tiles. None is 0.00, and several are listed, as recoveredText writes them. */
+function RecoveredTile({ totals }: { totals: readonly RecoveredAmount[] }) {
+  const only = totals.length === 1 ? totals[0] : undefined;
+  if (only !== undefined) return <Money amount={formatAmount(only.amount)} currency={only.currency} size="headline" />;
+  return <span className={totals.length === 0 ? undefined : styles.tileWords}>{recoveredText(totals)}</span>;
 }
 
 function settingsCell(row: CustomerListRow) {
-  if (row.unreadable) return <span className="st warn">Cannot be shown</span>;
-  if (row.version === null || row.fee === null) return <span className="st warn">No settings yet</span>;
+  if (row.unreadable) return <StatusPill tone="warn">Cannot be shown</StatusPill>;
+  if (row.version === null || row.fee === null) return <StatusPill tone="warn">No settings yet</StatusPill>;
   return `v${row.version} · fee ${row.fee}`;
 }
 
 function disputableCell(checks: LatestChecks | null) {
-  if (checks?.status === "stale") return <span className="st warn">Out of date</span>;
-  if (checks === null || checks.status !== "ok") return <span className="none">—</span>;
-  if (checks.day1 === "none") return <span className="none">—</span>;
+  if (checks?.status === "stale") return <StatusPill tone="warn">Out of date</StatusPill>;
+  if (checks === null || checks.status !== "ok") return dash;
+  if (checks.day1 === "none") return dash;
   const differs = checks.day1Findings !== checks.day0Findings || checks.day1 !== checks.day0;
   return (
     <span>
-      <span className="pill">{checks.day1}</span>
-      {differs ? <span className="sub">day 0 {checks.day0}</span> : null}
+      <StatusPill tone="good">{checks.day1}</StatusPill>
+      {differs ? <span className={styles.sub}>day 0 {checks.day0}</span> : null}
     </span>
   );
 }

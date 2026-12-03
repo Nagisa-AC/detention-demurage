@@ -1,9 +1,11 @@
 "use client";
 
 import { useActionState, useEffect, useId, useRef, useState } from "react";
+import { Button, Eyebrow } from "ui";
 import { checkConfigId, type ConfigIdStatus } from "./check-config-id";
 import { CONFIG_ID, suggestConfigId } from "./config-id";
 import { createCustomer, type CustomerFormState } from "./create-customer";
+import styles from "./customers.module.css";
 
 const initial: CustomerFormState = { message: "" };
 
@@ -68,16 +70,16 @@ export function AddCustomerDrawer({ open, onClose }: { open: boolean; onClose: (
 
   return (
     <>
-      <button type="button" className="scrim" aria-label="Close" disabled={pending} onClick={onClose} />
-      <aside className="drawer" role="dialog" aria-modal="true" aria-labelledby={titleId}>
-        <form action={action}>
-          <div className="dh">
-            <div className="k mono">New customer</div>
+      <button type="button" className={styles.scrim} aria-label="Close" disabled={pending} onClick={onClose} />
+      <aside className={styles.drawer} role="dialog" aria-modal="true" aria-labelledby={titleId}>
+        <form className={styles.drawerForm} action={action}>
+          <div className={styles.drawerHead}>
+            <Eyebrow>New customer</Eyebrow>
             <h2 id={titleId}>Add a customer</h2>
             <p>An importer whose D&amp;D invoices you will audit.</p>
           </div>
-          <div className="db">
-            <div className="fld">
+          <div className={styles.drawerBody}>
+            <div className={styles.fld}>
               <label htmlFor="company-name">Company name</label>
               <input
                 id="company-name"
@@ -98,13 +100,13 @@ export function AddCustomerDrawer({ open, onClose }: { open: boolean; onClose: (
                   }
                 }}
               />
-              {nameError === "" ? <p className="help">How it appears in the app and on the client&apos;s report.</p> : <p className="err">{nameError}</p>}
+              {nameError === "" ? <p className={styles.help}>How it appears in the app and on the client&apos;s report.</p> : <p className={styles.err}>{nameError}</p>}
             </div>
-            <div className="fld">
+            <div className={styles.fld}>
               <label htmlFor={configFieldId}>Customer ID</label>
               <input
                 id={configFieldId}
-                className="mono"
+                className={styles.mono}
                 name="configId"
                 type="text"
                 required
@@ -120,23 +122,23 @@ export function AddCustomerDrawer({ open, onClose }: { open: boolean; onClose: (
                 }}
               />
               {available ? (
-                <p className="ok">{idEdited ? "✓ Available" : "✓ Available · filled from the name, you can edit it"}</p>
+                <p className={styles.ok}>{idEdited ? "✓ Available" : "✓ Available · filled from the name, you can edit it"}</p>
               ) : null}
-              {idError === "" ? null : <p className="err">{idError}</p>}
-              <p className="help">Permanent. Lowercase letters, numbers and underscores. The customer&apos;s settings must use this same id.</p>
+              {idError === "" ? null : <p className={styles.err}>{idError}</p>}
+              <p className={styles.help}>Permanent. Lowercase letters, numbers and underscores. The customer&apos;s settings must use this same id.</p>
             </div>
-            <div className="next">
+            <div className={styles.next}>
               <strong>Next:</strong> add settings (fee, authorization, carriers, contract terms), then upload invoices. You can do both from the customer&apos;s page.
             </div>
-            {state.message !== "" && nameError === "" && idError === "" ? <p className="form-status err">{state.message}</p> : null}
+            {state.message !== "" && nameError === "" && idError === "" ? <p className={styles.err}>{state.message}</p> : null}
           </div>
-          <div className="df">
-            <button type="button" className="btn" disabled={pending} onClick={onClose}>
+          <div className={styles.drawerFoot}>
+            <Button variant="secondary" disabled={pending} onClick={onClose}>
               Cancel
-            </button>
-            <button type="submit" className="btn primary" disabled={!canSubmit}>
+            </Button>
+            <Button type="submit" variant="primary" disabled={!canSubmit}>
               Add customer
-            </button>
+            </Button>
           </div>
         </form>
       </aside>

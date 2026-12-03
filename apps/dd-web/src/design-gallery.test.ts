@@ -14,16 +14,23 @@ describe("design gallery", () => {
     expect(page).not.toContain("Shell");
   });
 
-  it("is, with the reskinned review pages, the only staff code that imports the kit", () => {
+  it("is, with the reskinned staff pages and the staff frame, the only staff code that imports the kit", () => {
     const importers = sourceFiles(src).filter((file) => /from ["']ui["'/]/.test(readFileSync(file, "utf8")));
     expect(importers.map((file) => path.relative(src, file)).sort()).toEqual([
+      "app/(signed-in)/customers/add-customer-form.tsx",
+      "app/(signed-in)/customers/customers-view.tsx",
+      "app/(signed-in)/customers/real-documents-form.tsx",
+      "app/(signed-in)/customers/settings-form.tsx",
+      "app/(signed-in)/customers/settings-view.tsx",
       "app/(signed-in)/design/page.tsx",
       "app/(signed-in)/review/decision-bar.tsx",
       "app/(signed-in)/review/queue-view.tsx",
       "app/(signed-in)/review/review-forms.tsx",
       "app/(signed-in)/review/review-screen.tsx",
-      "app/(signed-in)/review/staff-frame.tsx",
       "app/layout.tsx",
+      "app/sign-in/form.tsx",
+      "staff-frame.tsx",
+      "staff-theme.ts",
     ]);
   });
 });

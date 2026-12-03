@@ -5,7 +5,7 @@ import { feePercent, readCustomerSettings } from "../../../settings";
 import { listInvoices } from "../../../screen-data";
 import { requireSession } from "../../../session";
 import { shellFrame } from "../../../shell-frame";
-import { Shell } from "../../../shell";
+import { StaffFrame } from "../../../staff-frame";
 import { CustomersView, type CustomerListRow } from "./customers-view";
 
 export const dynamic = "force-dynamic";
@@ -36,8 +36,8 @@ export default async function CustomersPage() {
     };
   });
   return (
-    <Shell session={session} active="customers" theme={frame.theme} waiting={frame.waiting}>
+    <StaffFrame session={session} active="customers" theme={frame.theme} waiting={frame.waiting}>
       <CustomersView rows={rows} recovered={recovered?.all ?? []} />
-    </Shell>
+    </StaffFrame>
   );
 }

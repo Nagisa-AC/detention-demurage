@@ -1,0 +1,140 @@
+/* Sign in as I01, in the INTERNAL theme. Every color is a --tm-* variable from packages/ui/src/tokens.ts. */
+
+.page {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  padding: 40px 16px;
+  background: var(--tm-bg);
+  color: var(--tm-ink);
+  font: 400 14px/1.45 var(--tm-font-sans), Inter, sans-serif;
+}
+
+.box {
+  width: 100%;
+  max-width: 472px;
+  padding: 38px;
+  border: 1px solid var(--tm-line);
+  border-radius: 12px;
+  background: var(--tm-panel);
+  box-shadow: var(--tm-shadow-soft);
+}
+
+.logo { margin: 0 0 32px; }
+
+.title {
+  margin: 0 0 8px;
+  color: var(--tm-ink);
+  font: 400 26px/1.2 var(--tm-font-serif), Fraunces, serif;
+  letter-spacing: -0.01em;
+}
+
+.step {
+  margin: 0 0 24px;
+  color: var(--tm-mute);
+  font-size: 14px;
+}
+
+.error {
+  margin: 0 0 16px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--tm-bad);
+  color: var(--tm-bad-ink);
+  font-size: 13px;
+}
+
+.field { margin: 0 0 16px; }
+
+.field label {
+  display: block;
+  margin: 0 0 6px;
+  color: var(--tm-ink-2);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.field input {
+  width: 100%;
+  height: 42px;
+  margin: 0;
+  padding: 0 14px;
+  border: 1px solid var(--tm-control-border);
+  border-radius: 8px;
+  background: var(--tm-panel);
+  color: var(--tm-ink);
+  font: 14px/1 var(--tm-font-sans), Inter, sans-serif;
+}
+
+.field input:focus-visible,
+.otp input:focus-visible {
+  outline: 2px solid var(--tm-focus);
+  outline-offset: 2px;
+}
+
+.box .wide {
+  width: 100%;
+  height: 50px;
+  margin-top: 8px;
+  font-size: 15px;
+}
+
+.otp {
+  display: flex;
+  gap: 10px;
+  margin: 0 0 26px;
+}
+
+.otp input {
+  width: 56px;
+  min-width: 0;
+  height: 62px;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--tm-control-border);
+  border-radius: 8px;
+  background: var(--tm-panel);
+  color: var(--tm-ink);
+  font: 400 22px/1 ui-monospace, monospace;
+  text-align: center;
+}
+
+.otp input.on { border-color: var(--tm-ink); }
+
+.alt {
+  margin: 20px 0 0;
+  color: var(--tm-dim-readable);
+  font-size: 14px;
+}
+
+.alt .link {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--tm-ink-2);
+  font: inherit;
+  cursor: pointer;
+}
+
+.alt .link:hover { text-decoration: underline; }
+.alt .link:focus-visible { outline: 2px solid var(--tm-focus); outline-offset: 2px; }
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (max-width: 480px) {
+  .box { padding: 28px 20px; }
+  .otp { gap: 6px; }
+  .otp input { flex: 1; width: auto; height: 54px; }
+}
