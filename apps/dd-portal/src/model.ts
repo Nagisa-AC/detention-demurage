@@ -128,13 +128,6 @@ export function formatMoney(amount: string, currency: string): string {
   return `${negative ? "-" : ""}${prefix}${whole}.${cents}`;
 }
 
-export function statusLabel(row: InvoiceRow): string {
-  if (row.status === "Checked" && row.disputable !== null) {
-    return `Checked — ${formatMoney(row.disputable, row.currency)} disputable`;
-  }
-  return row.status;
-}
-
 function toCents(amount: string): number | null {
   const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(amount);
   if (match === null) return null;

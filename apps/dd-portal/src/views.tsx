@@ -1,22 +1,22 @@
 import {
-  Button,
   ButtonLink,
   CodeText,
-  Field,
   Notice,
   PageTitle,
-  Segmented,
+  SearchInput,
+  SegmentLinks,
   StatTile,
   StatTiles,
   StatusDot,
   Steps,
   Table,
+  TableCard,
   type Column,
   type DotTone,
   type Step,
 } from "ui";
 import type { HomeModel, InvoiceDetail, InvoiceRow, Status } from "./model";
-import { formatMoney, statusLabel } from "./model";
+import { formatMoney } from "./model";
 import { reportHref, type ReportRow } from "./reports";
 
 export function HomeView({ model }: { model: HomeModel }) {
@@ -43,12 +43,21 @@ export function HomeView({ model }: { model: HomeModel }) {
   );
 }
 
-const statusOptions = [
-  { value: "", label: "Any status" },
+const statusFilters: readonly { value: Status | null; label: string }[] = [
+  { value: null, label: "Any status" },
   { value: "Received", label: "Received" },
   { value: "Being checked", label: "Being checked" },
   { value: "Checked", label: "Checked" },
-] as const;
+];
+
+/** The list URL for a filter. The search is kept. */
+export function invoicesHref(search: string, status: Status | null): string {
+  const params = new URLSearchParams();
+  if (search !== "") params.set("q", search);
+  if (status !== null) params.set("status", status);
+  const query = params.toString();
+  return query === "" ? "/invoices" : `/invoices?${query}`;
+}
 
 export function InvoiceListView({
   rows,
@@ -62,25 +71,35 @@ export function InvoiceListView({
   status: Status | null;
 }) {
   return (
-    <>
-      <PageTitle eyebrow={`Invoices · ${total}`} title="Every bill you've sent us" />
-      <p className="lede">Every one is reviewed by a person before it&apos;s checked.</p>
-      <form className="toolbar" action="/invoices" method="get">
-        <div className="toolbar-search">
-          <Field kind="text" type="search" label="Invoice number" name="q" defaultValue={search} placeholder="Search invoice number" />
-        </div>
-        <div className="toolbar-status">
-          <span aria-hidden="true">Status</span>
-          <Segmented label="Status" name="status" options={statusOptions} defaultValue={status ?? ""} />
-        </div>
-        <div className="toolbar-apply">
-          <Button variant="secondary" type="submit">
-            Apply
-          </Button>
-        </div>
-      </form>
-      <InvoiceTable label="Invoices" rows={rows} empty="No invoices match." />
-    </>
+    <div className="stack">
+      <PageTitle
+        eyebrow={`Invoices · ${total}`}
+        title="Every bill you've sent us"
+        actions={
+          <form className="search-form" action="/invoices" method="get" role="search">
+            <SearchInput label="Search invoice number" name="q" defaultValue={search} placeholder="Invoice number" />
+            {status === null ? null : <input type="hidden" name="status" value={status} />}
+            <button className="sr-only" type="submit">
+              Search
+            </button>
+          </form>
+        }
+      />
+      <TableCard
+        head={
+          <SegmentLinks
+            label="Status"
+            links={statusFilters.map((filter) => ({
+              href: invoicesHref(search, filter.value),
+              label: filter.label,
+              current: filter.value === status,
+            }))}
+          />
+        }
+      >
+        <InvoiceTable label="Invoices" rows={rows} empty="No invoices match." />
+      </TableCard>
+    </div>
   );
 }
 
@@ -92,6 +111,7 @@ export function InvoiceDetailView({ detail }: { detail: InvoiceDetail }) {
       <PageTitle
         eyebrow={`Invoice · ${date} · ${invoice.currency}`}
         title={<span className="mono-title">{invoice.invoiceNumber}</span>}
+        meta={<StatusDot tone={invoiceStatus(invoice).tone}>{invoiceStatus(invoice).label}</StatusDot>}
         actions={
           <ButtonLink variant="secondary" href="/invoices">
             All invoices
@@ -112,7 +132,7 @@ export function InvoiceDetailView({ detail }: { detail: InvoiceDetail }) {
         <section className="box">
           <div className="box-head">
             <h2>What we found</h2>
-            {invoice.disputable === null ? null : (
+            {invoiceStatus(invoice).tone !== "warn" || invoice.disputable === null ? null : (
               <span className="box-side">{formatMoney(invoice.disputable, invoice.currency)} disputable</span>
             )}
           </div>
@@ -219,7 +239,14 @@ const invoiceColumns: readonly Column<InvoiceRow>[] = [
     ),
   },
   { key: "date", header: "Date", cell: (row) => (row.invoiceDate === null ? "—" : formatDate(row.invoiceDate)) },
-  { key: "status", header: "Status", cell: (row) => <StatusDot tone={dotTone(row)}>{statusLabel(row)}</StatusDot> },
+  {
+    key: "status",
+    header: "Status",
+    cell: (row) => {
+      const shown = invoiceStatus(row);
+      return <StatusDot tone={shown.tone}>{shown.label}</StatusDot>;
+    },
+  },
 ];
 
 function InvoiceTable({ label, rows, empty }: { label: string; rows: InvoiceRow[]; empty: string }) {
@@ -242,11 +269,16 @@ export function progress(status: Status): Step[] {
   }));
 }
 
-export function dotTone(row: InvoiceRow): DotTone {
-  if (row.status === "Received") return "neutral";
-  if (row.status === "Being checked") return "info";
-  if (row.disputable !== null) return "bad";
-  return "good";
+/**
+ * The status as drawn on P05. A checked invoice with an amount above zero has findings; one with zero
+ * or no amount passed. An amount that is not a plain decimal shows as "Checked", so nothing is guessed.
+ */
+export function invoiceStatus(row: InvoiceRow): { label: string; tone: DotTone } {
+  if (row.status !== "Checked") return { label: row.status, tone: "neutral" };
+  if (row.disputable === null) return { label: "Passed", tone: "good" };
+  if (!/^\d+(\.\d+)?$/.test(row.disputable)) return { label: "Checked", tone: "neutral" };
+  if (!/[1-9]/.test(row.disputable)) return { label: "Passed", tone: "good" };
+  return { label: `Findings · ${formatMoney(row.disputable, row.currency)}`, tone: "warn" };
 }
 
 function formatDate(value: string): string {

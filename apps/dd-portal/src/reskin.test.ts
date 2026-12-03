@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 import type { InvoiceRow } from "./model";
 import { reportHref } from "./reports";
 import { NAV, navLinks } from "./shell";
-import { dotTone, HomeView, InvoiceDetailView, InvoiceListView, progress, ReportListView } from "./views";
+import { HomeView, InvoiceDetailView, invoicesHref, InvoiceListView, invoiceStatus, progress, ReportListView } from "./views";
 
 const src = path.resolve(path.dirname(fileURLToPath(import.meta.url)));
 
@@ -50,6 +50,28 @@ describe("portal colors", () => {
     expect(layout).toContain(`themeCss('html[data-theme="dark"]', portalDark)`);
     expect(layout).toContain("tidemarkFontClass");
     expect(layout).not.toContain("next/font/google");
+  });
+});
+
+describe("signed-in background", () => {
+  it("puts every signed-in page on cream, the PORTAL bg-2", () => {
+    const layout = readFileSync(path.join(src, "app/(app)/layout.tsx"), "utf8");
+    expect(layout).toContain('<div className="signed-in">');
+    const css = readFileSync(path.join(src, "app/globals.css"), "utf8");
+    expect(css).toMatch(/\.signed-in \{[^}]*background: var\(--tm-bg-2\)/);
+  });
+});
+
+describe("sign-in container strip", () => {
+  it("is on the sign-in and code pages only, hidden from screen readers", () => {
+    for (const page of ["app/sign-in/page.tsx", "app/sign-in/code/page.tsx"]) {
+      expect(readFileSync(path.join(src, page), "utf8"), page).toContain("<AuthScreen strip>");
+    }
+    for (const page of ["app/passkey/views.tsx", "app/error.tsx", "app/not-found.tsx"]) {
+      expect(readFileSync(path.join(src, page), "utf8"), page).not.toContain("strip");
+    }
+    const screen = readFileSync(path.join(src, "app/auth-screen.tsx"), "utf8");
+    expect(screen).toContain('<div className="strip" aria-hidden="true">');
   });
 });
 
@@ -106,20 +128,65 @@ describe("reports page", () => {
 });
 
 describe("invoice pages", () => {
-  it("lists invoices with an encoded link, the date and a labelled status", () => {
-    const page = html(createElement(InvoiceListView, { rows, total: 4, search: "SL", status: "Checked" }));
+  it("lists invoices with an encoded link, the date and the drawn status words", () => {
+    const page = html(createElement(InvoiceListView, { rows, total: 4, search: "", status: null }));
     expect(page).toContain('href="/invoices/T%2F409%2012"');
     expect(page).toContain("Feb 25, 2026");
-    expect(page).toContain("Checked — $950.00 disputable");
+    expect(page).toContain("Findings · $950.00");
+    expect(page).toContain("Passed");
     expect(page).toContain("Invoices · 4");
-    expect(page).toMatch(/<form class="toolbar" action="\/invoices" method="get">/);
-    expect(page).toMatch(/name="q"[^>]*value="SL"|value="SL"[^>]*name="q"/);
-    expect(page).toMatch(/checked=""[^>]*value="Checked"/);
-    expect([...page.matchAll(/type="radio"/g)]).toHaveLength(4);
   });
 
-  it("colors the status dot by status", () => {
-    expect(rows.map(dotTone)).toEqual(["bad", "good", "info", "neutral"]);
+  it("filters by status with plain links in the table header, keeping the search, with no Apply button", () => {
+    const page = html(createElement(InvoiceListView, { rows, total: 4, search: "SL 1", status: "Checked" }));
+    expect(page).not.toContain("Apply");
+    expect(page).not.toContain('type="radio"');
+    expect(page).toMatch(/<section class="tableCard"><div class="tableCardHead"><nav class="segmentLinks" aria-label="Status">/);
+    for (const [label, href] of [
+      ["Any status", "/invoices?q=SL+1"],
+      ["Received", "/invoices?q=SL+1&amp;status=Received"],
+      ["Being checked", "/invoices?q=SL+1&amp;status=Being+checked"],
+      ["Checked", "/invoices?q=SL+1&amp;status=Checked"],
+    ]) {
+      expect(page).toContain(`href="${href}"`);
+      expect(page).toContain(`>${label}</a>`);
+    }
+    expect(page).toMatch(/aria-current="page">Checked<\/a>/);
+    expect([...page.matchAll(/aria-current="page"/g)]).toHaveLength(1);
+    expect(invoicesHref("", null)).toBe("/invoices");
+  });
+
+  it("searches from the title row with a GET form that keeps the status filter", () => {
+    const page = html(createElement(InvoiceListView, { rows, total: 4, search: "SL", status: "Being checked" }));
+    expect(page).toMatch(/<div class="pageTitleActions"><form class="search-form" role="search" action="\/invoices" method="get">/);
+    expect(page).toMatch(/name="q"[^>]*value="SL"|value="SL"[^>]*name="q"/);
+    expect(page).toContain('<input type="hidden" name="status" value="Being checked"/>');
+    expect(page).toContain('type="submit"');
+  });
+
+  it("calls a checked invoice with zero or no amount Passed, in the good tone, and one above zero Findings", () => {
+    const checked = (disputable: string | null): InvoiceRow => ({ invoiceNumber: "X-1", invoiceDate: null, currency: "USD", status: "Checked", disputable });
+    expect(invoiceStatus(checked("0.00"))).toEqual({ label: "Passed", tone: "good" });
+    expect(invoiceStatus(checked("0"))).toEqual({ label: "Passed", tone: "good" });
+    expect(invoiceStatus(checked(null))).toEqual({ label: "Passed", tone: "good" });
+    expect(invoiceStatus(checked("500.00"))).toEqual({ label: "Findings · $500.00", tone: "warn" });
+    expect(invoiceStatus(checked("0.01"))).toEqual({ label: "Findings · $0.01", tone: "warn" });
+    expect(invoiceStatus(checked("-5.00"))).toEqual({ label: "Checked", tone: "neutral" });
+    expect(rows.map((row) => invoiceStatus(row).tone)).toEqual(["warn", "good", "neutral", "neutral"]);
+    expect(rows.map((row) => invoiceStatus(row).label)).toEqual(["Findings · $950.00", "Passed", "Being checked", "Received"]);
+  });
+
+  it("shows Passed and no amount on a checked invoice with 0.00 disputable", () => {
+    const page = html(
+      createElement(InvoiceDetailView, {
+        detail: { invoice: { invoiceNumber: "Z-1", invoiceDate: "2026-02-25", currency: "USD", status: "Checked", disputable: "0.00" }, reviewing: false, findings: [] },
+      }),
+    );
+    expect(page).toContain("dotGood");
+    expect(page).toContain("Passed");
+    expect(page).not.toContain("disputable");
+    expect(page).not.toContain("dotBad");
+    expect(page).not.toContain("dotWarn");
   });
 
   it("shows progress: earlier steps done, the invoice's step current, the last step done when checked", () => {
@@ -136,6 +203,7 @@ describe("invoice pages", () => {
       detail: { invoice: first, reviewing: false, findings: [{ title: "Charged during free time", plainText: "Two days inside free time." }] },
     }));
     expect(page).toContain("$950.00 disputable");
+    expect(page).toContain("Findings · $950.00");
     expect(page).toContain("Charged during free time");
     expect(page).toContain("Two days inside free time.");
     expect(page).toContain('aria-label="Invoice progress"');
@@ -159,6 +227,8 @@ describe("overview", () => {
     for (const label of ["Invoices received", "Being checked", "Disputable"]) expect(page).toContain(label);
     expect(page).toContain("$950.00");
     expect(page).toContain('href="/invoices/SL-88213"');
+    expect(page).toContain("Findings · $950.00");
+    expect(page).toContain("Passed");
   });
 });
 

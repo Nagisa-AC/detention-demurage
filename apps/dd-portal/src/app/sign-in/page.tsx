@@ -9,7 +9,7 @@ export default async function SignInPage({
 }) {
   const notice = (await searchParams).notice;
   return (
-    <AuthScreen>
+    <AuthScreen strip>
       <h1 className="auth-title">Sign in</h1>
       <p className="auth-lede">Customer portal. Accounts are created by invitation.</p>
       {notice === "refused" ? (

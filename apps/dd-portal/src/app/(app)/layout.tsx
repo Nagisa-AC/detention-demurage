@@ -19,9 +19,9 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   }
   const theme = await readTheme();
   return (
-    <>
+    <div className="signed-in">
       <Shell company={company} email={account.email} theme={theme} />
       <main className="wrap">{children}</main>
-    </>
+    </div>
   );
 }

@@ -3,9 +3,12 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { ButtonLink } from "./button-link";
 import type { LinkComponent } from "./link";
+import { SearchInput } from "./search-input";
+import { SegmentLinks } from "./segment-links";
 import { SplitScreen } from "./split-screen";
 import { StatusDot } from "./status-dot";
 import { Steps } from "./steps";
+import { TableCard } from "./table-card";
 import { themeCss } from "./theme-css";
 import { cssVarNames, portalDark, themes, type ThemeTokens } from "./tokens";
 
@@ -78,5 +81,38 @@ describe("SplitScreen", () => {
     expect(html).toContain("Checked line by line.");
     expect(html).toMatch(/<main class="splitMain"><div class="splitBody">Form here<\/div><\/main>/);
     expect(html).toContain("© Tidemark");
+  });
+});
+
+describe("SearchInput", () => {
+  it("is a search input with a hidden label and the native props", () => {
+    const html = markup(createElement(SearchInput, { label: "Search invoice number", name: "q", defaultValue: "SL", id: "s" }));
+    expect(html).toContain('<label class="srOnly" for="s">Search invoice number</label>');
+    expect(html).toMatch(/<input[^>]*id="s"[^>]*type="search"[^>]*class="searchInput"[^>]*name="q"[^>]*value="SL"/);
+    expect(html).toContain('aria-hidden="true">⌕</span>');
+  });
+});
+
+describe("SegmentLinks", () => {
+  it("is a nav of plain links with the current one marked", () => {
+    const html = markup(
+      createElement(SegmentLinks, {
+        label: "Status",
+        links: [
+          { href: "/invoices", label: "Any status" },
+          { href: "/invoices?status=Checked", label: "Checked", current: true },
+        ],
+      }),
+    );
+    expect(html).toBe(
+      '<nav class="segmentLinks" aria-label="Status"><a href="/invoices" class="segmentLink">Any status</a><a href="/invoices?status=Checked" class="segmentLink" aria-current="page">Checked</a></nav>',
+    );
+  });
+});
+
+describe("TableCard", () => {
+  it("puts the head row above the table in one card", () => {
+    const html = markup(createElement(TableCard, { head: "Filters", children: "Table here" }));
+    expect(html).toBe('<section class="tableCard"><div class="tableCardHead">Filters</div>Table here</section>');
   });
 });

@@ -276,7 +276,8 @@ export const pairs: readonly ContrastPair[] = [
  */
 export const dark = {
   bg: "#0A1626",
-  bg2: "#102238",
+  /** The signed-in page background, behind the cards, as cream is in light. Same as the page. */
+  bg2: "#0A1626",
   panel: "#0F2034",
   panel2: "#13263D",
   line: "#2B4361",
@@ -410,4 +411,8 @@ export const darkPairs: readonly ContrastPair[] = [
 export const portalPairs: readonly ContrastPair[] = [
   { name: "Portal bad text on panel 2", fg: portal.badInk, bg: portal.panel2, kind: "text", note: "An amount on a hovered table row." },
   { name: "Theme toggle edge on navy", fg: portal.headerLink, bg: portal.header, kind: "boundary", note: "The light and dark switch in the header." },
+  { name: "Portal bad text on cream", fg: portal.badInk, bg: portal.bg2, kind: "text", note: "Signed-in pages sit on cream." },
+  { name: "Portal secondary ink on cream", fg: portal.ink2, bg: portal.bg2, kind: "text", note: "" },
+  { name: "Header link on navy 2", fg: portal.headerLink, bg: portal.navy2, kind: "text", note: "The sign-in container strip caption." },
+  { name: "Control border on cream, portal", fg: portal.controlBorder, bg: portal.bg2, kind: "boundary", note: "The title-row search box." },
 ];

@@ -13,7 +13,7 @@ export default async function CodePage({
   const email = (await cookies()).get(EMAIL_COOKIE)?.value;
   const who = email === undefined || email === "" ? "that address" : email;
   return (
-    <AuthScreen>
+    <AuthScreen strip>
       <h1 className="auth-title">Check your email</h1>
       <p className="auth-lede">
         If <b>{who}</b> has a Tidemark account, we&apos;ve sent an 8-digit code. It expires in 3 minutes.
