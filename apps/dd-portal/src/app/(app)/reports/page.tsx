@@ -1,6 +1,6 @@
 import { requireAccount } from "../../../auth/session";
 import { loadReports } from "../../../reports";
-import { ReportListView } from "../../../views";
+import { ReportListView, PageError } from "../../../views";
 
 export default async function ReportsPage() {
   const account = await requireAccount();
@@ -8,6 +8,6 @@ export default async function ReportsPage() {
     const rows = await loadReports(account.customer);
     return <ReportListView rows={rows} />;
   } catch {
-    return <p>Something went wrong. Please try again.</p>;
+    return <PageError />;
   }
 }

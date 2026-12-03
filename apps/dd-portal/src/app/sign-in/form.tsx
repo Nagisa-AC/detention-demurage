@@ -1,17 +1,23 @@
 "use client";
 
 import { useRef, useState, type FormEvent } from "react";
+import { Button, Field } from "ui";
 import { requestCode } from "./actions";
 import { PASSKEY_FAILED, PASSKEY_WAITING, signInStep, WORK_EMAIL_FIRST } from "./email";
 
 export function SignInForm({ emailNotice, passkeyNotice }: { emailNotice: boolean; passkeyNotice: boolean }) {
-  const emailRef = useRef<HTMLInputElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
   const [emailError, setEmailError] = useState(emailNotice ? WORK_EMAIL_FIRST : "");
   const [passkeyError, setPasskeyError] = useState(passkeyNotice ? PASSKEY_FAILED : "");
   const [waiting, setWaiting] = useState(false);
 
+  function email(): string {
+    const field = formRef.current?.elements.namedItem("email");
+    return field instanceof HTMLInputElement ? field.value : "";
+  }
+
   function onCode(event: FormEvent<HTMLFormElement>) {
-    const step = signInStep("code", emailRef.current?.value ?? "");
+    const step = signInStep("code", email());
     if (step.type === "email") {
       event.preventDefault();
       setEmailError(step.message);
@@ -20,7 +26,7 @@ export function SignInForm({ emailNotice, passkeyNotice }: { emailNotice: boolea
   }
 
   async function onPasskey() {
-    const step = signInStep("passkey", emailRef.current?.value ?? "");
+    const step = signInStep("passkey", email());
     if (step.type !== "passkey") {
       setEmailError(step.message);
       setPasskeyError("");
@@ -74,30 +80,32 @@ export function SignInForm({ emailNotice, passkeyNotice }: { emailNotice: boolea
   }
 
   return (
-    <form action={requestCode} noValidate onSubmit={onCode}>
-      <label className="lbl" htmlFor="email">
-        Work email
-      </label>
-      <input
-        ref={emailRef}
-        id="email"
-        className="field"
-        name="email"
+    <form ref={formRef} className="auth-form" action={requestCode} noValidate onSubmit={onCode}>
+      <Field
+        kind="text"
         type="email"
+        id="email"
+        label="Work email"
+        name="email"
         autoComplete="username"
         placeholder="you@company.com"
         autoFocus
-        aria-invalid={emailError === "" ? undefined : true}
+        {...(emailError === "" ? {} : { error: emailError })}
       />
-      {emailError === "" ? null : <p className="field-note">{emailError}</p>}
-      <button className="btn primary full" type="button" disabled={waiting} onClick={() => void onPasskey()}>
-        {waiting ? PASSKEY_WAITING : "Continue with passkey"}
-      </button>
-      {passkeyError === "" ? null : <p className="field-note">{passkeyError}</p>}
-      <div className="or">or</div>
-      <button className="btn full" type="submit">
-        Email me a sign-in code
-      </button>
+      <div className="auth-actions">
+        <Button className="full" variant="primary" disabled={waiting} onClick={() => void onPasskey()}>
+          {waiting ? PASSKEY_WAITING : "Continue with passkey"}
+        </Button>
+        {passkeyError === "" ? null : (
+          <p className="form-error" role="alert">
+            {passkeyError}
+          </p>
+        )}
+        <div className="or">or</div>
+        <Button className="full" variant="secondary" type="submit">
+          Email me a sign-in code
+        </Button>
+      </div>
     </form>
   );
 }

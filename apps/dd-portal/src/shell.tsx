@@ -1,9 +1,26 @@
 "use client";
 
+import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { Header, type HeaderLink } from "ui";
 import { signOut } from "./app/sign-out-action";
 import { ThemeToggle } from "./theme-toggle";
 import type { ThemeName } from "./theme";
+
+/** Only pages that exist. Containers, Check before pay, Disputes, Recovered and Protect are not built yet. */
+export const NAV = [
+  { href: "/", label: "Overview" },
+  { href: "/invoices", label: "Invoices" },
+  { href: "/reports", label: "Reports" },
+] as const;
+
+export function navLinks(path: string): HeaderLink[] {
+  return NAV.map((item) => ({
+    href: item.href,
+    label: item.label,
+    current: item.href === "/" ? path === "/" : path === item.href || path.startsWith(`${item.href}/`),
+  }));
+}
 
 export function Shell({
   company,
@@ -15,35 +32,18 @@ export function Shell({
   theme: ThemeName;
 }) {
   const path = usePathname();
-  const invoices = path.startsWith("/invoices");
-  const reports = path.startsWith("/reports");
   return (
-    <header className="bar">
-      <div className="logo">
-        <i />
-        Tidemark Recovery
-      </div>
-      <nav>
-        <a className={path === "/" ? "on" : ""} href="/">
-          Home
-        </a>
-        <a className={invoices ? "on" : ""} href="/invoices">
-          Invoices
-        </a>
-        <a className={reports ? "on" : ""} href="/reports">
-          Reports
-        </a>
-      </nav>
-      <div className="user">
-        <span className="co">{company}</span>
-        {email === null ? null : <span className="email">{email}</span>}
-        <form action={signOut}>
-          <button className="linkish" type="submit">
-            Sign out
-          </button>
-        </form>
-        <ThemeToggle theme={theme} />
-      </div>
-    </header>
+    <Header
+      links={navLinks(path)}
+      linkComponent={Link}
+      userName={company}
+      signOutAction={signOut}
+      extra={
+        <>
+          {email === null ? null : <span className="header-email">{email}</span>}
+          <ThemeToggle theme={theme} />
+        </>
+      }
+    />
   );
 }

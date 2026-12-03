@@ -1,25 +1,15 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
-import { IBM_Plex_Mono, Inter } from "next/font/google";
+import { portalDark, themeCss, themes } from "ui";
+import { tidemarkFontClass } from "ui/fonts";
 import { readTheme } from "../theme";
 import "./globals.css";
 
-const inter = Inter({
-  subsets: ["latin"],
-  weight: ["400", "500", "600", "700"],
-  display: "swap",
-  variable: "--font-sans",
-});
-
-const plex = IBM_Plex_Mono({
-  subsets: ["latin"],
-  weight: ["400", "500"],
-  display: "swap",
-  variable: "--font-mono",
-});
+/** Light is the PORTAL theme. Dark swaps the same variables when the toggle sets data-theme, with no reload. */
+const themeStyles = themeCss(":root", themes.portal) + themeCss('html[data-theme="dark"]', portalDark);
 
 export const metadata: Metadata = {
-  title: "Tidemark Recovery",
+  title: "Tidemark",
   robots: { index: false, follow: false },
 };
 
@@ -28,8 +18,11 @@ export const dynamic = "force-dynamic";
 export default async function RootLayout({ children }: { children: ReactNode }) {
   const theme = await readTheme();
   return (
-    <html lang="en" data-theme={theme} className={`${inter.variable} ${plex.variable}`}>
-      <body className={inter.className}>{children}</body>
+    <html lang="en" data-theme={theme} className={tidemarkFontClass}>
+      <head>
+        <style dangerouslySetInnerHTML={{ __html: themeStyles }} />
+      </head>
+      <body>{children}</body>
     </html>
   );
 }

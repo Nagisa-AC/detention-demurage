@@ -1,5 +1,7 @@
 import { cookies } from "next/headers";
+import { Button, Field, Notice } from "ui";
 import { EMAIL_COOKIE } from "../../../auth/cookies";
+import { AuthScreen } from "../../auth-screen";
 import { submitCode } from "../actions";
 
 export default async function CodePage({
@@ -11,38 +13,37 @@ export default async function CodePage({
   const email = (await cookies()).get(EMAIL_COOKIE)?.value;
   const who = email === undefined || email === "" ? "that address" : email;
   return (
-    <main className="center">
-      <div className="auth">
-        <div className="logo">
-          <i />
-          Tidemark Recovery
-        </div>
-        <h2>Check your email</h2>
-        <p>
-          If <b style={{ color: "var(--ink)" }}>{who}</b> has a Tidemark account, we&apos;ve sent an 8-digit code. It expires in 3
-          minutes.
-        </p>
-        {notice === "code" ? <p className="notice">That code didn&apos;t work.</p> : null}
-        <form action={submitCode}>
-          <div className="lbl">Code</div>
-          <input
-            className="field"
-            name="code"
-            inputMode="numeric"
-            autoComplete="one-time-code"
-            pattern="[0-9]{8}"
-            maxLength={8}
-            required
-            aria-label="Code"
-          />
-          <button className="btn primary full" type="submit">
+    <AuthScreen strip>
+      <h1 className="auth-title">Check your email</h1>
+      <p className="auth-lede">
+        If <b>{who}</b> has a Tidemark account, we&apos;ve sent an 8-digit code. It expires in 3 minutes.
+      </p>
+      {notice === "code" ? (
+        <Notice className="auth-notice" tone="error" role="alert">
+          That code didn&apos;t work.
+        </Notice>
+      ) : null}
+      <form className="auth-form" action={submitCode}>
+        <Field
+          kind="text"
+          label="Code"
+          name="code"
+          inputMode="numeric"
+          autoComplete="one-time-code"
+          pattern="[0-9]{8}"
+          maxLength={8}
+          required
+          autoFocus
+        />
+        <div className="auth-actions">
+          <Button className="full" variant="primary" type="submit">
             Sign in
-          </button>
-        </form>
-        <div className="small">
-          <a href="/sign-in">Use a different email</a>
+          </Button>
         </div>
-      </div>
-    </main>
+      </form>
+      <p className="auth-note">
+        <a href="/sign-in">Use a different email</a>
+      </p>
+    </AuthScreen>
   );
 }
