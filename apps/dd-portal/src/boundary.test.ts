@@ -26,6 +26,15 @@ describe("portal boundary", () => {
     }
   });
 
+  it("keeps the database out of client components", () => {
+    const clients = walk(path.join(appRoot, "src")).filter((file) => /^["']use client["']/.test(fs.readFileSync(file, "utf8")));
+    expect(clients.map((file) => path.relative(appRoot, file))).toContain("src/report-viewer.tsx");
+    for (const file of clients) {
+      const text = fs.readFileSync(file, "utf8");
+      expect(text, path.relative(appRoot, file)).not.toMatch(/from ["'](portal(\/[a-z-]+)?|pg|\.\/reports|\.\/model)["']/);
+    }
+  });
+
   it("sends every unsigned page to sign-in", async () => {
     for (const page of ["/", "/invoices", "/invoices/SYN-1003", "/reports", "/passkey"]) {
       expect(unsignedRedirect(page, false), page).toBe("/sign-in");
@@ -41,12 +50,17 @@ describe("portal boundary", () => {
   });
 
   it("answers 401 to a signed-out report download in either format, with no redirect", async () => {
-    for (const format of ["pdf", "csv"]) {
+    for (const format of ["pdf", "csv", "pdf&view=1"]) {
       const response = await middleware(new NextRequest(`http://portal.test/api/reports/TMR-2026-001?format=${format}`));
       expect(response.status, format).toBe(401);
       expect(response.headers.get("location"), format).toBeNull();
       expect(response.headers.get("cache-control"), format).toBe("private, no-store");
     }
+  });
+
+  it("answers 401 to a signed-out request for the PDF viewer's worker", async () => {
+    const response = await middleware(new NextRequest("http://portal.test/api/pdf-worker"));
+    expect(response.status).toBe(401);
   });
 
   it("keeps the S3 read in the portal package, report keys only, and never sends a URL", () => {

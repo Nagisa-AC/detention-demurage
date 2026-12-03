@@ -30,7 +30,14 @@ const securityHeaders = [
 const nextConfig: NextConfig = {
   agentRules: false,
   transpilePackages: ["portal", "ui"],
-  serverExternalPackages: ["pg"],
+  serverExternalPackages: ["pg", "pdfjs-dist"],
+  // The report viewer's pdfjs worker, served by /api/pdf-worker.
+  outputFileTracingIncludes: {
+    "/api/pdf-worker": [
+      "./node_modules/pdfjs-dist/build/pdf.worker.min.mjs",
+      "../../node_modules/pdfjs-dist/build/pdf.worker.min.mjs",
+    ],
+  },
   poweredByHeader: false,
   async headers() {
     return [{ source: "/:path*", headers: securityHeaders }];

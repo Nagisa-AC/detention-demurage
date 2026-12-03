@@ -139,6 +139,70 @@ describe("report download route", () => {
     expect(index).toBeGreaterThan(1);
   });
 
+  it("serves the viewer's PDF inline through the same check, streamed and private", async () => {
+    const account = await accountFor(A);
+    const calls: [string, string, ReportFormat][] = [];
+    const source = lazyStream(96, 64 * 1024);
+    const response = await downloadReport("http://portal.test/api/reports/TMR-2026-001?format=pdf&view=1&customer=" + B, "TMR-2026-001", {
+      account: async () => account,
+      store,
+      open: async (customer, number, format) => {
+        calls.push([customer.customerId, number, format]);
+        return { body: source.stream, filename: `${number}.pdf`, contentType: "application/pdf" };
+      },
+    });
+    expect(calls).toEqual([[A, "TMR-2026-001", "pdf"]]);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(response.headers.get("content-type")).toBe("application/pdf");
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(response.headers.get("content-disposition")).toBe('inline; filename="TMR-2026-001.pdf"');
+    expect(response.headers.get("location")).toBeNull();
+    // Streamed: nothing beyond the first chunk was read before the route answered.
+    expect(source.pulled()).toBeLessThanOrEqual(1);
+    expect((await response.arrayBuffer()).byteLength).toBe(96 * 64 * 1024);
+    expect(source.pulled()).toBe(96);
+  });
+
+  it("answers the view variant 401 signed out and 404 when the check refuses, the same as download", async () => {
+    const account = await accountFor(A);
+    let opened = 0;
+    const refuse = async () => {
+      opened += 1;
+      return null;
+    };
+    const signedOut = await downloadReport("http://portal.test/api/reports/TMR-2026-001?format=pdf&view=1", "TMR-2026-001", {
+      account: async () => null,
+      store,
+      open: refuse,
+    });
+    expect(signedOut.status).toBe(401);
+    expect(signedOut.headers.get("cache-control")).toBe("private, no-store");
+    const refused = await downloadReport("http://portal.test/api/reports/TMR-2026-002?format=pdf&view=1", "TMR-2026-002", {
+      account: async () => account,
+      store,
+      open: refuse,
+    });
+    const download = await downloadReport("http://portal.test/api/reports/TMR-2026-002?format=pdf", "TMR-2026-002", {
+      account: async () => account,
+      store,
+      open: refuse,
+    });
+    expect([refused.status, download.status]).toEqual([404, 404]);
+    expect(await refused.text()).toBe(await download.text());
+    expect(refused.headers.get("cache-control")).toBe("private, no-store");
+    expect(opened).toBe(2);
+    // Only the PDF can be viewed inline, and only with view=1.
+    for (const query of ["format=csv&view=1", "format=pdf&view=0", "format=pdf&view=true", "format=pdf&view="]) {
+      const response = await downloadReport(`http://portal.test/api/reports/TMR-2026-001?${query}`, "TMR-2026-001", {
+        account: async () => account,
+        store,
+        open: async () => ({ body: streamOf(1, 1), filename: "x", contentType: "application/pdf" }),
+      });
+      expect(response.status, query).toBe(404);
+    }
+  });
+
   it("answers 500 without details when storage fails", async () => {
     const account = await accountFor(A);
     const response = await downloadReport("http://portal.test/api/reports/TMR-2026-001?format=pdf", "TMR-2026-001", {

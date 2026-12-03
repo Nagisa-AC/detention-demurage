@@ -1,7 +1,8 @@
 import { withPortalQuery, type PortalAccount, type PortalCustomer, type PortalReport } from "portal";
 import type { PortalReportStore } from "portal/report-store";
+import type { ReportFormat } from "./report-links";
 
-export type ReportFormat = "pdf" | "csv";
+export { reportHref, reportPageHref, reportViewHref, type ReportFormat } from "./report-links";
 
 export type ReportRow = {
   reportNumber: string;
@@ -27,8 +28,12 @@ export function isReportFormat(value: string | null): value is ReportFormat {
   return value === "pdf" || value === "csv";
 }
 
-export function reportHref(reportNumber: string, format: ReportFormat): string {
-  return `/api/reports/${encodeURIComponent(reportNumber)}?format=${format}`;
+/** One report for its page, from the same view as the list. Null when the customer can't see it. */
+export async function loadReport(customer: PortalCustomer, reportNumber: string): Promise<ReportRow | null> {
+  if (!NUMBER.test(reportNumber)) return null;
+  const row = await withPortalQuery(customer, (views) => views.report(reportNumber));
+  if (row === null || row.report_number !== reportNumber) return null;
+  return toRow(row);
 }
 
 /**
@@ -68,12 +73,20 @@ export type DownloadDeps = {
   open?: typeof openCustomerReport;
 };
 
-/** The download route. 401 signed out, 404 for anything the customer can't see, the same as a missing report. */
+/**
+ * The download route. 401 signed out, 404 for anything the customer can't see, the same as a missing report.
+ * `view=1` asks for the PDF inline, for the report viewer. It goes through the same check; any other view value,
+ * or view with CSV, is 404.
+ */
 export async function downloadReport(url: string, reportNumber: string, deps: DownloadDeps): Promise<Response> {
   const account = await deps.account();
   if (account === null) return new Response(null, { status: 401, headers: PRIVATE });
-  const format = new URL(url).searchParams.get("format");
+  const params = new URL(url).searchParams;
+  const format = params.get("format");
   if (!isReportFormat(format)) return new Response(null, { status: 404, headers: PRIVATE });
+  const view = params.get("view");
+  const inline = view === "1" && format === "pdf";
+  if (view !== null && !inline) return new Response(null, { status: 404, headers: PRIVATE });
   const store = deps.store();
   if (store === null) return new Response(null, { status: 404, headers: PRIVATE });
   let file: ReportFile | null;
@@ -89,7 +102,7 @@ export async function downloadReport(url: string, reportNumber: string, deps: Do
     headers: {
       ...PRIVATE,
       "content-type": file.contentType,
-      "content-disposition": `attachment; filename="${file.filename}"`,
+      "content-disposition": `${inline ? "inline" : "attachment"}; filename="${file.filename}"`,
       "x-content-type-options": "nosniff",
     },
   });
