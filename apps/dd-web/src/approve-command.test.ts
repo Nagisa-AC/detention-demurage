@@ -5,6 +5,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { CHECKS_WAITING, ELEMENT_KEYS, savedDecisionSchema } from "dd-core";
 import { Client } from "pg";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { assembleRead } from "../../dd-worker/src/read";
 import { prepareReport } from "../../dd-worker/src/report/load";
@@ -15,6 +17,7 @@ import {
   sendFindingAction,
   validateFindingAction,
 } from "./app/(signed-in)/customers/finding-status-actions";
+import { StatusPanel } from "./app/(signed-in)/customers/finding-status-panel";
 import { rerunChecks } from "./app/(signed-in)/customers/rerun-checks";
 import { approveInvoice, reviewAction, setBillingParty } from "./app/(signed-in)/review/actions";
 import { appDatabaseUrl, testDatabaseUrl } from "./db/guard";
@@ -639,6 +642,131 @@ describe("approve command", () => {
       expect(detail?.dismissedPieces).toEqual([
         "A dismissed line piece on page 1 carried 12.50 USD. It was dismissed by Ada and is not in this finding.",
       ]);
+    });
+
+    // -------------------------------------------------------------------------
+    // Workstream 1: the day 0 or day 1 choice, typed amounts, and the recorded reply
+    // -------------------------------------------------------------------------
+
+    it("approves the convention staff chose, and offers only the conventions the run found", async () => {
+      const world = await approvedInvoice("convention-choice");
+      const initial = { message: "" };
+      const runId = await insertFreshRun(world.customerId);
+      const both = await linkStatus(world, "ln_1");
+      const day0 = await insertFinding(world, runId, both, { amount: "350.00", convention: "day0" });
+      await insertFinding(world, runId, both, { amount: "300.00", convention: "day1" });
+      const onlyDay0 = await linkStatus(world, "ln_2");
+      const single = await insertFinding(world, runId, onlyDay0, { amount: "40.00", lineIds: ["ln_2"], convention: "day0" });
+      for (const statusId of [both, onlyDay0]) {
+        await transitionFinding(sqlOf(app), { customerId: world.customerId, findingStatusId: statusId, step: { to: "validated", actor: "Ada" } });
+      }
+
+      expect((await loadFindingDetail(sqlOf(app), world.customerId, day0))?.approveChoices).toEqual([
+        { convention: "day0", amount: "350.00", currency: "USD" },
+        { convention: "day1", amount: "300.00", currency: "USD" },
+      ]);
+      expect((await loadFindingDetail(sqlOf(app), world.customerId, single))?.approveChoices).toEqual([
+        { convention: "day0", amount: "40.00", currency: "USD" },
+      ]);
+
+      // Day 1 was chosen on the day 0 page: day 1 is approved, at the day 1 amount.
+      const approve = (statusId: string, convention: string) =>
+        approveFindingAction(
+          initial,
+          form({ customerId: world.customerId, findingStatusId: statusId, runId, convention, source: "staff", reference: "Call with Harbor" }),
+        );
+      expect(await approve(both, "day1")).toEqual(initial);
+      const stored = await owner.query<{ convention: string; amount: string }>(
+        `SELECT approved_convention AS convention, authorized_amount::text AS amount FROM "FindingStatus" WHERE id = $1`,
+        [both],
+      );
+      expect(stored.rows[0]).toEqual({ convention: "day1", amount: "300.00" });
+      expect((await authorizationRows(both)).map((row) => row.amount)).toEqual(["300.00"]);
+
+      // A convention with no finding in the run is never approved.
+      expect(await approve(onlyDay0, "day1")).toEqual({ message: "That finding is not in the latest checks." });
+      expect(await statusOf(onlyDay0)).toBe("validated");
+      expect(await approve(onlyDay0, "day0")).toEqual(initial);
+      expect((await authorizationRows(onlyDay0)).map((row) => row.amount)).toEqual(["40.00"]);
+    });
+
+    it("stores a typed 350 and 350.5 as 350.00 and 350.50, refuses what it would guess at, and shows each reply on the panel", async () => {
+      const world = await approvedInvoice("typed-amounts");
+      const initial = { message: "" };
+      const reply = (statusId: string, values: Record<string, string>) =>
+        recordReplyAction(initial, form({ customerId: world.customerId, findingStatusId: statusId, ...values }));
+
+      const whole = await approvedFinding(world, "400.00");
+      await send(world, whole.statusId);
+      const [wholeSend] = await sends(whole.statusId);
+      for (const [typed, message] of [
+        ["", "Enter an amount, for example 125.00."],
+        ["-350", "An amount cannot be negative."],
+        ["1,000.00", "Enter the amount without commas or spaces, for example 1250.00."],
+        ["350.555", "An amount has at most two decimal places."],
+      ] as const) {
+        const refused = await reply(whole.statusId, {
+          findingSubmissionId: required(wholeSend),
+          outcome: "accepted",
+          agreedAmount: typed,
+          replyRef: "Harbor reply 9",
+        });
+        expect(refused).toEqual({ message });
+      }
+      expect(await statusOf(whole.statusId)).toBe("disputed");
+      expect(
+        await reply(whole.statusId, { findingSubmissionId: required(wholeSend), outcome: "accepted", agreedAmount: "350", replyRef: "Harbor reply 9" }),
+      ).toEqual(initial);
+      expect(await agreed(whole.statusId)).toBe("350.00");
+
+      const accepted = await loadFindingDetail(sqlOf(app), world.customerId, whole.findingId);
+      expect(accepted?.authorization?.reply).toEqual({
+        outcome: "accepted",
+        ref: "Harbor reply 9",
+        agreedAmount: "350.00",
+        agreedCurrency: "USD",
+        sendId: wholeSend,
+        byName: ADA.name,
+        at: expect.any(String),
+      });
+      const acceptedPanel = renderToStaticMarkup(createElement(StatusPanel, { customerId: world.customerId, finding: required(accepted) }));
+      expect(acceptedPanel).toContain("Accepted at 350.00 USD. Reply reference Harbor reply 9. Recorded by Ada, ");
+      expect(acceptedPanel).toContain("Answers the send of 400.00 USD, sent ");
+
+      const half = await approvedFinding(world, "400.00", "ln_2");
+      await send(world, half.statusId);
+      const [halfSend] = await sends(half.statusId);
+      expect(
+        await reply(half.statusId, { findingSubmissionId: required(halfSend), outcome: "accepted", agreedAmount: "350.5", replyRef: "Harbor reply 10" }),
+      ).toEqual(initial);
+      expect(await agreed(half.statusId)).toBe("350.50");
+
+      const rejected = await approvedFinding(world, "400.00", "ln_3");
+      await send(world, rejected.statusId);
+      const [rejectedSend] = await sends(rejected.statusId);
+      // A rejection needs no amount, so nothing typed there is checked.
+      expect(
+        await reply(rejected.statusId, { findingSubmissionId: required(rejectedSend), outcome: "rejected", agreedAmount: "", replyRef: "Harbor reply 11" }),
+      ).toEqual(initial);
+      const detail = await loadFindingDetail(sqlOf(app), world.customerId, rejected.findingId);
+      expect(detail?.authorization?.reply).toEqual({
+        outcome: "rejected",
+        ref: "Harbor reply 11",
+        agreedAmount: null,
+        agreedCurrency: null,
+        sendId: rejectedSend,
+        byName: ADA.name,
+        at: expect.any(String),
+      });
+      const rejectedPanel = renderToStaticMarkup(createElement(StatusPanel, { customerId: world.customerId, finding: required(detail) }));
+      expect(rejectedPanel).toContain("Rejected by the carrier. Reply reference Harbor reply 11. Recorded by Ada, ");
+      expect(rejectedPanel).toContain("Answers the send of 400.00 USD, sent ");
+      expect(rejectedPanel).not.toContain("Accepted at");
+
+      // Sent again after the rejection: the old reply is not shown while the new send waits.
+      await send(world, rejected.statusId);
+      expect(await statusOf(rejected.statusId)).toBe("disputed");
+      expect((await loadFindingDetail(sqlOf(app), world.customerId, rejected.findingId))?.authorization?.reply).toBeNull();
     });
 
     // -------------------------------------------------------------------------
@@ -1339,6 +1467,11 @@ describe("approve command", () => {
   async function note(statusId: string): Promise<string | null> {
     const row = await owner.query<{ mismatch_note: string | null }>(`SELECT mismatch_note FROM "FindingStatus" WHERE id = $1`, [statusId]);
     return row.rows[0]?.mismatch_note ?? null;
+  }
+
+  async function agreed(statusId: string): Promise<string | null> {
+    const row = await owner.query<{ agreed: string | null }>(`SELECT agreed_amount::text AS agreed FROM "FindingStatus" WHERE id = $1`, [statusId]);
+    return row.rows[0]?.agreed ?? null;
   }
 
   async function authorizationRows(

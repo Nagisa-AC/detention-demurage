@@ -1,16 +1,17 @@
 "use client";
 
-import { useActionState } from "react";
+import { useKeptForm } from "../kept-form";
 import { saveRealDocuments, type RealDocumentsState } from "./save-real-documents";
 
 const initial: RealDocumentsState = { message: "", problems: [] };
+const isSaved = (state: RealDocumentsState) => state.message.startsWith("Real documents are");
 
 export function RealDocumentsForm({ customerId, accepts }: { customerId: string; accepts: boolean }) {
-  const [state, action, pending] = useActionState(saveRealDocuments, initial);
+  const [state, form, pending] = useKeptForm(saveRealDocuments, initial, isSaved);
   const next = accepts ? "false" : "true";
-  const saved = state.message.startsWith("Real documents are");
+  const saved = isSaved(state);
   return (
-    <form className="settings-form" action={action}>
+    <form className="settings-form" {...form}>
       <input type="hidden" name="customerId" value={customerId} />
       <input type="hidden" name="accepts" value={next} />
       <p className="help">

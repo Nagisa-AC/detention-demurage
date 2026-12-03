@@ -310,6 +310,23 @@ export type AuthorizationView = {
   sentIsCurrent: boolean;
   /** Every send of this finding, newest first. A reply names one of them. */
   sends: SentView[];
+  /** The carrier's reply while the finding is accepted, rejected or realized. Null otherwise. */
+  reply: ReplyView | null;
+};
+
+/**
+ * A recorded reply, from FindingStatus and the AuditEvent that moved it.
+ * byName and at are null only if that event is missing.
+ */
+export type ReplyView = {
+  outcome: "accepted" | "rejected";
+  ref: string;
+  agreedAmount: string | null;
+  agreedCurrency: string | null;
+  /** The FindingSubmission the reply answers. */
+  sendId: string | null;
+  byName: string | null;
+  at: string | null;
 };
 
 export type SentView = { id: string; amount: string; currency: string; byName: string; at: string };
@@ -377,6 +394,53 @@ export async function readAuthorization(
     latestRunId: row.latest_run,
     sentIsCurrent: row.sent_is_current === true,
     sends: await readSends(sql, customerId, findingStatusId),
+    reply: await readReply(sql, customerId, findingStatusId),
+  };
+}
+
+/** The reply that moved the finding to accepted or rejected, and who recorded it when. */
+async function readReply(sql: Sql, customerId: string, findingStatusId: string): Promise<ReplyView | null> {
+  const found = await sql.query<{
+    status: string;
+    reply_ref: string | null;
+    agreed_amount: string | null;
+    agreed_currency: string | null;
+    send_id: string | null;
+    outcome: string | null;
+    by_name: string | null;
+    at: Date | string | null;
+  }>(
+    `SELECT s.status, s.reply_ref, s.agreed_amount::text AS agreed_amount, s.agreed_currency,
+            s.reply_submission_id::text AS send_id, e.payload->>'to' AS outcome, e.actor AS by_name, e.at
+     FROM "FindingStatus" s
+     LEFT JOIN LATERAL (
+       SELECT ev.payload, ev.actor, ev.at
+       FROM "AuditEvent" ev
+       WHERE ev.customer_id = s.customer_id AND ev.action = 'finding_status'
+         AND ev.payload->>'finding_status_id' = s.id::text
+         AND ev.payload->>'from' = 'disputed'
+         AND ev.payload->>'to' IN ('accepted', 'rejected')
+         AND ev.payload->>'finding_submission_id' = s.reply_submission_id::text
+       ORDER BY ev.at DESC, ev.id DESC
+       LIMIT 1
+     ) e ON true
+     WHERE s.id = $1::uuid AND s.customer_id = $2::uuid`,
+    [findingStatusId, customerId],
+  );
+  const row = found.rows[0];
+  if (row === undefined || row.reply_ref === null) return null;
+  // Realized keeps the acceptance it came from. A finding sent again after a rejection shows no reply.
+  const outcome = row.status === "realized" ? "accepted" : row.status;
+  if (outcome !== "accepted" && outcome !== "rejected") return null;
+  if (row.outcome !== null && row.outcome !== outcome) return null;
+  return {
+    outcome,
+    ref: row.reply_ref,
+    agreedAmount: outcome === "accepted" ? row.agreed_amount : null,
+    agreedCurrency: outcome === "accepted" ? row.agreed_currency : null,
+    sendId: row.send_id,
+    byName: row.by_name,
+    at: row.at === null ? null : row.at instanceof Date ? row.at.toISOString() : row.at,
   };
 }
 

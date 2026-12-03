@@ -1,6 +1,7 @@
 "use client";
 
-import { useActionState, useState } from "react";
+import { useState } from "react";
+import { useKeptForm } from "../kept-form";
 import { deadlineState, newYorkDate } from "dd-core/time-limits";
 import { amountsDiffer, groupOf, limitLines } from "../../../findings-view";
 import { formatAmount, minusAmount } from "../../../review-format";
@@ -498,7 +499,7 @@ function exclusionLabel(view: { doNotPursue: boolean; supersededBy: string }): s
   return null;
 }
 
-function UnpaidForm({
+export function UnpaidForm({
   customerId,
   invoiceId,
   number,
@@ -509,9 +510,9 @@ function UnpaidForm({
   number: string;
   unpaid: boolean;
 }) {
-  const [state, action] = useActionState(saveUnpaidAction, unpaidInitial);
+  const [state, form] = useKeptForm(saveUnpaidAction, unpaidInitial, (done) => done.message === UNPAID_CHECKS_AGAIN);
   return (
-    <form action={action}>
+    <form {...form}>
       <input type="hidden" name="customerId" value={customerId} />
       <input type="hidden" name="invoiceId" value={invoiceId} />
       <p>{unpaid ? "Marked unpaid" : "Not marked unpaid"}</p>

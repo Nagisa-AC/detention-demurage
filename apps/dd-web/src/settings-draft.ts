@@ -1,5 +1,6 @@
 import type { ContractCatalog, ContractVersionView, CustomerConfig } from "dd-core";
 import { stringifyCustomerConfig } from "dd-core/config-write";
+import { normalizeAmount } from "./amount-input";
 
 export type CarrierStance = "pursue" | "skip" | "covered";
 
@@ -351,6 +352,11 @@ function canonicalPercent(input: string): string {
   return tail === "" ? head : `${head}.${tail}`;
 }
 
+function rateForSave(input: string): string {
+  const normalized = normalizeAmount(input);
+  return normalized.ok ? normalized.amount : input;
+}
+
 function termDocument(term: TermDraft): Record<string, unknown> {
   const document: Record<string, unknown> = {
     billing_party: term.billingParty,
@@ -362,7 +368,8 @@ function termDocument(term: TermDraft): Record<string, unknown> {
       const row: Record<string, unknown> = {
         charge: rate.charge,
         from_day: integerField(rate.fromDay),
-        per_day: rate.perDay,
+        // 150 and 150.5 are saved as 150.00 and 150.50. Anything else goes through as typed, and the settings check names it.
+        per_day: rateForSave(rate.perDay),
         currency: rate.currency,
       };
       if (rate.toDay.trim() !== "") row.to_day = integerField(rate.toDay);

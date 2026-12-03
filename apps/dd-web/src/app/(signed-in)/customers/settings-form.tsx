@@ -1,6 +1,7 @@
 "use client";
 
-import { useActionState, useId, useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
+import { useKeptForm } from "../kept-form";
 import type { CustomerConfig } from "dd-core";
 import type { SettingsProblem } from "../../../settings";
 import {
@@ -40,7 +41,8 @@ export function SettingsForm({
     return { ...base, terms, contractTermsPresent: terms.length > 0 };
   });
   const [yaml, setYaml] = useState(false);
-  const [state, action, pending] = useActionState(saveSettings, initial);
+  // Every field is controlled by the draft, so the form is never reset: a reset would show other options than the draft holds.
+  const [state, form, pending] = useKeptForm(saveSettings, initial);
   const base = useId();
   const saved = state.message.startsWith("Settings saved");
   const problems = state.problems;
@@ -54,7 +56,7 @@ export function SettingsForm({
   }
 
   return (
-    <form className="settings-form" action={action}>
+    <form className="settings-form" {...form}>
       <input type="hidden" name="customerId" value={customerId} />
       <input type="hidden" name="draft" value={JSON.stringify(draft)} />
       <div className="settings-toolbar">
