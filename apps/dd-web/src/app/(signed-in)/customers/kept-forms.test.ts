@@ -14,6 +14,7 @@ vi.mock("./finding-status-actions", () => ({
   approveFindingAction: refuse,
   dropFindingAction: refuse,
   reauthorizeAction: refuse,
+  recordDeliveryAction: refuse,
   recordMoneyAction: refuse,
   recordReplyAction: refuse,
   reverseEntryAction: refuse,
@@ -26,9 +27,16 @@ vi.mock("./save-real-documents", () => ({ saveRealDocuments: refuse }));
 vi.mock("./save-settings", () => ({ saveSettings: refuse }));
 vi.mock("./unpaid-action", () => ({ saveUnpaidAction: refuse }));
 
-const { ApproveFindingForm, DropFindingForm, ReauthorizeForm, RecordMoneyForm, RecordReplyForm, ReverseEntryForm } = await import(
-  "./finding-status-forms"
-);
+const {
+  ApproveFindingForm,
+  DeliveryRecordForm,
+  DropFindingForm,
+  ReauthorizeForm,
+  RecordMoneyForm,
+  RecordReplyForm,
+  ReverseEntryForm,
+  SendFindingForm,
+} = await import("./finding-status-forms");
 const { FirmForm } = await import("../firm/firm-form");
 const { AddEventForm, AddUrlForm } = await import("./trip-forms");
 const { RealDocumentsForm } = await import("./real-documents-form");
@@ -209,6 +217,56 @@ describe("finding status forms keep what staff typed after a refusal", () => {
     expect(view.textContent).toContain("Refused for the test.");
     expect(valuesOf(view, ["amount", "reason"])).toEqual({ amount: "250.00", reason: "Carrier took the credit back" });
     expect(calls.sent[0]?.get("entryId")).toBe(SEND);
+  });
+
+  it("send starts from the dispute contact and today, and keeps every delivery field after a refusal", async () => {
+    const view = render(createElement(SendFindingForm, { ...ids, again: false, recipient: "disputes@line.example", today: "2026-12-03" }));
+    expect(valuesOf(view, ["recipient", "sentOn"])).toEqual({ recipient: "disputes@line.example", sentOn: "2026-12-03" });
+    expect(field(view, "sentOn").getAttribute("max")).toBe("2026-12-03");
+    act(() => root?.unmount());
+    await keepsAfterRefusal(
+      createElement(SendFindingForm, { ...ids, again: false, recipient: "disputes@line.example", today: "2026-12-03" }),
+      { channel: "mail", recipient: "Sample Line, 1 Pier Rd, Newark NJ", sentOn: "2026-12-02", reference: "Tracking 9400 1000", note: "Certified" },
+    );
+  });
+
+  it("adding a delivery record opens on request and keeps every field after a refusal", async () => {
+    const view = render(
+      createElement(DeliveryRecordForm, { ...ids, findingSubmissionId: SEND, defaults: { recipient: "disputes@line.example", sentOn: "2026-12-03" }, today: "2026-12-03" }),
+    );
+    expect(view.querySelector("form")).toBeNull();
+    act(() => view.querySelector<HTMLButtonElement>('button[type="button"]')?.click());
+    const values = { channel: "carrier_portal", recipient: "Line portal", sentOn: "2026-11-30", reference: "Ticket 55120", note: "Uploaded the PDF" };
+    fill(view, values);
+    await submit(view);
+    expect(view.textContent).toContain("Refused for the test.");
+    expect(valuesOf(view, Object.keys(values))).toEqual(values);
+    expect(calls.sent[0]?.get("findingSubmissionId")).toBe(SEND);
+    expect(calls.sent[0]?.get("correctsId")).toBeNull();
+  });
+
+  it("a correction starts from the record it corrects, names it, and keeps every field after a refusal", async () => {
+    const view = render(
+      createElement(DeliveryRecordForm, {
+        ...ids,
+        findingSubmissionId: SEND,
+        correctsId: RUN,
+        defaults: { channel: "email", recipient: "old@line.example", sentOn: "2026-12-01", reference: "Wrong subject", note: "" },
+        today: "2026-12-03",
+      }),
+    );
+    act(() => view.querySelector<HTMLButtonElement>('button[type="button"]')?.click());
+    expect(valuesOf(view, ["channel", "recipient", "sentOn", "reference"])).toEqual({
+      channel: "email",
+      recipient: "old@line.example",
+      sentOn: "2026-12-01",
+      reference: "Wrong subject",
+    });
+    const values = { channel: "email", recipient: "disputes@line.example", sentOn: "2026-12-02", reference: "Re: SYN-1008", note: "Fixed" };
+    fill(view, values);
+    await submit(view);
+    expect(valuesOf(view, Object.keys(values))).toEqual(values);
+    expect(calls.sent[0]?.get("correctsId")).toBe(RUN);
   });
 
   it("clears the reply form only after a success", async () => {

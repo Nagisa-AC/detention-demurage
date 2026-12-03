@@ -13,6 +13,7 @@ import { prepareReport } from "../../dd-worker/src/report/load";
 import { pagesFromFixture, textOf } from "../../dd-worker/src/synthetic-pages";
 import {
   approveFindingAction,
+  recordDeliveryAction,
   recordMoneyAction,
   recordReplyAction,
   reverseEntryAction,
@@ -40,6 +41,7 @@ import { recoveredText } from "./recovered-view";
 import { listInvoices } from "./screen-data";
 import { encodeSession, setCookieReader } from "./session";
 import { insertSettingsVersion } from "./settings";
+import { TEST_DELIVERY } from "./test-delivery";
 
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("next/navigation", () => ({
@@ -182,7 +184,7 @@ describe("approve command", () => {
         { amount, by: ADA.sub, name: ADA.name, source: "customer", reference: "Email from Harbor, May 3" },
       ]);
 
-      expect(await sendFindingAction(initial, form(ids))).toEqual(initial);
+      expect(await sendFindingAction(initial, form({ ...ids, ...TEST_DELIVERY }))).toEqual(initial);
       expect(await statusOf(statusId)).toBe("disputed");
       const [sent] = await sends(statusId);
 
@@ -778,7 +780,7 @@ describe("approve command", () => {
     // H2c-3a: send rules, the reply's send, carrier changes, and the staff entry points
     // -------------------------------------------------------------------------
 
-    it("refuses each send rule in record_finding_send itself, called as dd_app, with no change and no send row", async () => {
+    it("refuses each send rule in the database send itself, called as dd_app, with no change, no send row, and no delivery row", async () => {
       const nyToday = await owner.query<{ day: string }>(`SELECT ((now() AT TIME ZONE 'America/New_York')::date)::text AS day`);
       const yesterday = await owner.query<{ day: string }>(
         `SELECT ((now() AT TIME ZONE 'America/New_York')::date - 1)::text AS day`,
@@ -831,15 +833,16 @@ describe("approve command", () => {
         await item.after?.(world);
         expect((await readAuthorization(sqlOf(app), world.customerId, statusId))?.state).toBe("current");
         const submission = await app.query<{ id: string }>(`INSERT INTO "Submission" (customer_id) VALUES ($1) RETURNING id`, [world.customerId]);
+        // record_finding_send_delivery is dd_app's only send. It runs record_finding_send's rules unchanged.
         await expect(
-          app.query(`SELECT record_finding_send($1::uuid, $2::uuid, $3::uuid, 'sub-ada', 'Ada')`, [
-            world.customerId,
-            statusId,
-            submission.rows[0]?.id,
-          ]),
+          app.query(
+            `SELECT record_finding_send_delivery($1::uuid, $2::uuid, $3::uuid, 'sub-ada', 'Ada', 'email', 'disputes@sample-line.example', $4::date, 'Dispute', NULL)`,
+            [world.customerId, statusId, submission.rows[0]?.id, required(nyToday.rows[0]?.day)],
+          ),
         ).rejects.toThrow(item.refusal);
         expect(await statusOf(statusId), item.name).toBe("approved");
         expect(await sends(statusId), item.name).toEqual([]);
+        expect(await deliveries(statusId), item.name).toEqual([]);
       }
       // The deadline day itself is still allowed, by the database's New York date.
       const onTime = await approvedInvoice("send-terminal-today");
@@ -910,15 +913,17 @@ describe("approve command", () => {
         { amount: "25.00", by: ADA.sub, name: ADA.name, source: "customer", reference: "Email from Harbor, May 3" },
       ]);
 
-      expect(await sendFindingAction(initial, form(ids))).toEqual(initial);
+      // Send now records how it was delivered. The delivery fields are this PR's; the send steps are unchanged.
+      const sendIds = { ...ids, ...TEST_DELIVERY };
+      expect(await sendFindingAction(initial, form(sendIds))).toEqual(initial);
       expect(await statusOf(statusId)).toBe("disputed");
-      expect(await sendFindingAction(initial, form(ids))).toEqual({ message: "This finding was already sent with this authorization." });
+      expect(await sendFindingAction(initial, form(sendIds))).toEqual({ message: "This finding was already sent with this authorization." });
 
       // A later run finds 30.00 on the same basis. Authorize it again, then Send again.
       const later = await insertFreshRun(world.customerId);
       await insertFinding(world, later, statusId, { amount: "30.00" });
       await reauthorize(world, statusId, later);
-      expect(await sendFindingAction(initial, form(ids))).toEqual(initial);
+      expect(await sendFindingAction(initial, form(sendIds))).toEqual(initial);
       const [first, second] = await sends(statusId);
       const cap = async (send: string | undefined) =>
         (await app.query<{ cap: { amount: string } }>(`SELECT acceptance_cap($1::uuid, $2::uuid, $3::uuid) AS cap`, [world.customerId, statusId, send]))
@@ -1417,6 +1422,294 @@ describe("approve command", () => {
 
   });
 
+  describe("delivery record", () => {
+    const initial = { message: "" };
+    const NOT_THIS_SEND = "That send was not found on this finding.";
+    const NOT_FOUND = "That finding status was not found.";
+    const NOT_SAME_SEND = "A correction names a delivery record of the same send.";
+    const FUTURE = "The date sent cannot be in the future.";
+    const NO_RECIPIENT = "Enter who it was sent to.";
+    const NO_REFERENCE = "Enter a reference: the email subject or message id, the portal ticket, or the tracking number.";
+    const fields = { channel: "email", recipient: "disputes@sample-line.example", reference: "Re: SYN-1008 dispute", note: "" };
+
+    async function newYorkDay(offset: number): Promise<string> {
+      const day = await owner.query<{ day: string }>(
+        `SELECT ((now() AT TIME ZONE 'America/New_York')::date + $1::int)::text AS day`,
+        [offset],
+      );
+      return required(day.rows[0]?.day);
+    }
+    const sendForm = (customerId: string, findingStatusId: string, values: Record<string, string>) =>
+      sendFindingAction(initial, form({ customerId, findingStatusId, ...fields, ...values }));
+    const deliveryForm = (customerId: string, findingStatusId: string, findingSubmissionId: string, values: Record<string, string>) =>
+      recordDeliveryAction(initial, form({ customerId, findingStatusId, findingSubmissionId, ...fields, ...values }));
+    /** record_finding_delivery called straight as dd_app, with no TypeScript check in front of it. */
+    const direct = (
+      customerId: string,
+      statusId: string,
+      sendId: string,
+      values: { sentOn: string; recipient?: string; reference?: string; corrects?: string | null },
+    ) =>
+      app.query(`SELECT record_finding_delivery($1, $2, $3, 'email', $4, $5::date, $6, NULL, $7, $8, $9) AS id`, [
+        customerId,
+        statusId,
+        sendId,
+        values.recipient ?? fields.recipient,
+        values.sentOn,
+        values.reference ?? fields.reference,
+        values.corrects ?? null,
+        ADA.sub,
+        ADA.name,
+      ]);
+    /** A send made the way sends were made before delivery records: no delivery row. */
+    async function sendWithoutDelivery(world: World, statusId: string): Promise<string> {
+      const submission = await owner.query<{ id: string }>(`INSERT INTO "Submission" (customer_id) VALUES ($1) RETURNING id`, [
+        world.customerId,
+      ]);
+      await owner.query(`SELECT record_finding_send($1::uuid, $2::uuid, $3::uuid, 'sub-old', 'Old send')`, [
+        world.customerId,
+        statusId,
+        required(submission.rows[0]?.id),
+      ]);
+      return required((await sends(statusId)).at(-1));
+    }
+    async function panelOf(world: World, findingId: string): Promise<string> {
+      const detail = await loadFindingDetail(sqlOf(app), world.customerId, findingId);
+      return renderToStaticMarkup(createElement(StatusPanel, { customerId: world.customerId, finding: required(detail) }));
+    }
+
+    it("saves the send and its delivery record together through the Send form, or neither", async () => {
+      const world = await approvedInvoice("delivery-send");
+      const { statusId, findingId } = await approvedFinding(world, "40.00");
+      const today = await newYorkDay(0);
+      // The send form starts from the invoice's dispute contact and today in New York.
+      // Seeded with triggers off, so the approval and the checks stay as they are.
+      await owner.query("BEGIN");
+      await owner.query("SET LOCAL session_replication_role = replica");
+      await owner.query(
+        `INSERT INTO "ElementValue" (customer_id, invoice_id, element_key, state, text, value, page, grounded)
+         VALUES ($1, $2, 'dispute_contact', 'present', $3, $3, 1, true)
+         ON CONFLICT (invoice_id, element_key)
+         DO UPDATE SET state = 'present', text = EXCLUDED.text, value = EXCLUDED.value, page = 1, grounded = true`,
+        [world.customerId, world.invoiceId, "disputes@sample-line.example"],
+      );
+      await owner.query("COMMIT");
+      const before = await panelOf(world, findingId);
+      expect(before).toContain('name="recipient" value="disputes@sample-line.example"');
+      expect(before).toContain(`max="${today}" required="" name="sentOn" value="${today}"`);
+
+      // A refused delivery refuses the send: no send row, no delivery row, still approved.
+      expect(await sendForm(world.customerId, statusId, { sentOn: today, recipient: " " })).toEqual({ message: NO_RECIPIENT });
+      await expect(
+        app.query(
+          `SELECT record_finding_send_delivery($1::uuid, $2::uuid, $3::uuid, 'sub-ada', 'Ada', 'email', 'x@y.example', $4::date, 'Ref', NULL)`,
+          [world.customerId, statusId, randomUUID(), await newYorkDay(1)],
+        ),
+      ).rejects.toThrow(FUTURE);
+      expect(await statusOf(statusId)).toBe("approved");
+      expect(await sends(statusId)).toEqual([]);
+      expect(await deliveries(statusId)).toEqual([]);
+
+      expect(await sendForm(world.customerId, statusId, { sentOn: today, note: "Sent from the shared inbox" })).toEqual(initial);
+      expect(await statusOf(statusId)).toBe("disputed");
+      const [sendId] = await sends(statusId);
+      expect(await deliveries(statusId)).toEqual([
+        {
+          finding_submission_id: sendId,
+          channel: "email",
+          recipient: "disputes@sample-line.example",
+          sent_on: today,
+          reference: "Re: SYN-1008 dispute",
+          note: "Sent from the shared inbox",
+          corrects_id: null,
+          recorded_by: ADA.sub,
+          recorded_by_name: ADA.name,
+        },
+      ]);
+      // The send and its delivery record were written in the same transaction.
+      const together = await owner.query<{ same: boolean }>(
+        `SELECT s.xmin = d.xmin AS same FROM "FindingSubmission" s JOIN "FindingDelivery" d ON d.finding_submission_id = s.id WHERE s.id = $1`,
+        [sendId],
+      );
+      expect(together.rows[0]?.same).toBe(true);
+      const after = await panelOf(world, findingId);
+      expect(after).toContain(`Email to disputes@sample-line.example on ${today}, reference Re: SYN-1008 dispute`);
+      expect(after).toContain("Note: Sent from the shared inbox.");
+      expect(after).toContain(`Recorded by ${ADA.name}`);
+      expect(after).not.toContain("Not recorded as delivered.");
+
+      // dd_app has no send without a delivery record.
+      await expectDenied(
+        app.query(`SELECT record_finding_send($1::uuid, $2::uuid, $3::uuid, 'sub-ada', 'Ada')`, [world.customerId, statusId, randomUUID()]),
+      );
+    });
+
+    it("adds a delivery record to a send made before delivery records, from the finding page", async () => {
+      const world = await approvedInvoice("delivery-older");
+      const { statusId, findingId } = await approvedFinding(world, "40.00");
+      const sendId = await sendWithoutDelivery(world, statusId);
+      const before = await panelOf(world, findingId);
+      expect(before).toContain("Not recorded as delivered.");
+      expect(before).toContain("Add delivery record");
+
+      const sentOn = await newYorkDay(-3);
+      expect(
+        await deliveryForm(world.customerId, statusId, sendId, { channel: "carrier_portal", recipient: "Sample Line portal", reference: "Ticket 55120", sentOn }),
+      ).toEqual(initial);
+      expect(await deliveries(statusId)).toEqual([
+        expect.objectContaining({
+          finding_submission_id: sendId,
+          channel: "carrier_portal",
+          recipient: "Sample Line portal",
+          sent_on: sentOn,
+          reference: "Ticket 55120",
+          note: null,
+          corrects_id: null,
+          recorded_by: ADA.sub,
+        }),
+      ]);
+      const after = await panelOf(world, findingId);
+      expect(after).toContain(`Carrier portal to Sample Line portal on ${sentOn}, reference Ticket 55120`);
+      expect(after).not.toContain("Not recorded as delivered.");
+      // The send itself is unchanged.
+      expect(await statusOf(statusId)).toBe("disputed");
+      expect(await sends(statusId)).toEqual([sendId]);
+    });
+
+    it("keeps the original when a correction is recorded, and lists both with who recorded each", async () => {
+      const world = await approvedInvoice("delivery-correct");
+      const { statusId, findingId } = await approvedFinding(world, "40.00");
+      const today = await newYorkDay(0);
+      expect(await sendForm(world.customerId, statusId, { sentOn: today, reference: "Wrong subject" })).toEqual(initial);
+      const [sendId] = await sends(statusId);
+      const [original] = await deliveryIds(statusId);
+
+      signIn(BEA);
+      try {
+        expect(
+          await deliveryForm(world.customerId, statusId, required(sendId), { sentOn: today, reference: "Re: SYN-1008 dispute", correctsId: required(original) }),
+        ).toEqual(initial);
+      } finally {
+        signIn(ADA);
+      }
+      const rows = await deliveries(statusId);
+      expect(rows).toHaveLength(2);
+      expect(rows[0]).toMatchObject({ reference: "Wrong subject", corrects_id: null, recorded_by_name: ADA.name });
+      expect(rows[1]).toMatchObject({ reference: "Re: SYN-1008 dispute", corrects_id: original, recorded_by_name: BEA.name });
+      const panel = await panelOf(world, findingId);
+      expect(panel).toContain("reference Wrong subject");
+      expect(panel).toContain("reference Re: SYN-1008 dispute");
+      expect(panel).toContain("Corrected");
+      expect(panel).toContain(`Corrects the record by ${ADA.name}`);
+      expect(panel).toContain(`Recorded by ${BEA.name}`);
+      // Newest first.
+      expect(panel.indexOf("Re: SYN-1008 dispute")).toBeLessThan(panel.indexOf("Wrong subject"));
+
+      // A correction names a record of the same send, not another send's.
+      const later = await insertFreshRun(world.customerId);
+      await insertFinding(world, later, statusId, { amount: "45.00" });
+      await reauthorize(world, statusId, later);
+      expect(await sendForm(world.customerId, statusId, { sentOn: today, reference: "Second send" })).toEqual(initial);
+      const second = required((await sends(statusId)).at(-1));
+      expect(await deliveryForm(world.customerId, statusId, second, { sentOn: today, correctsId: required(original) })).toEqual({
+        message: NOT_SAME_SEND,
+      });
+      await expect(direct(world.customerId, statusId, second, { sentOn: today, corrects: required(original) })).rejects.toThrow(NOT_SAME_SEND);
+      expect(await deliveries(statusId)).toHaveLength(3);
+    });
+
+    it("refuses a direct insert, update, or delete as dd_app, and keeps rows unchanged for the owner too", async () => {
+      const world = await approvedInvoice("delivery-direct");
+      const { statusId } = await approvedFinding(world, "40.00");
+      expect(await sendForm(world.customerId, statusId, { sentOn: await newYorkDay(0) })).toEqual(initial);
+      const [sendId] = await sends(statusId);
+      const privilege = { code: "42501" };
+      await expect(
+        app.query(
+          `INSERT INTO "FindingDelivery" (customer_id, finding_status_id, finding_submission_id, channel, recipient, sent_on, reference, recorded_by, recorded_by_name)
+           VALUES ($1, $2, $3, 'email', 'x@y.example', current_date, 'Ref', 'sub-ada', 'Ada')`,
+          [world.customerId, statusId, sendId],
+        ),
+      ).rejects.toMatchObject(privilege);
+      await expect(app.query(`UPDATE "FindingDelivery" SET reference = 'Changed' WHERE finding_status_id = $1`, [statusId])).rejects.toMatchObject(privilege);
+      await expect(app.query(`DELETE FROM "FindingDelivery" WHERE finding_status_id = $1`, [statusId])).rejects.toMatchObject(privilege);
+      await expect(app.query(`TRUNCATE "FindingDelivery"`)).rejects.toMatchObject(privilege);
+      await expect(owner.query(`UPDATE "FindingDelivery" SET reference = 'Changed' WHERE finding_status_id = $1`, [statusId])).rejects.toThrow(
+        "A delivery record cannot be changed. Record a correction instead.",
+      );
+      await expect(owner.query(`DELETE FROM "FindingDelivery" WHERE finding_status_id = $1`, [statusId])).rejects.toThrow(
+        "A delivery record cannot be changed. Record a correction instead.",
+      );
+      expect((await deliveries(statusId)).map((row) => row.reference)).toEqual([fields.reference]);
+    });
+
+    it("refuses another customer's or another finding's send, and a send that does not exist, through the form and in the database", async () => {
+      const mine = await approvedInvoice("delivery-scope-a");
+      const theirs = await approvedInvoice("delivery-scope-b");
+      const a = await approvedFinding(mine, "40.00");
+      const b = await approvedFinding(theirs, "40.00");
+      const theirSend = await sendWithoutDelivery(theirs, b.statusId);
+      const mySend = await sendWithoutDelivery(mine, a.statusId);
+      const today = await newYorkDay(0);
+
+      // A's customer and finding, B's send.
+      expect(await deliveryForm(mine.customerId, a.statusId, theirSend, { sentOn: today })).toEqual({ message: NOT_THIS_SEND });
+      await expect(direct(mine.customerId, a.statusId, theirSend, { sentOn: today })).rejects.toThrow(NOT_THIS_SEND);
+      // A's customer in the URL, B's finding and send.
+      expect(await deliveryForm(mine.customerId, b.statusId, theirSend, { sentOn: today })).toEqual({ message: NOT_FOUND });
+      await expect(direct(mine.customerId, b.statusId, theirSend, { sentOn: today })).rejects.toThrow(NOT_FOUND);
+      // A send id that does not exist.
+      expect(await deliveryForm(mine.customerId, a.statusId, randomUUID(), { sentOn: today })).toEqual({ message: NOT_THIS_SEND });
+      await expect(direct(mine.customerId, a.statusId, randomUUID(), { sentOn: today })).rejects.toThrow(NOT_THIS_SEND);
+      // Another finding of the same customer.
+      const other = await approvedFinding(mine, "15.00", "ln_1|ln_x");
+      expect(await deliveryForm(mine.customerId, other.statusId, mySend, { sentOn: today })).toEqual({ message: NOT_THIS_SEND });
+
+      // The composite key refuses the mismatch on its own, even for the table owner.
+      await expect(
+        owner.query(
+          `INSERT INTO "FindingDelivery" (customer_id, finding_status_id, finding_submission_id, channel, recipient, sent_on, reference, recorded_by, recorded_by_name)
+           VALUES ($1, $2, $3, 'email', 'x@y.example', current_date, 'Ref', 'sub-ada', 'Ada')`,
+          [mine.customerId, a.statusId, theirSend],
+        ),
+      ).rejects.toMatchObject({ code: "23503" });
+      expect(await deliveries(a.statusId)).toEqual([]);
+      expect(await deliveries(b.statusId)).toEqual([]);
+      expect(await deliveries(other.statusId)).toEqual([]);
+    });
+
+    it("refuses a future date and a blank recipient or reference, through both forms and in the database", async () => {
+      const world = await approvedInvoice("delivery-fields");
+      const { statusId } = await approvedFinding(world, "40.00");
+      const tomorrow = await newYorkDay(1);
+      const today = await newYorkDay(0);
+      for (const [values, message] of [
+        [{ sentOn: tomorrow }, FUTURE],
+        [{ sentOn: today, recipient: "" }, NO_RECIPIENT],
+        [{ sentOn: today, reference: "  " }, NO_REFERENCE],
+        [{ sentOn: "" }, "Enter the date it was sent."],
+        [{ sentOn: "2026-02-30" }, "Enter the date it was sent."],
+        [{ sentOn: today, channel: "fax" }, "Choose how it was sent: email, carrier portal, mail, or other."],
+      ] as const) {
+        expect(await sendForm(world.customerId, statusId, values)).toEqual({ message });
+      }
+      expect(await sends(statusId)).toEqual([]);
+
+      const sendId = await sendWithoutDelivery(world, statusId);
+      for (const [values, message] of [
+        [{ sentOn: tomorrow }, FUTURE],
+        [{ sentOn: today, recipient: "" }, NO_RECIPIENT],
+        [{ sentOn: today, reference: "" }, NO_REFERENCE],
+      ] as const) {
+        expect(await deliveryForm(world.customerId, statusId, sendId, values)).toEqual({ message });
+        await expect(direct(world.customerId, statusId, sendId, values)).rejects.toThrow(message);
+      }
+      // Today in New York is allowed.
+      await direct(world.customerId, statusId, sendId, { sentOn: today });
+      expect(await deliveries(statusId)).toHaveLength(1);
+    });
+  });
+
   // ---------------------------------------------------------------------------
   // Helpers
   // ---------------------------------------------------------------------------
@@ -1597,6 +1890,7 @@ describe("approve command", () => {
   async function send(world: World, statusId: string): Promise<void> {
     const submission = await app.query<{ id: string }>(`INSERT INTO "Submission" (customer_id) VALUES ($1) RETURNING id`, [world.customerId]);
     await disputeFromSendGate(sqlOf(app), {
+      delivery: TEST_DELIVERY,
       customerId: world.customerId,
       findingStatusId: statusId,
       actor: "Send gate",
@@ -1633,6 +1927,33 @@ describe("approve command", () => {
   }
 
   /** The finding's sends, oldest first. */
+  async function deliveries(statusId: string) {
+    const rows = await owner.query<{
+      finding_submission_id: string;
+      channel: string;
+      recipient: string;
+      sent_on: string;
+      reference: string;
+      note: string | null;
+      corrects_id: string | null;
+      recorded_by: string;
+      recorded_by_name: string;
+    }>(
+      `SELECT finding_submission_id, channel, recipient, sent_on::text AS sent_on, reference, note, corrects_id, recorded_by, recorded_by_name
+       FROM "FindingDelivery" WHERE finding_status_id = $1 ORDER BY recorded_at, id`,
+      [statusId],
+    );
+    return rows.rows;
+  }
+
+  async function deliveryIds(statusId: string): Promise<string[]> {
+    const rows = await owner.query<{ id: string }>(
+      `SELECT id FROM "FindingDelivery" WHERE finding_status_id = $1 ORDER BY recorded_at, id`,
+      [statusId],
+    );
+    return rows.rows.map((row) => row.id);
+  }
+
   async function sends(statusId: string): Promise<string[]> {
     const rows = await owner.query<{ id: string }>(
       `SELECT id FROM "FindingSubmission" WHERE finding_status_id = $1 ORDER BY sent_at, id`,

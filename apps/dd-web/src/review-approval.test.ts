@@ -13,6 +13,7 @@ import { disputeFromSendGate, transitionFinding } from "./finding-status";
 import { readInvoice, readQueue, recordBillingParty } from "./review-data";
 import { invoiceReviewReady, type FieldCheck, type FieldSnapshot, type ReviewReadyInput } from "./review-ready";
 import { insertSettingsVersion } from "./settings";
+import { TEST_DELIVERY } from "./test-delivery";
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const NOTE = "A line on this finding was corrected after it was disputed.";
@@ -122,6 +123,8 @@ describe("review approval", () => {
   });
 
   it("keeps definer functions owned outside dd_app and executable by dd_app", async () => {
+    // record_finding_send runs only inside record_finding_send_delivery, so a new send always has its delivery record.
+    const DEFINER_NOT_FOR_APP = ["record_finding_send"];
     const functions = await owner.query<{
       name: string;
       owner: string;
@@ -160,7 +163,10 @@ describe("review approval", () => {
       );
       expect(member.rows[0]?.app_of_owner, row.name).toBe(false);
       expect(member.rows[0]?.owner_of_app, row.name).toBe(false);
-      if (!row.name.startsWith("portal") && row.name !== "app_customer_id") {
+      if (DEFINER_NOT_FOR_APP.includes(row.name)) {
+        // Called only from another definer function. dd_app must not reach it directly.
+        expect(row.app_execute, row.name).toBe(false);
+      } else if (!row.name.startsWith("portal") && row.name !== "app_customer_id") {
         expect(row.app_execute, row.name).toBe(true);
       }
     }
@@ -735,6 +741,7 @@ describe("review approval", () => {
       [world.customerId],
     );
     await expect(disputeFromSendGate(sqlOf(app), {
+      delivery: TEST_DELIVERY,
       customerId: world.customerId,
       findingStatusId: statusId,
       actor: "Send gate",

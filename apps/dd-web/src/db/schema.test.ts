@@ -27,6 +27,7 @@ import { allocateCustomer, matchingQueue } from "../allocate";
 import { replayReview } from "../review-store";
 import { insertSettingsVersion, type SettingsSql } from "../settings";
 import { runCustomerChecks } from "../rules-run";
+import { TEST_DELIVERY } from "../test-delivery";
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -35,7 +36,7 @@ function withRecordedKinds(yaml: string): string {
   return `${yaml.trimEnd()}\nbilling_party_kinds:\n  sample_line: ocean_carrier\n  cobalt_line: ocean_carrier\n  northbay_line: ocean_carrier\n`;
 }
 const documentHash = createHash("sha256").update("synthetic-db-fixture").digest("hex");
-const appendOnly = ["Submission", "LedgerEntry", "AuditEvent", "CustomerConfigVersion", "FirmProfileVersion", "ReportExport", "PortalUser", "Contract", "ContractTerm", "ContainerEvent", "Evidence", "EvidenceTrip", "InvoiceReissue", "InvoiceUnpaid", "DocumentConflict"] as const;
+const appendOnly = ["Submission", "LedgerEntry", "FindingDelivery", "AuditEvent", "CustomerConfigVersion", "FirmProfileVersion", "ReportExport", "PortalUser", "Contract", "ContractTerm", "ContainerEvent", "Evidence", "EvidenceTrip", "InvoiceReissue", "InvoiceUnpaid", "DocumentConflict"] as const;
 const laterTables = ["Case", "CaseLine", "Submission", "LedgerEntry", "FeeInvoice", "ReportExport"] as const;
 const customerTables = [
   "AuditEvent",
@@ -128,7 +129,7 @@ describe("database", () => {
     await owner.query(`TRUNCATE TABLE
       "InvoiceUnpaid", "InvoiceReissue", "DocumentConflict", "ContainerEvent", "EvidenceTrip", "Evidence",
       "ChargeAllocation", "ContainerTrip", "Shipment",
-      "FindingSubmission", "FindingAuthorization", "PageAcknowledgement", "ElementConflictPick", "HeaderFieldEvent",
+      "FindingDelivery", "FindingSubmission", "FindingAuthorization", "PageAcknowledgement", "ElementConflictPick", "HeaderFieldEvent",
       "ReportExport", "Finding", "FindingStatus", "ProcessingRun",
       "ChargeLineVersion", "ChargeLineOrigin", "ElementValueVersion", "ElementValueOrigin",
       "ChargeLine", "ElementValue", "Invoice",
@@ -893,6 +894,7 @@ describe("database", () => {
     );
     const submissionId = requiredId(submission.rows[0]?.id, "submission");
     await disputeFromSendGate(sql, {
+      delivery: TEST_DELIVERY,
       customerId: second.customerId,
       findingStatusId: second.statusId,
       actor: "Send gate",
@@ -912,6 +914,7 @@ describe("database", () => {
       step: { to: "rejected", actor: "Ada", sub: "sub-ada", findingSubmissionId: await latestSend(second.statusId), replyRef: "reply-2" },
     });
     await disputeFromSendGate(sql, {
+      delivery: TEST_DELIVERY,
       customerId: second.customerId,
       findingStatusId: second.statusId,
       actor: "Send gate",
@@ -1809,6 +1812,7 @@ async function send(seeded: { customerId: string; statusId: string }, today?: st
     [seeded.customerId],
   );
   await disputeFromSendGate(appSql(), {
+    delivery: TEST_DELIVERY,
     customerId: seeded.customerId,
     findingStatusId: seeded.statusId,
     actor: "Send gate",
@@ -1871,6 +1875,7 @@ async function reachAccepted(
     [seeded.customerId],
   );
   await disputeFromSendGate(sql, {
+    delivery: TEST_DELIVERY,
     customerId: seeded.customerId,
     findingStatusId: seeded.statusId,
     actor: "Send gate",

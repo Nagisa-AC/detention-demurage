@@ -20,6 +20,7 @@ import {
   type LedgerView,
   type StatusWrite,
 } from "dd-core";
+import type { DeliveryInput } from "./delivery-input";
 
 type Sql = {
   query<T extends Record<string, unknown> = Record<string, unknown>>(
@@ -168,6 +169,10 @@ export async function reauthorizeFinding(
   });
 }
 
+/**
+ * Sends the finding and records how it was delivered, together. record_finding_send_delivery runs the send
+ * rules and writes the send and its delivery record in one call: if either is refused, nothing is written.
+ */
 export async function disputeFromSendGate(
   sql: Sql,
   input: {
@@ -175,6 +180,8 @@ export async function disputeFromSendGate(
     findingStatusId: string;
     actor: string;
     sub: string;
+    /** How and where it was sent. Required: a new send always carries its delivery record. */
+    delivery: DeliveryInput;
     /** A new submission is created in the same transaction when none is given. */
     submissionId?: string;
     /** For the early message only. record_finding_send uses the database's New York date. */
@@ -187,14 +194,24 @@ export async function disputeFromSendGate(
     await assertSendable(sql, input.customerId, row.id, row.approved_convention, runId, input.today ?? newYorkDate());
     const planned = planSendTransition(asStatus(row.status));
     const submissionId = input.submissionId ?? (await newSubmission(sql, input.customerId));
-    // record_finding_send checks the authorization is current and every send rule, and keeps every earlier send.
-    await dbCall(sql, `SELECT record_finding_send($1::uuid, $2::uuid, $3::uuid, $4, $5)`, [
-      input.customerId,
-      row.id,
-      submissionId,
-      input.sub,
-      input.actor,
-    ]);
+    // record_finding_send_delivery checks the delivery fields, then record_finding_send checks the authorization
+    // is current and every send rule and keeps every earlier send, then the delivery record is written.
+    await dbCall(
+      sql,
+      `SELECT record_finding_send_delivery($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8::date, $9, $10)`,
+      [
+        input.customerId,
+        row.id,
+        submissionId,
+        input.sub,
+        input.actor,
+        input.delivery.channel,
+        input.delivery.recipient,
+        input.delivery.sentOn,
+        input.delivery.reference,
+        clean(input.delivery.note),
+      ],
+    );
     await insertAudit(sql, {
       customerId: input.customerId,
       actor: input.actor,
@@ -204,6 +221,47 @@ export async function disputeFromSendGate(
       to: planned.status,
       submissionId,
     });
+  });
+}
+
+/**
+ * Records how an existing send was delivered, or corrects an earlier record of it with a new row.
+ * record_finding_delivery decides: the send must be this finding's and this customer's, and a correction
+ * must name a record of the same send. Nothing is overwritten.
+ */
+export async function recordDelivery(
+  sql: Sql,
+  input: {
+    customerId: string;
+    findingStatusId: string;
+    findingSubmissionId: string;
+    delivery: DeliveryInput;
+    /** The delivery record this one corrects, on the same send. */
+    correctsId?: string;
+    recorder: { name: string; sub: string };
+  },
+): Promise<string> {
+  return transaction(sql, async () => {
+    const saved = await dbCall<{ id: string }>(
+      sql,
+      `SELECT record_finding_delivery($1::uuid, $2::uuid, $3::uuid, $4, $5, $6::date, $7, $8, $9::uuid, $10, $11) AS id`,
+      [
+        input.customerId,
+        input.findingStatusId,
+        input.findingSubmissionId,
+        input.delivery.channel,
+        input.delivery.recipient,
+        input.delivery.sentOn,
+        input.delivery.reference,
+        clean(input.delivery.note),
+        input.correctsId ?? null,
+        input.recorder.sub,
+        input.recorder.name,
+      ],
+    );
+    const id = saved.rows[0]?.id;
+    if (id === undefined) throw new FindingStatusError("The delivery record was not saved.");
+    return id;
   });
 }
 
@@ -362,7 +420,29 @@ export type ReplyView = {
   at: string | null;
 };
 
-export type SentView = { id: string; amount: string; currency: string; byName: string; at: string };
+export type SentView = {
+  id: string;
+  amount: string;
+  currency: string;
+  byName: string;
+  at: string;
+  /** How this send was delivered, newest first. Corrections are rows of their own. Empty when none was recorded. */
+  deliveries: DeliveryView[];
+};
+
+/** One delivery record of a send. `correctsId` names the record a correction corrects. */
+export type DeliveryView = {
+  id: string;
+  channel: string;
+  recipient: string;
+  /** YYYY-MM-DD. */
+  sentOn: string;
+  reference: string;
+  note: string | null;
+  correctsId: string | null;
+  byName: string;
+  at: string;
+};
 
 /** The finding page's authorization line, from authorization_state only. */
 export async function readAuthorization(
@@ -567,12 +647,44 @@ async function readSends(sql: Sql, customerId: string, findingStatusId: string):
      ORDER BY fs.sent_at DESC, fs.id DESC`,
     [findingStatusId, customerId],
   );
+  const deliveries = await sql.query<{
+    id: string;
+    finding_submission_id: string;
+    channel: string;
+    recipient: string;
+    sent_on: string;
+    reference: string;
+    note: string | null;
+    corrects_id: string | null;
+    recorded_by_name: string;
+    recorded_at: Date | string;
+  }>(
+    `SELECT id, finding_submission_id, channel, recipient, sent_on::text AS sent_on, reference, note, corrects_id,
+            recorded_by_name, recorded_at
+     FROM "FindingDelivery"
+     WHERE finding_status_id = $1::uuid AND customer_id = $2::uuid
+     ORDER BY recorded_at DESC, id DESC`,
+    [findingStatusId, customerId],
+  );
   return found.rows.map((row) => ({
     id: row.id,
     amount: row.amount,
     currency: row.currency,
     byName: row.by_name,
     at: row.at instanceof Date ? row.at.toISOString() : row.at,
+    deliveries: deliveries.rows
+      .filter((delivery) => delivery.finding_submission_id === row.id)
+      .map((delivery) => ({
+        id: delivery.id,
+        channel: delivery.channel,
+        recipient: delivery.recipient,
+        sentOn: delivery.sent_on,
+        reference: delivery.reference,
+        note: delivery.note,
+        correctsId: delivery.corrects_id,
+        byName: delivery.recorded_by_name,
+        at: delivery.recorded_at instanceof Date ? delivery.recorded_at.toISOString() : delivery.recorded_at,
+      })),
   }));
 }
 

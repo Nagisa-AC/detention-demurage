@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { CHANNEL_NAMES } from "../../../delivery-input";
 import { formatAmount } from "../../../review-format";
 import { MONEY_KIND_NAMES } from "../../../recovered-view";
 import { useKeptForm } from "../kept-form";
@@ -8,6 +9,7 @@ import {
   approveFindingAction,
   dropFindingAction,
   reauthorizeAction,
+  recordDeliveryAction,
   recordMoneyAction,
   recordReplyAction,
   reverseEntryAction,
@@ -114,9 +116,122 @@ export function ValidateFindingForm(ids: StatusIds) {
   return <StepButton ids={ids} action={validateFindingAction} label="Mark validated" primary={false} />;
 }
 
-/** Send from approved or rejected. Send again from disputed, after the finding was authorized again. */
-export function SendFindingForm({ again, ...ids }: StatusIds & { again: boolean }) {
-  return <StepButton ids={ids} action={sendFindingAction} label={again ? "Send again" : "Send"} primary />;
+/** What a delivery form starts with: the dispute contact or the corrected record, and today in New York. */
+export type DeliveryDefaults = {
+  channel?: string;
+  recipient: string;
+  sentOn: string;
+  reference?: string;
+  note?: string;
+};
+
+/**
+ * Channel, recipient, date sent, reference and note. The date can't be after `today` (New York).
+ * `prefix` keeps the field ids unique when several delivery forms are on the page.
+ */
+function DeliveryFields({ prefix, defaults, today }: { prefix: string; defaults: DeliveryDefaults; today: string }) {
+  return (
+    <>
+      <div className="field-row">
+        <div className="fld">
+          <label htmlFor={`${prefix}-channel`}>Sent by</label>
+          <select id={`${prefix}-channel`} name="channel" defaultValue={defaults.channel ?? ""}>
+            <option value="">Choose how it was sent</option>
+            {Object.entries(CHANNEL_NAMES).map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="fld">
+          <label htmlFor={`${prefix}-sent-on`}>Sent on</label>
+          <input id={`${prefix}-sent-on`} name="sentOn" type="date" max={today} defaultValue={defaults.sentOn} required />
+        </div>
+      </div>
+      <div className="fld">
+        <label htmlFor={`${prefix}-recipient`}>Sent to</label>
+        <input id={`${prefix}-recipient`} name="recipient" maxLength={1000} defaultValue={defaults.recipient} required />
+        <p className="help">The email address, the portal&apos;s name, or the postal address.</p>
+      </div>
+      <div className="fld">
+        <label htmlFor={`${prefix}-reference`}>Reference</label>
+        <input id={`${prefix}-reference`} name="reference" maxLength={2000} defaultValue={defaults.reference ?? ""} required />
+        <p className="help">The email subject or message id, the portal ticket number, or the tracking number.</p>
+      </div>
+      <div className="fld">
+        <label htmlFor={`${prefix}-note`}>Note (optional)</label>
+        <input id={`${prefix}-note`} name="note" maxLength={2000} defaultValue={defaults.note ?? ""} />
+      </div>
+    </>
+  );
+}
+
+/**
+ * Send from approved or rejected. Send again from disputed, after the finding was authorized again.
+ * Tidemark sends nothing: staff send by hand and record how and where, saved together with the send.
+ */
+export function SendFindingForm({
+  again,
+  recipient,
+  today,
+  ...ids
+}: StatusIds & { again: boolean; recipient: string; today: string }) {
+  const [state, form, pending] = useKeptForm(sendFindingAction, initial, saved);
+  return (
+    <form className="firm-form" aria-label="Send and record delivery" {...form}>
+      <Ids {...ids} />
+      <p className="help">Send the dispute by hand first, then record how and where it went.</p>
+      <DeliveryFields prefix="send" defaults={{ recipient, sentOn: today }} today={today} />
+      <button type="submit" className="btn primary" disabled={pending}>
+        {again ? "Send again" : "Send"}
+      </button>
+      {state.message === "" ? null : <p role="status">{state.message}</p>}
+    </form>
+  );
+}
+
+/**
+ * Add a delivery record to a send that has none, or correct an earlier record. A correction is a new row
+ * naming the one it corrects; both stay listed. Opens from a button, like Reverse.
+ */
+export function DeliveryRecordForm({
+  findingSubmissionId,
+  correctsId,
+  defaults,
+  today,
+  ...ids
+}: StatusIds & { findingSubmissionId: string; correctsId?: string; defaults: DeliveryDefaults; today: string }) {
+  const [open, setOpen] = useState(false);
+  const [state, form, pending] = useKeptForm(recordDeliveryAction, initial, saved);
+  const label = correctsId === undefined ? "Add delivery record" : "Correct";
+  if (!open) {
+    return (
+      <div style={{ padding: "8px 16px" }}>
+        <button type="button" className="btn" onClick={() => setOpen(true)}>
+          {label}
+        </button>
+      </div>
+    );
+  }
+  return (
+    <form className="firm-form" aria-label={correctsId === undefined ? "Add a delivery record" : "Correct this delivery record"} {...form}>
+      <Ids {...ids} />
+      <input type="hidden" name="findingSubmissionId" value={findingSubmissionId} />
+      {correctsId === undefined ? null : <input type="hidden" name="correctsId" value={correctsId} />}
+      {correctsId === undefined ? null : <p className="help">The record you correct stays listed.</p>}
+      <DeliveryFields prefix={`delivery-${correctsId ?? findingSubmissionId}`} defaults={defaults} today={today} />
+      <div style={{ display: "flex", gap: 8 }}>
+        <button type="submit" className="btn primary" disabled={pending}>
+          {correctsId === undefined ? "Save delivery record" : "Save correction"}
+        </button>
+        <button type="button" className="btn" onClick={() => setOpen(false)}>
+          Cancel
+        </button>
+      </div>
+      {state.message === "" ? null : <p role="status">{state.message}</p>}
+    </form>
+  );
 }
 
 export type ApproveChoice = { convention: "day0" | "day1"; amount: string; currency: string };

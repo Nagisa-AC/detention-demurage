@@ -11,6 +11,7 @@ import { seedApproval } from "./db/test-approval";
 import { disputeFromSendGate, transitionFinding } from "./finding-status";
 import { recordPublication } from "./publish";
 import type { ReviewSql } from "./review-data";
+import { TEST_DELIVERY } from "./test-delivery";
 
 let ownerDb!: Client;
 let appDb!: Client;
@@ -240,6 +241,7 @@ describe("review storage", () => {
     const sql = sqlOf(app);
     await expect(
       disputeFromSendGate(sql, {
+        delivery: TEST_DELIVERY,
         customerId: world.customerId,
         findingStatusId: statusId,
         actor: "Ada",
@@ -289,6 +291,7 @@ describe("review storage", () => {
       await editor.query(`SELECT apply_line_edits($1::uuid, $2::jsonb)`, [first.customerId, lineEdit(first.invoiceId, 0, "8.00")]);
       const sending = caught(
         disputeFromSendGate(sqlOf(app), {
+          delivery: TEST_DELIVERY,
           customerId: first.customerId,
           findingStatusId: first.statusId,
           actor: "Send gate",
@@ -314,6 +317,7 @@ describe("review storage", () => {
       await holder.query(`SELECT id FROM "FindingStatus" WHERE id = $1 FOR UPDATE`, [second.statusId]);
       const sending = caught(
         disputeFromSendGate(sqlOf(app), {
+          delivery: TEST_DELIVERY,
           customerId: second.customerId,
           findingStatusId: second.statusId,
           actor: "Send gate",
@@ -343,6 +347,7 @@ describe("review storage", () => {
   it("does not deadlock a review against an acceptance, in either order", async () => {
     const first = await readyClaim(app, "accept-review-first");
     await disputeFromSendGate(sqlOf(app), {
+      delivery: TEST_DELIVERY,
       customerId: first.customerId,
       findingStatusId: first.statusId,
       actor: "Send gate",
@@ -371,6 +376,7 @@ describe("review storage", () => {
 
     const second = await readyClaim(app, "accept-first");
     await disputeFromSendGate(sqlOf(app), {
+      delivery: TEST_DELIVERY,
       customerId: second.customerId,
       findingStatusId: second.statusId,
       actor: "Send gate",
