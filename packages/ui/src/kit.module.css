@@ -1223,3 +1223,77 @@ a.buttonLink.buttonPrimary:focus-visible {
   .segmentLinks { flex-wrap: wrap; }
   .segmentLinks > a.segmentLink { padding: 6px 8px; }
 }
+
+/* Review screen (B2b) additions. */
+
+/* A side panel with rows drawn by the caller, as on I06. */
+.listPanel {
+  overflow: hidden;
+  background: var(--tm-panel);
+  border: 1px solid var(--tm-line);
+  border-radius: 8px;
+  box-shadow: var(--tm-shadow-soft);
+}
+
+.listPanelHead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--tm-line);
+  background: var(--tm-panel-2);
+}
+
+.listPanelHead h2 {
+  margin: 0;
+  color: var(--tm-ink);
+  font: 600 14px/1.3 var(--tm-font-sans), Inter, sans-serif;
+}
+
+/* A checkbox with a drawn check mark. */
+.checkbox {
+  position: relative;
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--tm-ink);
+  font: 400 13.5px/1.4 var(--tm-font-sans), Inter, sans-serif;
+  cursor: pointer;
+}
+
+.checkboxInput {
+  position: absolute;
+  opacity: 0;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.checkboxBox {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+  border: 1px solid var(--tm-control-border);
+  border-radius: 3px;
+  background: var(--tm-panel);
+  color: transparent;
+}
+
+.checkboxInput:checked + .checkboxBox {
+  background: var(--tm-accent);
+  border-color: var(--tm-accent);
+  color: var(--tm-accent-ink);
+}
+
+.checkboxInput:focus-visible + .checkboxBox {
+  outline: 2px solid var(--tm-focus);
+  outline-offset: 2px;
+}
+
+.checkboxInput:disabled + .checkboxBox { opacity: 0.45; }

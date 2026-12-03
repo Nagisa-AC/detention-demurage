@@ -982,6 +982,37 @@ describe("H2c-1 review actions", () => {
     expect(retired.rows[0]?.retired).toBe(true);
   });
 
+  it("verifies a header with the page the screen fills in, and saves it as a typed page did", async () => {
+    const world = await seedWorld("page-prefill");
+    const typed = await store(world, { headers: { billing_party: { page: null } } });
+    const filled = await store(world, { headers: { billing_party: { page: null } } });
+    await acknowledgeAll(typed, ADA);
+    await acknowledgeAll(filled, ADA);
+    const shown = screenModel((await readReviewState(sqlOf(app), filled, ADA.sub)) as ReviewState);
+    const header = shown.headers.find((item) => item.field === "billing_party");
+    expect(header).toMatchObject({ page: null, suggestedPage: 1, canVerify: true, open: true });
+    expect(shown.blockerItems.find((item) => item.target?.kind === "header")?.target).toEqual({ kind: "header", field: "billing_party" });
+    // What the bar sends with the filled-in box, and what it sent before when staff typed 1.
+    await ok(filled, screenCommand({ kind: "header", field: "billing_party", action: "verify", page: header?.suggestedPage }));
+    await ok(typed, screenCommand({ kind: "header", field: "billing_party", action: "verify", page: 1 }));
+    const saved = await owner.query<{ id: string; hv: Record<string, Record<string, unknown>> }>(
+      `SELECT id::text AS id, header_verification AS hv FROM "Invoice" WHERE id = ANY($1::uuid[])`,
+      [[typed, filled]],
+    );
+    const strip = (check: Record<string, unknown> | undefined) => {
+      // Each invoice has its own extraction id. Everything else must match.
+      const { snapshot, ...rest } = check ?? {};
+      const kept = { ...((snapshot ?? {}) as Record<string, unknown>) };
+      delete kept.extraction_id;
+      return { ...rest, snapshot: kept };
+    };
+    const byId = new Map(saved.rows.map((row) => [row.id, strip(row.hv.billing_party)]));
+    expect(byId.get(filled)).toMatchObject({ status: "verified", page: 1 });
+    expect(byId.get(filled)).toEqual(byId.get(typed));
+    const after = screenModel((await readReviewState(sqlOf(app), filled, ADA.sub)) as ReviewState);
+    expect(after.headers.find((item) => item.field === "billing_party")).toMatchObject({ page: 1, open: false });
+  });
+
   async function act(invoiceId: string, command: ReviewCommand, reviewer: Reviewer = ADA) {
     return runReviewCommand(sqlOf(app), {
       invoiceId,

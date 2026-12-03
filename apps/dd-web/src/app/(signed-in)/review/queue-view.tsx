@@ -1,7 +1,9 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
+import { ButtonLink, PageTitle, SearchInput, StatusPill, Table, Tabs, type Column } from "ui";
 import { initials } from "../../../initials";
+import styles from "./review.module.css";
 
 export type QueueRow = {
   id: string;
@@ -64,228 +66,187 @@ export function QueueView({
 
   return (
     <>
-      <div className="title" style={{ paddingTop: 26 }}>
-        <h1>Review queue</h1>
-        <div className="meta">Oldest first</div>
-      </div>
-      <div className="filters" style={{ paddingTop: 0 }}>
-        <div className="f" style={{ width: 340 }}>
-          <label className="mono" htmlFor="queue-search">
+      <PageTitle title="Review queue" meta="Oldest first" />
+      <div className={styles.filters}>
+        <div className={styles.filter}>
+          <span className={styles.filterLabel} aria-hidden="true">
             Search
-          </label>
-          <div className="input">
-            <SearchIcon />
-            <input
-              id="queue-search"
-              value={query}
-              placeholder="Invoice or customer"
-              onChange={(event) => setQuery(event.target.value)}
-            />
-          </div>
+          </span>
+          <SearchInput
+            label="Search"
+            name="q"
+            className={styles.search}
+            value={query}
+            placeholder="Invoice or customer"
+            onChange={(event) => setQuery(event.target.value)}
+          />
         </div>
-        <div className="f" style={{ width: 240 }}>
-          <label className="mono" htmlFor="queue-customer">
+        <div className={styles.filter}>
+          <label className={styles.filterLabel} htmlFor="queue-customer">
             Customer
           </label>
-          <div className="input">
-            <select id="queue-customer" value={customer} onChange={(event) => setCustomer(event.target.value)}>
-              <option value="all">All customers</option>
-              {customers.map((name) => (
-                <option key={name} value={name}>
-                  {name}
-                </option>
-              ))}
-            </select>
-          </div>
+          <select id="queue-customer" className={styles.select} value={customer} onChange={(event) => setCustomer(event.target.value)}>
+            <option value="all">All customers</option>
+            {customers.map((name) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
+            ))}
+          </select>
         </div>
-        <div className="right">
+        <div className={styles.count}>
           {visible} {visible === 1 ? "item" : "items"}
         </div>
       </div>
-      <div className="card">
-        <div className="tabs" role="tablist">
-          <button type="button" className={tab === "waiting" ? "tab on" : "tab"} onClick={() => setTab("waiting")}>
-            Waiting <span className="count">{waiting.length}</span>
-          </button>
-          <button type="button" className={tab === "manual" ? "tab on" : "tab"} onClick={() => setTab("manual")}>
-            Needs manual entry <span className="count">{manual.length}</span>
-          </button>
-          <button type="button" className={tab === "approved" ? "tab on" : "tab"} onClick={() => setTab("approved")}>
-            Approved today <span className="count">{approved.length}</span>
-          </button>
-        </div>
-        {tab === "waiting" ? <WaitingTable rows={waitingShown} /> : null}
-        {tab === "manual" ? <ManualTable rows={manualShown} /> : null}
-        {tab === "approved" ? <ApprovedTable rows={approvedShown} /> : null}
-        <div className="foot">An invoice counts only after a person approves it</div>
+      <div className={styles.queueCard}>
+        <Tabs
+          label="Review queue"
+          selected={tab}
+          onSelect={(id) => setTab(id as Tab)}
+          items={[
+            { id: "waiting", label: "Waiting", count: waiting.length, panel: <WaitingTable rows={waitingShown} /> },
+            { id: "manual", label: "Needs manual entry", count: manual.length, panel: <ManualTable rows={manualShown} /> },
+            { id: "approved", label: "Approved today", count: approved.length, panel: <ApprovedTable rows={approvedShown} /> },
+          ]}
+        />
+        <div className={styles.queueFoot}>An invoice counts only after a person approves it</div>
       </div>
     </>
   );
 }
 
-function SearchIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.5">
-      <circle cx="7" cy="7" r="4.25" />
-      <path d="M10.5 10.5 13.5 13.5" />
-    </svg>
+function InvoiceCell({
+  href,
+  badge,
+  number,
+  tag,
+  lines,
+}: {
+  href: string | null;
+  badge: string;
+  number: string;
+  tag: string;
+  lines: readonly (string | null | undefined)[];
+}) {
+  const body: ReactNode = (
+    <>
+      <span className={styles.badge} aria-hidden="true">
+        {badge}
+      </span>
+      <span>
+        <span className={styles.invNumber}>
+          <span className={styles.mono}>{number}</span>
+          <StatusPill tone="neutral">{tag}</StatusPill>
+        </span>
+        {lines.map((line, index) =>
+          line === null || line === undefined || line === "" ? null : (
+            <span key={index} className={styles.sub}>
+              {line}
+            </span>
+          ),
+        )}
+      </span>
+    </>
   );
+  return href === null ? <div className={styles.inv}>{body}</div> : <a className={styles.inv} href={href}>{body}</a>;
 }
 
+const dash = <span className={styles.dash}>—</span>;
+
 function WaitingTable({ rows }: { rows: QueueRow[] }) {
-  if (rows.length === 0) return <p className="empty">No invoices are waiting for review.</p>;
-  return (
-    <table>
-      <thead>
-        <tr>
-          <th>Invoice</th>
-          <th>Customer</th>
-          <th className="r">Pages</th>
-          <th className="r">Total</th>
-          <th>Needs a decision</th>
-          <th>Received</th>
-          <th />
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map((row) => (
-          <tr key={row.id}>
-            <td>
-              <a className="inv" href={`/review/${row.id}`}>
-                <span className="badge">{initials(row.billingParty)}</span>
-                <span>
-                  <span className="n">
-                    <span className="mono2">{row.invoiceNumber}</span>
-                    <span className="tag">Waiting</span>
-                  </span>
-                  <span className="sub">{row.billingParty}</span>
-                  {row.note === null ? null : <span className="sub">{row.note}</span>}
-                </span>
-              </a>
-            </td>
-            <td>{row.customer}</td>
-            <td className="r">{row.pageCount}</td>
-            <td className="r">{row.total === null ? <span className="none">—</span> : row.total}</td>
-            <td>
-              {row.openCount === 0 ? (
-                <span className="st good">Ready</span>
-              ) : (
-                <span className="st warn">
-                  {row.openCount} {row.openCount === 1 ? "needs" : "need"} a decision
-                </span>
-              )}
-            </td>
-            <td>{row.received}</td>
-            <td className="r">
-              <a className="btn" href={`/review/${row.id}`}>
-                Review
-              </a>
-            </td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  );
+  const columns: Column<QueueRow>[] = [
+    {
+      key: "invoice",
+      header: "Invoice",
+      cell: (row) => (
+        <InvoiceCell href={`/review/${row.id}`} badge={initials(row.billingParty)} number={row.invoiceNumber} tag="Waiting" lines={[row.billingParty, row.note]} />
+      ),
+    },
+    { key: "customer", header: "Customer", cell: (row) => row.customer },
+    { key: "pages", header: "Pages", kind: "numeric", cell: (row) => row.pageCount },
+    { key: "total", header: "Total", kind: "numeric", cell: (row) => row.total ?? dash },
+    {
+      key: "decision",
+      header: "Needs a decision",
+      cell: (row) =>
+        row.openCount === 0 ? (
+          <StatusPill tone="good">Ready</StatusPill>
+        ) : (
+          <StatusPill tone="warn">
+            {row.openCount} {row.openCount === 1 ? "needs" : "need"} a decision
+          </StatusPill>
+        ),
+    },
+    { key: "received", header: "Received", cell: (row) => row.received },
+    {
+      key: "open",
+      header: "",
+      kind: "numeric",
+      cell: (row) => (
+        <ButtonLink variant="secondary" href={`/review/${row.id}`} aria-label={`Review ${row.invoiceNumber}`}>
+          Review
+        </ButtonLink>
+      ),
+    },
+  ];
+  return <Table label="Waiting for review" columns={columns} rows={rows} rowKey={(row) => row.id} empty="No invoices are waiting for review." />;
 }
 
 function ManualTable({ rows }: { rows: ManualRow[] }) {
-  if (rows.length === 0) return <p className="empty">Nothing needs manual entry.</p>;
-  return (
-    <table>
-      <thead>
-        <tr>
-          <th>Document</th>
-          <th>Customer</th>
-          <th className="r">Pages</th>
-          <th className="r">Total</th>
-          <th>Needs a decision</th>
-          <th>Received</th>
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map((row) => (
-          <tr key={row.id}>
-            <td>
-              <div className="inv">
-                <span className="badge">{initials(row.customer)}</span>
-                <span>
-                  <span className="n">
-                    <span className="mono2">{row.label ?? "No text layer"}</span>
-                    <span className="tag">{row.label === undefined ? "No text" : "Refused"}</span>
-                  </span>
-                  <span className="sub">
-                    {row.note ?? (row.label === undefined ? "No invoice was read" : "The file was not stored for reading")}
-                  </span>
-                  {row.conflicts === undefined || row.conflicts.length === 0 ? null : (
-                    <span className="sub">
-                      {row.conflicts.map((conflict) => `${conflict.field} on page ${conflict.page}: ${conflict.text}`).join(" · ")}
-                    </span>
-                  )}
-                </span>
-              </div>
-            </td>
-            <td>{row.customer}</td>
-            <td className="r none">—</td>
-            <td className="r none">—</td>
-            <td>
-              <span className="st">Needs manual entry</span>
-            </td>
-            <td>{row.received}</td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  );
+  const columns: Column<ManualRow>[] = [
+    {
+      key: "document",
+      header: "Document",
+      cell: (row) => (
+        <InvoiceCell
+          href={null}
+          badge={initials(row.customer)}
+          number={row.label ?? "No text layer"}
+          tag={row.label === undefined ? "No text" : "Refused"}
+          lines={[
+            row.note ?? (row.label === undefined ? "No invoice was read" : "The file was not stored for reading"),
+            row.conflicts === undefined || row.conflicts.length === 0
+              ? null
+              : row.conflicts.map((conflict) => `${conflict.field} on page ${conflict.page}: ${conflict.text}`).join(" · "),
+          ]}
+        />
+      ),
+    },
+    { key: "customer", header: "Customer", cell: (row) => row.customer },
+    { key: "pages", header: "Pages", kind: "numeric", cell: () => dash },
+    { key: "total", header: "Total", kind: "numeric", cell: () => dash },
+    { key: "decision", header: "Needs a decision", cell: () => <StatusPill tone="neutral">Needs manual entry</StatusPill> },
+    { key: "received", header: "Received", cell: (row) => row.received },
+  ];
+  return <Table label="Needs manual entry" columns={columns} rows={rows} rowKey={(row) => row.id} empty="Nothing needs manual entry." />;
 }
 
 function ApprovedTable({ rows }: { rows: ApprovedRow[] }) {
-  if (rows.length === 0) return <p className="empty">Nothing was approved today.</p>;
-  return (
-    <table>
-      <thead>
-        <tr>
-          <th>Invoice</th>
-          <th>Customer</th>
-          <th className="r">Pages</th>
-          <th className="r">Total</th>
-          <th>Status</th>
-          <th>Received</th>
-          <th />
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map((row) => (
-          <tr key={row.id}>
-            <td>
-              <a className="inv" href={`/review/${row.id}`}>
-                <span className="badge">{initials(row.billingParty)}</span>
-                <span>
-                  <span className="n">
-                    <span className="mono2">{row.invoiceNumber}</span>
-                    <span className="tag">Approved</span>
-                  </span>
-                  <span className="sub">{row.billingParty}</span>
-                  {row.note === null ? null : <span className="sub">{row.note}</span>}
-                </span>
-              </a>
-            </td>
-            <td>{row.customer}</td>
-            <td className="r">{row.pageCount}</td>
-            <td className="r">{row.total === null ? <span className="none">—</span> : row.total}</td>
-            <td>
-              <span className="st good">Approved today</span>
-            </td>
-            <td>{row.received}</td>
-            <td className="r">
-              <a className="btn" href={`/review/${row.id}`}>
-                Review
-              </a>
-            </td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  );
+  const columns: Column<ApprovedRow>[] = [
+    {
+      key: "invoice",
+      header: "Invoice",
+      cell: (row) => (
+        <InvoiceCell href={`/review/${row.id}`} badge={initials(row.billingParty)} number={row.invoiceNumber} tag="Approved" lines={[row.billingParty, row.note]} />
+      ),
+    },
+    { key: "customer", header: "Customer", cell: (row) => row.customer },
+    { key: "pages", header: "Pages", kind: "numeric", cell: (row) => row.pageCount },
+    { key: "total", header: "Total", kind: "numeric", cell: (row) => row.total ?? dash },
+    { key: "status", header: "Status", cell: () => <StatusPill tone="good">Approved today</StatusPill> },
+    { key: "received", header: "Received", cell: (row) => row.received },
+    {
+      key: "open",
+      header: "",
+      kind: "numeric",
+      cell: (row) => (
+        <ButtonLink variant="secondary" href={`/review/${row.id}`} aria-label={`Review ${row.invoiceNumber}`}>
+          Review
+        </ButtonLink>
+      ),
+    },
+  ];
+  return <Table label="Approved today" columns={columns} rows={rows} rowKey={(row) => row.id} empty="Nothing was approved today." />;
 }
 
 function matches(needle: string, customer: string, rowCustomer: string, primary: string, secondary: string): boolean {
