@@ -1,10 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
+import { Button, CarrierLabel, ListPanel, PageTitle, StatusPill } from "ui";
 import type { CustomerConfig } from "dd-core";
 import type { SettingsCards } from "../../../settings-cards";
 import type { TermDraft } from "../../../settings-draft";
 import { RealDocumentsForm } from "./real-documents-form";
+import styles from "./customers.module.css";
 import { SettingsForm } from "./settings-form";
 
 export function SettingsView({
@@ -24,129 +26,120 @@ export function SettingsView({
   const [history, setHistory] = useState(false);
   return (
     <>
-      <div className="crumb">
+      <p className={styles.crumb}>
         <a href="/customers">Customers</a> / <a href={`/customers/${cards.customerId}`}>{cards.displayName}</a> / Settings
-      </div>
-      <div className="title">
-        <h1>Settings</h1>
-        <div className="meta">{cards.headline}</div>
-        <div className="actions">
-          <button type="button" className="btn" aria-expanded={history} onClick={() => setHistory((open) => !open)}>
-            Version history
-          </button>
-          <button type="button" className="btn primary" aria-expanded={editing} onClick={() => setEditing((open) => !open)}>
-            Edit settings
-          </button>
-        </div>
-      </div>
+      </p>
+      <PageTitle
+        title="Settings"
+        meta={cards.headline}
+        actions={
+          <>
+            <Button variant="secondary" aria-expanded={history} onClick={() => setHistory((open) => !open)}>
+              Version history
+            </Button>
+            <Button variant="primary" aria-expanded={editing} onClick={() => setEditing((open) => !open)}>
+              Edit settings
+            </Button>
+          </>
+        }
+      />
       {history ? (
-        <div className="card" style={{ marginBottom: 20 }}>
-          <div className="ph">
-            <h2>Version history</h2>
-          </div>
-          {cards.history.length === 0 ? <p className="empty">No versions yet.</p> : null}
+        <ListPanel title="Version history" className={styles.spaced}>
+          {cards.history.length === 0 ? <p className={styles.empty}>No versions yet.</p> : null}
           {cards.history.length === 0 ? null : (
-            <ul className="history">
+            <ul className={styles.history}>
               {cards.history.map((line) => (
                 <li key={line}>{line}</li>
               ))}
             </ul>
           )}
-        </div>
+        </ListPanel>
       ) : null}
-      <div className="grid2" style={{ paddingBottom: editing ? 24 : 40 }}>
-        <div className="stack">
-          <section className="panel">
-            <div className="ph">
-              <h2>Engagement</h2>
-            </div>
-            {cards.unreadable !== null ? <p className="empty">{cards.unreadable}</p> : null}
-            {cards.engagement === null && cards.unreadable === null ? <p className="empty">No settings yet.</p> : null}
+      <div className={styles.grid}>
+        <div className={styles.stack}>
+          <ListPanel title="Engagement">
+            {cards.unreadable !== null ? <p className={styles.empty}>{cards.unreadable}</p> : null}
+            {cards.engagement === null && cards.unreadable === null ? <p className={styles.empty}>No settings yet.</p> : null}
             {cards.engagement === null ? null : (
-              <div className="kv">
+              <dl className={styles.kv}>
                 {cards.engagement.map((fact) => (
                   <Fact key={fact.label} label={fact.label} value={fact.value} />
                 ))}
-              </div>
+              </dl>
             )}
-          </section>
-          <section className="panel">
-            <div className="ph">
-              <h2>Carriers</h2>
-              <div className="side">
-                {cards.carriers.length} {cards.carriers.length === 1 ? "carrier" : "carriers"}
-              </div>
-            </div>
-            {cards.carriers.length === 0 ? <p className="empty">No carriers yet.</p> : null}
+          </ListPanel>
+          <ListPanel
+            title="Carriers"
+            side={`${cards.carriers.length} ${cards.carriers.length === 1 ? "carrier" : "carriers"}`}
+          >
+            {cards.carriers.length === 0 ? <p className={styles.empty}>No carriers yet.</p> : null}
             {cards.carriers.map((carrier) => (
-              <div key={`${carrier.pursue ? "pursue" : "skip"}-${carrier.id}`} className="row">
-                <div className="l">
-                  <span className="mono2">{carrier.id}</span>
-                  <span className="s">{carrier.kind}</span>
+              <div key={`${carrier.pursue ? "pursue" : "skip"}-${carrier.id}`} className={styles.row}>
+                <div className={styles.rowMain}>
+                  <CarrierLabel id={carrier.id} />
+                  <span className={styles.sub}>{carrier.kind}</span>
                 </div>
-                <span className={carrier.pursue ? "st good" : "st out"}>{carrier.mark}</span>
+                <StatusPill tone={carrier.pursue ? "good" : "neutral"}>{carrier.mark}</StatusPill>
               </div>
             ))}
-          </section>
+          </ListPanel>
         </div>
-        <div className="stack">
-          <section className="panel">
-            <div className="ph">
-              <h2>Real documents</h2>
-              <div className="side">{cards.acceptsReal ? "On" : "Off"}</div>
-            </div>
-            {cards.canToggleReal ? (
-              <RealDocumentsForm customerId={cards.customerId} accepts={cards.acceptsReal} />
-            ) : (
-              <p className="empty">Save settings before accepting real documents.</p>
-            )}
-          </section>
-          <section className="panel">
-            <div className="ph">
-              <h2>Contract terms</h2>
-              <div className="side">
-                {cards.terms.length} {cards.terms.length === 1 ? "term" : "terms"}
-              </div>
-            </div>
-            {cards.terms.length === 0 ? <p className="empty">No contract terms.</p> : null}
+        <div className={styles.stack}>
+          <ListPanel
+            title="Contract terms"
+            side={`${cards.terms.length} ${cards.terms.length === 1 ? "term" : "terms"}`}
+          >
+            {cards.terms.length === 0 ? <p className={styles.empty}>No contract terms.</p> : null}
             {cards.terms.map((term) => (
-              <div key={term.title} className="kv">
+              <dl key={term.title} className={styles.kv}>
                 {term.facts.map((fact) => (
-                  <Fact key={`${term.title}-${fact.label}`} label={fact.label} value={fact.value} mono={fact.label === "Contract"} />
+                  <Fact
+                    key={`${term.title}-${fact.label}`}
+                    label={fact.label}
+                    value={fact.label === "Carrier" ? <CarrierLabel id={fact.value} /> : fact.value}
+                    mono={fact.label === "Contract"}
+                  />
                 ))}
-              </div>
+              </dl>
             ))}
-          </section>
+          </ListPanel>
+          <ListPanel title="Real documents" side={cards.acceptsReal ? "On" : "Off"}>
+            <div className={styles.panelBody}>
+              {cards.canToggleReal ? (
+                <RealDocumentsForm customerId={cards.customerId} accepts={cards.acceptsReal} />
+              ) : (
+                <p className={styles.help}>Save settings before accepting real documents.</p>
+              )}
+            </div>
+          </ListPanel>
         </div>
       </div>
       {editing ? (
-        <section className="panel settings-editor">
-          <div className="ph">
-            <h2>Edit settings</h2>
-            <div className="side">Saving creates a new version. The current version is kept.</div>
+        <ListPanel title="Edit settings" side="Saving creates a new version. The current version is kept." className={styles.editor}>
+          <div className={styles.panelBody}>
+            {editable ? (
+              <SettingsForm
+                customerId={cards.customerId}
+                configId={configId}
+                displayName={cards.displayName}
+                config={config}
+                terms={terms}
+              />
+            ) : (
+              <p className={styles.help}>This version cannot be edited because it could not be read.</p>
+            )}
           </div>
-          {editable ? (
-            <SettingsForm
-              customerId={cards.customerId}
-              configId={configId}
-              displayName={cards.displayName}
-              config={config}
-              terms={terms}
-            />
-          ) : (
-            <p className="empty">This version cannot be edited because it could not be read.</p>
-          )}
-        </section>
+        </ListPanel>
       ) : null}
     </>
   );
 }
 
-function Fact({ label, value, mono = false }: { label: string; value: string; mono?: boolean }) {
+function Fact({ label, value, mono = false }: { label: string; value: ReactNode; mono?: boolean }) {
   return (
     <>
-      <div className="k">{label}</div>
-      <div className={mono ? "mono2" : undefined}>{value}</div>
+      <dt>{label}</dt>
+      <dd className={mono ? styles.mono : undefined}>{value}</dd>
     </>
   );
 }

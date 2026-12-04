@@ -321,7 +321,6 @@ function Composites({ theme }: { theme: ThemeName }) {
           <Notice tone="error" title="Upload failed" action={<Button variant="secondary">Try again</Button>}>
             We could not read SL-88407.pdf.
           </Notice>
-          <Notice tone="info">Approval is paused until the next release.</Notice>
         </div>
       </section>
     </>

@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Button, Logo } from "ui";
 import { signIn } from "./actions";
+import styles from "./sign-in.module.css";
 
 const BOXES = [0, 1, 2, 3, 4, 5] as const;
 
@@ -41,54 +43,49 @@ export function SignInForm({ message }: { message: string | null }) {
   }
 
   return (
-    <main className="signin">
+    <main className={styles.page}>
       <form
-        className="sbox"
+        className={styles.box}
         action={signIn}
         onSubmit={(event: FormEvent<HTMLFormElement>) => {
           if (step !== 2 || code.length !== 6) event.preventDefault();
         }}
       >
-        <div className="logo" style={{ marginBottom: 28 }}>
-          D&D Recovery
+        <div className={styles.logo}>
+          <Logo variant="on-light" />
         </div>
-        <h1>Sign in</h1>
-        {message === null ? null : <p className="signin-error">{message}</p>}
-        {localError === "" ? null : <p className="signin-error">{localError}</p>}
+        <h1 className={styles.title}>Sign in</h1>
+        {message === null ? null : <p className={styles.error}>{message}</p>}
+        {localError === "" ? null : <p className={styles.error}>{localError}</p>}
         <div hidden={step !== 1}>
-          <div className="step">Step 1 of 2 · email and password</div>
-          <div className="field">
+          <p className={styles.step}>Step 1 of 2 · email and password</p>
+          <div className={styles.field}>
             <label htmlFor="email">Email</label>
-            <div className="input">
-              <input
-                id="email"
-                name="email"
-                type="email"
-                autoComplete="username"
-                required
-                value={email}
-                onChange={(event) => setEmail(event.target.value)}
-              />
-            </div>
+            <input
+              id="email"
+              name="email"
+              type="email"
+              autoComplete="username"
+              required
+              value={email}
+              onChange={(event) => setEmail(event.target.value)}
+            />
           </div>
-          <div className="field">
+          <div className={styles.field}>
             <label htmlFor="password">Password</label>
-            <div className="input">
-              <input
-                id="password"
-                name="password"
-                type="password"
-                autoComplete="current-password"
-                required
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
-              />
-            </div>
+            <input
+              id="password"
+              name="password"
+              type="password"
+              autoComplete="current-password"
+              required
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+            />
           </div>
-          <button
-            type="button"
-            className="btn primary"
-            style={{ width: "100%", height: 42 }}
+          <Button
+            variant="primary"
+            className={styles.wide}
             onClick={() => {
               if (email.trim() === "" || password === "") {
                 setLocalError("Enter your email and password.");
@@ -100,14 +97,14 @@ export function SignInForm({ message }: { message: string | null }) {
             }}
           >
             Continue
-          </button>
+          </Button>
         </div>
         <div hidden={step !== 2}>
-          <div className="step">Step 2 of 2 · enter the 6-digit code from your authenticator app</div>
-          <label className="sr" htmlFor="code-0">
+          <p className={styles.step}>Step 2 of 2 · enter the 6-digit code from your authenticator app</p>
+          <label className={styles.srOnly} htmlFor="code-0">
             Authenticator code
           </label>
-          <div className="otp" style={{ marginBottom: 22 }} role="group" aria-label="Authenticator code">
+          <div className={styles.otp} role="group" aria-label="Authenticator code">
             {BOXES.map((index) => (
               <input
                 key={index}
@@ -118,7 +115,7 @@ export function SignInForm({ message }: { message: string | null }) {
                 ref={(node) => {
                   boxes.current[index] = node;
                 }}
-                className={focus === index ? "on" : undefined}
+                className={focus === index ? styles.on : undefined}
                 value={digits[index]}
                 aria-label={`Digit ${index + 1}`}
                 onFocus={() => setFocus(index)}
@@ -139,13 +136,14 @@ export function SignInForm({ message }: { message: string | null }) {
             ))}
           </div>
           <input type="hidden" name="code" value={code} />
-          <button type="submit" className="btn primary" style={{ width: "100%", height: 42 }} disabled={code.length !== 6}>
+          <Button type="submit" variant="primary" className={styles.wide} disabled={code.length !== 6}>
             Verify
-          </button>
-          <div className="alt">
+          </Button>
+          <p className={styles.alt}>
             Signed in as {email} ·{" "}
             <button
               type="button"
+              className={styles.link}
               onClick={() => {
                 setStep(1);
                 setLocalError("");
@@ -153,7 +151,7 @@ export function SignInForm({ message }: { message: string | null }) {
             >
               Use a different account
             </button>
-          </div>
+          </p>
         </div>
       </form>
     </main>

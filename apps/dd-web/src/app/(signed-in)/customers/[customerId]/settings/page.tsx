@@ -3,7 +3,7 @@ import { readContractTermDrafts, readCustomerSettings } from "../../../../../set
 import { requireSession } from "../../../../../session";
 import { settingsCards, termCards } from "../../../../../settings-cards";
 import { shellFrame } from "../../../../../shell-frame";
-import { Shell } from "../../../../../shell";
+import { StaffFrame } from "../../../../../staff-frame";
 import { SettingsView } from "../../settings-view";
 
 export const dynamic = "force-dynamic";
@@ -19,7 +19,7 @@ export default async function CustomerSettingsPage({ params }: { params: Promise
   const current = customer.versions[0];
   const terms = await readContractTermDrafts(customerId);
   return (
-    <Shell session={session} active="customers" theme={frame.theme} waiting={frame.waiting}>
+    <StaffFrame session={session} active="customers" theme={frame.theme} waiting={frame.waiting}>
       <SettingsView
         cards={settingsCards(customer, termCards(terms))}
         terms={terms}
@@ -27,6 +27,6 @@ export default async function CustomerSettingsPage({ params }: { params: Promise
         config={current?.config ?? null}
         editable={current === undefined || current.config !== null}
       />
-    </Shell>
+    </StaffFrame>
   );
 }

@@ -1,18 +1,14 @@
 import type { ReactNode } from "react";
-import { signOut } from "./app/(signed-in)/sign-out";
 import type { Session } from "./session";
+import { StaffFrame, type StaffTab } from "./staff-frame";
 import type { ThemeName } from "./theme";
-import { ThemeToggle } from "./theme-toggle";
 
-export type ShellTab = "customers" | "review" | "cases";
+export type ShellTab = StaffTab;
 
-const TABS: { id: ShellTab; href: string; label: string }[] = [
-  { id: "customers", href: "/customers", label: "Customers" },
-  { id: "review", href: "/review", label: "Review queue" },
-  { id: "cases", href: "/cases", label: "Cases" },
-];
-
-/** Header and page frame. The caller has already called requireSession. */
+/**
+ * The staff header and frame around a page that is not reskinned yet. The page keeps its own
+ * spacing and styles. The caller has already called requireSession.
+ */
 export function Shell({
   session,
   active,
@@ -27,30 +23,8 @@ export function Shell({
   children?: ReactNode;
 }) {
   return (
-    <div className="shell">
-      <header>
-        <div className="logo">D&D Recovery</div>
-        <nav aria-label="Main">
-          {TABS.map((tab) => (
-            <a key={tab.id} href={tab.href} aria-current={tab.id === active ? "page" : undefined}>
-              {tab.label}
-              {tab.id === "review" && waiting !== null ? <span className="count">{waiting}</span> : null}
-            </a>
-          ))}
-        </nav>
-        <div className="user">
-          <a href="/firm">Firm</a>
-          <ThemeToggle theme={theme} />
-          <span>
-            {session.name} · MFA on
-          </span>
-          <span aria-hidden="true">·</span>
-          <form action={signOut}>
-            <button type="submit">Sign out</button>
-          </form>
-        </div>
-      </header>
+    <StaffFrame session={session} active={active} theme={theme} waiting={waiting} padded={false}>
       {children}
-    </div>
+    </StaffFrame>
   );
 }

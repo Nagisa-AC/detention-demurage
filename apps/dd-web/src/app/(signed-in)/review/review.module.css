@@ -1,7 +1,8 @@
 /*
  * The review queue and the review screen in the Tidemark INTERNAL theme (I05, I06).
  * Every color is a --tm-* variable from packages/ui/src/tokens.ts. Selectors stay inside
- * .frame so nothing reaches the staff pages that still use globals.css.
+ * .frame so nothing reaches other staff pages. The header and theme toggle styles are in
+ * staff-frame.module.css.
  */
 
 .frame {
@@ -16,37 +17,6 @@
 .frame *::after { box-sizing: border-box; }
 
 .frame a { color: inherit; }
-
-.headerLink {
-  color: var(--tm-header-link);
-  font-size: 13px;
-  text-decoration: none;
-}
-
-.headerLink:hover { color: var(--tm-accent-ink); }
-
-.frame :global(.theme) {
-  display: flex;
-  overflow: hidden;
-  border: 1px solid var(--tm-header-link);
-  border-radius: 999px;
-}
-
-.frame :global(.theme) button {
-  margin: 0;
-  height: 26px;
-  padding: 0 10px;
-  border: 0;
-  background: transparent;
-  color: var(--tm-header-link);
-  font: 400 12px/1 var(--tm-font-sans), Inter, sans-serif;
-  letter-spacing: normal;
-  text-transform: none;
-  cursor: pointer;
-}
-
-.frame :global(.theme) button[aria-pressed="true"] { background: var(--tm-navy-2); color: var(--tm-accent-ink); }
-.frame :global(.theme) button:focus-visible { outline: 2px solid var(--tm-focus-on-accent); outline-offset: -2px; }
 
 .page { padding: 22px 32px 40px; }
 
