@@ -1,6 +1,7 @@
-import { customerConfigSchema, type CustomerConfig } from "dd-core";
+import { customerConfigSchema, partyName, type CustomerConfig } from "dd-core";
 
-export type PartyOption = { id: string; label: string };
+/** `label` is the id, marked when the customer does not pursue it. `name` is the display name staff typed, or null. */
+export type PartyOption = { id: string; label: string; name: string | null; doNotPursue: boolean };
 
 export type BillingPartyPayload = {
   invoice_id: string;
@@ -36,8 +37,13 @@ export function parseBillingParty(value: unknown): BillingPartyPayload | null {
 /** Pursue ids, then do-not-pursue ids. The printed invoice name is not matched. */
 export function partyOptions(config: CustomerConfig): PartyOption[] {
   return [
-    ...config.billing_parties.pursue.map((id) => ({ id, label: id })),
-    ...config.billing_parties.do_not_pursue.map((id) => ({ id, label: `${id} (do not pursue)` })),
+    ...config.billing_parties.pursue.map((id) => ({ id, label: id, name: partyName(config, id), doNotPursue: false })),
+    ...config.billing_parties.do_not_pursue.map((id) => ({
+      id,
+      label: `${id} (do not pursue)`,
+      name: partyName(config, id),
+      doNotPursue: true,
+    })),
   ];
 }
 

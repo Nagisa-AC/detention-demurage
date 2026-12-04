@@ -2,6 +2,7 @@ import {
   AMOUNT_UNDETERMINED,
   customerConfigSchema,
   dayCount,
+  partyName,
   ELEMENTS,
   isRuleSetId,
   ruleSetLabel,
@@ -46,6 +47,9 @@ export type ConventionSlice = {
   limits?: FindingLimitView[];
 };
 
+/** A carrier id with the display name staff typed in settings, or null when none is stored. */
+export type ApprovedCarrier = { id: string; name: string | null };
+
 export type FindingsTableRow = {
   invoiceId: string;
   number: string;
@@ -59,6 +63,8 @@ export type FindingsTableRow = {
   invoiceDate: string | null;
   days: number | null;
   refused: boolean;
+  /** The current approval's carrier and its name from the latest settings. Null when none. */
+  party?: ApprovedCarrier | null;
   /** Set when the invoice's billing party is not in the customer's config. */
   partyNote: string | null;
   replacesNumber: string | null;
@@ -135,6 +141,8 @@ export type FindingDetail = {
   approveChoices: ApproveChoice[];
   /** The invoice's dispute contact as read, to pre-fill a delivery record's recipient. Null when none was read. */
   disputeContact: string | null;
+  /** The invoice's current approval carrier, with its name from the latest settings. Null when not approved now. */
+  party?: ApprovedCarrier | null;
 };
 
 export type ApproveChoice = { convention: "day0" | "day1"; amount: string; currency: string };
@@ -159,7 +167,8 @@ export async function readFindingsBoard(customerId: string): Promise<FindingsBoa
     const fresh = run === null ? true : await runIsFresh(sql, customerId, run.id);
     const invoices = await loadInvoices(sql, customerId);
     const refused = await refusedParties(sql, customerId, run?.settingsVersion ?? null);
-    const listed = await listedParties(sql, customerId);
+    const latest = await latestSettings(sql, customerId);
+    const listed = latest === null ? null : listedPartyIds(latest);
     const approved = invoices.filter((invoice) => invoice.approved);
     const findings = run === null || run.failed ? [] : await loadFindings(sql, run.id);
     const links = await loadLiveLinks(sql, customerId);
@@ -187,6 +196,7 @@ export async function readFindingsBoard(customerId: string): Promise<FindingsBoa
           replaces.get(invoice.id) ?? null,
           replacedBy.get(invoice.id) ?? null,
           unpaid.has(invoice.id),
+          latest,
         ),
       ),
     };
@@ -297,11 +307,14 @@ export async function loadFindingDetail(sql: ReviewSql, customerId: string, find
     [customerId],
   );
   const decisions = readDecisions(events.rows.map((event) => event.payload), row.sha256);
-  const approval = await sql.query<{ approved: boolean }>(
-    `SELECT invoice_is_approved($1::uuid, $2::uuid) AS approved`,
+  const approval = await sql.query<{ approved: boolean; party_id: string | null }>(
+    `SELECT invoice_is_approved($1::uuid, $2::uuid) AS approved,
+            current_approval($1::uuid, $2::uuid)->>'party_id' AS party_id`,
     [customerId, row.invoice_id],
   );
   const approved = approval.rows[0]?.approved === true;
+  // The current approval's carrier only. An older approval is never read.
+  const party = approved ? approvedCarrier(approval.rows[0]?.party_id ?? null, await latestSettings(sql, customerId)) : null;
   const linesApproved = approved;
   const inputs = inputsOf(finding, elements.rows, lines.rows, decisions, approved, linesApproved);
   const contact = elements.rows.find((element) => element.element_key === "dispute_contact" && element.state === "present");
@@ -347,6 +360,7 @@ export async function loadFindingDetail(sql: ReviewSql, customerId: string, find
         ? []
         : await approveChoices(sql, customerId, row.processing_run_id, row.finding_status_id, finding.convention),
     disputeContact: contact?.value?.trim() || contact?.text?.trim() || null,
+    party,
   };
 }
 
@@ -584,14 +598,20 @@ async function refusedParties(sql: ReviewSql, customerId: string, version: numbe
   return new Set(parsed.data.billing_parties.do_not_pursue);
 }
 
-async function listedParties(sql: ReviewSql, customerId: string): Promise<Set<string> | null> {
+/** The latest settings version, the one carrier names are read from. Null when there is none or it cannot be read. */
+async function latestSettings(sql: ReviewSql, customerId: string): Promise<CustomerConfig | null> {
   const result = await sql.query<{ config: unknown }>(
     `SELECT config FROM "CustomerConfigVersion" WHERE customer_id = $1 ORDER BY version DESC LIMIT 1`,
     [customerId],
   );
   const parsed = customerConfigSchema.safeParse(result.rows[0]?.config);
-  if (!parsed.success) return null;
-  return listedPartyIds(parsed.data);
+  return parsed.success ? parsed.data : null;
+}
+
+/** The current approval's carrier, with its name from the latest settings. Null when the invoice is not approved now. */
+function approvedCarrier(partyId: string | null, config: CustomerConfig | null): ApprovedCarrier | null {
+  if (partyId === null || partyId === "") return null;
+  return { id: partyId, name: config === null ? null : partyName(config, partyId) };
 }
 
 function listedPartyIds(config: CustomerConfig): Set<string> {
@@ -611,6 +631,7 @@ function toRow(
   replacesNumber: string | null,
   replacedByNumber: string | null,
   unpaid: boolean,
+  latest: CustomerConfig | null,
 ): FindingsTableRow {
   const own = findings.filter((finding) => finding.invoiceId === invoice.id);
   const day0 = own.filter((finding) => finding.convention === "day0");
@@ -638,6 +659,7 @@ function toRow(
     invoiceDate: date,
     days,
     refused: invoice.partyId !== null && refused.has(invoice.partyId),
+    party: approvedCarrier(invoice.partyId, latest),
     partyNote: partyNote(invoice.partyId, listed),
     replacesNumber,
     replacedByNumber,

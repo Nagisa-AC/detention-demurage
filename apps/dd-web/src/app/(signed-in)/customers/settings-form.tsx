@@ -16,6 +16,7 @@ import {
   removeRate,
   removeTerm,
   settingsYaml,
+  type CarrierDraft,
   type CarrierStance,
   type SettingsDraft,
   type TermDraft,
@@ -218,8 +219,30 @@ export function SettingsForm({
               <div className={styles.repeat} key={`carrier-${index}`}>
                 <div className={styles.fieldRow}>
                   <Field
+                    id={`${base}-carrier-name-${index}`}
+                    label="Name"
+                    error={take(`party_names.${index}`)}
+                    help={nameHelp(carrier)}
+                  >
+                    <input
+                      id={`${base}-carrier-name-${index}`}
+                      value={carrier.name}
+                      autoComplete="off"
+                      maxLength={120}
+                      aria-invalid={take(`party_names.${index}`) !== ""}
+                      onChange={(event) =>
+                        setDraft({
+                          ...draft,
+                          carriers: draft.carriers.map((row, at) =>
+                            at === index ? { ...row, name: event.target.value } : row,
+                          ),
+                        })
+                      }
+                    />
+                  </Field>
+                  <Field
                     id={`${base}-carrier-${index}`}
-                    label="Carrier"
+                    label="Carrier ID"
                     error={take(`authorization.covers.${index}`)}
                   >
                     <input
@@ -576,6 +599,12 @@ export function SettingsForm({
   );
 }
 
+/** A saved carrier may stay unnamed. A new one, or one whose id changed, needs a name. */
+function nameHelp(carrier: CarrierDraft): string | undefined {
+  if (carrier.name.trim() !== "") return undefined;
+  return carrier.savedId !== "" && carrier.savedId === carrier.id ? "Name not set" : "Required for a new carrier.";
+}
+
 function updateTerm(draft: SettingsDraft, index: number, patch: Partial<SettingsDraft["terms"][number]>): SettingsDraft {
   return {
     ...draft,
@@ -609,7 +638,7 @@ function Field({
   id: string;
   label: string;
   error?: string;
-  help?: string;
+  help?: string | undefined;
   children: ReactNode;
 }) {
   return (

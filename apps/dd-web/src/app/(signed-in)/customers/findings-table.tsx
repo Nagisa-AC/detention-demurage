@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { CarrierLabel } from "ui";
 import { useKeptForm } from "../kept-form";
 import { deadlineState, newYorkDate } from "dd-core/time-limits";
 import { amountsDiffer, groupOf, limitLines } from "../../../findings-view";
@@ -259,6 +260,11 @@ function FindingRow({
               <span className="tag">Approved</span>
             </span>
             <span className="sub">{sub}</span>
+            {row.party === undefined || row.party === null ? null : (
+              <span className="sub approved-carrier">
+                Carrier <CarrierLabel id={row.party.id} name={row.party.name} />
+              </span>
+            )}
           </span>
         </a>
         <a href={`/review/${row.invoiceId}`}>Invoice</a>

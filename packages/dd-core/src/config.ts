@@ -4,6 +4,10 @@ import { z } from "zod";
 import { BILLER_KINDS, type BillerKind } from "./rules/ruleSet.js";
 
 const partyIdSchema = z.string().min(1, "must be a non-empty string");
+const partyNameSchema = z
+  .string()
+  .max(120, "must be 120 characters or fewer")
+  .refine((name) => name.trim() !== "" && name.trim() === name, "must not be blank or start or end with a space");
 const isoDateSchema = z.iso.date("must be a YYYY-MM-DD date");
 const moneySchema = z.string().regex(/^\d+\.\d{2}$/, "must be a two-decimal string");
 const currencySchema = z.string().regex(/^[A-Z]{3}$/, "must be three letters");
@@ -107,6 +111,11 @@ export const customerConfigSchema = z
      * A party that is not listed has no kind.
      */
     billing_party_kinds: z.record(z.string().min(1), z.enum(BILLER_KINDS, "must be a biller kind")).exactOptional(),
+    /**
+     * Display name of each billing party, typed once by staff. Display only: no rule, approval,
+     * send, or database function reads it. A config saved before this field still loads.
+     */
+    party_names: z.record(z.string().min(1), partyNameSchema).exactOptional(),
     store_contract_terms: z.boolean().exactOptional(),
     contract_terms: z.array(contractTermSchema).exactOptional(),
     lookback_from: isoDateSchema,
@@ -200,6 +209,16 @@ export const customerConfigSchema = z
       }
     }
 
+    for (const id of Object.keys(config.party_names ?? {})) {
+      if (!covers.has(id)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["party_names", id],
+          message: `${id} is not in authorization.covers`,
+        });
+      }
+    }
+
     terms.forEach((term, index) => {
       if (!covers.has(term.billing_party)) {
         ctx.addIssue({
@@ -239,6 +258,12 @@ export function billingPartyListed(config: CustomerConfig, partyId: string): boo
 export function billerKind(config: CustomerConfig, partyId: string): BillerKind | null {
   if (!billingPartyListed(config, partyId)) return null;
   return config.billing_party_kinds?.[partyId] ?? null;
+}
+
+/** The display name staff typed for a listed party. Null when none is stored or the party is not listed. */
+export function partyName(config: CustomerConfig, partyId: string): string | null {
+  if (!billingPartyListed(config, partyId)) return null;
+  return config.party_names?.[partyId] ?? null;
 }
 
 /** One row per party that has a stored kind. A listed party with no kind is left out. */

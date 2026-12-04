@@ -91,6 +91,40 @@ describe("report job", () => {
     }
   }, 60_000);
 
+  it("builds a report from a rules run whose settings version has carrier names, and the report keeps the printed name", async () => {
+    const typed = "Sample Line Typed By Staff";
+    const held = await seed("job_party_names", { party_names: { sample_line: typed, northbay_line: "Northbay Line" } });
+    const stored = await pool.query<{ config: { party_names?: unknown } }>(
+      `SELECT config FROM "CustomerConfigVersion" WHERE customer_id = $1 AND version = 1`,
+      [held.customerId],
+    );
+    expect(stored.rows[0]?.config.party_names).toEqual({ sample_line: typed, northbay_line: "Northbay Line" });
+    const puts: { key: string; body: Uint8Array; type: string }[] = [];
+    try {
+      const outcome = await runReport({
+        pool,
+        claimed: held.claimed,
+        download: async () => new Uint8Array(fs.readFileSync(path.join(repoRoot, "fixtures/synthetic/clean.pdf"))),
+        put: async (key, body, type) => {
+          puts.push({ key, body, type });
+        },
+      });
+      expect(outcome).toBe("finished");
+      const run = await pool.query<{ finished_at: Date | null; page_records: unknown }>(
+        `SELECT finished_at, page_records FROM "ProcessingRun" WHERE id = $1`,
+        [held.claimed.id],
+      );
+      expect(run.rows[0]?.finished_at).toBeInstanceOf(Date);
+      expect(run.rows[0]?.page_records).toMatchObject({ failed: false, rules_run_id: held.rulesRunId });
+      expect(puts.map((item) => item.type).sort()).toEqual(["application/pdf", "text/csv; charset=utf-8"]);
+      // The report never uses the name staff typed.
+      const csv = new TextDecoder().decode(puts.find((item) => item.type.startsWith("text/csv"))?.body ?? new Uint8Array());
+      expect(csv).not.toContain(typed);
+    } finally {
+      await clear();
+    }
+  }, 60_000);
+
   it("builds a report job that was queued while approval was paused", async () => {
     const held = await seed("job_queued_paused");
     const puts: { key: string; body: Uint8Array; type: string }[] = [];
@@ -302,8 +336,8 @@ async function claimReport(
   return { kind: "report", id: required(report.rows[0]?.id), customerId, attempts: 1, leaseToken: token };
 }
 
-async function seed(configId: string): Promise<{ customerId: string; rulesRunId: string; claimed: { kind: "report"; id: string; customerId: string; attempts: number; leaseToken: string } }> {
-  const config = loadCustomerConfig(path.join(repoRoot, "fixtures/config/harbor_home.yaml"));
+async function seed(configId: string, extra: Record<string, unknown> = {}): Promise<{ customerId: string; rulesRunId: string; claimed: { kind: "report"; id: string; customerId: string; attempts: number; leaseToken: string } }> {
+  const config = { ...loadCustomerConfig(path.join(repoRoot, "fixtures/config/harbor_home.yaml")), ...extra };
   const customer = await pool.query<{ id: string }>(
     `INSERT INTO "Customer" (config_id, display_name) VALUES ($1, 'Harbor Home Goods') RETURNING id`,
     [`${configId}_${randomUUID().slice(0, 8)}`],

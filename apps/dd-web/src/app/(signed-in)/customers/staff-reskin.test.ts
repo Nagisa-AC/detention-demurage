@@ -83,8 +83,8 @@ describe("customer settings carriers", () => {
     acceptsReal: false,
     canToggleReal: true,
     carriers: [
-      { id: "sample_line", pursue: true, kind: "Ocean carrier", mark: "Pursue" },
-      { id: "northbay_line", pursue: false, kind: "Kind not set", mark: "Do not pursue" },
+      { id: "sample_line", name: null, pursue: true, kind: "Ocean carrier", mark: "Pursue", invoices: null },
+      { id: "northbay_line", name: null, pursue: false, kind: "Kind not set", mark: "Do not pursue", invoices: null },
     ],
     terms: [{ title: "sample_line", facts: [{ label: "Carrier", value: "sample_line" }, { label: "Contract", value: "SC-2026-0142" }] }],
     history: [],
@@ -92,8 +92,9 @@ describe("customer settings carriers", () => {
   const html = markup(renderToStaticMarkup(createElement(SettingsView, { cards, configId: "harbor_home", config: null, editable: true })));
 
   it("shows each carrier id through the carrier label, with its kind and mark", () => {
-    expect(html).toContain('<span class="carrierLabel"><span class="carrierId">sample_line</span></span><span class="sub">Ocean carrier</span>');
-    expect(html).toContain('<span class="carrierLabel"><span class="carrierId">northbay_line</span></span><span class="sub">Kind not set</span>');
+    // A carrier with no stored name now says so before its kind.
+    expect(html).toContain('<span class="carrierLabel"><span class="carrierId">sample_line</span></span><span class="sub">Name not set · Ocean carrier</span>');
+    expect(html).toContain('<span class="carrierLabel"><span class="carrierId">northbay_line</span></span><span class="sub">Name not set · Kind not set</span>');
     expect(html).toContain('<span class="pill pillGood">Pursue</span>');
     expect(html).toContain('<span class="pill pillNeutral">Do not pursue</span>');
   });

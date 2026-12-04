@@ -1,4 +1,5 @@
 import { notFound } from "next/navigation";
+import { CarrierLabel } from "ui";
 import { newYorkDate } from "dd-core";
 import { limitLines } from "../../../../../../findings-view";
 import { formatAmount } from "../../../../../../review-format";
@@ -36,6 +37,11 @@ export default async function FindingDetailPage({ params }: { params: Promise<{ 
         <div className="meta mono">
           {finding.rule} · {finding.invoiceNumber} · <a href={`/review/${finding.invoiceId}`}>Open invoice</a>
         </div>
+        {finding.party === undefined || finding.party === null ? null : (
+          <div className="meta approved-carrier">
+            Current invoice carrier <CarrierLabel id={finding.party.id} name={finding.party.name} />
+          </div>
+        )}
         <div className="meta">
           {limitLines(
             {

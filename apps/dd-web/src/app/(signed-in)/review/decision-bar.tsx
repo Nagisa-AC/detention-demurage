@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
-import { Button, Checkbox } from "ui";
+import { Button, CarrierLabel, Checkbox, carrierText } from "ui";
 import { setBillingParty } from "./actions";
 import type { Run } from "./review-forms";
 import type { ScreenElement } from "./review-screen";
@@ -10,7 +10,14 @@ import styles from "./review.module.css";
 /** A selected header or line field: its name, its pill, and its Verify and Correct controls. */
 export type SelectedField = { label: string; pill: string; form: ReactNode };
 
-export type PartyChoice = { id: string; label: string };
+/** `label` is the id text. `name` is the display name from settings, when one is stored. */
+export type PartyChoice = { id: string; label: string; name?: string | null; doNotPursue?: boolean };
+
+/** Option text: the name, then the id. With no name, the id label as before. */
+export function partyText(option: PartyChoice): string {
+  if (option.name === undefined || option.name === null || carrierText(option.id, option.name) === option.id) return option.label;
+  return `${carrierText(option.id, option.name)}${option.doNotPursue === true ? " (do not pursue)" : ""}`;
+}
 
 export function DecisionBar({
   invoiceId,
@@ -313,7 +320,14 @@ function BillingParty({
         <label>
           Carrier
           {partyOptions.length === 0 || known === undefined ? (
-            <span> {chosenPartyId ?? "not set"}</span>
+            chosenPartyId === null ? (
+              <span> not set</span>
+            ) : (
+              <>
+                {" "}
+                <CarrierLabel id={chosenPartyId} name={known?.name} />
+              </>
+            )
           ) : (
             <PartySelect
               invoiceId={invoiceId}
@@ -363,7 +377,7 @@ function BillingParty({
       {missing}
       {printed}
       {carrierUnconfirmed && known !== undefined && chosenPartyId !== null ? (
-        <ConfirmCarrier invoiceId={invoiceId} reviewRevision={reviewRevision} partyId={chosenPartyId} label={known.label} onMessage={onMessage} />
+        <ConfirmCarrier invoiceId={invoiceId} reviewRevision={reviewRevision} partyId={chosenPartyId} label={carrierText(known.id, known.name)} onMessage={onMessage} />
       ) : null}
     </div>
   );
@@ -449,7 +463,7 @@ function PartySelect({
         <option value="">Choose a billing party</option>
         {partyOptions.map((option) => (
           <option key={option.id} value={option.id}>
-            {option.label}
+            {partyText(option)}
           </option>
         ))}
       </select>
@@ -488,7 +502,7 @@ function Backfill({
         <option value="">Choose a billing party</option>
         {partyOptions.map((option) => (
           <option key={option.id} value={option.id}>
-            {option.label}
+            {partyText(option)}
           </option>
         ))}
       </select>

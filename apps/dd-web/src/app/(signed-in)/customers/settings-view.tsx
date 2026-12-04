@@ -3,7 +3,7 @@
 import { useState, type ReactNode } from "react";
 import { Button, CarrierLabel, ListPanel, PageTitle, StatusPill } from "ui";
 import type { CustomerConfig } from "dd-core";
-import type { SettingsCards } from "../../../settings-cards";
+import type { CarrierCard, SettingsCards } from "../../../settings-cards";
 import type { TermDraft } from "../../../settings-draft";
 import { RealDocumentsForm } from "./real-documents-form";
 import styles from "./customers.module.css";
@@ -76,8 +76,8 @@ export function SettingsView({
             {cards.carriers.map((carrier) => (
               <div key={`${carrier.pursue ? "pursue" : "skip"}-${carrier.id}`} className={styles.row}>
                 <div className={styles.rowMain}>
-                  <CarrierLabel id={carrier.id} />
-                  <span className={styles.sub}>{carrier.kind}</span>
+                  <CarrierLabel id={carrier.id} name={carrier.name} />
+                  <span className={styles.sub}>{carrierSub(carrier)}</span>
                 </div>
                 <StatusPill tone={carrier.pursue ? "good" : "neutral"}>{carrier.mark}</StatusPill>
               </div>
@@ -96,7 +96,7 @@ export function SettingsView({
                   <Fact
                     key={`${term.title}-${fact.label}`}
                     label={fact.label}
-                    value={fact.label === "Carrier" ? <CarrierLabel id={fact.value} /> : fact.value}
+                    value={fact.label === "Carrier" ? <CarrierLabel id={fact.value} name={term.carrierName} /> : fact.value}
                     mono={fact.label === "Contract"}
                   />
                 ))}
@@ -133,6 +133,17 @@ export function SettingsView({
       ) : null}
     </>
   );
+}
+
+/** "Ocean carrier · 8 invoices". A carrier with no stored name says so. */
+function carrierSub(carrier: CarrierCard): string {
+  return [
+    carrier.name === null ? "Name not set" : null,
+    carrier.kind,
+    carrier.invoices === null ? null : `${carrier.invoices} ${carrier.invoices === 1 ? "invoice" : "invoices"}`,
+  ]
+    .filter((part): part is string => part !== null)
+    .join(" · ");
 }
 
 function Fact({ label, value, mono = false }: { label: string; value: ReactNode; mono?: boolean }) {
