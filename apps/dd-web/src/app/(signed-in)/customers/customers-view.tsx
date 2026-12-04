@@ -124,7 +124,7 @@ const COLUMNS: readonly Column<CustomerListRow>[] = [
   { key: "invoices", header: "Invoices", kind: "numeric", cell: (row) => row.invoiceCount },
   { key: "disputable", header: "Disputable", kind: "numeric", cell: (row) => disputableCell(row.checks) },
   { key: "recovered", header: "Recovered", kind: "numeric", cell: (row) => recoveredText(row.recovered) },
-  { key: "authorization", header: "Authorization", cell: (row) => (row.validUntil === null ? dash : `Valid to ${row.validUntil}`) },
+  { key: "authorization", header: "Authorization", cell: (row) => authorizationCell(row) },
   { key: "deadline", header: "Next deadline", cell: () => dash },
 ];
 
@@ -140,6 +140,20 @@ function RecoveredTile({ totals }: { totals: readonly RecoveredAmount[] }) {
   return <span className={totals.length === 0 ? undefined : styles.tileWords}>{recoveredText(totals)}</span>;
 }
 
+/** No authorization on file is "Not signed", as on I02. Settings that cannot be read say nothing about it. */
+function authorizationCell(row: CustomerListRow) {
+  if (row.validUntil !== null) return `Valid to ${row.validUntil}`;
+  if (row.unreadable) return dash;
+  return <span className={styles.notSigned}>Not signed</span>;
+}
+
+/** A checks amount such as "3000.00 USD", written with the shared formatter: "3,000.00 USD". Anything else shows as it is. */
+function moneyText(value: string): string {
+  const match = /^(-?\d+\.\d{2}) ([A-Z]{3})$/.exec(value);
+  if (match === null) return value;
+  return `${formatAmount(match[1] ?? "")} ${match[2] ?? ""}`;
+}
+
 function settingsCell(row: CustomerListRow) {
   if (row.unreadable) return <StatusPill tone="warn">Cannot be shown</StatusPill>;
   if (row.version === null || row.fee === null) return <StatusPill tone="warn">No settings yet</StatusPill>;
@@ -153,8 +167,8 @@ function disputableCell(checks: LatestChecks | null) {
   const differs = checks.day1Findings !== checks.day0Findings || checks.day1 !== checks.day0;
   return (
     <span>
-      <StatusPill tone="good">{checks.day1}</StatusPill>
-      {differs ? <span className={styles.sub}>day 0 {checks.day0}</span> : null}
+      <StatusPill tone="good">{moneyText(checks.day1)}</StatusPill>
+      {differs ? <span className={styles.sub}>day 0 {moneyText(checks.day0)}</span> : null}
     </span>
   );
 }

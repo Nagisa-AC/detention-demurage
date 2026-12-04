@@ -22,7 +22,7 @@ function row(patch: Partial<CustomerListRow>): CustomerListRow {
     unreadable: false,
     invoiceCount: 8,
     approvedCount: 7,
-    checks: { status: "ok", ranAt: "2026-12-01T00:00:00Z", day0Findings: 1, day1Findings: 1, day0: "3000.00 USD", day1: "3000.00 USD" },
+    checks: { status: "ok", ranAt: "2026-12-01T00:00:00Z", day0Findings: 1, day1Findings: 2, day0: "1250.50 USD", day1: "3000.00 USD" },
     recovered: [],
     ...patch,
   };
@@ -32,8 +32,8 @@ describe("customers list", () => {
   const html = markup(
     renderToStaticMarkup(
       createElement(CustomersView, {
-        rows: [row({}), row({ id: "c2", displayName: "Acme Imports", configId: "acme_imports", version: null, fee: null, validUntil: null, invoiceCount: 1, approvedCount: 0, checks: null, recovered: [{ currency: "USD", amount: "120.00" }] })],
-        recovered: [{ currency: "USD", amount: "120.00" }],
+        rows: [row({}), row({ id: "c2", displayName: "Acme Imports", configId: "acme_imports", version: null, fee: null, validUntil: null, invoiceCount: 1, approvedCount: 0, checks: null, recovered: [{ currency: "USD", amount: "12345.60" }] })],
+        recovered: [{ currency: "USD", amount: "12345.60" }],
       }),
     ),
   );
@@ -44,9 +44,24 @@ describe("customers list", () => {
   });
 
   it("shows the Recovered totals in the tile and the column, and Open cases as a dash", () => {
-    expect(html).toMatch(/<p class="statLabel">Recovered<\/p><p class="statValue"><span class="moneyHeadline ">120.00<small class="currency">USD<\/small><\/span><\/p>/);
-    expect(html).toContain("120.00 USD");
+    expect(html).toMatch(/<p class="statLabel">Recovered<\/p><p class="statValue"><span class="moneyHeadline ">12,345.60<small class="currency">USD<\/small><\/span><\/p>/);
+    expect(html).toContain("12,345.60 USD");
     expect(html).toContain('<p class="statLabel">Open cases</p><p class="statValue">—</p>');
+  });
+
+  it("writes every amount over 1,000 with thousands separators, in the tiles, pills and columns", () => {
+    expect(html).toMatch(/<p class="statLabel">Disputable<\/p><p class="statValue"><span class="moneyHeadline ">3,000.00<small class="currency">USD<\/small>/);
+    expect(html).toContain('<span class="pill pillGood">3,000.00 USD</span>');
+    expect(html).toContain("day 0 1,250.50 USD");
+    expect(html).toContain(">12,345.60 USD</td>");
+    expect(html).not.toMatch(/\b\d{4,}\.\d{2}\b/);
+  });
+
+  it("shows Not signed for a customer with no authorization, and keeps No settings yet in Settings", () => {
+    const acme = html.slice(html.indexOf("Acme Imports"));
+    expect(acme).toContain("No settings yet");
+    expect(acme).toContain('<span class="notSigned">Not signed</span>');
+    expect(html).toContain("Valid to 2028-01-10");
   });
 
   it("sorts by most disputable first and keeps the search and sort controls", () => {

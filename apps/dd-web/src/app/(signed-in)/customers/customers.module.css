@@ -6,6 +6,7 @@
 
 .mono { font-family: ui-monospace, monospace; }
 .dash { color: var(--tm-dim); }
+.notSigned { color: var(--tm-dim-readable); }
 .sub { display: block; margin-top: 3px; color: var(--tm-mute); font-size: 12.5px; }
 
 /* Customers list (I02) */
