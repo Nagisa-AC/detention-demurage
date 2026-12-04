@@ -23,7 +23,7 @@ export default function SampleResult() {
           In 6 invoices, you may not owe <span className={s.money}>$2,500</span> of <span>$5,625</span>.
         </h1>
         <p className={s.ink2}>That’s 44% of what was billed, across 4 of 6 invoices. Your full history since June 2022 likely holds more.</p>
-        <div className={`${s.card} ${s.scroll}`} style={{ margin: "22px 0" }}>
+        <div className={s.card} style={{ margin: "22px 0" }}>
           <table className={s.table}>
             <thead>
               <tr><th scope="col">Invoice</th><th scope="col">Carrier</th><th scope="col">Finding</th><th scope="col" className={s.r}>Billed</th><th scope="col" className={s.r}>May not owe</th></tr>
@@ -34,8 +34,8 @@ export default function SampleResult() {
                   <td className={s.code}>{row.invoice}</td>
                   <td>{row.carrier}</td>
                   <td>{row.finding}</td>
-                  <td className={s.r}>{row.billed}</td>
-                  <td className={`${s.r} ${row.owed ? s.owed : s.dash}`}>{row.owed ?? <span aria-label="None">—</span>}</td>
+                  <td className={s.r} data-label="Billed">{row.billed}</td>
+                  <td className={`${s.r} ${row.owed ? s.owed : s.dash}`} data-label="May not owe">{row.owed ?? <span aria-label="None">—</span>}</td>
                 </tr>
               ))}
             </tbody>

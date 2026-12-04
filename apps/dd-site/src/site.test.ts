@@ -5,6 +5,7 @@ import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { features, legalPages, type Feature } from "../features";
+import { monthCells, shortDate } from "./calendar";
 import { assertReleasable, releaseProblems, staffHosts } from "./config";
 import { robotsTxt, routes, siteHeaders, sitemapXml } from "./seo";
 
@@ -160,6 +161,18 @@ describe("indexing", () => {
     expect(sitemap).toContain("<loc>https://x.example/</loc>");
     expect(sitemap).toContain("<loc>https://x.example/pricing</loc>");
     expect(sitemap).not.toContain("sample-result");
+  });
+});
+
+describe("book a call calendar", () => {
+  it("lays out December 2026 from real dates, Monday first", () => {
+    const cells = monthCells(2026, 11);
+    expect(cells[0]).toBeNull();
+    expect(cells[1]).toEqual({ day: 1, weekend: false });
+    expect(cells.filter((cell) => cell?.weekend).map((cell) => cell?.day)).toEqual([5, 6, 12, 13, 19, 20, 26, 27]);
+    expect(cells.filter(Boolean)).toHaveLength(31);
+    expect(shortDate(2026, 11, 3)).toBe("Thu Dec 3");
+    expect(html.get("/book-a-call")).toContain("Confirm Thu Dec 3, 11:00 AM ET");
   });
 });
 

@@ -60,10 +60,10 @@ export const features = {
     live: null,
     on: false,
   },
-  timePicker: {
-    feature: "Book a call time picker",
+  bookingCalendar: {
+    feature: "In-page booking calendar",
     where: "/book-a-call: the calendar, times and Confirm button",
-    placeholder: "Confirm opens BOOK_CALL_URL; the drawn days and times are not live",
+    placeholder: "Confirm opens BOOK_CALL_URL; the days and times are not interactive until a booking embed replaces them",
     live: null,
     on: false,
   },

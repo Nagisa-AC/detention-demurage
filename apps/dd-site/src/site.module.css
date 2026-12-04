@@ -147,7 +147,6 @@
 .code{font-family:ui-monospace,"DejaVu Sans Mono",monospace;font-size:12.5px;font-weight:600}
 .owed{color:var(--site-money);font-weight:500}
 .dash{color:var(--site-dim);font-weight:500}
-.scroll{overflow-x:auto}
 .dark{padding:26px;display:flex;align-items:center;gap:20px;background:var(--site-navy);color:var(--site-white);border-radius:12px;flex-wrap:wrap}
 
 /* About */
@@ -207,5 +206,11 @@
   .footer{padding:32px 20px;gap:18px 24px}
   .footerNav{gap:18px 24px}
   .disclaimer{margin-left:0}
-  .photo{height:240px}
+  .table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+  .table tr{display:grid;grid-template-columns:auto 1fr;gap:4px 10px;padding:14px 16px;border-bottom:1px solid var(--site-line-2)}
+  .table tr:last-child{border:0}
+  .table td{padding:0;border:0}
+  .table td:nth-child(3){grid-column:1/-1}
+  .table td:nth-child(4),.table td:nth-child(5){display:flex;justify-content:space-between;grid-column:1/-1;text-align:left}
+  .table td:nth-child(4)::before,.table td:nth-child(5)::before{content:attr(data-label);color:var(--site-mute);font-weight:400}
 }
