@@ -215,9 +215,9 @@ describe("review decisions", () => {
     });
     const choice = await readBillingChoice(sql, shell(false));
     expect(choice.options).toEqual([
-      { id: "sample_line", label: "sample_line" },
-      { id: "cobalt_line", label: "cobalt_line" },
-      { id: "northbay_line", label: "northbay_line (do not pursue)" },
+      { id: "sample_line", label: "sample_line", name: null, doNotPursue: false },
+      { id: "cobalt_line", label: "cobalt_line", name: null, doNotPursue: false },
+      { id: "northbay_line", label: "northbay_line (do not pursue)", name: null, doNotPursue: true },
     ]);
     expect(choice.chosenPartyId).toBe("sample_line");
     expect(choice.canBackfill).toBe(false);

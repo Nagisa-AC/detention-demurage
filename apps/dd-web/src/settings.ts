@@ -2,7 +2,7 @@ import { CustomerConfigError, customerConfigSchema, parseCustomerConfig, type Cu
 import { Client } from "pg";
 import { syncBillers } from "./billers";
 import { contractWriteProblem, loadContractCatalog, recordContractChange, type OpenedContract, type TermChange } from "./contracts";
-import { termDraftsFromCatalog, type TermDraft } from "./settings-draft";
+import { CARRIER_NAME_REQUIRED, termDraftsFromCatalog, type TermDraft } from "./settings-draft";
 
 export type SettingsProblem = { path: string; message: string };
 
@@ -93,6 +93,45 @@ export async function readContractTermDrafts(customerId: string): Promise<TermDr
   }
 }
 
+/** Invoices per carrier on the settings view. Null when the database is not configured. */
+export async function readCarrierInvoiceCounts(customerId: string): Promise<Map<string, number> | null> {
+  const url = process.env.DATABASE_URL;
+  if (url === undefined || url === "") return null;
+  const client = new Client({ connectionString: url });
+  await client.connect();
+  try {
+    return await carrierInvoiceCounts(
+      { query: (text, values) => client.query(text, values === undefined ? undefined : [...values]) },
+      customerId,
+    );
+  } finally {
+    await client.end();
+  }
+}
+
+/**
+ * The number of this customer's invoices whose current approval names each carrier.
+ * Only an invoice that is approved now counts, through invoice_is_approved() and current_approval().
+ * A superseded or older approval is never read. Read-only.
+ */
+export async function carrierInvoiceCounts(sql: SettingsSql, customerId: string): Promise<Map<string, number>> {
+  if (!UUID.test(customerId)) return new Map();
+  const result = await sql.query<{ party_id: string; invoices: number }>(
+    `SELECT approved.party_id, COUNT(*)::int AS invoices
+     FROM (
+       SELECT current_approval(i.customer_id, i.id)->>'party_id' AS party_id
+       FROM "Invoice" i
+       WHERE i.customer_id = $1::uuid
+         AND invoice_is_approved(i.customer_id, i.id) IS TRUE
+     ) approved
+     WHERE approved.party_id IS NOT NULL AND approved.party_id <> ''
+     GROUP BY approved.party_id`,
+    [customerId],
+  );
+  return new Map(result.rows.map((row) => [row.party_id, Number(row.invoices)]));
+}
+
+/** The settings form's save. A carrier that is new in this save must have a name. */
 export async function saveCustomerSettings(input: {
   customerId: string;
   yaml: string;
@@ -109,7 +148,7 @@ export async function saveCustomerSettings(input: {
       {
         query: (text, values) => client.query(text, values === undefined ? undefined : [...values]),
       },
-      input,
+      { ...input, requireNewCarrierNames: true },
     );
   } finally {
     await client.end();
@@ -119,7 +158,18 @@ export async function saveCustomerSettings(input: {
 /** Insert the next settings version and one settings_saved audit row. The payload is the version number only. */
 export async function insertSettingsVersion(
   sql: SettingsSql,
-  input: { customerId: string; yaml: string; actor: string; termChange?: TermChange | null; opened?: readonly OpenedContract[] },
+  input: {
+    customerId: string;
+    yaml: string;
+    actor: string;
+    termChange?: TermChange | null;
+    opened?: readonly OpenedContract[];
+    /**
+     * Refuse a carrier that is not listed in the latest stored version and has no name.
+     * Carriers already listed may stay without a name, so older versions save unchanged.
+     */
+    requireNewCarrierNames?: boolean;
+  },
 ): Promise<SettingsWrite> {
   if (!UUID.test(input.customerId)) {
     return { ok: false, problems: [{ path: "customer", message: "is not a customer" }] };
@@ -150,9 +200,16 @@ export async function insertSettingsVersion(
       await sql.query("ROLLBACK");
       return { ok: false, problems: [{ path: "id", message: `must be ${configId}` }] };
     }
-    if (realDocumentsLine(input.yaml) === undefined) {
-      const previous = await latestConfig(sql, input.customerId);
-      if (previous !== null) config = { ...config, accepts_real_documents: previous.accepts_real_documents };
+    const previous = await latestConfig(sql, input.customerId);
+    if (realDocumentsLine(input.yaml) === undefined && previous !== null) {
+      config = { ...config, accepts_real_documents: previous.accepts_real_documents };
+    }
+    if (input.requireNewCarrierNames === true) {
+      const unnamed = unnamedNewCarriers(config, previous);
+      if (unnamed.length > 0) {
+        await sql.query("ROLLBACK");
+        return { ok: false, problems: unnamed.map((id) => ({ path: `party_names.${id}`, message: CARRIER_NAME_REQUIRED })) };
+      }
     }
 
     return await commitConfig(sql, input.customerId, config, input.actor, input.termChange ?? null, input.opened);
@@ -265,6 +322,16 @@ async function commitConfig(
   );
   await sql.query("COMMIT");
   return { ok: true, version };
+}
+
+/** Ids listed in `config` but not in `previous` that have no name. With no previous version, every id is new. */
+export function unnamedNewCarriers(config: CustomerConfig, previous: CustomerConfig | null): string[] {
+  const before = new Set(previous === null ? [] : listedIds(previous));
+  return [...new Set(listedIds(config))].filter((id) => !before.has(id) && (config.party_names?.[id] ?? "") === "");
+}
+
+function listedIds(config: CustomerConfig): string[] {
+  return [...config.authorization.covers, ...config.billing_parties.pursue, ...config.billing_parties.do_not_pursue];
 }
 
 async function latestConfig(sql: SettingsSql, customerId: string): Promise<CustomerConfig | null> {

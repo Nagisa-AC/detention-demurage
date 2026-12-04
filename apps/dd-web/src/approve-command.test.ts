@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { CHECKS_WAITING, ELEMENT_KEYS, savedDecisionSchema } from "dd-core";
+import { CHECKS_WAITING, ELEMENT_KEYS, customerConfigSchema, savedDecisionSchema } from "dd-core";
 import { Client } from "pg";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -40,7 +40,8 @@ import { readBillingChoice, readInvoice, recordApproval, recordBillingParty, typ
 import { recoveredText } from "./recovered-view";
 import { listInvoices } from "./screen-data";
 import { encodeSession, setCookieReader } from "./session";
-import { insertSettingsVersion } from "./settings";
+import { carrierInvoiceCounts, insertSettingsVersion, saveCustomerSettings } from "./settings";
+import { draftFromConfig, settingsYaml as draftYaml } from "./settings-draft";
 import { TEST_DELIVERY } from "./test-delivery";
 
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
@@ -1024,6 +1025,109 @@ describe("approve command", () => {
       expect(report.build.invoices.map((invoice) => invoice.partyId)).toEqual(["cobalt_line"]);
     });
 
+    it("saves and approves under settings with no names, then names carriers once, and approval, carrier change, send, and every staff reader work", async () => {
+      const world = await readyInvoice("carrier-names");
+      // An older version with no names loads into the form and saves through the form's save unchanged.
+      const v1 = await configAt(world.customerId, world.version);
+      expect(v1.party_names).toBeUndefined();
+      const unchanged = await saveCustomerSettings({ customerId: world.customerId, yaml: draftYaml(draftFromConfig(v1)), actor: "Ada" });
+      expect(unchanged).toEqual({ ok: true, version: world.version + 1 });
+      const v2 = world.version + 1;
+      expect(await approveInvoice(world.invoiceId, await revision(world.invoiceId), "sample_line", v2)).toEqual({ message: "" });
+      expect(await isApproved(world)).toBe(true);
+
+      // A save that only adds names leaves the carrier arrays byte for byte as they were.
+      const draft = draftFromConfig(await configAt(world.customerId, v2));
+      const named = {
+        ...draft,
+        carriers: draft.carriers.map((carrier) =>
+          carrier.id === "sample_line"
+            ? { ...carrier, name: "Sample Line Logistics" }
+            : carrier.id === "northbay_line"
+              ? { ...carrier, name: "Northbay Line" }
+              : carrier,
+        ),
+      };
+      const saved = await saveCustomerSettings({ customerId: world.customerId, yaml: draftYaml(named), actor: "Ada" });
+      expect(saved).toEqual({ ok: true, version: v2 + 1 });
+      const v3 = v2 + 1;
+      const arrays = await owner.query<{ same_parties: boolean; same_covers: boolean; parties: string }>(
+        `SELECT (a.config->'billing_parties')::text = (b.config->'billing_parties')::text AS same_parties,
+                (a.config->'authorization'->'covers')::text = (b.config->'authorization'->'covers')::text AS same_covers,
+                (b.config->'billing_parties')::text AS parties
+         FROM "CustomerConfigVersion" a JOIN "CustomerConfigVersion" b ON b.customer_id = a.customer_id
+         WHERE a.customer_id = $1 AND a.version = $2 AND b.version = $3`,
+        [world.customerId, v2, v3],
+      );
+      expect(arrays.rows[0]).toEqual({
+        same_parties: true,
+        same_covers: true,
+        parties: '{"pursue": ["sample_line", "cobalt_line"], "do_not_pursue": ["northbay_line"]}',
+      });
+      expect((await configAt(world.customerId, v3)).party_names).toEqual({
+        sample_line: "Sample Line Logistics",
+        northbay_line: "Northbay Line",
+      });
+
+      // Settings view count: invoices whose current approval names the carrier.
+      expect(await carrierInvoiceCounts(sqlOf(app), world.customerId)).toEqual(new Map([["sample_line", 1]]));
+      // Review screen options carry the names from the current version.
+      const loaded = await readInvoice(sqlOf(app), world.invoiceId);
+      if (loaded === null) throw new Error("missing invoice");
+      const choice = await readBillingChoice(sqlOf(app), loaded);
+      expect(choice.settingsVersion).toBe(v3);
+      expect(choice.options.map((option) => [option.id, option.name])).toEqual([
+        ["sample_line", "Sample Line Logistics"],
+        ["cobalt_line", null],
+        ["northbay_line", "Northbay Line"],
+      ]);
+      // Customer page and finding page.
+      const board = await readFindingsBoard(world.customerId);
+      expect(board?.rows.find((row) => row.invoiceId === world.invoiceId)?.party).toEqual({
+        id: "sample_line",
+        name: "Sample Line Logistics",
+      });
+      const { statusId, findingId } = await approvedFinding(world, "25.00");
+      const detail = await loadFindingDetail(sqlOf(app), world.customerId, findingId);
+      expect(detail?.party).toEqual({ id: "sample_line", name: "Sample Line Logistics" });
+      // record_finding_send reads the same pursue array.
+      await send(world, statusId);
+      expect(await statusOf(statusId)).toBe("disputed");
+
+      // change_approved_carrier and approve_invoice under named settings.
+      const before = await revision(world.invoiceId);
+      expect(await setBillingParty(world.invoiceId, before, "cobalt_line", false)).toEqual({ message: "" });
+      expect(await approveInvoice(world.invoiceId, await revision(world.invoiceId), "cobalt_line", v3)).toEqual({ message: "" });
+      expect(await carrierInvoiceCounts(sqlOf(app), world.customerId)).toEqual(new Map([["cobalt_line", 1]]));
+      const reboard = await readFindingsBoard(world.customerId);
+      expect(reboard?.rows.find((row) => row.invoiceId === world.invoiceId)?.party).toEqual({ id: "cobalt_line", name: null });
+    });
+
+    it("refuses a new carrier with no name through the form's save, and stores nothing", async () => {
+      const world = await readyInvoice("carrier-name-required");
+      const draft = draftFromConfig(await configAt(world.customerId, world.version));
+      const added = {
+        ...draft,
+        carriers: [...draft.carriers, { id: "harbor_line", stance: "pursue" as const, kind: "ocean_carrier", name: "", savedId: "" }],
+      };
+      expect(await saveCustomerSettings({ customerId: world.customerId, yaml: draftYaml(added), actor: "Ada" })).toEqual({
+        ok: false,
+        problems: [{ path: "party_names.harbor_line", message: "Type the carrier's name before saving." }],
+      });
+      const versions = await owner.query<{ n: number }>(`SELECT COUNT(*)::int AS n FROM "CustomerConfigVersion" WHERE customer_id = $1`, [
+        world.customerId,
+      ]);
+      expect(versions.rows[0]?.n).toBe(1);
+      const withName = {
+        ...added,
+        carriers: added.carriers.map((carrier) => (carrier.id === "harbor_line" ? { ...carrier, name: "Harbor Line" } : carrier)),
+      };
+      expect(await saveCustomerSettings({ customerId: world.customerId, yaml: draftYaml(withName), actor: "Ada" })).toEqual({
+        ok: true,
+        version: world.version + 1,
+      });
+    });
+
     it("keeps element actions open after approval, and saving one clears the approval", async () => {
       const world = await approvedInvoice("element-after");
       expect(await isApproved(world)).toBe(true);
@@ -1752,6 +1856,14 @@ describe("approve command", () => {
     const world = { customerId, configId, documentId, invoiceId, version: settings.version };
     await chooseParty(world, "sample_line");
     return world;
+  }
+
+  async function configAt(customerId: string, version: number) {
+    const row = await owner.query<{ config: unknown }>(
+      `SELECT config FROM "CustomerConfigVersion" WHERE customer_id = $1 AND version = $2`,
+      [customerId, version],
+    );
+    return customerConfigSchema.parse(row.rows[0]?.config);
   }
 
   async function approvedInvoice(name: string, partyId = "sample_line"): Promise<World> {

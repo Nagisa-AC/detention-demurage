@@ -1,7 +1,7 @@
 export { Button, type ButtonVariant } from "./button";
 export { ButtonLink, type ButtonLinkProps } from "./button-link";
 export { Card } from "./card";
-export { CarrierLabel } from "./carrier-label";
+export { CarrierLabel, carrierText } from "./carrier-label";
 export { Checkbox, type CheckboxProps } from "./checkbox";
 export { Chip, type ChipTone } from "./chip";
 export { CodeText } from "./code-text";

@@ -12,9 +12,21 @@ describe("billing party options", () => {
         { version: 1, config: older },
       ]),
     ).toEqual([
-      { id: "sample_line", label: "sample_line" },
-      { id: "cobalt_line", label: "cobalt_line" },
-      { id: "northbay_line", label: "northbay_line (do not pursue)" },
+      { id: "sample_line", label: "sample_line", name: null, doNotPursue: false },
+      { id: "cobalt_line", label: "cobalt_line", name: null, doNotPursue: false },
+      { id: "northbay_line", label: "northbay_line (do not pursue)", name: null, doNotPursue: true },
+    ]);
+  });
+
+  it("carries each carrier's name from the current version, and leaves an unnamed carrier's name null", () => {
+    const named = customerConfigSchema.parse({
+      ...config(["sample_line", "cobalt_line"], ["northbay_line"]),
+      party_names: { sample_line: "Sample Line Logistics", northbay_line: "Northbay Line" },
+    });
+    expect(optionsFromVersions([{ version: 3, config: named }])).toEqual([
+      { id: "sample_line", label: "sample_line", name: "Sample Line Logistics", doNotPursue: false },
+      { id: "cobalt_line", label: "cobalt_line", name: null, doNotPursue: false },
+      { id: "northbay_line", label: "northbay_line (do not pursue)", name: "Northbay Line", doNotPursue: true },
     ]);
   });
 });

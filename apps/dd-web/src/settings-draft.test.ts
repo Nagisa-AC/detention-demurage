@@ -70,8 +70,8 @@ describe("settings form draft", () => {
       problems({
         ...draft,
         carriers: [
-          { id: "sample_line", stance: "pursue", kind: "ocean_carrier" },
-          { id: "sample_line", stance: "pursue", kind: "ocean_carrier" },
+          { id: "sample_line", stance: "pursue", kind: "ocean_carrier", name: "", savedId: "sample_line" },
+          { id: "sample_line", stance: "pursue", kind: "ocean_carrier", name: "", savedId: "sample_line" },
         ],
       }),
     ).toEqual([{ path: "billing_parties.pursue", message: "sample_line is repeated" }]);

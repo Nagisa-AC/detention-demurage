@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { saveCustomerSettings, type SettingsProblem } from "../../../settings";
-import { carrierKindProblems, isSettingsDraft, settingsYaml } from "../../../settings-draft";
+import { carrierKindProblems, carrierNameProblems, isSettingsDraft, settingsYaml, type SettingsDraft } from "../../../settings-draft";
 import { requireSession } from "../../../session";
 
 export type SettingsFormState = { message: string; problems: SettingsProblem[] };
@@ -19,8 +19,8 @@ export async function saveSettings(_previous: SettingsFormState, formData: FormD
   if (!isSettingsDraft(draft)) {
     return { message: "", problems: [{ path: "document", message: "is not a valid form" }] };
   }
-  const kindProblems = carrierKindProblems(draft);
-  if (kindProblems.length > 0) return { message: "", problems: kindProblems };
+  const rowProblems = [...carrierKindProblems(draft), ...carrierNameProblems(draft)];
+  if (rowProblems.length > 0) return { message: "", problems: rowProblems };
   try {
     const result = await saveCustomerSettings({
       customerId,
@@ -39,10 +39,18 @@ export async function saveSettings(_previous: SettingsFormState, formData: FormD
       revalidatePath(`/customers/${customerId}/settings`);
       return { message: `Settings saved as version ${result.version}.`, problems: [] };
     }
-    return { message: "", problems: result.problems };
+    return { message: "", problems: result.problems.map((problem) => rowPath(problem, draft)) };
   } catch {
     return { message: "Settings could not be saved.", problems: [] };
   }
+}
+
+/** The save names a carrier by id. The form shows the problem on that carrier's row. */
+function rowPath(problem: SettingsProblem, draft: SettingsDraft): SettingsProblem {
+  if (!problem.path.startsWith("party_names.")) return problem;
+  const id = problem.path.slice("party_names.".length);
+  const index = draft.carriers.findIndex((carrier) => carrier.id === id);
+  return index < 0 ? problem : { ...problem, path: `party_names.${index}` };
 }
 
 function field(formData: FormData, name: string): string {

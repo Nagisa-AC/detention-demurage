@@ -1,5 +1,5 @@
 import { notFound } from "next/navigation";
-import { readContractTermDrafts, readCustomerSettings } from "../../../../../settings";
+import { readCarrierInvoiceCounts, readContractTermDrafts, readCustomerSettings } from "../../../../../settings";
 import { requireSession } from "../../../../../session";
 import { settingsCards, termCards } from "../../../../../settings-cards";
 import { shellFrame } from "../../../../../shell-frame";
@@ -18,10 +18,11 @@ export default async function CustomerSettingsPage({ params }: { params: Promise
   if (customer === undefined) notFound();
   const current = customer.versions[0];
   const terms = await readContractTermDrafts(customerId);
+  const counts = await readCarrierInvoiceCounts(customerId);
   return (
     <StaffFrame session={session} active="customers" theme={frame.theme} waiting={frame.waiting}>
       <SettingsView
-        cards={settingsCards(customer, termCards(terms))}
+        cards={settingsCards(customer, termCards(terms), counts)}
         terms={terms}
         configId={customer.configId}
         config={current?.config ?? null}

@@ -6,6 +6,7 @@ export {
   billerKind,
   billingPartyListed,
   listedBillingParties,
+  partyName,
   customerConfigSchema,
   loadCustomerConfig,
   parseCustomerConfig,

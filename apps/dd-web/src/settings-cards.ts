@@ -1,12 +1,20 @@
-import { billerKind, type CustomerConfig } from "dd-core";
+import { billerKind, partyName, type CustomerConfig } from "dd-core";
 import { billerKindLabel, type TermDraft } from "./settings-draft";
 import { feePercent, formatSavedAt, type CustomerSettings } from "./settings";
 
 export type Fact = { label: string; value: string };
 
-export type CarrierCard = { id: string; pursue: boolean; kind: string; mark: string };
+/**
+ * `name` is the display name staff typed, null when none is stored.
+ * `invoices` counts this customer's invoices whose current approval names the carrier; null when it could not be read.
+ */
+export type CarrierCard = { id: string; name: string | null; pursue: boolean; kind: string; mark: string; invoices: number | null };
 
-export type TermCard = { title: string; facts: Fact[] };
+/** `carrierName` is the term carrier's display name from the current settings, null when none is stored. */
+export type TermCard = { title: string; carrierName?: string | null; facts: Fact[] };
+
+/** Invoices per carrier id, from current approvals. Null when the count could not be read. */
+export type CarrierCounts = ReadonlyMap<string, number> | null;
 
 export type SettingsCards = {
   customerId: string;
@@ -22,7 +30,7 @@ export type SettingsCards = {
 };
 
 /** Readable cards from the current settings version. Contract cards come from the tables. */
-export function settingsCards(customer: CustomerSettings, terms: TermCard[] = []): SettingsCards {
+export function settingsCards(customer: CustomerSettings, terms: TermCard[] = [], counts: CarrierCounts = null): SettingsCards {
   const current = customer.versions[0];
   const history = customer.versions.map(
     (version) => `Version ${version.version} saved by ${version.createdBy} on ${formatSavedAt(version.createdAt)}`,
@@ -55,6 +63,7 @@ export function settingsCards(customer: CustomerSettings, terms: TermCard[] = []
       history,
     };
   }
+  const config = current.config;
   return {
     customerId: customer.id,
     displayName: customer.displayName,
@@ -63,8 +72,8 @@ export function settingsCards(customer: CustomerSettings, terms: TermCard[] = []
     unreadable: null,
     acceptsReal: current.config.accepts_real_documents,
     canToggleReal: true,
-    carriers: carrierCards(current.config),
-    terms,
+    carriers: carrierCards(current.config, counts),
+    terms: terms.map((term) => ({ ...term, carrierName: partyName(config, term.title) })),
     history,
   };
 }
@@ -84,7 +93,7 @@ function engagementOf(config: CustomerConfig): Fact[] {
   ];
 }
 
-function carrierCards(config: CustomerConfig): CarrierCard[] {
+function carrierCards(config: CustomerConfig, counts: CarrierCounts): CarrierCard[] {
   const seen = new Set<string>();
   const cards: CarrierCard[] = [];
   const add = (id: string) => {
@@ -94,9 +103,11 @@ function carrierCards(config: CustomerConfig): CarrierCard[] {
     const skip = config.billing_parties.do_not_pursue.includes(id);
     cards.push({
       id,
+      name: partyName(config, id),
       pursue,
       kind: billerKind(config, id) === null ? "Kind not set" : billerKindLabel(billerKind(config, id) ?? ""),
       mark: pursue ? "Pursue" : skip ? "Do not pursue" : "Covered",
+      invoices: counts === null ? null : (counts.get(id) ?? 0),
     });
   };
   for (const id of config.authorization.covers) add(id);
