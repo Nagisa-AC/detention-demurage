@@ -47,6 +47,10 @@ export type TermDraft = {
  */
 export type CarrierDraft = { id: string; stance: CarrierStance; kind: string; name: string; savedId: string };
 
+export type SavedOrder = { covers: string[]; pursue: string[]; doNotPursue: string[] };
+
+const NO_SAVED_ORDER: SavedOrder = { covers: [], pursue: [], doNotPursue: [] };
+
 export const CARRIER_NAME_REQUIRED = "Type the carrier's name before saving.";
 
 /** Form state. `feePct` is the stored decimal; `feePercent` is the 0–100 field. */
@@ -61,6 +65,11 @@ export type SettingsDraft = {
   signedOn: string;
   validUntil: string;
   carriers: CarrierDraft[];
+  /**
+   * The carrier lists as the saved version ordered them. A save keeps that order for every carrier still in a list,
+   * and puts carriers new to a list at its end, so a save that changes no membership leaves each array unchanged.
+   */
+  savedOrder: SavedOrder;
   lookbackFrom: string;
   retentionDays: string;
   acceptsRealDocuments: boolean;
@@ -137,6 +146,11 @@ export function draftFromConfig(config: CustomerConfig): SettingsDraft {
     signedOn: config.authorization.signed_on,
     validUntil: config.authorization.valid_until,
     carriers,
+    savedOrder: {
+      covers: [...config.authorization.covers],
+      pursue: [...config.billing_parties.pursue],
+      doNotPursue: [...config.billing_parties.do_not_pursue],
+    },
     lookbackFrom: config.lookback_from,
     retentionDays: String(config.retention_days_after_close),
     acceptsRealDocuments: config.accepts_real_documents,
@@ -200,6 +214,7 @@ export function blankDraft(input: { configId: string; name: string }): SettingsD
     signedOn: "",
     validUntil: "",
     carriers: [],
+    savedOrder: NO_SAVED_ORDER,
     lookbackFrom: "2022-06-16",
     retentionDays: "",
     acceptsRealDocuments: false,
@@ -290,8 +305,16 @@ export function removeRate(draft: SettingsDraft, termIndex: number, rateIndex: n
  * The real-documents flag is omitted so a settings save cannot turn that switch.
  */
 export function documentFromDraft(draft: SettingsDraft): Record<string, unknown> {
-  const pursue = draft.carriers.filter((carrier) => carrier.stance === "pursue").map((carrier) => carrier.id);
-  const skip = draft.carriers.filter((carrier) => carrier.stance === "skip").map((carrier) => carrier.id);
+  const saved = draft.savedOrder ?? NO_SAVED_ORDER;
+  const pursue = keepOrder(
+    saved.pursue,
+    draft.carriers.filter((carrier) => carrier.stance === "pursue").map((carrier) => carrier.id),
+  );
+  const skip = keepOrder(
+    saved.doNotPursue,
+    draft.carriers.filter((carrier) => carrier.stance === "skip").map((carrier) => carrier.id),
+  );
+  const covers = keepOrder(saved.covers, draft.carriers.map((carrier) => carrier.id));
   const document: Record<string, unknown> = {
     id: draft.configId,
     name: draft.name,
@@ -302,7 +325,7 @@ export function documentFromDraft(draft: SettingsDraft): Record<string, unknown>
       document: draft.document,
       signed_on: draft.signedOn,
       valid_until: draft.validUntil,
-      covers: draft.carriers.map((carrier) => carrier.id),
+      covers,
     },
     billing_parties: { pursue, do_not_pursue: skip },
   };
@@ -351,6 +374,7 @@ export function isSettingsDraft(value: unknown): value is SettingsDraft {
     (draft.storeContractTerms === null || typeof draft.storeContractTerms === "boolean") &&
     typeof draft.contractTermsPresent === "boolean" &&
     (draft.termChange === "" || draft.termChange === "amendment" || draft.termChange === "correction") &&
+    (draft.savedOrder === undefined || isSavedOrder(draft.savedOrder)) &&
     Array.isArray(draft.carriers) &&
     draft.carriers.every(
       (carrier) =>
@@ -366,6 +390,22 @@ export function isSettingsDraft(value: unknown): value is SettingsDraft {
     Array.isArray(draft.terms) &&
     draft.terms.every(isTermDraft)
   );
+}
+
+/**
+ * The ids in `wanted`, ordered as `saved` had them, then the rest in row order.
+ * A repeated id stays repeated, so the settings check still names it.
+ */
+function keepOrder(saved: readonly string[], wanted: readonly string[]): string[] {
+  const left = [...wanted];
+  const ordered: string[] = [];
+  for (const id of saved) {
+    const at = left.indexOf(id);
+    if (at < 0) continue;
+    ordered.push(id);
+    left.splice(at, 1);
+  }
+  return [...ordered, ...left];
 }
 
 function feeForSave(original: string, percentInput: string): string {
@@ -418,6 +458,13 @@ function integerField(value: string): number | string {
     if (Number.isSafeInteger(parsed)) return parsed;
   }
   return trimmed;
+}
+
+function isSavedOrder(value: unknown): value is SavedOrder {
+  if (value === null || typeof value !== "object") return false;
+  const order = value as SavedOrder;
+  const strings = (list: unknown) => Array.isArray(list) && list.every((id) => typeof id === "string");
+  return strings(order.covers) && strings(order.pursue) && strings(order.doNotPursue);
 }
 
 function isTermDraft(value: unknown): value is TermDraft {

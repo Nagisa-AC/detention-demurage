@@ -135,6 +135,51 @@ describe("carrier names in settings", () => {
   });
 });
 
+describe("carrier list order", () => {
+  it("keeps covers, pursue and do_not_pursue byte for byte when a save only adds names, even when pursue is ordered differently from covers", async () => {
+    const base = harbor();
+    const old = customerConfigSchema.parse({
+      ...base,
+      authorization: { ...base.authorization, covers: ["sample_line", "cobalt_line", "northbay_line"] },
+      billing_parties: { pursue: ["cobalt_line", "sample_line"], do_not_pursue: ["northbay_line"] },
+    });
+    const draft = opened(old);
+    const withNames: SettingsDraft = {
+      ...draft,
+      carriers: draft.carriers.map((carrier) => ({ ...carrier, name: NAMES[carrier.id as keyof typeof NAMES] ?? "" })),
+    };
+    const sql = fakeSql(old);
+    expect(
+      await insertSettingsVersion(sql, { customerId: CUSTOMER, yaml: settingsYaml(withNames), actor: "Ada", requireNewCarrierNames: true }),
+    ).toEqual({ ok: true, version: 2 });
+    const stored = JSON.parse(String(sql.inserts[0]?.[2])) as CustomerConfig;
+    expect(JSON.stringify(stored.authorization.covers)).toBe('["sample_line","cobalt_line","northbay_line"]');
+    expect(JSON.stringify(stored.billing_parties)).toBe('{"pursue":["cobalt_line","sample_line"],"do_not_pursue":["northbay_line"]}');
+    expect(JSON.stringify(stored.billing_parties)).toBe(JSON.stringify(old.billing_parties));
+    expect(JSON.stringify(stored.authorization.covers)).toBe(JSON.stringify(old.authorization.covers));
+  });
+
+  it("keeps the saved order for carriers still listed and puts a new carrier or a changed stance at the end", () => {
+    const base = harbor();
+    const old = customerConfigSchema.parse({
+      ...base,
+      authorization: { ...base.authorization, covers: ["sample_line", "cobalt_line", "northbay_line"] },
+      billing_parties: { pursue: ["cobalt_line", "sample_line"], do_not_pursue: ["northbay_line"] },
+    });
+    const draft = addCarrier(opened(old));
+    const last = draft.carriers.length - 1;
+    const changed = withCarrier(
+      withCarrier(draft, last, { id: "harbor_line", kind: "ocean_carrier", name: "Harbor Line" }),
+      draft.carriers.findIndex((carrier) => carrier.id === "northbay_line"),
+      { stance: "pursue" },
+    );
+    const saved = parseCustomerConfig(settingsYaml(changed), "settings");
+    expect(saved.authorization.covers).toEqual(["sample_line", "cobalt_line", "northbay_line", "harbor_line"]);
+    expect(saved.billing_parties.pursue).toEqual(["cobalt_line", "sample_line", "northbay_line", "harbor_line"]);
+    expect(saved.billing_parties.do_not_pursue).toEqual([]);
+  });
+});
+
 describe("the settings form", () => {
   it("shows a Name field next to each carrier id, Name not set for a saved carrier without one, and Required for a new one", () => {
     const config = named();
@@ -232,13 +277,13 @@ describe("carrier names on staff screens", () => {
     expect(html).toContain('Carrier <span class="carrierLabel"><span class="carrierId">cobalt_line</span></span>');
   });
 
-  it("finding page: shows the approved carrier's name and id", async () => {
+  it("finding page: labels the invoice's current approved carrier, with its name and id", async () => {
     found.detail = finding({ id: "sample_line", name: "Sample Line Logistics" });
     const html = markup(
       renderToStaticMarkup(await FindingDetailPage({ params: Promise.resolve({ customerId: CUSTOMER, findingId: "finding-1" }) })),
     );
     expect(html).toContain(
-      'Carrier <span class="carrierLabel"><span class="carrierName">Sample Line Logistics</span><span class="carrierSub">sample_line</span></span>',
+      'Current invoice carrier <span class="carrierLabel"><span class="carrierName">Sample Line Logistics</span><span class="carrierSub">sample_line</span></span>',
     );
     found.detail = finding(null);
     const none = renderToStaticMarkup(await FindingDetailPage({ params: Promise.resolve({ customerId: CUSTOMER, findingId: "finding-1" }) }));

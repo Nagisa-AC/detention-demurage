@@ -39,7 +39,7 @@ export default async function FindingDetailPage({ params }: { params: Promise<{ 
         </div>
         {finding.party === undefined || finding.party === null ? null : (
           <div className="meta approved-carrier">
-            Carrier <CarrierLabel id={finding.party.id} name={finding.party.name} />
+            Current invoice carrier <CarrierLabel id={finding.party.id} name={finding.party.name} />
           </div>
         )}
         <div className="meta">
