@@ -4,9 +4,11 @@ import type { Pool } from "pg";
 
 /**
  * Customer portal uploads. The portal checked the file before queueing it; the worker does not trust that.
- * It reads the upload, checks the size and the %PDF- header again, then does what staff intake confirm does:
- * copy onto documents/<customer>/<sha256>.pdf and write the Document, the extract ProcessingRun and the
- * upload_received AuditEvent. The extract run is then claimed and read exactly like a staff upload.
+ * It reads the upload once, checks the size and the %PDF- header again, hashes those bytes, and writes those
+ * same bytes to documents/<customer>/<sha256>.pdf. It never copies from the upload key: the presigned POST
+ * can overwrite that key until it expires, so a copy could store bytes nobody checked.
+ * Then it writes the Document, the extract ProcessingRun and the upload_received AuditEvent that staff intake
+ * confirm writes. The extract run is then claimed and read exactly like a staff upload.
  */
 export type ClaimedUpload = {
   id: string;
@@ -21,14 +23,77 @@ export type ClaimedUpload = {
 export type UploadObjects = {
   /** The whole object, or null when it is not there. */
   get(key: string): Promise<Uint8Array | null>;
-  copy(sourceKey: string, destKey: string): Promise<void>;
+  /** PutObject of exactly these bytes, AES256. */
+  put(key: string, bytes: Uint8Array): Promise<void>;
 };
 
 export type IntakeOutcome = "idle" | "accepted" | "duplicate" | "rejected" | "retry";
 
-type Refusal = "missing" | "checksum" | "too_large" | "malformed" | "encrypted" | "not_synthetic" | "copy";
+/** "failed" is the customer-safe catch-all: the file could not be processed. */
+type Refusal = "missing" | "checksum" | "too_large" | "malformed" | "encrypted" | "not_synthetic" | "failed";
 
 const MAX_ATTEMPTS = 3;
+
+/**
+ * An upload whose last attempt crashed holds an expired lease and has no attempts left, so it can never be
+ * claimed again. Move it to rejected ("failed") with the audit event. A live lease is never touched.
+ */
+export async function recoverStuckUploads(pool: Pool, leaseSeconds: number): Promise<number> {
+  const result = await pool.query(
+    `WITH stuck AS (
+       UPDATE "PortalUpload" AS upload
+       SET state = 'rejected', reason = 'failed', finished_at = now(), lease_token = NULL, leased_at = NULL
+       WHERE upload.state = 'queued'
+         AND upload.attempts >= ${MAX_ATTEMPTS}
+         AND (upload.lease_token IS NULL OR upload.leased_at < now() - make_interval(secs => $1::double precision))
+       RETURNING upload.id, upload.customer_id, upload.portal_user_id
+     )
+     INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
+     SELECT customer_id, 'portal:' || portal_user_id::text, 'upload_rejected',
+            jsonb_build_object('reason', 'failed', 'portal_upload_id', id, 'portal_user_id', portal_user_id)
+     FROM stuck`,
+    [leaseSeconds],
+  );
+  return result.rowCount ?? 0;
+}
+
+/**
+ * One loop iteration: at most one portal intake, then one normal run. Neither queue can starve the other.
+ * Returns idle only when both had nothing to do.
+ */
+export async function serveOnce(deps: {
+  intake: () => Promise<IntakeOutcome>;
+  run: () => Promise<"idle" | "finished">;
+  log: (line: string) => void;
+}): Promise<"idle" | "worked"> {
+  let intake: IntakeOutcome;
+  try {
+    intake = await deps.intake();
+  } catch (error) {
+    deps.log(`upload failed ${error instanceof Error ? error.name : "Error"}`);
+    intake = "retry";
+  }
+  const run = await deps.run();
+  return intake === "idle" && run === "idle" ? "idle" : "worked";
+}
+
+/** Recover stuck uploads, claim one, and take it in. Idle when there is none. */
+export async function intakeNext(deps: {
+  pool: Pool;
+  leaseSeconds: number;
+  objects: UploadObjects;
+  acceptsReal: (customerId: string) => Promise<boolean>;
+  limits: RealPdfLimits;
+  log: (line: string) => void;
+}): Promise<IntakeOutcome> {
+  const recovered = await recoverStuckUploads(deps.pool, deps.leaseSeconds);
+  if (recovered > 0) deps.log(`upload recovered ${recovered}`);
+  const claimed = await claimPortalUpload(deps.pool, deps.leaseSeconds);
+  if (claimed === null) return "idle";
+  const outcome = await intakePortalUpload({ ...deps, claimed });
+  deps.log(`upload ${claimed.id} ${outcome}`);
+  return outcome;
+}
 
 export async function claimPortalUpload(pool: Pool, leaseSeconds: number): Promise<ClaimedUpload | null> {
   const token = randomUUID();
@@ -86,7 +151,7 @@ export async function intakePortalUpload(deps: {
   try {
     bytes = await deps.objects.get(claimed.storageKey);
   } catch {
-    return retryOrReject(pool, claimed, "missing");
+    return retryOrReject(pool, claimed, "failed");
   }
   if (bytes === null) return reject(pool, claimed, "missing");
   if (bytes.byteLength !== claimed.byteSize) return reject(pool, claimed, "checksum");
@@ -104,9 +169,10 @@ export async function intakePortalUpload(deps: {
 
   const storageKey = `documents/${claimed.customerId}/${sha256}.pdf`;
   try {
-    await deps.objects.copy(claimed.storageKey, storageKey);
+    // The bytes checked and hashed above, never a second read of the upload key.
+    await deps.objects.put(storageKey, bytes);
   } catch {
-    return retryOrReject(pool, claimed, "copy");
+    return retryOrReject(pool, claimed, "failed");
   }
   return saveAccepted(pool, claimed, { sha256, storageKey });
 }

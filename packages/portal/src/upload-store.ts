@@ -48,6 +48,18 @@ export function portalUploadStore(): PortalUploadStore | null {
 }
 
 export function s3UploadStore(client: S3Client, bucket: string): PortalUploadStore {
+  /** Bytes 0-4. Null for a missing key: NoSuchKey, or AccessDenied, which S3 gives without s3:ListBucket.
+   * Any other error (bad or expired keys, a signature problem, an outage) is thrown. */
+  const readFirst = async (key: string): Promise<Uint8Array | null> => {
+    try {
+      const out = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key, Range: "bytes=0-4" }));
+      if (out.Body === undefined) return null;
+      return (await out.Body.transformToByteArray()).subarray(0, 5);
+    } catch (error) {
+      if (isMissing(error) || codeOf(error) === "AccessDenied") return null;
+      throw error;
+    }
+  };
   const own = (key: string) => {
     if (!/^uploads\/[0-9a-f-]{36}\/[0-9a-f-]{36}\.pdf$/.test(key)) throw new Error("Only an upload key is signed or read.");
   };
@@ -74,19 +86,15 @@ export function s3UploadStore(client: S3Client, bucket: string): PortalUploadSto
         return typeof out.ContentLength === "number" ? { size: out.ContentLength } : null;
       } catch (error) {
         if (isMissing(error)) return null;
+        // Without s3:ListBucket, S3 answers a missing key with 403, and a HEAD error has no code to tell
+        // that from a credential problem. The ranged read below returns the code.
+        if (statusOf(error) === 403 && (await readFirst(key)) === null) return null;
         throw error;
       }
     },
     async firstBytes(key) {
       own(key);
-      try {
-        const out = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key, Range: "bytes=0-4" }));
-        if (out.Body === undefined) return null;
-        return (await out.Body.transformToByteArray()).subarray(0, 5);
-      } catch (error) {
-        if (isMissing(error)) return null;
-        throw error;
-      }
+      return readFirst(key);
     },
   };
 }
@@ -97,6 +105,19 @@ function present(value: string | undefined): boolean {
 
 function isMissing(error: unknown): boolean {
   if (typeof error !== "object" || error === null) return false;
-  const record = error as { name?: unknown; $metadata?: { httpStatusCode?: number } };
-  return record.name === "NoSuchKey" || record.name === "NotFound" || record.$metadata?.httpStatusCode === 404;
+  const record = error as { name?: unknown };
+  return record.name === "NoSuchKey" || record.name === "NotFound" || statusOf(error) === 404;
+}
+
+function statusOf(error: unknown): number | null {
+  if (typeof error !== "object" || error === null) return null;
+  const status = (error as { $metadata?: { httpStatusCode?: unknown } }).$metadata?.httpStatusCode;
+  return typeof status === "number" ? status : null;
+}
+
+function codeOf(error: unknown): string | null {
+  if (typeof error !== "object" || error === null) return null;
+  const record = error as { Code?: unknown; name?: unknown };
+  if (typeof record.Code === "string") return record.Code;
+  return typeof record.name === "string" ? record.name : null;
 }

@@ -34,7 +34,7 @@ The worker still reads `/dd/worker/database-url` and `/dd/worker/anthropic-api-k
 
 The worker is one `t4g.micro` (1 GB). The running total is about $32 a month. `pnpm worker:bundle` writes `dist/dd-worker.tar` and `dist/dd-worker.sha256`. The tarball is `main.mjs`, `pdf.worker.mjs`, and the report fonts. The unit runs `/usr/bin/node-24`, which is the `nodejs24` package, and `MemoryMax` is 768M. User data writes that unit and reloads systemd before it installs Node, and it retries the install three times. Applying a user-data change replaces the instance, because `user_data_replace_on_change` is set. After apply, the instance id is `terraform output -raw worker_instance_id`.
 
-The worker role can `s3:GetObject` on `deploy/*`, `documents/*`, `reports/*`, and `uploads/*`, and `s3:PutObject` on `reports/*` and `documents/*`. The `uploads/*` read and the `documents/*` write are for portal uploads: the worker checks each one again and copies it onto `documents/` the way staff intake does. There is no `s3:DeleteObject`. Upload and install from a clean tree:
+The worker role can `s3:GetObject` on `deploy/*`, `documents/*`, `reports/*`, and `uploads/*`, and `s3:PutObject` on `reports/*` and `documents/*`. The `uploads/*` read and the `documents/*` write are for portal uploads: the worker downloads each one, checks it again, and writes the bytes it checked to `documents/<customer>/<sha256>.pdf` with `PutObject` (never `CopyObject`, since the upload key can change until its POST expires). There is no `s3:DeleteObject`. Upload and install from a clean tree:
 
 ```sh
 scripts/deploy-worker.sh

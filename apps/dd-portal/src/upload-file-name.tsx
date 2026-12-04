@@ -1,10 +1,12 @@
-/** The PDF tag and the name, as P12 draws a file row. */
+/** The name, with the PDF tag P12 draws only when the name is a PDF's. */
 export function FileName({ name }: { name: string }) {
   return (
     <span className="file-name">
-      <span className="file-kind" aria-hidden="true">
-        PDF
-      </span>
+      {name.toLowerCase().endsWith(".pdf") ? (
+        <span className="file-kind" aria-hidden="true">
+          PDF
+        </span>
+      ) : null}
       <span className="file-text">{name}</span>
     </span>
   );

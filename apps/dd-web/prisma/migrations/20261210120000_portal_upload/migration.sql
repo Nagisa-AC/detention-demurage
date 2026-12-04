@@ -2,7 +2,7 @@
 -- The portal confirms a file it presigned under uploads/<customer>/<upload id>.pdf and records it here as queued.
 -- dd_portal cannot write this table. It calls portal_confirm_upload, which resolves the customer
 -- from the Cognito sub through portal_customer_id and refuses anything else.
--- The worker (dd_app) checks the file again, copies it onto documents/, and then writes the same
+-- The worker (dd_app) downloads the file, checks it again, stores those exact bytes under documents/, and then writes the same
 -- Document, extract ProcessingRun and upload_received AuditEvent that staff intake writes.
 -- Nothing in this migration changes Document, ProcessingRun or AuditEvent.
 
@@ -108,7 +108,7 @@ $fn$;
 
 -- Records one checked upload as queued for the worker. Returns the upload id.
 -- Refuses a sub that does not resolve, a customer with real documents off, and a key that is not this customer's.
--- Confirming the same upload twice returns it once.
+-- Confirming the same upload twice, even at the same moment, records it once.
 CREATE FUNCTION portal_confirm_upload(p_sub text, p_upload_id uuid, p_byte_size integer, p_file_name text)
 RETURNS uuid
 LANGUAGE plpgsql
@@ -118,7 +118,8 @@ AS $fn$
 DECLARE
   found_customer uuid;
   found_user uuid;
-  existing "PortalUpload"%ROWTYPE;
+  existing_customer uuid;
+  inserted uuid;
 BEGIN
   found_customer := portal_upload_customer(p_sub);
   IF found_customer IS NULL THEN
@@ -136,14 +137,6 @@ BEGIN
     RAISE EXCEPTION 'The portal user was not found.' USING ERRCODE = '42501';
   END IF;
 
-  SELECT * INTO existing FROM "PortalUpload" WHERE id = p_upload_id;
-  IF FOUND THEN
-    IF (existing.customer_id = found_customer) IS NOT TRUE THEN
-      RAISE EXCEPTION 'The upload was not found.' USING ERRCODE = '42501';
-    END IF;
-    RETURN existing.id;
-  END IF;
-
   INSERT INTO "PortalUpload" (id, customer_id, portal_user_id, file_name, byte_size, storage_key)
   VALUES (
     p_upload_id,
@@ -152,7 +145,19 @@ BEGIN
     btrim(p_file_name),
     p_byte_size,
     'uploads/' || found_customer::text || '/' || p_upload_id::text || '.pdf'
-  );
+  )
+  ON CONFLICT (id) DO NOTHING
+  RETURNING id INTO inserted;
+
+  IF inserted IS NULL THEN
+    -- Another call recorded it first. It must be this customer's.
+    SELECT u.customer_id INTO existing_customer FROM "PortalUpload" u WHERE u.id = p_upload_id;
+    IF (existing_customer = found_customer) IS NOT TRUE THEN
+      RAISE EXCEPTION 'The upload was not found.' USING ERRCODE = '42501';
+    END IF;
+    RETURN p_upload_id;
+  END IF;
+
   INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
   VALUES (
     found_customer,
@@ -196,7 +201,22 @@ BEGIN
 END
 $fn$;
 
--- The customer's own uploads with a simple status. No findings and no money.
+-- A reason code the customer may see. Anything else, including worker errors, is "failed".
+CREATE FUNCTION portal_upload_reason(p_reason text) RETURNS text
+LANGUAGE sql
+IMMUTABLE
+AS $fn$
+  SELECT CASE
+    WHEN p_reason IN ('missing', 'too_large', 'too_many_pages', 'malformed', 'encrypted', 'not_synthetic', 'several_invoices')
+      THEN p_reason
+    ELSE 'failed'
+  END
+$fn$;
+
+-- The customer's own uploads with a simple status. No findings, no money, no page text, no staff conflicts.
+-- Received: waiting. Being read: a worker holds it. In review: an invoice was read, or the file went to
+-- staff for manual reading (a page with no text layer). Couldn't process: refused at intake, or the read
+-- finished without an invoice, with a reason code from portal_upload_reason.
 CREATE FUNCTION portal_upload_rows()
 RETURNS TABLE (upload_id uuid, file_name text, received_at timestamptz, status text, reason text)
 LANGUAGE plpgsql
@@ -205,31 +225,61 @@ SET search_path = pg_catalog, public
 AS $fn$
 BEGIN
   RETURN QUERY
-  SELECT u.id,
-         u.file_name,
-         u.created_at,
-         (CASE
-           WHEN u.state = 'rejected' THEN 'Not accepted'
-           WHEN u.state = 'queued' AND u.lease_token IS NOT NULL THEN 'Being read'
-           WHEN u.state = 'queued' THEN 'Received'
-           WHEN run.id IS NULL THEN 'Received'
-           WHEN run.finished_at IS NOT NULL THEN 'In review'
-           WHEN run.lease_token IS NOT NULL THEN 'Being read'
-           ELSE 'Received'
+  WITH outcome AS (
+    SELECT u.id,
+           u.file_name,
+           u.created_at,
+           CASE
+             WHEN u.state = 'rejected' THEN 'refused'
+             WHEN u.state = 'queued' AND u.lease_token IS NOT NULL THEN 'reading'
+             WHEN u.state = 'queued' OR run.id IS NULL THEN 'waiting'
+             WHEN run.finished_at IS NULL AND run.lease_token IS NOT NULL THEN 'reading'
+             WHEN run.finished_at IS NULL THEN 'waiting'
+             WHEN run.invoice_id IS NOT NULL THEN 'read'
+             WHEN EXISTS (
+               SELECT 1 FROM jsonb_array_elements(
+                 CASE WHEN jsonb_typeof(run.page_records) = 'array' THEN run.page_records ELSE '[]'::jsonb END
+               ) AS page
+               WHERE page->>'status' = 'no_text_layer'
+             ) THEN 'manual'
+             ELSE 'failed'
+           END AS outcome,
+           CASE
+             WHEN u.state = 'rejected' THEN u.reason
+             ELSE (
+               SELECT CASE WHEN page->>'reason' = 'identity_conflict' THEN 'several_invoices' ELSE page->>'reason' END
+               FROM jsonb_array_elements(
+                 CASE WHEN jsonb_typeof(run.page_records) = 'array' THEN run.page_records ELSE '[]'::jsonb END
+               ) AS page
+               WHERE page->>'status' = 'failed'
+               LIMIT 1
+             )
+           END AS raw_reason
+    FROM "PortalUpload" u
+    LEFT JOIN LATERAL (
+      SELECT r.id, r.finished_at, r.lease_token, r.invoice_id, r.page_records
+      FROM "ProcessingRun" r
+      WHERE r.customer_id = u.customer_id
+        AND r.document_id = u.document_id
+        AND r.kind = 'extract'
+      ORDER BY r.started_at DESC, r.id DESC
+      LIMIT 1
+    ) AS run ON true
+    WHERE u.customer_id = app_customer_id()
+  )
+  SELECT o.id,
+         o.file_name,
+         o.created_at,
+         (CASE o.outcome
+           WHEN 'waiting' THEN 'Received'
+           WHEN 'reading' THEN 'Being read'
+           WHEN 'read' THEN 'In review'
+           WHEN 'manual' THEN 'In review'
+           ELSE 'Couldn''t process'
          END)::text,
-         (CASE WHEN u.state = 'rejected' THEN u.reason ELSE NULL END)::text
-  FROM "PortalUpload" u
-  LEFT JOIN LATERAL (
-    SELECT r.id, r.finished_at, r.lease_token
-    FROM "ProcessingRun" r
-    WHERE r.customer_id = u.customer_id
-      AND r.document_id = u.document_id
-      AND r.kind = 'extract'
-    ORDER BY r.started_at DESC, r.id DESC
-    LIMIT 1
-  ) AS run ON true
-  WHERE u.customer_id = app_customer_id()
-  ORDER BY u.created_at DESC, u.id DESC
+         (CASE WHEN o.outcome IN ('refused', 'failed') THEN portal_upload_reason(o.raw_reason) ELSE NULL END)::text
+  FROM outcome o
+  ORDER BY o.created_at DESC, o.id DESC
   LIMIT 200;
 END
 $fn$;
@@ -246,6 +296,8 @@ REVOKE ALL ON FUNCTION portal_accepts_uploads(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION portal_confirm_upload(text, uuid, integer, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION portal_reject_upload(text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION portal_upload_rows() FROM PUBLIC;
+REVOKE ALL ON FUNCTION portal_upload_reason(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION portal_upload_reason(text) TO dd_portal_reader;
 REVOKE ALL ON portal_upload FROM PUBLIC;
 
 GRANT EXECUTE ON FUNCTION portal_accepts_uploads(text) TO dd_portal;

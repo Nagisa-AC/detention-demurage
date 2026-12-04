@@ -65,7 +65,7 @@ resource "aws_iam_user_policy" "dd_web" {
 # The customer portal streams published reports and takes customer uploads.
 # Which report a customer may read is decided by the portal_report view, not by this policy.
 # uploads/: the presigned POST needs PutObject. Confirm needs GetObject for HeadObject and a 5-byte range read.
-# Nothing under documents/: the worker checks the upload again and copies it there.
+# Nothing under documents/: the worker downloads the upload, checks it again, and stores those bytes there.
 data "aws_iam_policy_document" "portal" {
   statement {
     sid       = "ReadReports"
@@ -118,8 +118,9 @@ data "aws_iam_policy_document" "worker" {
     resources = ["${local.bucket_arn}/documents/*"]
   }
 
-  # Portal uploads: the worker reads the upload, checks it again, and copies it onto documents/,
-  # the same CopyObject staff intake uses. CopyObject needs GetObject on the source and PutObject on the target.
+  # Portal uploads: the worker downloads the upload (GetObject), checks it again, and writes the exact
+  # bytes it checked to documents/<customer>/<sha256>.pdf with PutObject (AES256). There is no CopyObject:
+  # the upload key can be overwritten until its POST expires, so a copy could store bytes nobody checked.
   statement {
     sid       = "ReadPortalUploads"
     effect    = "Allow"
@@ -128,7 +129,7 @@ data "aws_iam_policy_document" "worker" {
   }
 
   statement {
-    sid       = "CopyPortalUploadsToDocuments"
+    sid       = "StoreCheckedUploadsInDocuments"
     effect    = "Allow"
     actions   = ["s3:PutObject"]
     resources = ["${local.bucket_arn}/documents/*"]

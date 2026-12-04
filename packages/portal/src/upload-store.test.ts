@@ -1,4 +1,4 @@
-import { S3Client } from "@aws-sdk/client-s3";
+import { HeadObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { describe, expect, it } from "vitest";
 import { s3UploadStore, uploadKey } from "./upload-store";
 
@@ -41,5 +41,47 @@ describe("the signed S3 POST", () => {
       await expect(store.head(key), key).rejects.toThrow();
       await expect(store.firstBytes(key), key).rejects.toThrow();
     }
+  });
+});
+
+describe("checking an upload without s3:ListBucket", () => {
+  const key = "uploads/11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222.pdf";
+  const s3Error = (name: string, status: number, code?: string) =>
+    Object.assign(new Error(name), { name, ...(code === undefined ? {} : { Code: code }), $metadata: { httpStatusCode: status } });
+  const fakeClient = (answers: { head: () => unknown; get: () => unknown }) =>
+    ({
+      send: async (command: unknown) => {
+        const answer = command instanceof HeadObjectCommand ? answers.head() : answers.get();
+        if (answer instanceof Error) throw answer;
+        return answer;
+      },
+    }) as unknown as S3Client;
+
+  it("treats a 403 on a missing key as missing, so confirm refuses instead of failing", async () => {
+    const store = s3UploadStore(
+      fakeClient({ head: () => s3Error("403", 403), get: () => s3Error("AccessDenied", 403, "AccessDenied") }),
+      "dd-recovery",
+    );
+    expect(await store.head(key)).toBeNull();
+    expect(await store.firstBytes(key)).toBeNull();
+  });
+
+  it("treats NoSuchKey and a 404 as missing", async () => {
+    const store = s3UploadStore(
+      fakeClient({ head: () => s3Error("NotFound", 404), get: () => s3Error("NoSuchKey", 404, "NoSuchKey") }),
+      "dd-recovery",
+    );
+    expect(await store.head(key)).toBeNull();
+    expect(await store.firstBytes(key)).toBeNull();
+  });
+
+  it("throws real credential errors instead of calling the file missing", async () => {
+    const store = s3UploadStore(
+      fakeClient({ head: () => s3Error("403", 403), get: () => s3Error("InvalidAccessKeyId", 403, "InvalidAccessKeyId") }),
+      "dd-recovery",
+    );
+    // The HEAD error has no code; the ranged read that tells them apart throws its own, more useful, error.
+    await expect(store.head(key)).rejects.toThrow("InvalidAccessKeyId");
+    await expect(store.firstBytes(key)).rejects.toThrow("InvalidAccessKeyId");
   });
 });

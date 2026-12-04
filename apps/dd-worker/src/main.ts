@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { CopyObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { GetParameterCommand, SSMClient } from "@aws-sdk/client-ssm";
 import { fromInstanceMetadata } from "@aws-sdk/credential-providers";
 import { realPdfLimits } from "dd-core";
@@ -14,7 +14,7 @@ import { diagnoseRun, formatFailure } from "./diagnose.js";
 import { runOnce } from "./loop.js";
 import { readModelPages } from "./model.js";
 import { inspectPdf, readPdfPages } from "./pdf-text.js";
-import { claimPortalUpload, intakePortalUpload, type UploadObjects } from "./portal-intake.js";
+import { intakeNext, serveOnce, type UploadObjects } from "./portal-intake.js";
 import { processDocument, sha256Hex } from "./process.js";
 import { acceptsRealDocuments } from "./real-documents.js";
 import { claimNext, finishRun, loadRunDocument, requeueRun, REREAD_PAUSED } from "./queue.js";
@@ -44,65 +44,61 @@ export async function main(): Promise<void> {
   const allow = syntheticAllowlist();
   const uploads = uploadObjects(s3, bucket);
   for (;;) {
-    // A confirmed portal upload first: it becomes an extract run like a staff upload, picked up below.
-    const upload = await claimPortalUpload(pool, 300);
-    if (upload !== null) {
-      try {
-        const result = await intakePortalUpload({
+    const outcome = await serveOnce({
+      intake: () =>
+        intakeNext({
           pool,
-          claimed: upload,
+          leaseSeconds: 300,
           objects: uploads,
           acceptsReal: (customerId) => acceptsRealDocuments(pool, customerId),
           limits: realPdfLimits(),
-        });
-        console.info(`upload ${upload.id} ${result}`);
-      } catch (error) {
-        console.info(`upload ${upload.id} failed ${error instanceof Error ? error.name : "Error"}`);
-      }
-      continue;
-    }
-    const outcome = await runOnce({
-      claim: () => claimNext(pool, 900),
-      download: async (key) => {
-        const out = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
-        const bytes = await out.Body?.transformToByteArray();
-        if (bytes === undefined) throw new Error("The document object is empty.");
-        return bytes;
-      },
-      process: async (pdf, declaredHash, log, customerId) =>
-        processDocument({
-          pdf,
-          declaredHash,
-          allow,
-          acceptsReal: await acceptsRealDocuments(pool, customerId),
-          limits: realPdfLimits(),
-          inspect: inspectPdf,
-          readPages: readPdfPages,
-          extract: (file, pages) => readModelPages(file, pages),
-          log,
+          log: (line) => console.info(line),
         }),
-      finish: (claimed, result) => finishRun(pool, claimed, result),
-      report: (claimed) =>
-        runReport({
-          pool,
-          claimed,
+      log: (line) => console.info(line),
+      run: () =>
+        runOnce({
+          claim: () => claimNext(pool, 900),
           download: async (key) => {
             const out = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
             const bytes = await out.Body?.transformToByteArray();
             if (bytes === undefined) throw new Error("The document object is empty.");
             return bytes;
           },
-          put: async (key, body, contentType) => {
-            await s3.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: body, ContentType: contentType }));
-          },
+          process: async (pdf, declaredHash, log, customerId) =>
+            processDocument({
+              pdf,
+              declaredHash,
+              allow,
+              acceptsReal: await acceptsRealDocuments(pool, customerId),
+              limits: realPdfLimits(),
+              inspect: inspectPdf,
+              readPages: readPdfPages,
+              extract: (file, pages) => readModelPages(file, pages),
+              log,
+            }),
+          finish: (claimed, result) => finishRun(pool, claimed, result),
+          report: (claimed) =>
+            runReport({
+              pool,
+              claimed,
+              download: async (key) => {
+                const out = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+                const bytes = await out.Body?.transformToByteArray();
+                if (bytes === undefined) throw new Error("The document object is empty.");
+                return bytes;
+              },
+              put: async (key, body, contentType) => {
+                await s3.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: body, ContentType: contentType }));
+              },
+            }),
+          log: (line) => console.info(line),
         }),
-      log: (line) => console.info(line),
     });
     if (outcome === "idle") await delay(5000);
   }
 }
 
-/** Read a whole upload and copy it onto documents/, the same CopyObject staff intake confirm sends. */
+/** Read a whole upload, and store checked bytes onto documents/ with PutObject (AES256). */
 function uploadObjects(s3: S3Client, bucket: string): UploadObjects {
   return {
     async get(key) {
@@ -116,9 +112,10 @@ function uploadObjects(s3: S3Client, bucket: string): UploadObjects {
         throw error;
       }
     },
-    async copy(sourceKey, destKey) {
-      const source = `${bucket}/${sourceKey.split("/").map((part) => encodeURIComponent(part)).join("/")}`;
-      await s3.send(new CopyObjectCommand({ Bucket: bucket, Key: destKey, CopySource: source }));
+    async put(key, bytes) {
+      await s3.send(
+        new PutObjectCommand({ Bucket: bucket, Key: key, Body: bytes, ContentType: "application/pdf", ServerSideEncryption: "AES256" }),
+      );
     },
   };
 }

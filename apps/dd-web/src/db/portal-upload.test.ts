@@ -10,7 +10,7 @@ import { appDatabaseUrl, testDatabaseUrl } from "./guard";
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./test-role";
 import { pgIntake } from "../intake/db";
 import { readUploadRefusals } from "../intake/refusals";
-import { claimPortalUpload, intakePortalUpload, type UploadObjects } from "../../../dd-worker/src/portal-intake";
+import { claimPortalUpload, intakeNext, intakePortalUpload, type UploadObjects } from "../../../dd-worker/src/portal-intake";
 import { claimNext } from "../../../dd-worker/src/queue";
 import { acceptsRealDocuments } from "../../../dd-worker/src/real-documents";
 
@@ -85,17 +85,24 @@ describe("portal upload database", () => {
     );
   }
 
-  /** The bucket as the worker sees it: the posted upload, and the copies it makes onto documents/. */
-  function bucket(objects: Record<string, Uint8Array>): UploadObjects & { copies: [string, string][] } {
-    const copies: [string, string][] = [];
+  /** The bucket as the worker sees it: the posted uploads, and what it stores onto documents/. */
+  function bucket(objects: Record<string, Uint8Array>): UploadObjects & { stored: Record<string, Uint8Array>; reads: string[] } {
+    const stored: Record<string, Uint8Array> = {};
+    const reads: string[] = [];
     return {
-      copies,
-      get: async (key) => objects[key] ?? null,
-      copy: async (source, dest) => {
-        copies.push([source, dest]);
+      stored,
+      reads,
+      get: async (key) => {
+        reads.push(key);
+        return objects[key] ?? null;
+      },
+      put: async (key, bytes) => {
+        stored[key] = Uint8Array.from(bytes);
       },
     };
   }
+
+  const shaOf = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
   async function runIntake(objects: UploadObjects): Promise<string> {
     const claimed = await claimPortalUpload(worker, 300);
@@ -124,7 +131,8 @@ describe("portal upload database", () => {
     const objects = bucket({ [`uploads/${a.id}/${uploadId}.pdf`]: PDF });
     expect(await runIntake(objects)).toBe("accepted");
     const sha = createHash("sha256").update(PDF).digest("hex");
-    expect(objects.copies).toEqual([[`uploads/${a.id}/${uploadId}.pdf`, `documents/${a.id}/${sha}.pdf`]]);
+    expect(Object.keys(objects.stored)).toEqual([`documents/${a.id}/${sha}.pdf`]);
+    expect(shaOf(objects.stored[`documents/${a.id}/${sha}.pdf`] ?? new Uint8Array())).toBe(sha);
 
     // A staff upload of another file for the same customer, through staff intake's own writer.
     const staffSha = "b".repeat(64);
@@ -155,8 +163,19 @@ describe("portal upload database", () => {
     expect(first?.kind === "extract" ? first.storageKey : null).toBe(`documents/${a.id}/${sha}.pdf`);
     expect(second?.kind === "extract" ? second.storageKey : null).toBe(`documents/${a.id}/${staffSha}.pdf`);
     expect(await withPortalUploads(a.account, (uploads) => uploads.list())).toMatchObject([{ status: "Being read" }]);
-    await owner.query(`UPDATE "ProcessingRun" SET finished_at = now() WHERE kind = 'extract'`);
-    expect(await withPortalUploads(a.account, (uploads) => uploads.list())).toMatchObject([{ status: "In review" }]);
+    // Read successfully: the run saved an invoice.
+    const invoice = await owner.query<{ id: string }>(
+      `INSERT INTO "Invoice" (customer_id, document_id, invoice_number, billing_party, billed_party, currency, page_count)
+       SELECT customer_id, id, 'SL-88407', 'sample_line', 'harbor_home', 'USD', 1 FROM "Document" WHERE sha256 = $1
+       RETURNING id`,
+      [sha],
+    );
+    await owner.query(
+      `UPDATE "ProcessingRun" SET finished_at = now(), lease_token = NULL, invoice_id = $1, page_records = '[{"page":1,"status":"ok"}]'
+       WHERE kind = 'extract' AND document_id = (SELECT id FROM "Document" WHERE sha256 = $2)`,
+      [invoice.rows[0]?.id, sha],
+    );
+    expect(await withPortalUploads(a.account, (uploads) => uploads.list())).toMatchObject([{ status: "In review", reason: null }]);
   });
 
   it("has the worker check the file again and refuse a fake PDF, a size mismatch, and real documents turned off", async () => {
@@ -176,7 +195,7 @@ describe("portal upload database", () => {
     expect(await runIntake(objects)).toBe("rejected");
     await setAccepts(a.id, false, 2);
     expect(await runIntake(objects)).toBe("rejected");
-    expect(objects.copies).toEqual([]);
+    expect(objects.stored).toEqual({});
     const reasons = await owner.query<{ id: string; reason: string }>(`SELECT id, reason FROM "PortalUpload" ORDER BY reason`);
     expect(Object.fromEntries(reasons.rows.map((row) => [row.id, row.reason]))).toEqual({
       [fake]: "malformed",
@@ -185,7 +204,9 @@ describe("portal upload database", () => {
     });
     expect(await owner.query(`SELECT count(*)::int AS n FROM "Document"`).then((r) => r.rows[0]?.n)).toBe(0);
     const statuses = await withPortalUploads(a.account, (uploads) => uploads.list());
-    expect(statuses.map((row) => row.status)).toEqual(["Not accepted", "Not accepted", "Not accepted"]);
+    expect(statuses.map((row) => row.status)).toEqual(["Couldn't process", "Couldn't process", "Couldn't process"]);
+    // The size mismatch is a worker detail; the customer sees the safe catch-all.
+    expect(statuses.map((row) => row.reason).sort()).toEqual(["failed", "malformed", "not_synthetic"]);
     // Staff see the refusals on the customer page, the same as a staff upload's.
     process.env.DATABASE_URL = appDatabaseUrl(ownerUrl);
     try {
@@ -197,6 +218,123 @@ describe("portal upload database", () => {
     } finally {
       delete process.env.DATABASE_URL;
     }
+  });
+
+  it("stores the bytes it checked, even when the upload key is overwritten after the read", async () => {
+    const a = await customer("harbor_home", true, "sub-a");
+    const uploadId = randomUUID();
+    const key = `uploads/${a.id}/${uploadId}.pdf`;
+    await withPortalUploads(a.account, (uploads) => uploads.confirm({ uploadId, byteSize: PDF.byteLength, fileName: "a.pdf" }));
+    const swapped = new TextEncoder().encode("%PDF-9 something else entirely, same length?".padEnd(PDF.byteLength, "!"));
+    const objects = bucket({});
+    const live: Record<string, Uint8Array> = { [key]: PDF };
+    const store = {
+      get: async (k: string) => {
+        const bytes = live[k] ?? null;
+        live[k] = swapped; // overwritten by a second POST before the worker stores
+        return bytes;
+      },
+      put: objects.put,
+    };
+    const claimed = await claimPortalUpload(worker, 300);
+    if (claimed === null) throw new Error("nothing claimed");
+    const outcome = await intakePortalUpload({ pool: worker, claimed, objects: store, acceptsReal: async () => true, limits: realPdfLimits({}) });
+    expect(outcome).toBe("accepted");
+    const documents = await owner.query<{ sha256: string; storage_key: string }>(`SELECT sha256, storage_key FROM "Document"`);
+    expect(documents.rows).toEqual([{ sha256: shaOf(PDF), storage_key: `documents/${a.id}/${shaOf(PDF)}.pdf` }]);
+    const kept = objects.stored[`documents/${a.id}/${shaOf(PDF)}.pdf`];
+    expect(kept === undefined ? null : shaOf(kept)).toBe(shaOf(PDF));
+    expect(live[key] === undefined ? null : shaOf(live[key])).not.toBe(shaOf(PDF));
+  });
+
+  it("recovers an upload whose third attempt crashed, once its lease expires, and never under a live lease", async () => {
+    const a = await customer("harbor_home", true, "sub-a");
+    const uploadId = randomUUID();
+    await withPortalUploads(a.account, (uploads) => uploads.confirm({ uploadId, byteSize: PDF.byteLength, fileName: "crash.pdf" }));
+    // Three claims, each crashing before it finishes: the lease is never released.
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      const claimed = await claimPortalUpload(worker, 300);
+      expect(claimed?.attempts).toBe(attempt);
+      await owner.query(`UPDATE "PortalUpload" SET leased_at = now() - interval '10 minutes' WHERE id = $1`, [uploadId]);
+    }
+    const third = await owner.query<{ lease_token: string }>(`SELECT lease_token FROM "PortalUpload" WHERE id = $1`, [uploadId]);
+    // A fourth claim is refused: attempts are used up.
+    expect(await claimPortalUpload(worker, 300)).toBeNull();
+    // While the third lease is still live, nothing is recovered.
+    await owner.query(`UPDATE "PortalUpload" SET leased_at = now() WHERE id = $1`, [uploadId]);
+    const log: string[] = [];
+    const objects = bucket({});
+    const next = () =>
+      intakeNext({ pool: worker, leaseSeconds: 300, objects, acceptsReal: async () => true, limits: realPdfLimits({}), log: (line) => log.push(line) });
+    expect(await next()).toBe("idle");
+    expect(await owner.query(`SELECT state FROM "PortalUpload"`).then((r) => r.rows)).toEqual([{ state: "queued" }]);
+    // Once it expires, the upload is refused with the customer-safe reason and the audit event.
+    await owner.query(`UPDATE "PortalUpload" SET leased_at = now() - interval '10 minutes' WHERE id = $1`, [uploadId]);
+    expect(await next()).toBe("idle");
+    expect(log).toEqual(["upload recovered 1"]);
+    expect(await owner.query(`SELECT state, reason, lease_token FROM "PortalUpload"`).then((r) => r.rows)).toEqual([
+      { state: "rejected", reason: "failed", lease_token: null },
+    ]);
+    const events = await owner.query(`SELECT actor, payload->>'reason' AS reason FROM "AuditEvent" WHERE action = 'upload_rejected'`);
+    expect(events.rows).toEqual([{ actor: `portal:${a.userId}`, reason: "failed" }]);
+    expect(await withPortalUploads(a.account, (uploads) => uploads.list())).toMatchObject([{ status: "Couldn't process", reason: "failed" }]);
+    // The crashed worker's late write is fenced out by its old lease token.
+    const fenced = await worker.query(`UPDATE "PortalUpload" SET state = 'accepted' WHERE id = $1 AND lease_token = $2::uuid AND state = 'queued'`, [
+      uploadId,
+      third.rows[0]?.lease_token,
+    ]);
+    expect(fenced.rowCount).toBe(0);
+  });
+
+  it("shows Couldn't process for a failed read, and In review for one sent to manual reading", async () => {
+    const a = await customer("harbor_home", true, "sub-a");
+    const failedId = randomUUID();
+    const manualId = randomUUID();
+    const several = randomUUID();
+    const pdfs: Record<string, Uint8Array> = {};
+    for (const [id, tag] of [[failedId, "1"], [manualId, "2"], [several, "3"]] as const) {
+      const bytes = new TextEncoder().encode(`%PDF-1.7 file ${tag}`);
+      pdfs[`uploads/${a.id}/${id}.pdf`] = bytes;
+      await withPortalUploads(a.account, (uploads) => uploads.confirm({ uploadId: id, byteSize: bytes.byteLength, fileName: `${tag}.pdf` }));
+    }
+    const objects = bucket(pdfs);
+    for (let i = 0; i < 3; i += 1) expect(await runIntake(objects)).toBe("accepted");
+    const runFor = async (id: string, records: unknown) => {
+      await owner.query(
+        `UPDATE "ProcessingRun" r SET finished_at = now(), page_records = $2::jsonb
+         FROM "PortalUpload" u WHERE u.id = $1 AND r.document_id = u.document_id AND r.kind = 'extract'`,
+        [id, JSON.stringify(records)],
+      );
+    };
+    await runFor(failedId, [{ page: 1, status: "failed", reason: "process Error StitchFailure", ungrounded: [] }]);
+    await runFor(manualId, [{ page: 1, status: "no_text_layer", ungrounded: [] }]);
+    await runFor(several, [{ page: 1, status: "failed", reason: "identity_conflict", ungrounded: [] }]);
+    const rows = await withPortalUploads(a.account, (uploads) => uploads.list());
+    const byName = Object.fromEntries(rows.map((row) => [row.file_name, [row.status, row.reason]]));
+    expect(byName).toEqual({
+      "1.pdf": ["Couldn't process", "failed"],
+      "2.pdf": ["In review", null],
+      "3.pdf": ["Couldn't process", "several_invoices"],
+    });
+    expect(JSON.stringify(rows)).not.toMatch(/StitchFailure|identity_conflict|process Error/);
+    // The manual path still reaches staff: the manual-read document is in the staff queue's manual list.
+    const { readQueue } = await import("../review-data");
+    const queue = await readQueue({ query: (sql: string, params?: readonly unknown[]) => app.query(sql, params as unknown[]) } as never);
+    const manualDoc = await owner.query<{ document_id: string }>(`SELECT document_id FROM "PortalUpload" WHERE id = $1`, [manualId]);
+    expect(queue.manual.filter((doc) => doc.label === undefined).map((doc) => doc.id)).toContain(manualDoc.rows[0]?.document_id);
+  });
+
+  it("records exactly one upload when the same id is confirmed at the same moment", async () => {
+    const a = await customer("harbor_home", true, "sub-a");
+    const uploadId = randomUUID();
+    await Promise.all(
+      Array.from({ length: 6 }, () =>
+        withPortalUploads(a.account, (uploads) => uploads.confirm({ uploadId, byteSize: 100, fileName: "same.pdf" })),
+      ),
+    );
+    expect(await owner.query(`SELECT count(*)::int AS n FROM "PortalUpload"`).then((r) => r.rows[0]?.n)).toBe(1);
+    const queued = await owner.query(`SELECT count(*)::int AS n FROM "AuditEvent" WHERE action = 'portal_upload_queued'`);
+    expect(queued.rows[0]?.n).toBe(1);
   });
 
   it("refuses uploads when real documents are off, and when the setting was never saved", async () => {

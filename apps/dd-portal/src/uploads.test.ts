@@ -154,6 +154,19 @@ describe("confirming uploads", () => {
     }
   });
 
+  it("lets a real S3 error fail the request, without recording a refusal or an upload", async () => {
+    const { deps, seen } = world({});
+    const failing = deps.store();
+    if (failing === null) throw new Error("no store");
+    const broken: UploadDeps = {
+      ...deps,
+      store: () => ({ ...failing, head: async () => Promise.reject(new Error("InvalidAccessKeyId")) }),
+    };
+    await expect(confirmUpload(post(confirmBody), broken)).rejects.toThrow("InvalidAccessKeyId");
+    expect(seen.rejected).toEqual([]);
+    expect(seen.confirmed).toEqual([]);
+  });
+
   it("refuses when real documents are off, before touching S3", async () => {
     const { deps, seen } = world({ accepts: false });
     const response = await confirmUpload(post(confirmBody), deps);
