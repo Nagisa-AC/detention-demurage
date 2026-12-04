@@ -5,6 +5,7 @@ export { CarrierLabel } from "./carrier-label";
 export { Checkbox, type CheckboxProps } from "./checkbox";
 export { Chip, type ChipTone } from "./chip";
 export { CodeText } from "./code-text";
+export { DropZone, type DropZoneProps } from "./drop-zone";
 export { Eyebrow } from "./eyebrow";
 export { Field, textTypes, type FieldProps, type TextType } from "./field";
 export { Gallery } from "./gallery";

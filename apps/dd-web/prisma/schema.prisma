@@ -33,6 +33,7 @@ model Customer {
   configVersions CustomerConfigVersion[]
   reportExports  ReportExport[]
   portalUsers    PortalUser[]
+  portalUploads  PortalUpload[]
   billers        Biller[]
   shipments      Shipment[]
   trips          ContainerTrip[]
@@ -67,6 +68,7 @@ model Document {
   runs        ProcessingRun[]
   events      ContainerEvent[]
   conflicts   DocumentConflict[]
+  portalUploads PortalUpload[]
 
   @@index([customerId])
   @@unique([customerId, sha256])
@@ -821,9 +823,36 @@ model PortalUser {
   createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   customer Customer @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  uploads  PortalUpload[]
 
   @@index([customerId])
   @@map("PortalUser")
+}
+
+/// A file a customer uploaded in the portal. dd_portal writes it only through portal_confirm_upload.
+/// The worker checks it again, copies it onto documents/, and sets state and document_id.
+model PortalUpload {
+  id           String    @id @db.Uuid
+  customerId   String    @map("customer_id") @db.Uuid
+  portalUserId String    @map("portal_user_id") @db.Uuid
+  fileName     String    @map("file_name")
+  byteSize     Int       @map("byte_size")
+  storageKey   String    @map("storage_key")
+  state        String    @default("queued")
+  reason       String?
+  documentId   String?   @map("document_id") @db.Uuid
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  finishedAt   DateTime? @map("finished_at") @db.Timestamptz(6)
+  attempts     Int       @default(0)
+  leaseToken   String?   @map("lease_token") @db.Uuid
+  leasedAt     DateTime? @map("leased_at") @db.Timestamptz(6)
+
+  customer   Customer   @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  portalUser PortalUser @relation(fields: [portalUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  document   Document?  @relation(fields: [documentId, customerId], references: [id, customerId], onDelete: Restrict, onUpdate: Restrict, map: "PortalUpload_document_customer_fkey")
+
+  @@index([customerId])
+  @@map("PortalUpload")
 }
 
 /// One staff choice among a stored conflict's sightings. The conflict itself stays unchanged.

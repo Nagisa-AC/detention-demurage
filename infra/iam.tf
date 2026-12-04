@@ -62,14 +62,23 @@ resource "aws_iam_user_policy" "dd_web" {
   policy = data.aws_iam_policy_document.web.json
 }
 
-# The customer portal streams published reports. It can read reports/ and nothing else.
+# The customer portal streams published reports and takes customer uploads.
 # Which report a customer may read is decided by the portal_report view, not by this policy.
+# uploads/: the presigned POST needs PutObject. Confirm needs GetObject for HeadObject and a 5-byte range read.
+# Nothing under documents/: the worker checks the upload again and copies it there.
 data "aws_iam_policy_document" "portal" {
   statement {
     sid       = "ReadReports"
     effect    = "Allow"
     actions   = ["s3:GetObject"]
     resources = ["${local.bucket_arn}/reports/*"]
+  }
+
+  statement {
+    sid       = "PutAndCheckUploads"
+    effect    = "Allow"
+    actions   = ["s3:PutObject", "s3:GetObject"]
+    resources = ["${local.bucket_arn}/uploads/*"]
   }
 }
 
@@ -106,6 +115,22 @@ data "aws_iam_policy_document" "worker" {
     sid       = "ReadStoredDocuments"
     effect    = "Allow"
     actions   = ["s3:GetObject"]
+    resources = ["${local.bucket_arn}/documents/*"]
+  }
+
+  # Portal uploads: the worker reads the upload, checks it again, and copies it onto documents/,
+  # the same CopyObject staff intake uses. CopyObject needs GetObject on the source and PutObject on the target.
+  statement {
+    sid       = "ReadPortalUploads"
+    effect    = "Allow"
+    actions   = ["s3:GetObject"]
+    resources = ["${local.bucket_arn}/uploads/*"]
+  }
+
+  statement {
+    sid       = "CopyPortalUploadsToDocuments"
+    effect    = "Allow"
+    actions   = ["s3:PutObject"]
     resources = ["${local.bucket_arn}/documents/*"]
   }
 

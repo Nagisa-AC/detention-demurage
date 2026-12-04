@@ -1,5 +1,13 @@
 import type { NextConfig } from "next";
 
+/** The browser posts uploads straight to the bucket, so the bucket's origin is the one extra connect-src. */
+function uploadOrigin(bucket: string | undefined): string | null {
+  if (bucket === undefined || !/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket)) return null;
+  return `https://${bucket}.s3.us-east-2.amazonaws.com`;
+}
+
+const bucketOrigin = uploadOrigin(process.env.PORTAL_REPORT_BUCKET);
+
 const securityHeaders = [
   {
     key: "Content-Security-Policy",
@@ -13,7 +21,7 @@ const securityHeaders = [
       "style-src 'self' 'unsafe-inline'",
       "img-src 'self' data:",
       "font-src 'self'",
-      "connect-src 'self'",
+      bucketOrigin === null ? "connect-src 'self'" : `connect-src 'self' ${bucketOrigin}`,
     ].join("; "),
   },
   { key: "X-Frame-Options", value: "DENY" },

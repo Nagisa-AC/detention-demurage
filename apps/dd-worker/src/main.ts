@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { CopyObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { GetParameterCommand, SSMClient } from "@aws-sdk/client-ssm";
 import { fromInstanceMetadata } from "@aws-sdk/credential-providers";
 import { realPdfLimits } from "dd-core";
@@ -14,6 +14,7 @@ import { diagnoseRun, formatFailure } from "./diagnose.js";
 import { runOnce } from "./loop.js";
 import { readModelPages } from "./model.js";
 import { inspectPdf, readPdfPages } from "./pdf-text.js";
+import { claimPortalUpload, intakePortalUpload, type UploadObjects } from "./portal-intake.js";
 import { processDocument, sha256Hex } from "./process.js";
 import { acceptsRealDocuments } from "./real-documents.js";
 import { claimNext, finishRun, loadRunDocument, requeueRun, REREAD_PAUSED } from "./queue.js";
@@ -41,7 +42,25 @@ export async function main(): Promise<void> {
   const pool = new pg.Pool({ connectionString: secrets.databaseUrl, max: 2 });
   const s3 = new S3Client({ region: REGION, credentials });
   const allow = syntheticAllowlist();
+  const uploads = uploadObjects(s3, bucket);
   for (;;) {
+    // A confirmed portal upload first: it becomes an extract run like a staff upload, picked up below.
+    const upload = await claimPortalUpload(pool, 300);
+    if (upload !== null) {
+      try {
+        const result = await intakePortalUpload({
+          pool,
+          claimed: upload,
+          objects: uploads,
+          acceptsReal: (customerId) => acceptsRealDocuments(pool, customerId),
+          limits: realPdfLimits(),
+        });
+        console.info(`upload ${upload.id} ${result}`);
+      } catch (error) {
+        console.info(`upload ${upload.id} failed ${error instanceof Error ? error.name : "Error"}`);
+      }
+      continue;
+    }
     const outcome = await runOnce({
       claim: () => claimNext(pool, 900),
       download: async (key) => {
@@ -81,6 +100,27 @@ export async function main(): Promise<void> {
     });
     if (outcome === "idle") await delay(5000);
   }
+}
+
+/** Read a whole upload and copy it onto documents/, the same CopyObject staff intake confirm sends. */
+function uploadObjects(s3: S3Client, bucket: string): UploadObjects {
+  return {
+    async get(key) {
+      try {
+        const out = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+        const bytes = await out.Body?.transformToByteArray();
+        return bytes ?? null;
+      } catch (error) {
+        const name = typeof error === "object" && error !== null && "name" in error ? String(error.name) : "";
+        if (name === "NoSuchKey" || name === "NotFound") return null;
+        throw error;
+      }
+    },
+    async copy(sourceKey, destKey) {
+      const source = `${bucket}/${sourceKey.split("/").map((part) => encodeURIComponent(part)).join("/")}`;
+      await s3.send(new CopyObjectCommand({ Bucket: bucket, Key: destKey, CopySource: source }));
+    },
+  };
 }
 
 function delay(ms: number): Promise<void> {

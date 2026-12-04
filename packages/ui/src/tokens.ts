@@ -411,7 +411,9 @@ export const darkPairs: readonly ContrastPair[] = [
   { name: "Dark: selected underline on panel", fg: d.accent, bg: d.panel, kind: "boundary", note: "Page tabs and the selected segment." },
   { name: "Dark: selected row inset", fg: d.accent, bg: d.panel2, kind: "boundary", note: "" },
   { name: "Dark: divider on panel", fg: d.line, bg: d.panel, kind: "divider", note: "" },
-  { name: "Dark: decorative dash on panel", fg: d.dim, bg: d.panel, kind: "decorative", note: "An empty-cell dash and a status dot beside its label." },
+  { name: "Dark: decorative dash on panel", fg: d.dim, bg: d.panel, kind: "decorative", note: "An empty-cell dash and a status dot beside its label." },  { name: "Dark: drop zone edge on page", fg: d.teal, bg: d.bg2, kind: "boundary", note: "The dashed upload area." },
+  { name: "Dark: drop zone title", fg: d.ink, bg: d.good, kind: "text", note: "" },
+  { name: "Dark: drop zone hint", fg: d.goodInk, bg: d.good, kind: "text", note: "" },
 ];
 
 /** Light portal pairs the reskin adds beyond `pairs`, held to the same ratios. */
@@ -421,7 +423,9 @@ export const portalPairs: readonly ContrastPair[] = [
   { name: "Portal bad text on cream", fg: portal.badInk, bg: portal.bg2, kind: "text", note: "Signed-in pages sit on cream." },
   { name: "Portal secondary ink on cream", fg: portal.ink2, bg: portal.bg2, kind: "text", note: "" },
   { name: "Header link on navy 2", fg: portal.headerLink, bg: portal.navy2, kind: "text", note: "The sign-in container strip caption." },
-  { name: "Control border on cream, portal", fg: portal.controlBorder, bg: portal.bg2, kind: "boundary", note: "The title-row search box." },
+  { name: "Control border on cream, portal", fg: portal.controlBorder, bg: portal.bg2, kind: "boundary", note: "The title-row search box." },  { name: "Drop zone edge on cream", fg: portal.teal, bg: portal.bg2, kind: "boundary", note: "The dashed upload area on P12." },
+  { name: "Drop zone title", fg: portal.ink, bg: portal.good, kind: "text", note: "" },
+  { name: "Drop zone hint", fg: portal.goodInk, bg: portal.good, kind: "text", note: "" },
 ];
 
 /**

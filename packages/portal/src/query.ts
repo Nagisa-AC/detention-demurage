@@ -28,6 +28,29 @@ export type PortalReport = {
 
 export type PortalProfile = { display_name: string };
 
+export type PortalUploadRow = {
+  upload_id: string;
+  file_name: string;
+  received_at: string;
+  status: string;
+  reason: string | null;
+};
+
+/** The upload reasons the portal records. The same codes staff intake writes on upload_rejected. */
+export type PortalUploadRefusal = "missing" | "too_large" | "malformed" | "not_synthetic";
+
+/**
+ * Upload reads and writes for the signed-in customer. Every call passes the verified sub, and the
+ * database resolves the customer from it again with portal_customer_id. dd_portal cannot write a table.
+ */
+export type PortalUploads = {
+  /** False unless the customer's latest settings turned real documents on. */
+  accepts(): Promise<boolean>;
+  confirm(input: { uploadId: string; byteSize: number; fileName: string }): Promise<void>;
+  reject(reason: PortalUploadRefusal): Promise<void>;
+  list(): Promise<PortalUploadRow[]>;
+};
+
 export type PortalViews = {
   invoices(): Promise<PortalInvoice[]>;
   findings(): Promise<PortalFinding[]>;
@@ -42,12 +65,7 @@ export type PortalViews = {
  * The customer id is the one resolved from the Cognito sub. It is set for this transaction only.
  */
 export async function withPortalQuery<T>(customer: PortalCustomer, run: (views: PortalViews) => Promise<T>): Promise<T> {
-  if (!isPortalCustomer(customer)) throw new Error("The customer comes from the verified portal session.");
-  const client = portalClient();
-  await client.connect();
-  try {
-    await client.query("BEGIN");
-    await client.query("SELECT set_config('app.customer_id', $1, true)", [customer.customerId]);
+  return inPortalTransaction(customer, async (client) => {
     const views: PortalViews = {
       invoices: async () =>
         (
@@ -86,7 +104,51 @@ export async function withPortalQuery<T>(customer: PortalCustomer, run: (views: 
         return result.rows[0] ?? null;
       },
     };
-    const result = await run(views);
+    return run(views);
+  });
+}
+
+/** Uploads for the signed-in account. Same dd_portal connection and customer setting as withPortalQuery. */
+export async function withPortalUploads<T>(account: PortalAccount, run: (uploads: PortalUploads) => Promise<T>): Promise<T> {
+  const sub = account.sub;
+  if (typeof sub !== "string" || sub.trim() === "" || sub.length > 256) throw new Error("The portal session has no sub.");
+  return inPortalTransaction(account.customer, async (client) => {
+    const uploads: PortalUploads = {
+      accepts: async () => {
+        const result = await client.query<{ accepts: boolean | null }>(`SELECT portal_accepts_uploads($1) AS accepts`, [sub]);
+        return result.rows[0]?.accepts === true;
+      },
+      confirm: async (input) => {
+        await client.query(`SELECT portal_confirm_upload($1, $2::uuid, $3::integer, $4)`, [
+          sub,
+          input.uploadId,
+          input.byteSize,
+          input.fileName,
+        ]);
+      },
+      reject: async (reason) => {
+        await client.query(`SELECT portal_reject_upload($1, $2)`, [sub, reason]);
+      },
+      list: async () =>
+        (
+          await client.query<PortalUploadRow>(
+            `SELECT upload_id::text AS upload_id, file_name, received_at::text AS received_at, status, reason
+             FROM portal_upload ORDER BY received_at DESC, upload_id DESC`,
+          )
+        ).rows,
+    };
+    return run(uploads);
+  });
+}
+
+async function inPortalTransaction<T>(customer: PortalCustomer, run: (client: Client) => Promise<T>): Promise<T> {
+  if (!isPortalCustomer(customer)) throw new Error("The customer comes from the verified portal session.");
+  const client = portalClient();
+  await client.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT set_config('app.customer_id', $1, true)", [customer.customerId]);
+    const result = await run(client);
     await client.query("COMMIT");
     return result;
   } catch (error) {

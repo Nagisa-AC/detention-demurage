@@ -12,6 +12,7 @@ export const NAV = [
   { href: "/", label: "Overview" },
   { href: "/invoices", label: "Invoices" },
   { href: "/reports", label: "Reports" },
+  { href: "/upload", label: "Upload" },
 ] as const;
 
 export function navLinks(path: string): HeaderLink[] {

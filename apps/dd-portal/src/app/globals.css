@@ -146,3 +146,11 @@ html[data-theme="dark"] .strip { border-color: var(--tm-header-link); background
   .viewer-frame { padding: 10px; }
   .viewer-pages { width: 100%; justify-content: space-between; }
 }
+
+/* Upload (P12). */
+.upload-page { max-width: 960px; margin: 0 auto; }
+.card-title { margin: 0; color: var(--tm-ink); font: 600 14px/1.3 var(--tm-font-sans), Inter, sans-serif; }
+.file-name { display: inline-flex; align-items: baseline; gap: 10px; min-width: 0; }
+.file-kind { color: var(--tm-mute); font-size: 12px; font-weight: 600; letter-spacing: 0.04em; }
+.file-text { overflow-wrap: anywhere; }
+.upload-refused { color: var(--tm-bad-ink); }
