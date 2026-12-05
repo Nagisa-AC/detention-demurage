@@ -1,5 +1,5 @@
 import { notFound } from "next/navigation";
-import { CarrierLabel } from "ui";
+import { CarrierLabel, ListPanel, PageTitle, StatusPill } from "ui";
 import { newYorkDate } from "dd-core";
 import { limitLines } from "../../../../../../findings-view";
 import { formatAmount } from "../../../../../../review-format";
@@ -7,9 +7,10 @@ import { readFindingDetail } from "../../../../../../findings-data";
 import { requireSession } from "../../../../../../session";
 import { formatSavedAt } from "../../../../../../settings";
 import { shellFrame } from "../../../../../../shell-frame";
-import { Shell } from "../../../../../../shell";
+import { StaffFrame } from "../../../../../../staff-frame";
 import { FindingPdf } from "../../../finding-pdf";
 import { StatusPanel } from "../../../finding-status-panel";
+import styles from "../../../customer-page.module.css";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -26,143 +27,139 @@ export default async function FindingDetailPage({ params }: { params: Promise<{ 
   const convention = finding.convention === "day0" ? "Day 0" : "Day 1";
   const otherName = finding.otherConvention === "day0" ? "Day 0" : "Day 1";
 
+  const limits = limitLines(
+    {
+      findingId: finding.id,
+      timeLimit: finding.timeLimit,
+      fileBy: finding.fileBy,
+      defenseOnly: finding.defenseOnly,
+      unknownReason: finding.unknownReason,
+      partyKind: finding.partyKind,
+    },
+    newYorkDate(),
+  ).join(" · ");
+
   return (
-    <Shell session={session} active="customers" theme={frame.theme} waiting={frame.waiting}>
-      <div className="crumb">
-        <a href="/customers">Customers</a> / <a href={`/customers/${customerId}`}>{finding.customerName}</a> / Findings /{" "}
-        <span className="mono2">{finding.invoiceNumber}</span>
-      </div>
-      <div className="title">
-        <h1>{finding.title}</h1>
-        <div className="meta mono">
-          {finding.rule} · {finding.invoiceNumber} · <a href={`/review/${finding.invoiceId}`}>Open invoice</a>
+    <StaffFrame session={session} active="customers" theme={frame.theme} waiting={frame.waiting}>
+      <div className={styles.page}>
+        <div className={styles.crumb}>
+          <a href="/customers">Customers</a> / <a href={`/customers/${customerId}`}>{finding.customerName}</a> / Findings /{" "}
+          <span className={styles.mono}>{finding.invoiceNumber}</span>
         </div>
-        {finding.party === undefined || finding.party === null ? null : (
-          <div className="meta approved-carrier">
-            Current invoice carrier <CarrierLabel id={finding.party.id} name={finding.party.name} />
-          </div>
-        )}
-        <div className="meta">
-          {limitLines(
-            {
-              findingId: finding.id,
-              timeLimit: finding.timeLimit,
-              fileBy: finding.fileBy,
-              defenseOnly: finding.defenseOnly,
-              unknownReason: finding.unknownReason,
-              partyKind: finding.partyKind,
-            },
-            newYorkDate(),
-          ).join(" · ")}
-        </div>
-        <div className="actions">
-          <span className={differs ? "pill warn" : "pill"}>
-            {formatAmount(finding.amount)} {finding.currency} in dispute
-          </span>
-        </div>
-      </div>
-      {differs || missing ? (
-        <p className="latest-checks">
-          {convention} is {formatAmount(finding.amount)} {finding.currency}.{" "}
-          {missing
-            ? `${otherName} has no matching finding.`
-            : `${otherName} is ${formatAmount(finding.otherAmount ?? finding.amount)} ${finding.currency}.`}
-        </p>
-      ) : null}
-      <div className="grid2 finding-grid">
-        <FindingPdf
-          url={`/api/review/${customerId}/invoices/${finding.invoiceId}/pdf`}
-          pageCount={finding.pageCount}
-          page={finding.page}
-          queries={finding.highlights}
-          caption={`Invoice ${finding.invoiceNumber}, page ${finding.page}, as received.`}
-        />
-        <div>
-          <section className="panel">
-            <div className="ph">
-              <h2>Why</h2>
-            </div>
-            <p className="why-body">{finding.explain}</p>
-          </section>
-          <section className="panel">
-            <div className="ph">
-              <h2>Math</h2>
-            </div>
-            <table className="calc">
-              <tbody>
-                <tr>
-                  <td>Expected</td>
-                  <td className="r">{finding.expected}</td>
-                </tr>
-                <tr>
-                  <td>Actual</td>
-                  <td className="r">{finding.actual}</td>
-                </tr>
-                <tr>
-                  <td>In dispute</td>
-                  <td className="r">
-                    {formatAmount(finding.amount)} {finding.currency}
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </section>
-          <StatusPanel customerId={customerId} finding={finding} />
-          {finding.staffLines.length === 0 && finding.dismissedPieces.length === 0 ? null : (
-            <section className="panel">
-              <div className="ph">
-                <h2>Lines</h2>
-              </div>
-              {[...finding.staffLines, ...finding.dismissedPieces].map((line) => (
-                <p key={line} className="why-body">
-                  {line}
-                </p>
-              ))}
-            </section>
-          )}
-          <section className="panel">
-            <div className="ph">
-              <h2>Rule</h2>
-            </div>
-            <div className="kv">
-              <div className="k">Citation</div>
-              <div className="mono2">{finding.citations.join(", ")}</div>
-              <div className="k">Rule version</div>
-              <div>
-                {finding.rule} v{finding.ruleVersion}
-              </div>
-              {finding.ruleSetLabel === null ? null : (
+        <PageTitle
+          className={styles.title}
+          title={finding.title}
+          meta={
+            <>
+              <span className={styles.mono}>
+                {finding.rule} · {finding.invoiceNumber}
+              </span>{" "}
+              · <a href={`/review/${finding.invoiceId}`}>Open invoice</a>
+              {finding.party === undefined || finding.party === null ? null : (
                 <>
-                  <div className="k">Rule set</div>
-                  <div>{finding.ruleSetLabel}</div>
+                  {" "}
+                  · <span className={`${styles.carrier} approved-carrier`}>Current invoice carrier <CarrierLabel id={finding.party.id} name={finding.party.name} /></span>
                 </>
               )}
-              <div className="k">Checks run</div>
-              <div>
-                {formatSavedAt(finding.ranAt)}
-                {finding.settingsVersion === null ? "" : ` · settings v${finding.settingsVersion}`}
-              </div>
-            </div>
-          </section>
-          <section className="panel">
-            <div className="ph">
-              <h2>Inputs a person confirmed</h2>
-              <div className="side">
-                {confirmed} of {finding.inputs.length}
-              </div>
-            </div>
-            {finding.inputs.map((input) => (
-              <div key={`${input.label}-${input.detail}`} className="row">
-                <span className="l">
-                  {input.label}
-                  <span className="s">{input.detail}</span>
-                </span>
-                <span className={input.confirmed ? "st good" : "st"}>{input.confirmed ? "Confirmed" : "Not confirmed"}</span>
-              </div>
-            ))}
-          </section>
+              {limits === "" ? null : <span className={styles.limits}>{limits}</span>}
+            </>
+          }
+          actions={
+            <StatusPill tone={differs ? "warn" : "good"}>
+              {formatAmount(finding.amount)} {finding.currency} in dispute
+            </StatusPill>
+          }
+        />
+        {differs || missing ? (
+          <p className={styles.differs}>
+            {convention} is {formatAmount(finding.amount)} {finding.currency}.{" "}
+            {missing
+              ? `${otherName} has no matching finding.`
+              : `${otherName} is ${formatAmount(finding.otherAmount ?? finding.amount)} ${finding.currency}.`}
+          </p>
+        ) : null}
+        <div className={styles.grid}>
+          <div className={styles.pdf}>
+            <FindingPdf
+              url={`/api/review/${customerId}/invoices/${finding.invoiceId}/pdf`}
+              pageCount={finding.pageCount}
+              page={finding.page}
+              queries={finding.highlights}
+              caption={`Invoice ${finding.invoiceNumber}, page ${finding.page}, as received.`}
+            />
+          </div>
+          <div className={styles.stack}>
+            <ListPanel title="Why">
+              <p className={styles.body}>{finding.explain}</p>
+            </ListPanel>
+            <ListPanel title="Math">
+              <table className={styles.calc}>
+                <tbody>
+                  <tr>
+                    <td>Expected</td>
+                    <td>{finding.expected}</td>
+                  </tr>
+                  <tr>
+                    <td>Actual</td>
+                    <td>{finding.actual}</td>
+                  </tr>
+                  <tr>
+                    <td>In dispute</td>
+                    <td>
+                      {formatAmount(finding.amount)} {finding.currency}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </ListPanel>
+            <StatusPanel customerId={customerId} finding={finding} />
+            {finding.staffLines.length === 0 && finding.dismissedPieces.length === 0 ? null : (
+              <ListPanel title="Lines">
+                {[...finding.staffLines, ...finding.dismissedPieces].map((line) => (
+                  <p key={line} className={styles.body}>
+                    {line}
+                  </p>
+                ))}
+              </ListPanel>
+            )}
+            <ListPanel title="Rule">
+              <dl className={styles.kv}>
+                <dt>Citation</dt>
+                <dd className={styles.mono}>{finding.citations.join(", ")}</dd>
+                <dt>Rule version</dt>
+                <dd>
+                  {finding.rule} v{finding.ruleVersion}
+                </dd>
+                {finding.ruleSetLabel === null ? null : (
+                  <>
+                    <dt>Rule set</dt>
+                    <dd>{finding.ruleSetLabel}</dd>
+                  </>
+                )}
+                <dt>Checks run</dt>
+                <dd>
+                  {formatSavedAt(finding.ranAt)}
+                  {finding.settingsVersion === null ? " · no settings version" : ` · settings v${finding.settingsVersion}`}
+                </dd>
+              </dl>
+            </ListPanel>
+            <ListPanel title="Inputs a person confirmed" side={`${confirmed} of ${finding.inputs.length}`}>
+              {finding.inputs.length === 0 ? <p className={styles.empty}>No inputs on this finding.</p> : null}
+              <ul className={styles.rows}>
+                {finding.inputs.map((input) => (
+                  <li key={`${input.label}-${input.detail}`} className={styles.row}>
+                    <span className={styles.rowMain}>
+                      {input.label}
+                      <span className={styles.sub}>{input.detail}</span>
+                    </span>
+                    <StatusPill tone={input.confirmed ? "good" : "neutral"}>{input.confirmed ? "Confirmed" : "Not confirmed"}</StatusPill>
+                  </li>
+                ))}
+              </ul>
+            </ListPanel>
+          </div>
         </div>
       </div>
-    </Shell>
+    </StaffFrame>
   );
 }

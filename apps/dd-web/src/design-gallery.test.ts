@@ -19,9 +19,12 @@ describe("design gallery", () => {
     expect(importers.map((file) => path.relative(src, file)).sort()).toEqual([
       "app/(signed-in)/customers/[customerId]/findings/[findingId]/page.tsx",
       "app/(signed-in)/customers/add-customer-form.tsx",
+      "app/(signed-in)/customers/customer-view.tsx",
       "app/(signed-in)/customers/customers-view.tsx",
       "app/(signed-in)/customers/findings-table.tsx",
       "app/(signed-in)/customers/real-documents-form.tsx",
+      "app/(signed-in)/customers/report-flow.tsx",
+      "app/(signed-in)/customers/rerun-form.tsx",
       "app/(signed-in)/customers/settings-form.tsx",
       "app/(signed-in)/customers/settings-view.tsx",
       "app/(signed-in)/design/page.tsx",

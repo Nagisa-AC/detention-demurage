@@ -36,6 +36,9 @@ import {
   transitionFinding,
 } from "./finding-status";
 import { dismissedPieces, loadFindingDetail, readFindingsBoard, staffLines } from "./findings-data";
+import { readSentCarrier } from "./dispute-sent";
+import { readSameRunExport } from "./report/export";
+import { readWaitingInvoices } from "./waiting-invoices";
 import { readBillingChoice, readInvoice, recordApproval, recordBillingParty, type ReviewSql } from "./review-data";
 import { recoveredText } from "./recovered-view";
 import { listInvoices } from "./screen-data";
@@ -1179,6 +1182,61 @@ describe("approve command", () => {
       await check(rerun);
       await publish(rerun);
       await exportReport(rerun);
+    });
+
+    it("customer page: warns about a duplicate export only for a report built from the latest run and the current settings", async () => {
+      const world = await approvedInvoice("duplicate-export");
+      const firm = await owner.query<{ id: string }>(
+        `INSERT INTO "FirmProfileVersion" (version, firm_name, city_state, reply_to, signer_name, signer_title, created_by)
+         VALUES (900, 'Firm', 'New Haven, CT', 'a@example.com', 'Signer', 'Principal', 'seed')
+         ON CONFLICT (version) DO UPDATE SET version = EXCLUDED.version RETURNING id`,
+      );
+      const build = (runId: string, sequence: number, settingsVersion: number | null) =>
+        app.query(
+          `INSERT INTO "ReportExport" (
+             customer_id, processing_run_id, firm_profile_id, report_number, series, year, sequence,
+             settings_version, firm_version, convention, pdf_sha256, csv_sha256, pdf_key, csv_key, created_by
+           ) VALUES ($1, $2, $3, $4, 'TMR', 2026, $5, $6, 900, 'day1', $7, $7, 'r.pdf', 'r.csv', 'Ada')`,
+          [world.customerId, runId, firm.rows[0]?.id, `TMR-2026-${sequence}`, sequence, settingsVersion, "c".repeat(64)],
+        );
+      const first = await insertFreshRun(world.customerId);
+      expect(await readSameRunExport(sqlOf(app), world.customerId)).toBeNull();
+      // The waiting list reads as dd_app; an approved invoice is not on it.
+      expect(await readWaitingInvoices(sqlOf(app), world.customerId, (iso) => iso)).toEqual([]);
+      // Built from the latest run with an unrecorded settings version: no warning.
+      await build(first, 950, null);
+      expect(await readSameRunExport(sqlOf(app), world.customerId)).toBeNull();
+      await build(first, 951, world.version);
+      expect(await readSameRunExport(sqlOf(app), world.customerId)).toEqual({ number: "TMR-2026-951", settingsVersion: world.version });
+      // A report run that names the rules run counts as built from it.
+      const job = await owner.query<{ id: string }>(
+        `INSERT INTO "ProcessingRun" (customer_id, kind, page_records, finished_at) VALUES ($1, 'report', $2::jsonb, now()) RETURNING id`,
+        [world.customerId, JSON.stringify({ rules_run_id: first })],
+      );
+      await build(job.rows[0]?.id ?? "", 952, world.version);
+      expect(await readSameRunExport(sqlOf(app), world.customerId)).toEqual({ number: "TMR-2026-952", settingsVersion: world.version });
+      // A newer checks run: the earlier reports are not duplicates of it.
+      await insertFreshRun(world.customerId);
+      expect(await readSameRunExport(sqlOf(app), world.customerId)).toBeNull();
+    });
+
+    it("review screen: names the carrier a dispute was sent to, and keeps it after the carrier changes", async () => {
+      const world = await approvedInvoice("sent-carrier");
+      expect(await readSentCarrier(sqlOf(app), world.customerId, world.invoiceId)).toBeNull();
+      const runId = await insertFreshRun(world.customerId);
+      const statusId = await linkStatus(world);
+      await insertFinding(world, runId, statusId, { amount: "25.00" });
+      const ids = { customerId: world.customerId, findingStatusId: statusId };
+      expect(await validateFindingAction({ message: "" }, form(ids))).toEqual({ message: "" });
+      expect(
+        await approveFindingAction({ message: "" }, form({ ...ids, runId, convention: "day0", source: "customer", reference: "Email from Harbor" })),
+      ).toEqual({ message: "" });
+      // Approved but not sent: no warning yet.
+      expect(await readSentCarrier(sqlOf(app), world.customerId, world.invoiceId)).toBeNull();
+      expect(await sendFindingAction({ message: "" }, form({ ...ids, ...TEST_DELIVERY }))).toEqual({ message: "" });
+      expect(await readSentCarrier(sqlOf(app), world.customerId, world.invoiceId)).toEqual({ id: "sample_line", name: null });
+      expect(await setBillingParty(world.invoiceId, await revision(world.invoiceId), "cobalt_line", false)).toEqual({ message: "" });
+      expect(await readSentCarrier(sqlOf(app), world.customerId, world.invoiceId)).toEqual({ id: "sample_line", name: null });
     });
 
     it("lets dd_app move accepted to realized only after a qualifying ledger entry, and approved to dropped only when not found", async () => {
