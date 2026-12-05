@@ -58,6 +58,32 @@ describe("portal boundary", () => {
     }
   });
 
+  it("answers 401 to a signed-out upload sign or confirm, and sends the upload page to sign-in", async () => {
+    for (const route of ["/api/uploads", "/api/uploads/confirm"]) {
+      const response = await middleware(new NextRequest(`http://portal.test${route}`, { method: "POST", body: "{}" }));
+      expect(response.status, route).toBe(401);
+      expect(response.headers.get("location"), route).toBeNull();
+    }
+    const page = await middleware(new NextRequest("http://portal.test/upload"));
+    expect(page.status).toBe(307);
+    expect(page.headers.get("location")).toBe("http://portal.test/sign-in");
+  });
+
+  it("keeps the upload S3 calls in the portal package: sign a POST, head, and a five-byte read under uploads/", () => {
+    const store = fs.readFileSync(path.join(appRoot, "../../packages/portal/src/upload-store.ts"), "utf8");
+    expect(store).toContain("createPresignedPost");
+    expect(store).toContain('Range: "bytes=0-4"');
+    expect(store).not.toMatch(/PutObjectCommand|DeleteObject|ListObjects|CopyObject|getSignedUrl/);
+    expect(store).not.toContain("documents/");
+    // The kit's drop area holds state; without the directive, every server page that imports "ui" fails to build.
+    expect(fs.readFileSync(path.join(appRoot, "../../packages/ui/src/drop-zone.tsx"), "utf8").startsWith('"use client";')).toBe(true);
+    const routes = ["src/uploads.ts", "src/app/api/uploads/route.ts", "src/app/api/uploads/confirm/route.ts"];
+    for (const route of routes) {
+      const text = fs.readFileSync(path.join(appRoot, route), "utf8");
+      expect(text, route).not.toMatch(/transformToByteArray|arrayBuffer\(|\.blob\(\)/);
+    }
+  });
+
   it("answers 401 to a signed-out request for the PDF viewer's worker", async () => {
     const response = await middleware(new NextRequest("http://portal.test/api/pdf-worker"));
     expect(response.status).toBe(401);

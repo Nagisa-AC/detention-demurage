@@ -14,7 +14,8 @@ export function isPortalCustomer(value: unknown): value is PortalCustomer {
   return record[portalBrand] === true && typeof customerId === "string" && UUID.test(customerId);
 }
 
-export type PortalAccount = { customer: PortalCustomer; email: string | null };
+/** sub is the verified Cognito sub. Portal writes pass it to the database, which resolves the customer again. */
+export type PortalAccount = { customer: PortalCustomer; email: string | null; sub: string };
 
 export type PortalVerifier = (token: string) => Promise<PortalIdentity | null>;
 export type PortalLookup = (sub: string) => Promise<string | null>;
@@ -34,5 +35,5 @@ export async function resolvePortalCustomer(
   if (sub === "" || sub.length > 256) return null;
   const customerId = await deps.lookup(sub);
   if (customerId === null || !UUID.test(customerId)) return null;
-  return { customer: { customerId, [portalBrand]: true }, email: verified.email };
+  return { customer: { customerId, [portalBrand]: true }, email: verified.email, sub };
 }

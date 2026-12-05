@@ -78,7 +78,7 @@ describe("reissue links", () => {
       "ChargeLineVersion", "ChargeLineOrigin", "ElementValueVersion", "ElementValueOrigin",
       "ChargeLine", "ElementValue", "Invoice",
       "ContractTerm", "ContractVersion", "Contract", "Biller", "Document",
-      "CaseLine", "Case", "Submission", "LedgerEntry", "FeeInvoice", "AuditEvent", "PortalUser",
+      "CaseLine", "Case", "Submission", "LedgerEntry", "FeeInvoice", "AuditEvent", "PortalUpload", "PortalUser",
       "CustomerConfigVersion", "FirmProfileVersion", "Customer"`);
   });
 

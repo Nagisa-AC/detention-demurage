@@ -4,6 +4,8 @@
 
 bucket_name   = "dd-recovery-us-east-2-change-me"
 upload_origin = "https://detention-demurage.vercel.app"
+# Customer portal origins that may POST an upload straight to the bucket. Replace before apply.
+portal_upload_origins = ["https://portal.example.com"]
 # Hostname of the future customer portal. Passkeys are bound to it. Replace before apply.
 portal_host       = "portal.example.com"
 # SES sender for portal email codes. Verify this address, and every sandbox recipient, before a code is sent.

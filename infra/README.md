@@ -34,7 +34,7 @@ The worker still reads `/dd/worker/database-url` and `/dd/worker/anthropic-api-k
 
 The worker is one `t4g.micro` (1 GB). The running total is about $32 a month. `pnpm worker:bundle` writes `dist/dd-worker.tar` and `dist/dd-worker.sha256`. The tarball is `main.mjs`, `pdf.worker.mjs`, and the report fonts. The unit runs `/usr/bin/node-24`, which is the `nodejs24` package, and `MemoryMax` is 768M. User data writes that unit and reloads systemd before it installs Node, and it retries the install three times. Applying a user-data change replaces the instance, because `user_data_replace_on_change` is set. After apply, the instance id is `terraform output -raw worker_instance_id`.
 
-The worker role can `s3:GetObject` on `deploy/*`, `documents/*`, and `reports/*`, and `s3:PutObject` on `reports/*`. There is no `s3:DeleteObject`. Upload and install from a clean tree:
+The worker role can `s3:GetObject` on `deploy/*`, `documents/*`, `reports/*`, and `uploads/*`, and `s3:PutObject` on `reports/*` and `documents/*`. The `uploads/*` read and the `documents/*` write are for portal uploads: the worker downloads each one, checks it again, and writes the bytes it checked to `documents/<customer>/<sha256>.pdf` with `PutObject` (never `CopyObject`, since the upload key can change until its POST expires). There is no `s3:DeleteObject`. Upload and install from a clean tree:
 
 ```sh
 scripts/deploy-worker.sh
@@ -72,7 +72,9 @@ terraform -chdir=infra plan
 
 ### Report downloads
 
-The portal streams a customer's published report through its own server route. It never sends an S3 link to the browser. It reads S3 as the IAM user `dd-portal`, whose only policy is `s3:GetObject` on `reports/*`. No write, no delete, no list, and no other prefix. Which report a customer may download is decided by the `portal_report` view; the storage key comes only from that view's row.
+The portal streams a customer's published report through its own server route. It never sends an S3 link to the browser. It reads S3 as the IAM user `dd-portal`, whose policy is `s3:GetObject` on `reports/*`, and `s3:PutObject` and `s3:GetObject` on `uploads/*` for customer uploads. No delete, no list, and nothing under `documents/`.
+
+Customer uploads go from the browser straight to S3 with a presigned POST that fixes the key (`uploads/<customer id>/<uuid>.pdf`), the type, a 5 byte to 25 MB size range, AES256, and a five-minute expiry. The bucket's CORS allows POST from `portal_upload_origins` only. The portal then checks the object with HeadObject and a five-byte range read and queues it. `uploads/` expires after seven days. Which report a customer may download is decided by the `portal_report` view; the storage key comes only from that view's row.
 
 After `terraform apply`, create the key:
 
@@ -83,7 +85,7 @@ aws iam create-access-key --user-name dd-portal
 On the portal's Vercel project only (not the staff app's), set these. Mark each one Sensitive and Production-only:
 
 - `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (the `dd-portal` key)
-- `PORTAL_REPORT_BUCKET` (the `bucket_name` output)
+- `PORTAL_REPORT_BUCKET` (the `bucket_name` output). Uploads use the same bucket. It must be set at build time too: the build adds the bucket's origin to the page's `connect-src`.
 
 Until these are set, the download links answer "not found" and the Reports page still lists reports. Rotate the key every 90 days the same way as `dd-web`.
 

@@ -48,6 +48,7 @@ beforeAll(async () => {
         `-out=${planFile}`,
         "-var=bucket_name=dd-recovery-plan-test",
         "-var=upload_origin=https://detention-demurage.vercel.app",
+        '-var=portal_upload_origins=["https://portal.example.com"]',
         "-var=vpc_id=vpc-0123456789abcdef0",
         "-var=subnet_id=subnet-0123456789abcdef0",
         "-var=ami_id=ami-0123456789abcdef0",
@@ -66,7 +67,7 @@ beforeAll(async () => {
 describe("terraform plan", () => {
   it("expires incoming objects, their noncurrent versions, and incomplete multipart uploads", () => {
     const lifecycle = resource("aws_s3_bucket_lifecycle_configuration", "documents");
-    const rule = first(lifecycle.rule);
+    const rule = (lifecycle.rule as Record<string, unknown>[]).find((item) => item.id === "incoming-expire") ?? {};
     expect(rule.id).toBe("incoming-expire");
     expect(rule.status).toBe("Enabled");
     expect(block(rule, "filter").prefix).toBe("incoming/");
@@ -75,9 +76,33 @@ describe("terraform plan", () => {
     expect(block(rule, "abort_incomplete_multipart_upload").days_after_initiation).toBe(1);
   });
 
+  it("expires portal uploads after seven days", () => {
+    const lifecycle = resource("aws_s3_bucket_lifecycle_configuration", "documents");
+    const rules = lifecycle.rule as Record<string, unknown>[];
+    expect(rules.map((rule) => rule.id).sort()).toEqual(["incoming-expire", "uploads-expire"]);
+    const rule = rules.find((item) => item.id === "uploads-expire") ?? {};
+    expect(block(rule, "filter").prefix).toBe("uploads/");
+    expect(block(rule, "expiration").days).toBe(7);
+  });
+
+  it("allows the portal origins to POST and nothing else", () => {
+    const cors = resource("aws_s3_bucket_cors_configuration", "documents");
+    const rules = cors.cors_rule as Record<string, unknown>[];
+    expect(rules).toHaveLength(2);
+    const rule = corsRule(rules, "POST");
+    expect(rule.allowed_origins).toEqual(["https://portal.example.com"]);
+    expect(rule.allowed_methods).toEqual(["POST"]);
+    expect(rule.allowed_headers ?? []).toEqual([]);
+    expect(rule.expose_headers ?? []).toEqual([]);
+    expect(JSON.stringify(rule)).not.toContain("*");
+    const policy = String(resource("aws_s3_bucket_policy", "documents").policy);
+    expect(policy).toContain("DenyUploadWithoutAes256");
+    expect(policy).toContain("arn:aws:s3:::dd-recovery-plan-test/uploads/*");
+  });
+
   it("allows one exact origin to PUT with the signed headers", () => {
     const cors = resource("aws_s3_bucket_cors_configuration", "documents");
-    const rule = first(cors.cors_rule);
+    const rule = corsRule(cors.cors_rule as Record<string, unknown>[], "PUT");
     expect(rule.allowed_origins).toEqual(["https://detention-demurage.vercel.app"]);
     expect(rule.allowed_methods).toEqual(["PUT"]);
     expect(rule.allowed_headers).toEqual(["content-length", "content-type", "x-amz-checksum-sha256"]);
@@ -112,8 +137,12 @@ describe("terraform plan", () => {
       "arn:aws:s3:::dd-recovery-plan-test/deploy/*",
       "arn:aws:s3:::dd-recovery-plan-test/documents/*",
       "arn:aws:s3:::dd-recovery-plan-test/reports/*",
+      "arn:aws:s3:::dd-recovery-plan-test/uploads/*",
     ]);
-    expect(actions(worker, "s3:PutObject")).toEqual(["arn:aws:s3:::dd-recovery-plan-test/reports/*"]);
+    expect(actions(worker, "s3:PutObject").sort()).toEqual([
+      "arn:aws:s3:::dd-recovery-plan-test/documents/*",
+      "arn:aws:s3:::dd-recovery-plan-test/reports/*",
+    ]);
     expect(actions(worker, "ssm:GetParameter").some((arn) => arn.endsWith("parameter/dd/worker/database-url"))).toBe(true);
     expect(actions(worker, "ssm:GetParameter").some((arn) => arn.endsWith("parameter/dd/worker/anthropic-api-key"))).toBe(true);
     const all = JSON.stringify(plan);
@@ -166,7 +195,7 @@ describe("terraform plan", () => {
     expect(policy).toContain("DenyEvidencePutWithoutIfNoneMatch");
   });
 
-  it("gives dd-portal a read of reports only, with no other policy and no login", () => {
+  it("gives dd-portal a read of reports and a put and read of uploads only, with no other policy and no login", () => {
     const user = resource("aws_iam_user", "dd_portal");
     expect(user.name).toBe("dd-portal");
     expect(user.permissions_boundary ?? null).toBeNull();
@@ -174,8 +203,13 @@ describe("terraform plan", () => {
     expect(policyResource.user).toBe("dd-portal");
     expect(policyResource.name).toBe("dd-portal-reports");
     const portal = statements(String(policyResource.policy));
-    expect(portal.flatMap((statement) => statement.actions)).toEqual(["s3:GetObject"]);
-    expect(actions(portal, "s3:GetObject")).toEqual(["arn:aws:s3:::dd-recovery-plan-test/reports/*"]);
+    expect(portal.flatMap((statement) => statement.actions).sort()).toEqual(["s3:GetObject", "s3:GetObject", "s3:PutObject"]);
+    expect(actions(portal, "s3:GetObject").sort()).toEqual([
+      "arn:aws:s3:::dd-recovery-plan-test/reports/*",
+      "arn:aws:s3:::dd-recovery-plan-test/uploads/*",
+    ]);
+    expect(actions(portal, "s3:PutObject")).toEqual(["arn:aws:s3:::dd-recovery-plan-test/uploads/*"]);
+    expect(String(policyResource.policy)).not.toContain("documents/");
   });
 
   it("gives the worker a public address, no inbound rule, and no secret in user data", () => {
@@ -346,6 +380,12 @@ function unknown(type: string, name: string): Record<string, unknown> {
   const value = found?.change.after_unknown;
   if (value === null || typeof value !== "object") throw new Error(`missing unknown ${type}.${name}`);
   return value as Record<string, unknown>;
+}
+
+function corsRule(rules: Record<string, unknown>[], method: string): Record<string, unknown> {
+  const found = rules.filter((rule) => JSON.stringify(rule.allowed_methods) === JSON.stringify([method]));
+  if (found.length !== 1 || found[0] === undefined) throw new Error(`expected one ${method} CORS rule`);
+  return found[0];
 }
 
 function first(value: unknown): Record<string, unknown> {

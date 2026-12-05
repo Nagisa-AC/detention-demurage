@@ -77,7 +77,7 @@ describe("sign-in container strip", () => {
 
 describe("navigation", () => {
   it("links only to pages that exist", () => {
-    expect(NAV.map((item) => item.label)).toEqual(["Overview", "Invoices", "Reports"]);
+    expect(NAV.map((item) => item.label)).toEqual(["Overview", "Invoices", "Reports", "Upload"]);
     for (const item of NAV) {
       const page = path.join(src, "app/(app)", item.href, "page.tsx");
       expect(existsSync(page), item.href).toBe(true);

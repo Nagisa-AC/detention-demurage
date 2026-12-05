@@ -61,6 +61,25 @@ resource "aws_s3_bucket_lifecycle_configuration" "documents" {
       days_after_initiation = 1
     }
   }
+
+  # Portal uploads are copied onto documents/ by the worker. Nothing deletes the upload, so it expires.
+  # Seven days leaves room for a stopped worker. A queued upload older than that is refused as missing.
+  rule {
+    id     = "uploads-expire"
+    status = "Enabled"
+
+    filter {
+      prefix = "uploads/"
+    }
+
+    expiration {
+      days = 7
+    }
+
+    noncurrent_version_expiration {
+      noncurrent_days = 1
+    }
+  }
 }
 
 data "aws_iam_policy_document" "documents_tls" {
@@ -83,6 +102,26 @@ data "aws_iam_policy_document" "documents_tls" {
       test     = "Bool"
       variable = "aws:SecureTransport"
       values   = ["false"]
+    }
+  }
+
+  # A portal upload must ask for AES256. The presigned POST sends the field; anything without it is denied.
+  statement {
+    sid     = "DenyUploadWithoutAes256"
+    effect  = "Deny"
+    actions = ["s3:PutObject"]
+
+    resources = ["${local.bucket_arn}/uploads/*"]
+
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+
+    condition {
+      test     = "StringNotEquals"
+      variable = "s3:x-amz-server-side-encryption"
+      values   = ["AES256"]
     }
   }
 
@@ -120,6 +159,15 @@ resource "aws_s3_bucket_cors_configuration" "documents" {
       "content-type",
       "x-amz-checksum-sha256",
     ]
+    max_age_seconds = 3000
+  }
+
+  # The customer portal posts a presigned form straight to S3. POST only, from the portal origins.
+  # The policy inside the form fixes the key, the content type, the size range and the encryption.
+  cors_rule {
+    allowed_origins = var.portal_upload_origins
+    allowed_methods = ["POST"]
+    allowed_headers = []
     max_age_seconds = 3000
   }
 }

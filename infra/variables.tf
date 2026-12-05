@@ -9,6 +9,18 @@ variable "upload_origin" {
   }
 }
 
+variable "portal_upload_origins" {
+  type        = list(string)
+  description = "Customer portal origins allowed to POST an upload to the bucket. https, no path, no wildcard."
+
+  validation {
+    condition = length(var.portal_upload_origins) > 0 && alltrue([
+      for origin in var.portal_upload_origins : can(regex("^https://[a-z0-9.-]+$", origin)) && !strcontains(origin, "*")
+    ])
+    error_message = "portal_upload_origins must be one or more https origins with no path and no wildcard."
+  }
+}
+
 variable "bucket_name" {
   type        = string
   description = "Private document bucket in us-east-2. The name is global."
