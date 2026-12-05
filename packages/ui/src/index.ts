@@ -31,4 +31,4 @@ export { TableCard } from "./table-card";
 export { Tabs, type TabItem, type TabsProps } from "./tabs";
 export { Tidemark } from "./tidemark";
 export { themeCss } from "./theme-css";
-export { darkPairs, internalDark, pairs, portalDark, portalPairs, staffPairs, themes, type ThemeName, type ThemeTokens } from "./tokens";
+export { darkPairs, internalDark, pairs, portalDark, portalPairs, site, sitePairs, staffPairs, themes, type ThemeName, type ThemeTokens } from "./tokens";

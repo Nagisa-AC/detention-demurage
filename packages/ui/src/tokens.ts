@@ -450,3 +450,61 @@ export const staffPairs: readonly ContrastPair[] = [
   { name: "Staff dark: ink on selected row", fg: di.ink, bg: di.panel2, kind: "text", note: "" },
   { name: "Staff dark: control border on panel 2", fg: di.controlBorder, bg: di.panel2, kind: "boundary", note: "" },
 ];
+
+/**
+ * The public site (apps/dd-site), drawn in S00 to S06. Light only. Each key becomes `--site-<kebab-key>`.
+ * Drawn values are kept where the pair passes; `onNavy` replaces the drawn header-link gray for small
+ * text low on the home hero gradient, where the drawn pair falls to about 4.5:1.
+ */
+export const site = {
+  navy: brand.navy,
+  navy2: brand.navy2,
+  heroEnd: "#1F4B6E",
+  cream: brand.cream,
+  white: brand.white,
+  panel2: brand.panel2,
+  line: brand.line,
+  line2: brand.line2,
+  ink2: brand.navy3,
+  mute: brand.mute,
+  dim: brand.dim,
+  dimReadable: brand.dimReadable,
+  onNavy: brand.free,
+  onNavyMute: brand.headerLink,
+  teal: brand.teal,
+  eyebrowTeal: brand.eyebrow,
+  checkOnNavy: "#7FD3C4",
+  money: brand.portalBadInk,
+  statute: "#2B4A8B",
+  dropLine: "#9FB8B3",
+  dropBg: "#F4FAF8",
+  controlBorder: brand.controlBorder,
+  free: brand.free,
+  charged: brand.charged,
+  redBar: brand.redBar,
+  shadowHero: "0 30px 80px rgba(11, 35, 64, 0.3)",
+  shadowCard: "0 20px 60px rgba(11, 35, 64, 0.15)",
+} as const;
+
+/** Site pairs, held to the same ratios as `pairs`. */
+export const sitePairs: readonly ContrastPair[] = [
+  { name: "Site: light text on navy", fg: site.onNavy, bg: site.navy, kind: "text", note: "Hero copy, nav links, the Protect card." },
+  { name: "Site: light text at the hero gradient end", fg: site.onNavy, bg: site.heroEnd, kind: "text", note: "The line under the home hero buttons." },
+  { name: "Site: header-link gray on navy", fg: site.onNavyMute, bg: site.navy, kind: "text", note: "Footer, hero eyebrows." },
+  { name: "Site: header-link gray on navy 2", fg: site.onNavyMute, bg: site.navy2, kind: "text", note: "Hero eyebrow where the gradient lightens." },
+  { name: "Site: outline button edge at the hero gradient end", fg: site.onNavyMute, bg: site.heroEnd, kind: "boundary", note: "How it works button." },
+  { name: "Site: white on teal button", fg: site.white, bg: site.teal, kind: "text", note: "Get a free sample audit." },
+  { name: "Site: navy on cream button", fg: site.navy, bg: site.cream, kind: "text", note: "Free sample audit in the header." },
+  { name: "Site: mute on cream", fg: site.mute, bg: site.cream, kind: "text", note: "Eyebrows on cream heroes." },
+  { name: "Site: mute on white", fg: site.mute, bg: site.white, kind: "text", note: "" },
+  { name: "Site: secondary ink on white", fg: site.ink2, bg: site.white, kind: "text", note: "" },
+  { name: "Site: teal eyebrow on white", fg: site.eyebrowTeal, bg: site.white, kind: "text", note: "" },
+  { name: "Site: teal on white", fg: site.teal, bg: site.white, kind: "text", note: "Step numbers and check marks." },
+  { name: "Site: money on white", fg: site.money, bg: site.white, kind: "text", note: "" },
+  { name: "Site: statute on white", fg: site.statute, bg: site.white, kind: "text", note: "Citations on The rules." },
+  { name: "Site: check on navy", fg: site.checkOnNavy, bg: site.navy, kind: "text", note: "" },
+  { name: "Site: mute in the drop zone", fg: site.mute, bg: site.dropBg, kind: "text", note: "" },
+  { name: "Site: readable dim on white", fg: site.dimReadable, bg: site.white, kind: "text", note: "Weekend dates on Book a call." },
+  { name: "Site: control border on white", fg: site.controlBorder, bg: site.white, kind: "boundary", note: "Inputs and time buttons." },
+  { name: "Site: drop zone edge", fg: site.dropLine, bg: site.dropBg, kind: "decorative", note: "Drawn dashed edge. The control inside is the choose files label." },
+];

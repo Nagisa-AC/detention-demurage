@@ -1,0 +1,25 @@
+import { legalPages } from "../../features";
+import { Hero, SitePage } from "../chrome";
+import s from "../site.module.css";
+
+export const config = { unstable_runtimeJS: false };
+
+/** Not drawn. Draft, pending attorney review: see `legalPages.privacy` in features.ts. */
+export const reviewStatus = legalPages.privacy.status;
+
+export default function Privacy() {
+  return (
+    <SitePage path="/privacy">
+      <Hero dark={false} eyebrow="Privacy" title="How we handle what you send us." lede="This page is a draft and is pending attorney review." />
+      <section className={`${s.sec} ${s.white}`}>
+        <div className={s.prose}>
+          <p className={s.sub}>{reviewStatus}</p>
+          <p>This site sets no cookies and runs no analytics or advertising scripts.</p>
+          <p>If you send us invoices for a free sample audit, we use them only to prepare your sample audit. We keep these files 30 days unless you become a customer.</p>
+          <p>We never sell your information or your invoices.</p>
+          <p>Questions about privacy: use the contact link on Book a call.</p>
+        </div>
+      </section>
+    </SitePage>
+  );
+}
