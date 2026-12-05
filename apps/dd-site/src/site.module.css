@@ -151,7 +151,8 @@
 
 /* About */
 .about{display:grid;grid-template-columns:1fr 1.3fr;gap:60px}
-.photo{height:360px;border-radius:12px;background:linear-gradient(135deg,var(--site-navy-2),var(--site-teal));display:flex;align-items:flex-end;padding:20px;color:var(--site-white);font-size:13px}
+.photo{position:relative;aspect-ratio:3/2;align-self:start;border-radius:12px;overflow:hidden;background:var(--site-panel-2)}
+.photo img{object-fit:cover;object-position:52% 60%}
 .story{color:var(--site-ink-2);font-size:17px;margin-top:18px;line-height:1.7}
 
 /* Book a call */

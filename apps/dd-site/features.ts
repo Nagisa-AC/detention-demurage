@@ -67,13 +67,6 @@ export const features = {
     live: null,
     on: false,
   },
-  founderPhoto: {
-    feature: "Founder photo",
-    where: "/about: the drawn photo block",
-    placeholder: "Drawn gradient with its caption",
-    live: "/founder.jpg",
-    on: false,
-  },
 } satisfies Record<string, Feature>;
 
 export type FeatureId = keyof typeof features;

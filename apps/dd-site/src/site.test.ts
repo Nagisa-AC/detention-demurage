@@ -75,7 +75,9 @@ describe("links", () => {
       for (const target of [...attributes(markup, "href"), ...attributes(markup, "action"), ...attributes(markup, "src")]) {
         if (target === "#main") continue;
         if (target.startsWith("http") || target.startsWith("mailto:")) continue;
-        if (!paths.has(target.split("#")[0] ?? "")) broken.push(`${route} -> ${target}`);
+        // next/image serves public files through the optimizer: /_next/image?url=%2Ffile.jpg&w=...
+        const file = target.startsWith("/_next/image?") ? decodeURIComponent(new URLSearchParams(target.split("?")[1]?.replaceAll("&amp;", "&")).get("url") ?? "") : target;
+        if (!paths.has(file.split("#")[0] ?? "")) broken.push(`${route} -> ${target}`);
       }
     }
     expect(broken).toEqual([]);

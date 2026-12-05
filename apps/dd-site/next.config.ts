@@ -20,6 +20,8 @@ export default function siteConfig(phase: string): NextConfig {
     agentRules: false,
     transpilePackages: ["ui"],
     poweredByHeader: false,
+    // The About photo: AVIF or WebP, about 1600px wide at most, smaller for phones.
+    images: { formats: ["image/avif", "image/webp"], deviceSizes: [480, 828, 1200, 1600], imageSizes: [320, 640] },
     async headers() {
       return [{ source: "/:path*", headers: siteHeaders(site.production) }];
     },
