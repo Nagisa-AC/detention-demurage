@@ -1,23 +1,67 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Button, DropZone, Notice, StatusPill, Table, TableCard, type Column } from "ui";
+import { NOT_INCLUDED, addPicked, pickedSummary, summaryText, uploadLabel, type Picked } from "./upload-batch";
 import { FileName } from "./upload-file-name";
 import { REFUSED } from "./upload-messages";
 import { inPool } from "./upload-pool";
 
-type RowState = "uploading" | "checking" | "received" | "refused" | "unconfirmed";
-type Row = { key: string; name: string; state: RowState; percent: number; message: string | null; uploadId: string | null };
+/**
+ * ready: picked, nothing sent yet. excluded: refused at once, never counted or sent.
+ * The rest happen only after the customer clicks Upload.
+ */
+type RowState = "ready" | "excluded" | "uploading" | "checking" | "received" | "refused" | "unconfirmed";
+type Row = { key: string; name: string; size: number; state: RowState; percent: number; message: string | null; uploadId: string | null };
 type Signed = { name: string; ok: true; uploadId: string; post: { url: string; fields: Record<string, string> } } | { name: string; ok: false; message: string };
 
-/** The drop area and "This upload". The browser posts each file straight to S3, then asks the portal to confirm it. */
+export const CHECK_LIST = "Check the list. Nothing is sent until you click Upload.";
+
+/**
+ * The drop area and "This upload". Dropping or choosing files only lists them as Ready. Nothing is signed
+ * or sent until Upload is clicked. Then the browser posts each file straight to S3 and asks the portal to confirm it.
+ */
 export function UploadForm() {
   const router = useRouter();
   const [rows, setRows] = useState<Row[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const files = useRef(new Map<string, File>());
+  const counter = useRef(0);
   const update = (key: string, change: Partial<Row>) => setRows((all) => all.map((row) => (row.key === key ? { ...row, ...change } : row)));
+
+  /** List the files. A pick after a finished upload starts a new list, keeping only rows that can still be retried. */
+  function pick(chosen: File[]) {
+    setError(null);
+    const batch = (counter.current += 1);
+    const picking = rows.some((row) => row.state === "ready" || row.state === "excluded");
+    const kept = picking ? rows : rows.filter((row) => row.state === "unconfirmed");
+    if (!picking) files.current.clear();
+    const ready: Picked[] = kept.filter((row) => row.state === "ready").map((row) => ({ key: row.key, name: row.name, size: row.size, ready: true }));
+    const added = addPicked(ready, chosen, (index) => `${batch}-${index}`).slice(ready.length);
+    added.forEach((entry, index) => {
+      const file = chosen[index];
+      if (entry.ready && file !== undefined) files.current.set(entry.key, file);
+    });
+    const newRows = added.map(
+      (entry): Row =>
+        entry.ready
+          ? { key: entry.key, name: entry.name, size: entry.size, state: "ready", percent: 0, message: null, uploadId: null }
+          : { key: entry.key, name: entry.name, size: 0, state: "excluded", percent: 0, message: entry.message, uploadId: null },
+    );
+    setRows([...kept, ...newRows]);
+  }
+
+  function removeReady(key: string) {
+    files.current.delete(key);
+    setRows((all) => all.filter((row) => row.key !== key));
+  }
+
+  function clear() {
+    for (const row of rows) files.current.delete(row.key);
+    setRows((all) => all.filter((row) => row.state !== "ready" && row.state !== "excluded"));
+  }
 
   /** Confirm one posted file. A network failure leaves the row retryable with the same upload id. */
   async function confirm(key: string, uploadId: string, name: string) {
@@ -37,13 +81,21 @@ export function UploadForm() {
     }
   }
 
-  async function send(files: File[]) {
+  /** The only place anything is signed or sent: the Upload button. */
+  async function upload() {
+    const ready = rows.filter((row) => row.state === "ready" && files.current.has(row.key));
+    if (ready.length === 0) return;
     setError(null);
     setBusy(true);
     try {
       let response: Response;
       try {
-        response = await postJson("/api/uploads", { files: files.map((file) => ({ name: file.name, size: file.size, type: file.type })) });
+        response = await postJson("/api/uploads", {
+          files: ready.map((row) => {
+            const file = files.current.get(row.key);
+            return { name: row.name, size: file?.size ?? row.size, type: file?.type ?? "" };
+          }),
+        });
       } catch {
         setError(REFUSED.failed);
         return;
@@ -53,28 +105,33 @@ export function UploadForm() {
         return;
       }
       const signed = ((await response.json()) as { files: Signed[] }).files;
-      const stamp = Date.now();
-      const batch = signed.map((entry, index) => ({ entry, file: files[index], key: `${stamp}-${index}` }));
-      setRows((all) => [
-        ...batch.map(({ entry, key }): Row =>
-          entry.ok
-            ? { key, name: entry.name, state: "uploading", percent: 0, message: null, uploadId: entry.uploadId }
-            : { key, name: entry.name, state: "refused", percent: 0, message: entry.message, uploadId: null },
-        ),
-        ...all,
-      ]);
+      const batch = ready.map((row, index) => ({ row, entry: signed[index], file: files.current.get(row.key) }));
+      setRows((all) =>
+        all.map((row): Row => {
+          // A refusal stays listed after Upload, still Not included, but no longer part of a list being checked.
+          if (row.state === "excluded") return { ...row, state: "refused", message: `${row.message ?? ""} ${NOT_INCLUDED}` };
+          const sent = batch.find((item) => item.row.key === row.key);
+          if (sent === undefined) return row;
+          const entry = sent.entry;
+          if (entry === undefined) return { ...row, state: "refused", message: REFUSED.failed };
+          return entry.ok
+            ? { ...row, state: "uploading", percent: 0, message: null, uploadId: entry.uploadId }
+            : { ...row, state: "refused", message: entry.message };
+        }),
+      );
       // Each file settles on its own: one failure never leaves the other rows stuck.
-      await inPool(3, batch, async ({ entry, file, key }) => {
-        if (!entry.ok || file === undefined) return;
+      await inPool(3, batch, async ({ row, entry, file }) => {
+        files.current.delete(row.key);
+        if (entry === undefined || !entry.ok || file === undefined) return;
         try {
-          const posted = await postToS3(entry.post, file, (percent) => update(key, { percent }));
+          const posted = await postToS3(entry.post, file, (percent) => update(row.key, { percent }));
           if (!posted) {
-            update(key, { state: "refused", message: REFUSED.failed });
+            update(row.key, { state: "refused", message: REFUSED.failed });
             return;
           }
-          await confirm(key, entry.uploadId, entry.name);
+          await confirm(row.key, entry.uploadId, entry.name);
         } catch {
-          update(key, { state: "refused", message: REFUSED.failed });
+          update(row.key, { state: "refused", message: REFUSED.failed });
         }
       });
     } finally {
@@ -82,12 +139,24 @@ export function UploadForm() {
     }
   }
 
+  const summary = pickedSummary(
+    rows.filter((row) => row.state === "ready").map((row): Picked => ({ key: row.key, name: row.name, size: row.size, ready: true })),
+  );
+  const picking = rows.some((row) => row.state === "ready" || row.state === "excluded");
+
   const columns: readonly Column<Row>[] = [
     { key: "file", header: "File", cell: (row) => <FileName name={row.name} /> },
     {
       key: "status",
       header: "Status",
-      cell: (row) => <RowStatus row={row} onRetry={row.uploadId === null ? null : () => void confirm(row.key, row.uploadId ?? "", row.name)} />,
+      cell: (row) => (
+        <RowStatus
+          row={row}
+          disabled={busy}
+          onRemove={() => removeReady(row.key)}
+          onRetry={row.uploadId === null ? null : () => void confirm(row.key, row.uploadId ?? "", row.name)}
+        />
+      ),
     },
   ];
 
@@ -99,19 +168,50 @@ export function UploadForm() {
         chooseLabel="choose files"
         accept="application/pdf,.pdf"
         disabled={busy}
-        onFiles={(files) => void send(files)}
+        onFiles={pick}
       />
       {error === null ? null : <Notice tone="error" role="alert" title={error} />}
       {rows.length === 0 ? null : (
-        <TableCard head={<h2 className="card-title">This upload</h2>}>
+        <TableCard
+          head={
+            <>
+              <h2 className="card-title">This upload</h2>
+              {summary.count > 0 ? <p className="upload-hint">{CHECK_LIST}</p> : null}
+            </>
+          }
+        >
           <Table className="upload-rows upload-batch" label="This upload" columns={columns} rows={rows} rowKey={(row) => row.key} empty="" aria-live="polite" />
+          {picking ? (
+            <div className="upload-foot">
+              <span className="upload-count">{summaryText(summary)}</span>
+              <span className="upload-actions">
+                <Button variant="secondary" onClick={clear} disabled={busy}>
+                  Clear
+                </Button>
+                <Button variant="primary" onClick={() => void upload()} disabled={busy || summary.count === 0}>
+                  {uploadLabel(summary.count)}
+                </Button>
+              </span>
+            </div>
+          ) : null}
         </TableCard>
       )}
     </>
   );
 }
 
-function RowStatus({ row, onRetry }: { row: Row; onRetry: (() => void) | null }) {
+function RowStatus({ row, disabled, onRemove, onRetry }: { row: Row; disabled: boolean; onRemove: () => void; onRetry: (() => void) | null }) {
+  if (row.state === "ready") {
+    return (
+      <span className="upload-ready">
+        <StatusPill tone="neutral">Ready</StatusPill>
+        <button type="button" className="link-button" onClick={onRemove} disabled={disabled} aria-label={`Remove ${row.name}`}>
+          Remove
+        </button>
+      </span>
+    );
+  }
+  if (row.state === "excluded") return <span className="upload-refused">{`${row.message ?? ""} ${NOT_INCLUDED}`}</span>;
   if (row.state === "refused") return <span className="upload-refused">{row.message}</span>;
   if (row.state === "unconfirmed") {
     return (
@@ -134,7 +234,7 @@ function postJson(url: string, body: unknown): Promise<Response> {
   return fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 }
 
-async function errorOf(response: Response): Promise<string> {
+export async function errorOf(response: Response): Promise<string> {
   if (response.status === 401) return "Your session ended. Sign in again.";
   try {
     const body = (await response.json()) as { error?: unknown };

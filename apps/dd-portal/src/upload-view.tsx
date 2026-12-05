@@ -3,15 +3,25 @@ import type { PortalUploadRow } from "portal";
 import { UploadForm } from "./upload-form";
 import { FileName } from "./upload-file-name";
 import { refusalMessage } from "./upload-messages";
+import { RemoveUpload } from "./upload-remove";
 
-export type UploadRow = { id: string; fileName: string; receivedAt: string; status: string; reason: string | null };
+export type UploadRow = { id: string; fileName: string; receivedAt: string; status: string; reason: string | null; removable: boolean };
 
 export function toUploadRow(row: PortalUploadRow): UploadRow {
-  return { id: row.upload_id, fileName: row.file_name, receivedAt: row.received_at, status: row.status, reason: row.reason };
+  return {
+    id: row.upload_id,
+    fileName: row.file_name,
+    receivedAt: row.received_at,
+    status: row.status,
+    reason: row.reason,
+    removable: row.removable === true,
+  };
 }
 
 export const COULD_NOT = "Couldn't process";
-const TONES: Record<string, PillTone> = { Received: "good", "Being read": "neutral", "In review": "neutral", [COULD_NOT]: "bad" };
+export const REMOVED = "Removed";
+export const REMOVE_NOTE = "You can remove a file until we start reading it. After that, email us and we'll remove it.";
+const TONES: Record<string, PillTone> = { Received: "good", "Being read": "neutral", "In review": "neutral", [COULD_NOT]: "bad", [REMOVED]: "neutral" };
 
 /** The status pill, and for a file we couldn't process, the plain reason under it. Never a worker error. */
 export function UploadStatus({ status, reason }: { status: string; reason: string | null }) {
@@ -24,10 +34,21 @@ export function UploadStatus({ status, reason }: { status: string; reason: strin
 }
 
 // On a phone the table stacks: name, then status and date (globals.css, .upload-rows).
+// A removed upload stays listed, greyed out. Remove shows only while the database says the file is still removable.
+const dim = (row: UploadRow) => (row.status === REMOVED ? "upload-removed" : undefined);
 const columns: readonly Column<UploadRow>[] = [
-  { key: "file", header: "File", cell: (row) => <FileName name={row.fileName} /> },
-  { key: "received", header: "Received", cell: (row) => <span className="nowrap">{formatReceived(row.receivedAt)}</span> },
-  { key: "status", header: "Status", cell: (row) => <UploadStatus status={row.status} reason={row.reason} /> },
+  { key: "file", header: "File", cell: (row) => <span className={dim(row)}><FileName name={row.fileName} /></span> },
+  { key: "received", header: "Received", cell: (row) => <span className={["nowrap", dim(row)].filter(Boolean).join(" ")}>{formatReceived(row.receivedAt)}</span> },
+  {
+    key: "status",
+    header: "Status",
+    cell: (row) => (
+      <span className="upload-ready">
+        <UploadStatus status={row.status} reason={row.reason} />
+        {row.removable && row.status === "Received" ? <RemoveUpload uploadId={row.id} name={row.fileName} /> : null}
+      </span>
+    ),
+  },
 ];
 
 /** P12. When real documents are off, the form is not offered at all. */
@@ -44,6 +65,7 @@ export function UploadView({ accepts, rows }: { accepts: boolean; rows: UploadRo
       )}
       <TableCard head={<h2 className="card-title">Your uploads</h2>}>
         <Table className="upload-rows" label="Your uploads" columns={columns} rows={rows} rowKey={(row) => row.id} empty="No uploads yet." />
+        {rows.length === 0 ? null : <p className="upload-note">{REMOVE_NOTE}</p>}
       </TableCard>
     </div>
   );

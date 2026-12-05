@@ -34,7 +34,12 @@ export type PortalUploadRow = {
   received_at: string;
   status: string;
   reason: string | null;
+  /** True while the upload is queued and no worker holds it: the customer may still remove it. */
+  removable: boolean;
 };
+
+/** removed: the upload is removed (now, or already). started: a worker has claimed or finished it. */
+export type PortalUploadRemoval = "removed" | "started";
 
 /** The upload reasons the portal records. The same codes staff intake writes on upload_rejected. */
 export type PortalUploadRefusal = "missing" | "too_large" | "malformed" | "not_synthetic";
@@ -48,6 +53,8 @@ export type PortalUploads = {
   accepts(): Promise<boolean>;
   confirm(input: { uploadId: string; byteSize: number; fileName: string }): Promise<void>;
   reject(reason: PortalUploadRefusal): Promise<void>;
+  /** Through portal_remove_upload. Another customer's upload, or an unknown id, throws (SQLSTATE 42501). */
+  remove(uploadId: string): Promise<PortalUploadRemoval>;
   list(): Promise<PortalUploadRow[]>;
 };
 
@@ -129,10 +136,17 @@ export async function withPortalUploads<T>(account: PortalAccount, run: (uploads
       reject: async (reason) => {
         await client.query(`SELECT portal_reject_upload($1, $2)`, [sub, reason]);
       },
+      remove: async (uploadId) => {
+        const result = await client.query<{ outcome: string | null }>(`SELECT portal_remove_upload($1, $2::uuid) AS outcome`, [sub, uploadId]);
+        const outcome = result.rows[0]?.outcome;
+        if (outcome === "removed" || outcome === "started") return outcome;
+        throw new Error("The remove returned no outcome.");
+      },
       list: async () =>
         (
           await client.query<PortalUploadRow>(
-            `SELECT upload_id::text AS upload_id, file_name, received_at::text AS received_at, status, reason
+            `SELECT upload_id::text AS upload_id, file_name, received_at::text AS received_at, status, reason,
+                    removable IS TRUE AS removable
              FROM portal_upload ORDER BY received_at DESC, upload_id DESC`,
           )
         ).rows,

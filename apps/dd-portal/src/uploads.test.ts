@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { resolvePortalCustomer, type PortalAccount, type PortalUploadRefusal, type PortalUploads } from "portal";
 import { UPLOAD_MAX_BYTES, type PortalUploadStore } from "portal/upload-store";
-import { cleanName, confirmUpload, signUploads, type UploadDeps } from "./uploads";
+import { cleanName, confirmUpload, removeUpload, signUploads, type UploadDeps } from "./uploads";
 
 const A = "11111111-1111-4111-8111-111111111111";
 const B = "22222222-2222-4222-8222-222222222222";
@@ -14,7 +14,7 @@ async function accountFor(customerId: string): Promise<PortalAccount> {
   return account;
 }
 
-type Recorded = { signed: string[]; heads: string[]; reads: string[]; confirmed: unknown[]; rejected: PortalUploadRefusal[] };
+type Recorded = { signed: string[]; heads: string[]; reads: string[]; confirmed: unknown[]; rejected: PortalUploadRefusal[]; removed: string[] };
 
 function world(options: {
   account?: () => Promise<PortalAccount | null>;
@@ -22,8 +22,9 @@ function world(options: {
   size?: number | null;
   bytes?: Uint8Array | null;
   store?: boolean;
+  remove?: (uploadId: string) => Promise<"removed" | "started">;
 }): { deps: UploadDeps; seen: Recorded } {
-  const seen: Recorded = { signed: [], heads: [], reads: [], confirmed: [], rejected: [] };
+  const seen: Recorded = { signed: [], heads: [], reads: [], confirmed: [], rejected: [], removed: [] };
   const store: PortalUploadStore = {
     sign: async (key) => {
       seen.signed.push(key);
@@ -45,6 +46,10 @@ function world(options: {
     },
     reject: async (reason) => {
       seen.rejected.push(reason);
+    },
+    remove: async (uploadId) => {
+      seen.removed.push(uploadId);
+      return options.remove === undefined ? "removed" : options.remove(uploadId);
     },
     list: async () => [],
   };
@@ -192,5 +197,45 @@ describe("confirming uploads", () => {
     expect(cleanName("a\u0000b.pdf")).toBe("ab.pdf");
     expect(cleanName("   ")).toBeNull();
     expect(cleanName("x".repeat(300) + ".pdf")?.length).toBe(200);
+  });
+});
+
+describe("removing uploads", () => {
+  it("removes the signed-in customer's upload through the database function, and touches no S3", async () => {
+    const { deps, seen } = world({});
+    const response = await removeUpload(post({ uploadId: UPLOAD, customerId: B }), deps);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ status: "Removed" });
+    expect(seen.removed).toEqual([UPLOAD]);
+    expect([...seen.signed, ...seen.heads, ...seen.reads]).toEqual([]);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+  });
+
+  it("refuses once the worker has started, with the plain email-us sentence", async () => {
+    const { deps } = world({ remove: async () => "started" });
+    const response = await removeUpload(post({ uploadId: UPLOAD }), deps);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error: "We've started reading this file, so it can't be removed here. Email us and we'll remove it.",
+    });
+  });
+
+  it("answers not found for another customer's upload, without saying whose it is", async () => {
+    const denied = Object.assign(new Error("The upload was not found."), { code: "42501" });
+    const { deps } = world({ remove: async () => Promise.reject(denied) });
+    const response = await removeUpload(post({ uploadId: UPLOAD }), deps);
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: "We couldn't find that upload. Refresh the page." });
+  });
+
+  it("refuses a bad id and a signed-out request before calling the database", async () => {
+    for (const uploadId of ["../x", "not-a-uuid", 7, null]) {
+      const { deps, seen } = world({});
+      expect((await removeUpload(post({ uploadId }), deps)).status, String(uploadId)).toBe(400);
+      expect(seen.removed).toEqual([]);
+    }
+    const { deps, seen } = world({ account: async () => null });
+    expect((await removeUpload(post({ uploadId: UPLOAD }), deps)).status).toBe(401);
+    expect(seen.removed).toEqual([]);
   });
 });
