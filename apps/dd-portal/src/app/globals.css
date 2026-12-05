@@ -155,6 +155,33 @@ html[data-theme="dark"] .strip { border-color: var(--tm-header-link); background
 .file-text { overflow-wrap: anywhere; }
 .upload-refused { color: var(--tm-bad-ink); }
 .upload-status { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.upload-ready { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; }
+.upload-hint { margin: 0 0 0 auto; color: var(--tm-mute); font-size: 13px; }
+.upload-foot {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 16px;
+  padding: 12px 18px; border-top: 1px solid var(--tm-line-2); background: var(--tm-panel-2);
+}
+.upload-count { color: var(--tm-mute); font-size: 13px; }
+.upload-actions { display: inline-flex; gap: 10px; }
+.upload-note { margin: 0; padding: 10px 18px 14px; border-top: 1px solid var(--tm-line-2); color: var(--tm-mute); font-size: 12.5px; }
+.upload-removed, .upload-removed .file-text { color: var(--tm-mute); }
+/* A text link that is a button: Remove. Underlined, so it reads as a link without color alone. */
+.link-button {
+  padding: 2px 0; border: 0; background: none; cursor: pointer;
+  color: var(--tm-mute); font: inherit; font-size: 13px; text-decoration: underline; text-underline-offset: 2px;
+}
+.link-button:hover { color: var(--tm-ink); }
+.link-button:focus-visible { outline: 2px solid var(--tm-focus); outline-offset: 2px; border-radius: 2px; }
+.link-button:disabled { cursor: default; text-decoration: none; }
+.remove-dialog {
+  width: min(420px, calc(100vw - 32px)); padding: 20px 22px; border: 1px solid var(--tm-line); border-radius: 12px;
+  background: var(--tm-panel); color: var(--tm-ink); box-shadow: var(--tm-shadow);
+}
+.remove-dialog::backdrop { background: var(--tm-bg); opacity: 0.6; }
+.remove-title { margin: 0 0 8px; font: 400 20px/1.25 var(--tm-font-serif), Georgia, serif; color: var(--tm-ink); overflow-wrap: anywhere; }
+.remove-body { margin: 0 0 16px; color: var(--tm-ink-2); font-size: 14px; line-height: 1.5; }
+.remove-dialog .upload-refused { margin: 0 0 12px; font-size: 13.5px; }
+.remove-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 10px; }
 
 /* On a phone, each upload stacks: the name on its own line, then status and date. Local to this page. */
 @media (max-width: 760px) {
@@ -176,4 +203,9 @@ html[data-theme="dark"] .strip { border-color: var(--tm-header-link); background
   table.upload-rows > tbody > tr > td:nth-child(3) { grid-area: status; }
   table.upload-batch > tbody > tr { grid-template-columns: minmax(0, 1fr); grid-template-areas: "file" "status"; }
   table.upload-batch > tbody > tr > td:nth-child(2) { grid-area: status; justify-self: start; color: inherit; font-size: inherit; }
+  .upload-hint { flex-basis: 100%; margin: 0; }
+  .upload-foot { padding: 12px; }
+  .upload-foot .upload-actions { width: 100%; }
+  .upload-foot .upload-actions > button { flex: 1; }
+  .upload-note { padding: 10px 12px 12px; }
 }

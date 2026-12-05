@@ -7,6 +7,7 @@ export type {
   PortalProfile,
   PortalReport,
   PortalUploadRefusal,
+  PortalUploadRemoval,
   PortalUploadRow,
   PortalUploads,
   PortalViews,

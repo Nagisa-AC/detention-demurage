@@ -58,8 +58,8 @@ describe("portal boundary", () => {
     }
   });
 
-  it("answers 401 to a signed-out upload sign or confirm, and sends the upload page to sign-in", async () => {
-    for (const route of ["/api/uploads", "/api/uploads/confirm"]) {
+  it("answers 401 to a signed-out upload sign, confirm or remove, and sends the upload page to sign-in", async () => {
+    for (const route of ["/api/uploads", "/api/uploads/confirm", "/api/uploads/remove"]) {
       const response = await middleware(new NextRequest(`http://portal.test${route}`, { method: "POST", body: "{}" }));
       expect(response.status, route).toBe(401);
       expect(response.headers.get("location"), route).toBeNull();
@@ -77,11 +77,15 @@ describe("portal boundary", () => {
     expect(store).not.toContain("documents/");
     // The kit's drop area holds state; without the directive, every server page that imports "ui" fails to build.
     expect(fs.readFileSync(path.join(appRoot, "../../packages/ui/src/drop-zone.tsx"), "utf8").startsWith('"use client";')).toBe(true);
-    const routes = ["src/uploads.ts", "src/app/api/uploads/route.ts", "src/app/api/uploads/confirm/route.ts"];
+    const routes = ["src/uploads.ts", "src/app/api/uploads/route.ts", "src/app/api/uploads/confirm/route.ts", "src/app/api/uploads/remove/route.ts"];
     for (const route of routes) {
       const text = fs.readFileSync(path.join(appRoot, route), "utf8");
       expect(text, route).not.toMatch(/transformToByteArray|arrayBuffer\(|\.blob\(\)/);
+      // Remove never deletes from S3: the portal key has no delete permission, and the 7-day lifecycle removes the object.
+      expect(text, route).not.toMatch(/DeleteObject|DeleteObjects/);
     }
+    // The browser form imports the limits without the AWS SDK.
+    expect(fs.readFileSync(path.join(appRoot, "../../packages/portal/src/upload-limits.ts"), "utf8")).not.toContain("@aws-sdk");
   });
 
   it("answers 401 to a signed-out request for the PDF viewer's worker", async () => {

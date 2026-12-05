@@ -8,6 +8,9 @@ export const REFUSED = {
   empty: "This file is empty.",
   failed: "This file did not upload. Try again.",
   confirmFailed: "We couldn't check this file. Try again.",
+  notFound: "We couldn't find that upload. Refresh the page.",
+  started: "We've started reading this file, so it can't be removed here. Email us and we'll remove it.",
+  removeFailed: "We couldn't remove this file. Try again.",
 } as const;
 
 export const COULD_NOT_PROCESS = "We couldn't process this file. Try again or contact us.";

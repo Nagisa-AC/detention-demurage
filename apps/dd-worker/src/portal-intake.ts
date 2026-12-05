@@ -269,7 +269,7 @@ async function reject(pool: Pool, claimed: ClaimedUpload, reason: Refusal): Prom
 /** S3 trouble is retried on the next lease. The third attempt refuses the upload. */
 async function retryOrReject(pool: Pool, claimed: ClaimedUpload, reason: Refusal): Promise<IntakeOutcome> {
   if (claimed.attempts >= MAX_ATTEMPTS) return reject(pool, claimed, reason);
-  await pool.query(`UPDATE "PortalUpload" SET lease_token = NULL, leased_at = NULL WHERE id = $1 AND lease_token = $2::uuid`, [
+  await pool.query(`UPDATE "PortalUpload" SET lease_token = NULL, leased_at = NULL WHERE id = $1 AND lease_token = $2::uuid AND state = 'queued'`, [
     claimed.id,
     claimed.leaseToken,
   ]);

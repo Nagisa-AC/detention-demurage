@@ -1,10 +1,9 @@
 import { GetObjectCommand, HeadObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { createPresignedPost } from "@aws-sdk/s3-presigned-post";
+import { UPLOAD_MAX_BYTES, UPLOAD_MIN_BYTES } from "./upload-limits";
 
-export const UPLOAD_MIN_BYTES = 5;
-export const UPLOAD_MAX_BYTES = 25 * 1024 * 1024;
+export { UPLOAD_MAX_BYTES, UPLOAD_MAX_FILES, UPLOAD_MIN_BYTES } from "./upload-limits";
 export const UPLOAD_EXPIRES_SECONDS = 300;
-export const UPLOAD_MAX_FILES = 20;
 export const PDF_CONTENT_TYPE = "application/pdf";
 
 const REGION = "us-east-2";

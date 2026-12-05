@@ -391,6 +391,143 @@ describe("portal upload database", () => {
     expect(writes.rows[0]).toEqual({ insert: false, del: false });
   });
 
+  it("removes a queued upload: Removed in the list, one audit event, and the worker never reads it", async () => {
+    const a = await customer("harbor_home", true, "sub-a");
+    const uploadId = randomUUID();
+    await withPortalUploads(a.account, (uploads) => uploads.confirm({ uploadId, byteSize: PDF.byteLength, fileName: "wrong-file.pdf" }));
+    expect(await withPortalUploads(a.account, (uploads) => uploads.list())).toMatchObject([{ status: "Received", removable: true }]);
+
+    expect(await withPortalUploads(a.account, (uploads) => uploads.remove(uploadId))).toBe("removed");
+    // Removing it again is the same answer, with no second event.
+    expect(await withPortalUploads(a.account, (uploads) => uploads.remove(uploadId))).toBe("removed");
+    const row = await owner.query(`SELECT state, reason, document_id, lease_token, finished_at IS NOT NULL AS finished FROM "PortalUpload"`);
+    expect(row.rows).toEqual([{ state: "removed", reason: null, document_id: null, lease_token: null, finished: true }]);
+    const events = await owner.query(`SELECT actor, payload FROM "AuditEvent" WHERE action = 'portal_upload_removed'`);
+    expect(events.rows).toEqual([{ actor: `portal:${a.userId}`, payload: { portal_upload_id: uploadId, portal_user_id: a.userId } }]);
+    expect(await withPortalUploads(a.account, (uploads) => uploads.list())).toEqual([
+      expect.objectContaining({ upload_id: uploadId, file_name: "wrong-file.pdf", status: "Removed", reason: null, removable: false }),
+    ]);
+
+    // The worker skips it: no claim, no read of the file, no document, and the stuck-upload sweep leaves it alone.
+    const objects = bucket({ [`uploads/${a.id}/${uploadId}.pdf`]: PDF });
+    expect(await runIntake(objects)).toBe("none");
+    const log: string[] = [];
+    expect(
+      await intakeNext({ pool: worker, leaseSeconds: 300, objects, acceptsReal: async () => true, limits: realPdfLimits({}), log: (line) => log.push(line) }),
+    ).toBe("idle");
+    await owner.query(`UPDATE "PortalUpload" SET attempts = 3`);
+    expect(
+      await intakeNext({ pool: worker, leaseSeconds: 300, objects, acceptsReal: async () => true, limits: realPdfLimits({}), log: (line) => log.push(line) }),
+    ).toBe("idle");
+    expect(log).toEqual([]);
+    expect(objects.reads).toEqual([]);
+    expect(Object.keys(objects.stored)).toEqual([]);
+    expect(await owner.query(`SELECT state FROM "PortalUpload"`).then((r) => r.rows)).toEqual([{ state: "removed" }]);
+    expect(await owner.query(`SELECT count(*)::int AS n FROM "Document"`).then((r) => r.rows[0]?.n)).toBe(0);
+  });
+
+  it("refuses a remove once the worker has claimed or finished the upload, and for another customer's upload", async () => {
+    const a = await customer("harbor_home", true, "sub-a");
+    const b = await customer("sample_line", true, "sub-b");
+    const uploadId = randomUUID();
+    await withPortalUploads(a.account, (uploads) => uploads.confirm({ uploadId, byteSize: PDF.byteLength, fileName: "SL-88407.pdf" }));
+
+    // Another customer, or a sub that does not match the transaction's customer, is told nothing.
+    await expectDenied(withPortalUploads(b.account, (uploads) => uploads.remove(uploadId)));
+    await expectDenied(withPortalUploads({ ...a.account, sub: "sub-b" }, (uploads) => uploads.remove(uploadId)));
+    await expectDenied(withPortalUploads(a.account, (uploads) => uploads.remove(randomUUID())));
+    // dd_portal cannot mark it removed itself.
+    await expectDenied(portal.query(`UPDATE "PortalUpload" SET state = 'removed', finished_at = now()`));
+
+    const claimed = await claimPortalUpload(worker, 300);
+    expect(claimed?.id).toBe(uploadId);
+    expect(await withPortalUploads(a.account, (uploads) => uploads.list())).toMatchObject([{ status: "Being read", removable: false }]);
+    expect(await withPortalUploads(a.account, (uploads) => uploads.remove(uploadId))).toBe("started");
+    // An expired lease still counts as claimed: the database does not know the worker's lease length.
+    await owner.query(`UPDATE "PortalUpload" SET leased_at = now() - interval '1 day'`);
+    expect(await withPortalUploads(a.account, (uploads) => uploads.remove(uploadId))).toBe("started");
+    if (claimed === null) throw new Error("not claimed");
+    expect(
+      await intakePortalUpload({
+        pool: worker,
+        claimed,
+        objects: bucket({ [`uploads/${a.id}/${uploadId}.pdf`]: PDF }),
+        acceptsReal: async () => true,
+        limits: realPdfLimits({}),
+      }),
+    ).toBe("accepted");
+    expect(await withPortalUploads(a.account, (uploads) => uploads.remove(uploadId))).toBe("started");
+    expect(await owner.query(`SELECT state FROM "PortalUpload"`).then((r) => r.rows)).toEqual([{ state: "accepted" }]);
+    expect(await owner.query(`SELECT count(*)::int AS n FROM "AuditEvent" WHERE action = 'portal_upload_removed'`).then((r) => r.rows[0]?.n)).toBe(0);
+  });
+
+  it("ends a remove racing a claim in exactly one outcome, whichever takes the row first", async () => {
+    const a = await customer("harbor_home", true, "sub-a");
+    const confirmOne = async (name: string) => {
+      const id = randomUUID();
+      await withPortalUploads(a.account, (uploads) => uploads.confirm({ uploadId: id, byteSize: PDF.byteLength, fileName: name }));
+      return id;
+    };
+
+    // The claim holds the row first: the remove waits for it, then sees the lease and refuses.
+    const first = await confirmOne("first.pdf");
+    const claimer = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
+    await claimer.connect();
+    try {
+      await claimer.query("BEGIN");
+      const held = await claimPortalUpload(claimer as unknown as Pool, 300);
+      expect(held?.id).toBe(first);
+      const waiting = withPortalUploads(a.account, (uploads) => uploads.remove(first));
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      await claimer.query("COMMIT");
+      expect(await waiting).toBe("started");
+    } finally {
+      await claimer.end();
+    }
+    expect(await owner.query(`SELECT state, lease_token IS NOT NULL AS leased FROM "PortalUpload" WHERE id = $1`, [first]).then((r) => r.rows)).toEqual([
+      { state: "queued", leased: true },
+    ]);
+
+    // The remove holds the row first: the claim skips it, and after the commit there is nothing to claim.
+    const second = await confirmOne("second.pdf");
+    const remover = new Client({ connectionString: roleUrl(ownerUrl, "dd_portal", "dd_portal_test") });
+    await remover.connect();
+    try {
+      await remover.query("BEGIN");
+      await remover.query("SELECT set_config('app.customer_id', $1, true)", [a.id]);
+      const removed = await remover.query<{ outcome: string }>(`SELECT portal_remove_upload('sub-a', $1::uuid) AS outcome`, [second]);
+      expect(removed.rows[0]?.outcome).toBe("removed");
+      expect(await claimPortalUpload(worker, 300)).toBeNull();
+      await remover.query("COMMIT");
+    } finally {
+      await remover.end();
+    }
+    expect(await claimPortalUpload(worker, 300)).toBeNull();
+
+    // Free-running races: each upload ends removed or claimed, never both and never neither.
+    for (let round = 0; round < 12; round += 1) {
+      const id = await confirmOne(`race-${round}.pdf`);
+      const [outcome, claimed] = await Promise.all([
+        withPortalUploads(a.account, (uploads) => uploads.remove(id)),
+        claimPortalUpload(worker, 300),
+      ]);
+      const state = await owner.query<{ state: string; leased: boolean }>(
+        `SELECT state, lease_token IS NOT NULL AS leased FROM "PortalUpload" WHERE id = $1`,
+        [id],
+      );
+      if (outcome === "removed") {
+        expect(claimed, `round ${round}`).toBeNull();
+        expect(state.rows[0], `round ${round}`).toEqual({ state: "removed", leased: false });
+      } else {
+        expect(claimed?.id, `round ${round}`).toBe(id);
+        expect(state.rows[0], `round ${round}`).toEqual({ state: "queued", leased: true });
+      }
+    }
+    const removedEvents = await owner.query(`SELECT count(*)::int AS n FROM "AuditEvent" WHERE action = 'portal_upload_removed'`);
+    const removedRows = await owner.query(`SELECT count(*)::int AS n FROM "PortalUpload" WHERE state = 'removed'`);
+    expect(removedEvents.rows[0]?.n).toBe(removedRows.rows[0]?.n);
+  });
+
   it("records a confirm refusal as the staff upload_rejected event", async () => {
     const a = await customer("harbor_home", true, "sub-a");
     await withPortalUploads(a.account, (uploads) => uploads.reject("malformed"));

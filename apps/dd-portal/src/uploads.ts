@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { withPortalUploads, type PortalAccount, type PortalUploadRefusal, type PortalUploads } from "portal";
+import { withPortalUploads, type PortalAccount, type PortalUploadRefusal, type PortalUploadRemoval, type PortalUploads } from "portal";
 import {
   UPLOAD_MAX_BYTES,
   UPLOAD_MAX_FILES,
@@ -9,6 +9,7 @@ import {
   type PortalUploadStore,
   type SignedUploadPost,
 } from "portal/upload-store";
+import { fileProblem, type FileMeta } from "./upload-batch";
 import { REFUSED, refusalMessage } from "./upload-messages";
 
 const PRIVATE = { "cache-control": "private, no-store" };
@@ -83,6 +84,33 @@ export async function confirmUpload(request: Request, deps: UploadDeps): Promise
   });
 }
 
+/**
+ * POST /api/uploads/remove with { uploadId }. Removes an upload the worker has not claimed, through
+ * portal_remove_upload, which checks the customer again from the sub. Nothing is deleted from S3:
+ * the portal key cannot delete, and the 7-day uploads/ lifecycle removes the object.
+ */
+export async function removeUpload(request: Request, deps: Pick<UploadDeps, "account" | "uploads">): Promise<Response> {
+  const account = await safeAccount(deps);
+  if (account === null) return reply(401, null);
+  const uploadId = field(await readJson(request), "uploadId");
+  if (!isUploadId(uploadId)) return reply(400, { error: REFUSED.invalid });
+  const run = deps.uploads ?? withPortalUploads;
+  let outcome: PortalUploadRemoval;
+  try {
+    outcome = await run(account, (uploads) => uploads.remove(uploadId));
+  } catch (error) {
+    if (sqlState(error) === "42501") return reply(404, { error: REFUSED.notFound });
+    throw error;
+  }
+  if (outcome === "started") return reply(409, { error: REFUSED.started });
+  return reply(200, { status: "Removed" });
+}
+
+function sqlState(error: unknown): string | null {
+  const code = field(error, "code");
+  return typeof code === "string" ? code : null;
+}
+
 export function startsWithPdf(bytes: Uint8Array): boolean {
   if (bytes.byteLength < 5) return false;
   return String.fromCharCode(...bytes.subarray(0, 5)) === "%PDF-";
@@ -101,16 +129,6 @@ export function cleanName(value: unknown): string | null {
     .trim()
     .slice(0, 200);
   return name === "" ? null : name;
-}
-
-type FileMeta = { name: string; size: number; type: string };
-
-function fileProblem(file: FileMeta): string | null {
-  const pdfName = file.name.toLowerCase().endsWith(".pdf");
-  if (!pdfName || (file.type !== "" && file.type !== "application/pdf")) return REFUSED.notPdf;
-  if (file.size > UPLOAD_MAX_BYTES) return refusalMessage("too_large");
-  if (file.size < UPLOAD_MIN_BYTES) return REFUSED.empty;
-  return null;
 }
 
 function readFiles(body: unknown): FileMeta[] | null {
@@ -132,7 +150,7 @@ async function refuse(uploads: PortalUploads, reason: PortalUploadRefusal, statu
   return reply(status, { error: refusalMessage(reason) });
 }
 
-async function safeAccount(deps: UploadDeps): Promise<PortalAccount | null> {
+async function safeAccount(deps: Pick<UploadDeps, "account">): Promise<PortalAccount | null> {
   try {
     return await deps.account();
   } catch {

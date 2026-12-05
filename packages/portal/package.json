@@ -6,7 +6,8 @@
     ".": "./src/index.ts",
     "./verify": "./src/verify.ts",
     "./report-store": "./src/report-store.ts",
-    "./upload-store": "./src/upload-store.ts"
+    "./upload-store": "./src/upload-store.ts",
+    "./upload-limits": "./src/upload-limits.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"
