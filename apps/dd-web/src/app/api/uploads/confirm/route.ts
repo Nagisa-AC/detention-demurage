@@ -46,6 +46,7 @@ export async function POST(request: Request): Promise<Response> {
       sha256: fields.value.sha256,
       byteSize: fields.value.byteSize,
       actor,
+      ...(fields.value.fileName === undefined ? {} : { fileName: fields.value.fileName }),
       allow: syntheticAllowlist(),
       limits,
       objects,

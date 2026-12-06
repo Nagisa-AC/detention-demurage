@@ -26,6 +26,7 @@ export type IntakeDb = {
     byteSize: number;
     storageKey: string;
     actor: string;
+    fileName?: string;
   }): Promise<SavedDocument>;
   reject(row: { customerId: string; actor: string; reason: RejectReason }): Promise<void>;
 };

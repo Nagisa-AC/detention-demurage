@@ -1,0 +1,347 @@
+/*
+ * The staff customer page (I03) and finding page (I07) in the INTERNAL theme.
+ * Every color is a --tm-* variable from packages/ui/src/tokens.ts. Parts these pages share with
+ * tests and other pages keep their markup (the findings table, the PDF pane, the status panel and
+ * its forms); their old variable names are pointed at the kit tokens here, so they follow light
+ * and dark with the rest of the page.
+ */
+
+.page {
+  --bg: var(--tm-bg);
+  --panel: var(--tm-panel);
+  --panel2: var(--tm-panel-2);
+  --line: var(--tm-line);
+  --line2: var(--tm-line-2);
+  --ink: var(--tm-ink);
+  --mute: var(--tm-mute);
+  --dim: var(--tm-dim);
+  --accent: var(--tm-accent);
+  --accentInk: var(--tm-accent-ink);
+  --good: var(--tm-good);
+  --goodInk: var(--tm-good-ink);
+  --warn: var(--tm-warn);
+  --warnInk: var(--tm-warn-ink);
+  --chip: var(--tm-chip);
+  --countOn: var(--tm-line-2);
+  --badgeBg: var(--tm-blue-bg);
+  --badgeInk: var(--tm-carrier-ink);
+  --rowSel: var(--tm-panel-2);
+  --blueBg: var(--tm-blue-bg);
+  --blueInk: var(--tm-carrier-ink);
+  --paper: var(--tm-panel);
+  --cb: var(--tm-control-border);
+  --bannerBg: var(--tm-warn);
+  --bannerLine: var(--tm-line);
+  --font-mono: ui-monospace;
+  min-width: 0;
+}
+
+.page a { color: inherit; }
+.page :global(.mono), .page :global(.mono2), .mono { font-family: ui-monospace, monospace; }
+
+.crumb { margin: 0 0 4px; color: var(--tm-mute); font-size: 13px; }
+.crumb a { color: var(--tm-ink-2); text-decoration: none; }
+.crumb a:hover { text-decoration: underline; }
+.crumb a:focus-visible { outline: 2px solid var(--tm-focus); outline-offset: 2px; }
+
+.spaced { margin: 0 0 20px; }
+.empty { margin: 0; padding: 16px; color: var(--tm-mute); font-size: 13.5px; }
+.sub { display: block; margin-top: 3px; color: var(--tm-mute); font-size: 12.5px; overflow-wrap: anywhere; }
+.panelBody { padding: 16px; }
+.panelNote { margin: 0; padding: 12px 16px 0; color: var(--tm-mute); font-size: 13px; }
+
+.rows { margin: 0; padding: 0; list-style: none; }
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--tm-line-2);
+  font-size: 13.5px;
+}
+
+.row:last-child { border-bottom: 0; }
+.rowMain { flex: 1; min-width: 0; }
+.rowMain a { text-decoration: underline; text-underline-offset: 2px; }
+.rowMain a:focus-visible { outline: 2px solid var(--tm-focus); outline-offset: 2px; }
+
+/* Stat tiles and filters, from the findings table */
+
+.page :global(.stat-tiles) { margin: 0 0 22px; box-shadow: var(--tm-shadow-soft); }
+.page :global(.stat-tiles) :global(.s) { display: block; margin-top: 2px; }
+.page :global(.v.word) { font-size: 22px; }
+
+.page :global(.filters) { padding: 0; margin: 0 0 18px; }
+.page :global(.f) { max-width: 100%; }
+
+.page :global(.f) > label {
+  color: var(--tm-mute);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+}
+
+.page :global(.input) {
+  height: 40px;
+  border-color: var(--tm-control-border);
+  border-radius: 7px;
+}
+
+.page :global(.input) input,
+.page :global(.input) select { height: 38px; }
+.page :global(.input):focus-within { outline: 2px solid var(--tm-focus); outline-offset: 2px; }
+
+.page :global(.show) label { color: var(--tm-ink); }
+.page :global(.show) input { width: 16px; height: 16px; margin: 0; accent-color: var(--tm-accent); }
+
+/* Disputable, defense only and outside time limits */
+
+.page :global(.limit-groups) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 16px;
+  margin: 0 0 20px;
+}
+
+.page :global(.limit-groups) > section {
+  overflow: hidden;
+  border: 1px solid var(--tm-line);
+  border-radius: 8px;
+  background: var(--tm-panel);
+  box-shadow: var(--tm-shadow-soft);
+  font-size: 13px;
+}
+
+.page :global(.limit-groups) h2 {
+  margin: 0;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--tm-line);
+  background: var(--tm-panel-2);
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.page :global(.limit-groups) p,
+.page :global(.limit-groups) ul { margin: 0; padding: 10px 16px; color: var(--tm-mute); }
+.page :global(.limit-groups) ul:empty { display: none; }
+.page :global(.limit-groups) li { padding: 3px 0; list-style: none; color: var(--tm-ink); overflow-wrap: anywhere; }
+.page :global(.limit-groups) ul { padding-left: 16px; }
+.page :global(.limit-groups) a { text-decoration: underline; text-underline-offset: 2px; font-family: ui-monospace, monospace; }
+
+/* The invoice table card */
+
+.page :global(.card) {
+  margin: 0 0 24px;
+  overflow: visible;
+  border-radius: 12px;
+  box-shadow: var(--tm-shadow-soft);
+}
+
+.page :global(.tabs) { flex-wrap: wrap; border-radius: 12px 12px 0 0; }
+.page :global(.card) tr:last-child td:first-child { border-bottom-left-radius: 12px; }
+.page :global(.card) tr:last-child td:last-child { border-bottom-right-radius: 12px; }
+.page :global(.tab) { color: var(--tm-mute); white-space: nowrap; }
+.page :global(.tab):focus-visible { outline: 2px solid var(--tm-focus); outline-offset: 2px; }
+.page :global(.tab.on) { background: var(--tm-accent); color: var(--tm-accent-ink); }
+.page :global(.tab.on) :global(.count) { color: var(--tm-accent-ink); }
+.page :global(.tab) :global(.count) { color: var(--tm-neutral-ink); }
+.page :global(.inv) { text-decoration: none; }
+.page :global(.inv):hover :global(.mono2) { text-decoration: underline; }
+.page :global(.inv):focus-visible { outline: 2px solid var(--tm-focus); outline-offset: 2px; border-radius: 4px; }
+.page :global(.tag) { display: none; }
+.page :global(.days-warn) { color: var(--tm-warn-ink); font-weight: 500; }
+.page :global(.none) { color: var(--tm-dim-readable); }
+
+/* The row menu: open the invoice, and the unpaid mark */
+
+.page :global(.row-menu-cell) { width: 48px; padding-left: 0; text-align: right; }
+.page :global(.row-menu) { position: relative; display: inline-block; }
+
+.page :global(.row-menu) summary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  color: var(--tm-mute);
+  font-size: 18px;
+  line-height: 1;
+  list-style: none;
+  cursor: pointer;
+}
+
+.page :global(.row-menu) summary::-webkit-details-marker { display: none; }
+.page :global(.row-menu) summary:hover,
+.page :global(.row-menu)[open] summary { border-color: var(--tm-control-border); color: var(--tm-ink); }
+.page :global(.row-menu) summary:focus-visible { outline: 2px solid var(--tm-focus); outline-offset: 2px; }
+
+.page :global(.row-menu-panel) {
+  position: absolute;
+  top: 38px;
+  right: 0;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 260px;
+  padding: 14px;
+  border: 1px solid var(--tm-line);
+  border-radius: 8px;
+  background: var(--tm-panel);
+  box-shadow: var(--tm-shadow);
+  text-align: left;
+}
+
+.page :global(.row-menu-panel) > a { color: var(--tm-ink); font-weight: 500; text-decoration: underline; text-underline-offset: 2px; }
+.page :global(.row-menu-panel) > a:focus-visible { outline: 2px solid var(--tm-focus); outline-offset: 2px; }
+.page :global(.row-menu-panel) form { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin: 0; }
+.page :global(.row-menu-panel) form p { margin: 0; color: var(--tm-mute); font-size: 12.5px; }
+
+.page :global(.card) td form input {
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--tm-control-border);
+  border-radius: 6px;
+  background: var(--tm-panel);
+  font-size: 12px;
+}
+
+.page :global(.card) td form button,
+.page :global(.btn) {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--tm-control-border);
+  border-radius: 999px;
+  background: var(--tm-panel);
+  color: var(--tm-ink);
+  font: 500 12.5px/1 var(--tm-font-sans), Inter, sans-serif;
+}
+
+.page :global(.btn) { height: 34px; font-size: 13px; }
+.page :global(.btn.primary) { border-color: var(--tm-accent); background: var(--tm-accent); color: var(--tm-accent-ink); }
+.page :global(.btn):disabled { opacity: 0.45; }
+.page :global(.card) td form button:focus-visible,
+.page :global(.card) td form input:focus-visible,
+.page :global(.btn):focus-visible { outline: 2px solid var(--tm-focus); outline-offset: 2px; }
+
+/* Waiting, reports, trips, upload and refusals */
+
+.lower { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+.lower > :first-child { grid-column: 1 / -1; }
+.tablePanel { overflow-x: auto; }
+.tablePanel :global(.empty), .lower :global(.empty) { padding: 16px; font-size: 13.5px; }
+.lower :global(.upload) { padding: 0; }
+
+.flow { display: flex; flex-direction: column; gap: 14px; padding: 16px; }
+.flowRow { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin: 0; }
+.flowText { display: flex; flex: 1; flex-direction: column; gap: 4px; min-width: 200px; font-size: 14px; }
+.flowReason { color: var(--tm-warn-ink); font-size: 12.5px; }
+.flowReason a { text-decoration: underline; text-underline-offset: 2px; }
+
+.flowNum {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--tm-line);
+  border-radius: 50%;
+  color: var(--tm-mute);
+  font-size: 12px;
+}
+
+.flowNotice { flex-basis: 100%; }
+.flowActions { display: inline-flex; flex-wrap: wrap; gap: 8px; }
+.flowLinks { display: flex; align-items: center; gap: 6px; margin: 0 0 0 38px; color: var(--tm-mute); font-size: 13px; }
+
+/* Finding page (I07) */
+
+.title { margin-bottom: 18px; }
+.carrier { display: inline-flex; gap: 6px; align-items: flex-start; }
+.limits { display: block; margin-top: 4px; color: var(--tm-mute); font-size: 13px; }
+.differs { margin: 0 0 16px; color: var(--tm-mute); font-size: 13px; }
+
+.grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 400px); gap: 24px; align-items: start; }
+.stack { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+
+.pdf :global(.toolbar) { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 0 12px; color: var(--tm-mute); font-size: 13px; }
+.pdf :global(.paper) { position: relative; overflow: hidden; border: 1px solid var(--tm-line); border-radius: 8px; background: var(--tm-panel); box-shadow: var(--tm-shadow-soft); }
+.pdf :global(.pdf-error) { margin: 0; padding: 40px 24px; color: var(--tm-bad-ink); font-size: 14px; text-align: center; }
+.pdf :global(.textLayer) :global(.hit) { background: transparent; outline: 2px solid var(--tm-header); border-radius: 2px; }
+.pdf :global(.cap) { margin: 10px 0 0; color: var(--tm-mute); font-size: 12.5px; }
+
+.body { margin: 0; padding: 16px; font-size: 13.5px; line-height: 1.6; }
+.calc { width: calc(100% - 32px); margin: 12px 16px; border-collapse: collapse; font-size: 13.5px; }
+.calc td { padding: 5px 0; vertical-align: top; overflow-wrap: anywhere; }
+.calc td:first-child { width: 130px; padding-right: 16px; color: var(--tm-mute); }
+.calc tr:last-child td { padding-top: 9px; border-top: 1px solid var(--tm-line); font-weight: 600; }
+
+.kv { display: grid; grid-template-columns: minmax(100px, 170px) minmax(0, 1fr); gap: 10px 16px; margin: 0; padding: 16px; font-size: 13.5px; }
+.kv dt { color: var(--tm-mute); }
+.kv dd { margin: 0; overflow-wrap: anywhere; }
+
+/* The status panel keeps its markup; drawn as the other side panels */
+
+.stack :global(.panel) { overflow: hidden; border: 1px solid var(--tm-line); border-radius: 8px; background: var(--tm-panel); box-shadow: var(--tm-shadow-soft); }
+.stack :global(.ph) h2 { font-size: 14px; }
+.stack :global(.why-body) { overflow-wrap: anywhere; }
+.stack :global(.st) { color: var(--tm-neutral-ink); }
+.stack :global(.st.good) { color: var(--tm-good-ink); }
+.stack :global(.st.warn) { color: var(--tm-warn-ink); }
+.stack :global(.st.out) { color: var(--tm-dim-readable); }
+.stack form { padding: 12px 16px; }
+.stack :global(.fld) input, .stack :global(.fld) select, .stack :global(.fld) textarea { border-color: var(--tm-control-border); max-width: 100%; }
+
+@media (max-width: 1100px) {
+  .grid, .lower { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* Narrow screens: each invoice row stacks, every cell under its column name, nothing cut off. */
+@media (max-width: 1000px) {
+  .page :global(.card) table,
+  .page :global(.card) tbody,
+  .page :global(.card) tr,
+  .page :global(.card) td { display: block; }
+  .page :global(.card) thead { display: none; }
+  .page :global(.card) tbody tr { position: relative; padding: 14px 0; border-bottom: 1px solid var(--tm-line-2); }
+  .page :global(.card) tbody tr:last-child { border-bottom: 0; }
+  .page :global(.card) td { padding: 4px 16px; border: 0; text-align: left; white-space: normal; overflow-wrap: anywhere; background: transparent; }
+  .page :global(.card) td:nth-child(n + 2):not(:last-child) { display: grid; grid-template-columns: 112px minmax(0, 1fr); column-gap: 12px; align-items: baseline; }
+  .page :global(.card) td:nth-child(n + 2):not(:last-child) > * { grid-column: 2; min-width: 0; justify-self: start; text-align: left; margin-left: 0; padding-left: 0; }
+  .page :global(.card) td:nth-child(n + 2):not(:last-child)::before { grid-column: 1; grid-row: 1 / span 9; color: var(--tm-mute); font-size: 12.5px; font-weight: 400; }
+  .page :global(.card) td:nth-child(2)::before { content: "Check"; }
+  .page :global(.card) td:nth-child(3)::before { content: "Billed"; }
+  .page :global(.card) td:nth-child(4)::before { content: "In dispute"; }
+  .page :global(.card) td:nth-child(5)::before { content: "Invoice date"; }
+  .page :global(.card) td:nth-child(6)::before { content: "Days to invoice"; }
+  .page :global(.card) td:nth-child(7)::before { content: "Status"; }
+  .page :global(.card) td:first-child { padding-right: 56px; padding-bottom: 8px; }
+  .page :global(.card) td[colspan] { padding: 16px; }
+  .page :global(.card) td[colspan]::before { content: none; }
+  .page :global(.card) :global(.row-menu-cell) { position: absolute; top: 14px; right: 12px; width: auto; padding: 0; }
+  .page :global(.card) td:nth-child(3) > div + div { margin-left: 8px; }
+}
+
+@media (max-width: 760px) {
+  .page :global(.f) { flex: 1 1 100%; width: auto !important; }
+  .page :global(.right) { margin-left: 0; height: auto; }
+  .page :global(.show) { flex-wrap: wrap; height: auto; }
+  .tablePanel table, .tablePanel tbody, .tablePanel tr, .tablePanel td { display: block; }
+  .tablePanel thead { display: none; }
+  .tablePanel tr { padding: 10px 0; border-bottom: 1px solid var(--tm-line-2); }
+  .tablePanel tr:last-child { border-bottom: 0; }
+  .tablePanel td { display: flex; gap: 12px; padding: 3px 16px; border: 0; text-align: left; }
+  .tablePanel td::before { flex: none; width: 104px; color: var(--tm-mute); font-size: 12.5px; }
+  .tablePanel td:nth-child(1)::before { content: "Container"; }
+  .tablePanel td:nth-child(2)::before { content: "B/L"; }
+  .tablePanel td:nth-child(3)::before { content: "Biller"; }
+  .tablePanel td:nth-child(4)::before { content: "Charge lines"; }
+  .flowLinks { margin-left: 0; }
+}

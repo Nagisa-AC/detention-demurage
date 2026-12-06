@@ -1,5 +1,6 @@
 import { notFound } from "next/navigation";
 import { ELEMENT_KEYS } from "dd-core";
+import { readSentCarrier } from "../../../../dispute-sent";
 import { readReissueChoice } from "../../../../reissue";
 import type { CurrentApproval } from "../../../../billing-party";
 import { readBillingChoice, readInvoice, readQueue, withReviewDb } from "../../../../review-data";
@@ -27,10 +28,11 @@ export default async function InvoiceReviewPage({ params }: { params: Promise<{ 
     const reissue = invoice.approved ? await readReissueChoice(sql, invoice.id) : null;
     // A session from before reviewer ids can read, but its acknowledgements are empty and every write asks to sign in again.
     const state = await readReviewState(sql, invoice.id, session.sub ?? "");
-    return { invoice, queue, billing, reissue, state };
+    const sentTo = await readSentCarrier(sql, invoice.customerId, invoice.id);
+    return { invoice, queue, billing, reissue, state, sentTo };
   });
   if (loaded === null || loaded.state === null) notFound();
-  const { invoice, queue, billing, reissue, state } = loaded;
+  const { invoice, queue, billing, reissue, state, sentTo } = loaded;
   const model = screenModel(state);
   const conflicts = new Map(model.conflicts.map((conflict) => [conflict.key, conflict]));
   const elements: ScreenElement[] = ELEMENT_KEYS.flatMap((key) => {
@@ -93,6 +95,7 @@ export default async function InvoiceReviewPage({ params }: { params: Promise<{ 
         approvedNote={approvedNote(invoice.approval)}
         reissue={reissue}
         rereadNote={queue.rereadNotes[invoice.id] ?? null}
+        sentTo={sentTo}
       />
     </StaffFrame>
   );

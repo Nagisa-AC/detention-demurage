@@ -289,6 +289,93 @@ describe("carrier names on staff screens", () => {
     const none = renderToStaticMarkup(await FindingDetailPage({ params: Promise.resolve({ customerId: CUSTOMER, findingId: "finding-1" }) }));
     expect(none).not.toContain("approved-carrier");
   });
+
+  describe("finding page in the design, and the sent-carrier warning on the review screen", () => {
+    it("finding page renders with settings: the frame, the carrier, the side panels and the page viewer", async () => {
+      found.detail = {
+        ...finding({ id: "sample_line", name: "Sample Line Logistics" }),
+        inputs: [{ label: "Invoice date", detail: "2026-02-20 · page 1", value: "2026-02-20", confirmed: true }],
+      };
+      const html = markup(renderToStaticMarkup(await FindingDetailPage({ params: Promise.resolve({ customerId: CUSTOMER, findingId: "finding-1" }) })));
+      expect(html).toContain('class="tm-staff');
+      expect(html).toContain("Late invoice");
+      expect(html).toContain("100.00 USD in dispute");
+      for (const title of ["Why", "Math", "Rule", "Inputs a person confirmed"]) expect(html).toContain(`<h2>${title}</h2>`);
+      expect(html).toContain("· settings v1");
+      expect(html).toContain('<span class="pill pillGood">Confirmed</span>');
+      expect(html).toContain('aria-label="Invoice page"');
+      expect(html).toContain("Page 1 of 1");
+    });
+
+    it("finding page renders without settings: no settings version and no carrier, and still the same frame", async () => {
+      found.detail = { ...finding(null), settingsVersion: null };
+      const html = markup(renderToStaticMarkup(await FindingDetailPage({ params: Promise.resolve({ customerId: CUSTOMER, findingId: "finding-1" }) })));
+      expect(html).toContain("· no settings version");
+      expect(html).not.toContain("Current invoice carrier");
+      expect(html).toContain("No inputs on this finding.");
+      expect(html).toContain('aria-label="Invoice page"');
+    });
+
+    it("finding header after recovery: recovered in full, recovered in part, and in dispute before any money", async () => {
+      const entry = (id: string, amount: string) => ({
+        id,
+        kind: "refund_confirmed",
+        amount,
+        currency: "USD",
+        proofRef: "R1",
+        reason: null,
+        byName: "Ada",
+        at: "2026-12-05T15:00:00Z",
+        reversesId: null,
+        left: amount,
+      });
+      const view = (status: string, ledger: ReturnType<typeof entry>[]): FindingDetail["authorization"] => ({
+        state: "current",
+        status,
+        message: "",
+        authorized: { amount: "750.00", currency: "USD", byName: "Ada", at: "2026-12-05T14:00:00Z" },
+        latestAmount: null,
+        latestRunId: null,
+        sentIsCurrent: true,
+        sends: [],
+        reply: { outcome: "accepted", ref: "Reply 9", agreedAmount: "750.00", agreedCurrency: "USD", sendId: null, byName: "Ada", at: "2026-12-05T14:30:00Z" },
+        ledger,
+      });
+      const render = async (authorization: FindingDetail["authorization"]) => {
+        found.detail = { ...finding(null), amount: "750.00", timeLimit: "open", partyKind: "carrier", findingStatusId: "status-1", authorization };
+        return markup(renderToStaticMarkup(await FindingDetailPage({ params: Promise.resolve({ customerId: CUSTOMER, findingId: "finding-1" }) })));
+      };
+      const full = await render(view("realized", [entry("e1", "750.00")]));
+      expect(full).toContain('<span class="pill pillGood">750.00 USD recovered</span>');
+      expect(full).not.toContain("in dispute</span>");
+      expect(full).toContain('<span class="limits">Realized</span>');
+      expect(full).not.toContain('<span class="limits">Open');
+      const part = await render(view("realized", [entry("e1", "500.00")]));
+      expect(part).toContain('<span class="pill pillGood">500.00 of 750.00 USD recovered</span>');
+      const before = await render(view("disputed", []));
+      expect(before).toContain("750.00 USD in dispute</span>");
+      expect(before).not.toContain("recovered</span>");
+    });
+
+    it("warns on the Carrier dropdown only when a finding on the invoice was already sent, by name or by id", () => {
+      const options = partyOptions(named());
+      const warning = "Changing the carrier means sending it again.";
+      for (const approved of [false, true]) {
+        const none = renderToStaticMarkup(createElement(ReviewScreen, screen({ approved, partyOptions: options })));
+        expect(none).not.toContain(warning);
+        const byName = renderToStaticMarkup(
+          createElement(ReviewScreen, { ...screen({ approved, partyOptions: options }), sentTo: { id: "sample_line", name: "Sample Line Logistics" } }),
+        );
+        expect(byName).toContain(`A dispute was already sent to Sample Line Logistics. ${warning}`);
+        // The dropdown stays usable: the warning does not block the change.
+        expect(byName).toMatch(/<select[^>]*id="review-carrier"(?![^>]*disabled)/);
+        const byId = renderToStaticMarkup(
+          createElement(ReviewScreen, { ...screen({ approved, partyOptions: options }), sentTo: { id: "cobalt_line", name: null } }),
+        );
+        expect(byId).toContain(`A dispute was already sent to cobalt_line. ${warning}`);
+      }
+    });
+  });
 });
 
 /** The form as it opens: the config plus its contract terms from the catalog. */
