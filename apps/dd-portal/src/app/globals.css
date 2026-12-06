@@ -54,6 +54,32 @@ a { color: inherit; }
 .stand-note { margin: 14px 0 0; color: var(--tm-ink-2); font-size: 13px; line-height: 1.5; }
 .finding-status { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin-top: 6px; color: var(--tm-mute); font-size: 12.5px; }
 @media (max-width: 900px) { .detail-grid { grid-template-columns: 1fr; } }
+/* The invoice list on a narrow screen: each row stacks. Number and status on top, then from, container,
+   received and billed. Child selectors outrank the kit's `.table > tbody > tr > td`. */
+@media (max-width: 760px) {
+  table.invoice-rows thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  table.invoice-rows, table.invoice-rows tbody { display: block; width: 100%; min-width: 0; }
+  table.invoice-rows > tbody > tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "invoice status" "from from" "container container" "received billed";
+    gap: 6px 12px;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--tm-line-2);
+  }
+  table.invoice-rows > tbody > tr:last-child { border-bottom: 0; }
+  table.invoice-rows > tbody > tr > td { display: block; min-width: 0; padding: 0; border: 0; text-align: left; }
+  table.invoice-rows > tbody > tr > td:nth-child(1) { grid-area: invoice; }
+  table.invoice-rows > tbody > tr > td:nth-child(2) { grid-area: from; }
+  table.invoice-rows > tbody > tr > td:nth-child(3) { grid-area: container; }
+  table.invoice-rows > tbody > tr > td:nth-child(4) { grid-area: received; }
+  table.invoice-rows > tbody > tr > td:nth-child(5) { grid-area: billed; justify-self: end; }
+  table.invoice-rows > tbody > tr > td:nth-child(6) { grid-area: status; justify-self: end; }
+  table.invoice-rows > tbody > tr > td[colspan] { grid-column: 1 / -1; grid-row: 1; }
+  table.invoice-rows > tbody > tr > td:nth-child(3)::before { content: "Container "; color: var(--tm-mute); font-size: 12.5px; }
+  table.invoice-rows > tbody > tr > td:nth-child(4)::before { content: "Received "; color: var(--tm-mute); font-size: 12.5px; }
+  table.invoice-rows > tbody > tr > td:nth-child(5)::before { content: "Billed "; color: var(--tm-mute); font-size: 12.5px; }
+}
 .report-date { margin-top: 2px; color: var(--tm-mute); font-size: 12px; }
 .found { color: var(--tm-bad-ink); }
 .downloads { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }

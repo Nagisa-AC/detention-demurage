@@ -37,7 +37,7 @@ export function HomeView({ model }: { model: HomeModel }) {
       <StatTiles>
         <StatTile label="Invoices received" value={model.received} sub="in your account" />
         <StatTile label="Being checked" value={model.checking} sub="usually 2–3 business days" />
-        <StatTile label="Disputable" value={model.disputableLabel} sub={model.disputableNote} />
+        <StatTile label="Recovered" value={model.recoveredLabel} sub="confirmed so far" />
       </StatTiles>
       <section>
         <div className="section-head">
@@ -347,14 +347,14 @@ const invoiceColumns: readonly Column<InvoiceRow>[] = [
 ];
 
 function InvoiceTable({ label, rows, empty }: { label: string; rows: InvoiceRow[]; empty: string }) {
-  return <Table label={label} columns={invoiceColumns} rows={rows} rowKey={(row) => row.id} empty={empty} />;
+  return <Table className="invoice-rows" label={label} columns={invoiceColumns} rows={rows} rowKey={(row) => row.id} empty={empty} />;
 }
 
 const DISPUTE_STEPS: readonly { label: string; sub: string; reached: readonly string[] }[] = [
   { label: "Validated", sub: "Our team checked the finding", reached: ["Validated"] },
-  { label: "Approved", sub: "You authorized the dispute", reached: ["Approved"] },
+  { label: "Approved", sub: "The dispute was authorized", reached: ["Approved"] },
   { label: "Under dispute", sub: "Sent to the carrier", reached: ["Under dispute", "Carrier declined", "Accepted", "Closed"] },
-  { label: "Recovered", sub: "Money came back to you", reached: ["Partially recovered", "Recovered"] },
+  { label: "Recovered", sub: "Recovery confirmed", reached: ["Partially recovered", "Recovered"] },
 ];
 
 const CHECK_STEPS: readonly { label: string; sub: string; reached: readonly string[] }[] = [
@@ -436,9 +436,9 @@ function findingCaption(finding: FindingRow): string {
   const agreed = finding.amount === null || finding.currency === null ? null : formatMoney(finding.amount, finding.currency);
   switch (finding.status) {
     case "Validated":
-      return "Potential recovery. Nothing is saved until the carrier pays it back.";
+      return "Potential recovery. Nothing is counted as recovered until the recovery is confirmed.";
     case "Approved":
-      return "You approved this dispute. We haven't sent it yet.";
+      return "This dispute is approved. We haven't sent it yet.";
     case "Under dispute":
       return "Sent to the carrier. We're waiting for their answer.";
     case "Accepted":
@@ -446,9 +446,9 @@ function findingCaption(finding: FindingRow): string {
         ? `The carrier agreed. ${formatMoneyList(finding.recovered)} recovered so far.`
         : "The carrier agreed. Nothing has come back yet.";
     case "Partially recovered":
-      return agreed === null ? "Part of the money came back." : `Recovered so far, of ${agreed} agreed.`;
+      return agreed === null ? "Part of the recovery is confirmed." : `Recovered so far, of ${agreed} agreed.`;
     case "Recovered":
-      return "The money came back to you.";
+      return "Recovery confirmed.";
     case "Carrier declined":
       return "The carrier declined this dispute.";
     case "Closed":

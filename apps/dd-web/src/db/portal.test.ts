@@ -84,7 +84,7 @@ describe("portal database", () => {
       `SELECT invoice_number, status, disputable::text AS disputable FROM portal_invoice ORDER BY invoice_number`,
     );
     expect(invoices).toEqual([
-      { invoice_number: "A-CHECKED", status: "Checked", disputable: "8.00" },
+      { invoice_number: "A-CHECKED", status: "Checked", disputable: null },
       { invoice_number: "A-OPEN", status: "Being checked", disputable: null },
       { invoice_number: "A-RECEIVED", status: "Received", disputable: null },
       { invoice_number: "A-SKIP", status: "Checked", disputable: null },
@@ -185,7 +185,8 @@ describe("portal database", () => {
       world.b,
       `SELECT status, disputable::text AS disputable FROM portal_invoice WHERE invoice_number = 'B-CHECKED'`,
     );
-    expect(checked).toEqual([{ status: "Checked", disputable: "8.00" }]);
+    // The old view no longer sums findings into an invoice amount: overlapping findings would count twice.
+    expect(checked).toEqual([{ status: "Checked", disputable: null }]);
     const reports = await asCustomer(world.b, `SELECT report_number, storage_key FROM portal_report`);
     expect(reports).toEqual([{ report_number: "TMR-2026-002", storage_key: "reports/b.pdf" }]);
     const skipped = await asCustomer(world.a, `SELECT plain_text FROM portal_finding`);
@@ -291,7 +292,9 @@ describe("portal database", () => {
     expect(homeHtml).not.toContain("B-CHECKED");
     expect(homeHtml).not.toContain("B-ATTENTION");
     expect(homeHtml).not.toContain("C-FAILED");
-    expect(home.disputableLabel).toBe("$8.00");
+    // Only ledger-confirmed recovery is totalled on the Overview. No finding amounts are summed.
+    expect(home.recoveredLabel).toBe("$0.00");
+    expect(homeHtml).not.toContain("$8.00");
 
     const other = await loadInvoice(account!, "B-CHECKED");
     expect(other).toBeNull();
@@ -582,8 +585,8 @@ describe("portal database", () => {
       customerId,
       `SELECT count(*)::int AS invoices, COALESCE(sum(disputable), 0)::text AS disputable FROM portal_invoice`,
     );
-    // disputable is now the open amount of the shown findings: two findings of 8.00 on one invoice.
-    expect(summed).toEqual([{ invoices: 1, disputable: "16.00" }]);
+    // The two findings stay separate. The old view never adds them into one disputable amount.
+    expect(summed).toEqual([{ invoices: 1, disputable: "0" }]);
   });
 
   it("shows a report built the way the worker builds it to that customer only, once its run is published", async () => {

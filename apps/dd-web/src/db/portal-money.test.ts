@@ -19,7 +19,7 @@ const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../.
 const ADA = { name: "Ada", sub: "sub-ada" };
 
 type World = { customerId: string; configId: string; account: PortalAccount; invoices: string[] };
-type Seed = { invoiceId: string; statusId: string; amount: string; currency?: string; timeLimit?: string; convention?: "day0" | "day1" };
+type Seed = { invoiceId: string; statusId: string; amount: string; rule?: string; currency?: string; timeLimit?: string; convention?: "day0" | "day1" };
 type RunOptions = { publish?: boolean; policy?: boolean; doNotPursue?: string[]; failed?: boolean };
 
 /**
@@ -90,7 +90,7 @@ describe("portal money statuses", () => {
       expect.objectContaining({ title: "Free time", rule: "R3", status: "Validated", amount: "100.00", currency: "USD", page: 2, recovered: [] }),
     ]);
     expect(shown.invoices[0]).toMatchObject({ status: "Validated", recovered: [] });
-    expect(shown.totals).toEqual([{ currency: "USD", open_amount: "100.00", recovered: "0" }]);
+    expect(shown.totals).toEqual([]);
     await expectOldMatches(w);
   });
 
@@ -115,7 +115,7 @@ describe("portal money statuses", () => {
     expect(shown.findings.map((row) => row.amount)).toEqual(["30.00"]);
     expect(await findingsOf(w, second)).toEqual([]);
     expect(shown.invoices.find((row) => row.invoice_id === second)?.status).toBe("Not pursued");
-    expect((await readOld(w)).invoices.find((row) => row.disputable !== null)?.disputable).toBe("30.00");
+    expect((await readOld(w)).invoices.map((row) => row.disputable)).toEqual([null, null]);
     await expectOldMatches(w);
   });
 
@@ -197,7 +197,7 @@ describe("portal money statuses", () => {
     shown = await read(w);
     expect(shown.findings[0]).toMatchObject({ status: "Recovered", recovered: [{ currency: "USD", amount: "90.00" }] });
     expect(shown.invoices[0]).toMatchObject({ status: "Recovered" });
-    expect(shown.totals).toEqual([{ currency: "USD", open_amount: "0", recovered: "90.00" }]);
+    expect(shown.totals).toEqual([{ currency: "USD", recovered: "90.00" }]);
 
     await reverse(w, statusId, refund, "10.00");
     expect((await read(w)).findings[0]).toMatchObject({ status: "Partially recovered", recovered: [{ currency: "USD", amount: "80.00" }] });
@@ -234,7 +234,7 @@ describe("portal money statuses", () => {
     ]);
     expect(shown.invoices[0]).toMatchObject({ status: "Partially recovered", recovered: [{ currency: "USD", amount: "100.00" }] });
     // Stages of different findings are not added together: open is the 25.00 still open, recovered is 100.00.
-    expect(shown.totals).toEqual([{ currency: "USD", open_amount: "25.00", recovered: "100.00" }]);
+    expect(shown.totals).toEqual([{ currency: "USD", recovered: "100.00" }]);
   });
 
   it("shows Carrier declined, then Closed after a drop; a finding dropped before any send stays hidden", async () => {
@@ -313,8 +313,8 @@ describe("portal money statuses", () => {
     await ledger(w, euros, "credit_issued", "15.00", "EUR");
     const shown = await read(w);
     expect(shown.totals).toEqual([
-      { currency: "EUR", open_amount: "0", recovered: "15.00" },
-      { currency: "USD", open_amount: "0", recovered: "90.00" },
+      { currency: "EUR", recovered: "15.00" },
+      { currency: "USD", recovered: "90.00" },
     ]);
     expect(shown.invoices.find((row) => row.invoice_id === usd)).toMatchObject({ status: "Recovered", recovered: [{ currency: "USD", amount: "90.00" }] });
     expect(shown.invoices.find((row) => row.invoice_id === eur)).toMatchObject({
@@ -336,6 +336,141 @@ describe("portal money statuses", () => {
     expect(await withPortalMoney(a.account, (reads) => reads.invoice(inv(b, 0)))).toBeNull();
     expect(await withPortalMoney(a.account, (reads) => reads.findings(inv(b, 0)))).toEqual([]);
     expect(JSON.stringify(await read(a))).not.toContain(inv(b, 0));
+  });
+
+  it("never sums overlapping findings: R1 and R2 on one invoice, R3 and R4 on one line", async () => {
+    const w = await world("overlap");
+    const invoice = inv(w, 0);
+    const r1 = await status(w, invoice, "ln_1", "R1");
+    const r2 = await status(w, invoice, "ln_1", "R2");
+    const r3 = await status(w, invoice, "ln_2", "R3");
+    const r4 = await status(w, invoice, "ln_2", "R4");
+    const hidden = await status(w, invoice, "ln_1", "R5");
+    for (const id of [r1, r2, r3, r4]) await validate(w, id);
+    await run(w, [
+      { invoiceId: invoice, statusId: r1, amount: "111.00", rule: "R1" },
+      { invoiceId: invoice, statusId: r2, amount: "222.00", rule: "R2" },
+      { invoiceId: invoice, statusId: r3, amount: "300.00", rule: "R3" },
+      { invoiceId: invoice, statusId: r4, amount: "40.00", rule: "R4" },
+      // Overlaps R1 and R2, and staff never validated it.
+      { invoiceId: invoice, statusId: hidden, amount: "777.00", rule: "R5" },
+    ]);
+    const shown = await read(w);
+    // Each finding keeps its own amount.
+    expect(shown.findings.map((row) => [row.rule, row.amount]).sort()).toEqual([
+      ["R1", "111.00"],
+      ["R2", "222.00"],
+      ["R3", "300.00"],
+      ["R4", "40.00"],
+    ]);
+    // No invoice row, total, or old view carries a sum of them, and the unvalidated finding is nowhere.
+    expect(Object.keys(required(shown.invoices[0])).filter((key) => /amount|disputable|open/.test(key))).toEqual([]);
+    expect(shown.totals).toEqual([]);
+    const old = await readOld(w);
+    expect(old.invoices.map((row) => row.disputable)).toEqual([null]);
+    const everything = JSON.stringify({ shown, old });
+    for (const sum of ["333.00", "340.00", "673.00", "777.00", "1450.00"]) expect(everything).not.toContain(sum);
+    expect(shown.findings.some((row) => row.rule === "R5")).toBe(false);
+    expect(old.findings).toHaveLength(4);
+  });
+
+  it("shows Being checked, no unsent amount, and never No issues found once checks are stale", async () => {
+    // Stale after an eligibility change.
+    const a = await world("stale-eligibility", ["USD", "USD"]);
+    const flagged = await status(a, inv(a, 0), "ln_1");
+    await validate(a, flagged);
+    await run(a, [{ invoiceId: inv(a, 0), statusId: flagged, amount: "100.00" }]);
+    const before = await read(a);
+    expect(before.invoices.map((row) => [row.invoice_id, row.status]).sort()).toEqual(
+      [[inv(a, 0), "Validated"], [inv(a, 1), "No issues found"]].sort(),
+    );
+    await owner.query(`UPDATE "Customer" SET eligibility_revision = eligibility_revision + 1 WHERE id = $1`, [a.customerId]);
+    const stale = await read(a);
+    expect(stale.invoices.map((row) => row.status)).toEqual(["Being checked", "Being checked"]);
+    expect(stale.findings).toEqual([]);
+    expect(stale.totals).toEqual([]);
+    expect((await readOld(a)).findings).toEqual([]);
+    expect((await readOld(a)).invoices.map((row) => row.status)).toEqual(["Being checked", "Being checked"]);
+
+    // Stale after a correction to one invoice: every invoice of the customer waits for the next checks.
+    const b = await world("stale-correction", ["USD", "USD"]);
+    const other = await status(b, inv(b, 0), "ln_1");
+    await validate(b, other);
+    await run(b, [{ invoiceId: inv(b, 0), statusId: other, amount: "100.00" }]);
+    expect(
+      await recordBillingParty(sqlOf(app), {
+        invoiceId: inv(b, 1),
+        expectedRevision: Number(await revision(inv(b, 1))),
+        partyId: "cobalt_line",
+        actor: ADA.name,
+        reviewerSub: ADA.sub,
+        at: new Date().toISOString(),
+        backfill: false,
+      }),
+    ).toEqual({ ok: true });
+    const corrected = await read(b);
+    expect(corrected.invoices.map((row) => row.status)).toEqual(["Being checked", "Being checked"]);
+    expect(corrected.findings).toEqual([]);
+    expect(JSON.stringify(corrected)).not.toContain("No issues found");
+  });
+
+  it("keeps sent disputes, carrier replies, and recovery visible while checks are stale, and an approval says Being reviewed", async () => {
+    const w = await world("stale-history");
+    const sent = await sentFinding(w, "500.00");
+    const paid = await status(w, inv(w, 0), "ln_2");
+    await validate(w, paid);
+    const paidRun = await run(w, [
+      { invoiceId: inv(w, 0), statusId: sent, amount: "500.00" },
+      { invoiceId: inv(w, 0), statusId: paid, amount: "300.00" },
+    ]);
+    await approve(w, paid, paidRun);
+    await send(w, paid);
+    await accept(w, paid, "300.00");
+    await ledger(w, paid, "refund_confirmed", "300.00");
+    const waiting = await status(w, inv(w, 0), "ln_1", "R4");
+    await validate(w, waiting);
+    const lastRun = await run(w, [
+      { invoiceId: inv(w, 0), statusId: sent, amount: "500.00" },
+      { invoiceId: inv(w, 0), statusId: paid, amount: "300.00" },
+      { invoiceId: inv(w, 0), statusId: waiting, amount: "60.00", rule: "R4" },
+    ]);
+    await approve(w, waiting, lastRun);
+    expect((await read(w)).findings.find((row) => row.rule === "R4")).toMatchObject({ status: "Approved", amount: "60.00" });
+
+    await owner.query(`UPDATE "Customer" SET eligibility_revision = eligibility_revision + 1 WHERE id = $1`, [w.customerId]);
+    const stale = await read(w);
+    const byStatus = Object.fromEntries(stale.findings.map((row) => [row.status, row]));
+    expect(byStatus["Under dispute"]).toMatchObject({ amount: "500.00" });
+    expect(byStatus["Recovered"]).toMatchObject({ recovered: [{ currency: "USD", amount: "300.00" }] });
+    expect(byStatus["Approved"]).toMatchObject({ amount: null, amount_note: "being_reviewed" });
+    expect(stale.totals).toEqual([{ currency: "USD", recovered: "300.00" }]);
+    expect(stale.invoices[0]).toMatchObject({ status: "Partially recovered", recovered: [{ currency: "USD", amount: "300.00" }] });
+  });
+
+  it("returns nothing that tells a staff-recorded approval from the customer's own", async () => {
+    const w = await world("staff-source");
+    const statusId = await status(w, inv(w, 0), "ln_1");
+    await validate(w, statusId);
+    const runId = await run(w, [{ invoiceId: inv(w, 0), statusId, amount: "100.00" }]);
+    await approve(w, statusId, runId, "staff");
+    const shown = await read(w);
+    expect(shown.findings).toEqual([expect.objectContaining({ status: "Approved", amount: "100.00" })]);
+    const text = JSON.stringify(shown);
+    for (const leaked of ["staff", "customer", "Email from Harbor", ADA.name, ADA.sub]) expect(text).not.toContain(leaked);
+  });
+
+  it("shows the settings name in From, else the reviewed name printed on the invoice, never a dispute's carrier", async () => {
+    const w = await world("from-name");
+    expect((await read(w)).invoices[0]).toMatchObject({ from_name: "Sample" });
+    await sentFinding(w, "100.00");
+    expect((await read(w)).invoices[0]?.from_name).toBe("Sample");
+    const named = await insertSettingsVersion(sqlOf(app), {
+      customerId: w.customerId,
+      yaml: `${settingsYaml(w.configId)}party_names:\n  sample_line: Sample Line Logistics\n`,
+      actor: "Ada",
+    });
+    if (!named.ok) throw new Error(JSON.stringify(named.problems));
+    expect((await read(w)).invoices[0]?.from_name).toBe("Sample Line Logistics");
   });
 
   it("refuses a signed-out call: no sub, an unknown sub, or no customer on the transaction", async () => {
@@ -452,11 +587,11 @@ describe("portal money statuses", () => {
     return `sub-${w.configId}`;
   }
 
-  async function status(w: World, invoiceId: string | undefined, lineKey: string): Promise<string> {
+  async function status(w: World, invoiceId: string | undefined, lineKey: string, rule = "R3"): Promise<string> {
     return linkFinding(sqlOf(app), {
       customerId: w.customerId,
       invoiceId: required(invoiceId),
-      rule: "R3",
+      rule,
       ground: "billing_error",
       lineIds: [lineKey],
       evidence: [],
@@ -512,7 +647,7 @@ describe("portal money statuses", () => {
            customer_id, invoice_id, processing_run_id, rule, rule_version, ground, citations, line_ids, expected, actual,
            disputable_amount, currency, evidence, explain, convention, finding_status_id, time_limit, defense_only, party_kind
          )
-         SELECT $1, $2, $3, 'R3', 2, 'billing_error', '["46 CFR 541.7"]'::jsonb, to_jsonb(ARRAY[s.line_key]), 'free', 'billed',
+         SELECT $1, $2, $3, $10, 2, 'billing_error', '["46 CFR 541.7"]'::jsonb, to_jsonb(ARRAY[s.line_key]), 'free', 'billed',
                 $5::numeric, $6, '[{"field":"amount","page":2},{"field":"charged_dates","page":3}]'::jsonb,
                 $7, $8, s.id, $9, false, 'ocean_carrier'
          FROM "FindingStatus" s WHERE s.id = $4`,
@@ -526,6 +661,7 @@ describe("portal money statuses", () => {
           `Charged during free time ${seed.amount}`,
           seed.convention ?? "day1",
           seed.timeLimit ?? "open",
+          seed.rule ?? "R3",
         ],
       );
     }
@@ -541,11 +677,11 @@ describe("portal money statuses", () => {
     await transitionFinding(sqlOf(app), { customerId: w.customerId, findingStatusId: statusId, step: { to: "validated", actor: "Ada" } });
   }
 
-  async function approve(w: World, statusId: string, runId: string): Promise<void> {
+  async function approve(w: World, statusId: string, runId: string, source: "customer" | "staff" = "customer"): Promise<void> {
     await transitionFinding(sqlOf(app), {
       customerId: w.customerId,
       findingStatusId: statusId,
-      step: { to: "approved", actor: ADA.name, sub: ADA.sub, runId, source: "customer", convention: "day1", instructionNote: "Email from Harbor" },
+      step: { to: "approved", actor: ADA.name, sub: ADA.sub, runId, source, convention: "day1", instructionNote: "Email from Harbor" },
     });
   }
 
@@ -637,7 +773,7 @@ describe("portal money statuses", () => {
     return withPortalQuery(w.account.customer, async (views) => ({ invoices: await views.invoices(), findings: await views.findings() }));
   }
 
-  /** The old views show the same findings as the new reads, and only open money as disputable. */
+  /** The old views show the same findings as the new reads, and never a summed disputable amount. */
   async function expectOldMatches(w: World): Promise<void> {
     const fresh = await read(w);
     const old = await readOld(w);
@@ -651,14 +787,7 @@ describe("portal money statuses", () => {
     const sort = (rows: { invoice_number: string; plain_text: string }[]) =>
       [...rows].sort((a, b) => `${a.invoice_number}${a.plain_text}`.localeCompare(`${b.invoice_number}${b.plain_text}`));
     expect(sort(old.findings.map(({ invoice_number, title, plain_text }) => ({ invoice_number, title, plain_text })))).toEqual(sort(expected));
-    for (const row of old.invoices) {
-      if (row.disputable === null) continue;
-      const open = fresh.findings.filter(
-        (finding) =>
-          ["Validated", "Approved", "Under dispute"].includes(finding.status) && finding.amount !== null && finding.currency === row.currency,
-      );
-      expect(open.length).toBeGreaterThan(0);
-    }
+    for (const row of old.invoices) expect(row.disputable).toBeNull();
   }
 
   async function revision(invoiceId: string): Promise<string> {

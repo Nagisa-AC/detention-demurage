@@ -246,7 +246,9 @@ describe("invoice pages", () => {
     );
     expect(page).toContain("Feb 13–14 billed inside free time · Rule R3 v2 · page 2");
     expect(page).toContain('<span class="amountRowAmount">$500.00</span>');
-    expect(page).toContain("Potential recovery. Nothing is saved until the carrier pays it back.");
+    expect(page).toContain("Potential recovery. Nothing is counted as recovered until the recovery is confirmed.");
+    expect(page).toContain("The dispute was authorized");
+    expect(page).toContain("Recovery confirmed");
     expect(page).toContain('<span class="amountRowNote">Being reviewed</span>');
     expect(page).toContain('<span class="amountRowAmount">$40.00</span>');
     expect(page).toContain("Recovered so far, of $90.00 agreed.");
@@ -259,6 +261,13 @@ describe("invoice pages", () => {
     expect(page).not.toContain("Open container");
     expect(page).not.toContain("Free time</th>");
     expect(page).not.toContain("Required items");
+  });
+
+  it("never describes an approval as the customer's own", () => {
+    // Staff can record an authorization for the customer (approval_source), so the words stay neutral.
+    const page = html(createElement(InvoiceDetailView, { detail: { invoice: { ...base, status: "Approved" }, findings: [finding("Approved")] } }));
+    expect(page).toContain("This dispute is approved. We haven&#x27;t sent it yet.");
+    expect(page).not.toMatch(/You (approved|authorized)/);
   });
 
   it("leaves out what was read from an invoice that is not approved", () => {
@@ -279,11 +288,13 @@ describe("invoice pages", () => {
 describe("overview", () => {
   it("shows the three counts and the recent invoices", () => {
     const page = html(createElement(HomeView, {
-      model: { displayName: "Harbor Home Goods", received: 4, checking: 1, disputableLabel: "$500.00", disputableNote: "across 1 invoice", recent: rows },
+      model: { displayName: "Harbor Home Goods", received: 4, checking: 1, recoveredLabel: "$300.00", recent: rows },
     }));
     expect(page).toContain("Overview · Harbor Home Goods");
-    for (const label of ["Invoices received", "Being checked", "Disputable"]) expect(page).toContain(label);
-    expect(page).toContain("$500.00");
+    for (const label of ["Invoices received", "Being checked", "Recovered"]) expect(page).toContain(label);
+    expect(page).toContain("$300.00");
+    expect(page).not.toContain("Disputable");
+    expect(page).not.toMatch(/across \d+ invoices?/);
     expect(page).toContain(`href="/invoices/${base.id}"`);
     expect(page).toContain("Validated");
   });

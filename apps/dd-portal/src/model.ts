@@ -48,8 +48,7 @@ export type HomeModel = {
   displayName: string | null;
   received: number;
   checking: number;
-  disputableLabel: string;
-  disputableNote: string;
+  recoveredLabel: string;
   recent: InvoiceRow[];
 };
 
@@ -92,14 +91,13 @@ export async function loadHome(account: PortalAccount): Promise<HomeModel> {
   }));
   const profile = await withPortalQuery(account.customer, (views) => views.profile());
   const rows = invoices.map(toRow);
-  const open = rows.filter((row) => row.status === "Validated" || row.status === "Approved" || row.status === "Under dispute").length;
-  const shown = totals.filter((total) => /[1-9]/.test(total.open_amount));
+  // Only ledger-confirmed recovery is totalled. Findings can overlap, so their amounts are never added up here.
+  const shown = totals.filter((total) => /[1-9]/.test(total.recovered));
   return {
     displayName: profile?.display_name ?? null,
     received: rows.length,
     checking: rows.filter((row) => row.status === "Being checked").length,
-    disputableLabel: shown.length === 0 ? formatMoney("0.00", "USD") : shown.map((total) => formatMoney(total.open_amount, total.currency)).join(" · "),
-    disputableNote: open === 1 ? "across 1 invoice" : `across ${open} invoices`,
+    recoveredLabel: shown.length === 0 ? formatMoney("0.00", "USD") : shown.map((total) => formatMoney(total.recovered, total.currency)).join(" · "),
     recent: rows.slice(0, 6),
   };
 }

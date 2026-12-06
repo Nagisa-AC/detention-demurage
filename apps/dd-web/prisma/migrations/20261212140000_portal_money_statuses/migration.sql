@@ -124,8 +124,9 @@ AS $fn$
   SELECT jsonb_typeof(p_records->'invoice_ids') = 'array' AND (p_records->'invoice_ids') ? p_invoice::text;
 $fn$;
 
--- Checked: the latest published run covers the invoice, no newer finished run that lists it is
--- unpublished, and the latest run did not fail. The same test portal_invoice_rows used, plus money-v1.
+-- Checked: the latest published run covers the invoice, is still fresh (rules_run_is_fresh: no invoice
+-- correction, approval, or eligibility change since it ran), no newer finished run that lists it is
+-- unpublished, and the latest run did not fail. The test portal_invoice_rows used, plus money-v1 and freshness.
 CREATE FUNCTION portal_invoice_checked(p_customer uuid, p_invoice uuid) RETURNS boolean
 LANGUAGE sql
 STABLE
@@ -135,6 +136,7 @@ AS $fn$
     SELECT 1
     FROM portal_published_run(p_customer) p
     WHERE portal_run_lists(p.page_records, p_invoice) IS TRUE
+      AND rules_run_is_fresh(p_customer, p.id) IS TRUE
       AND NOT EXISTS (
         SELECT 1 FROM "ProcessingRun" newer
         WHERE newer.customer_id = p_customer
@@ -163,7 +165,8 @@ AS $fn$
   );
 $fn$;
 
--- Received, Being checked, or Checked: the stages portal_invoice_rows has always shown.
+-- Received, Being checked, or Checked: the stages portal_invoice_rows has always shown. An approved
+-- invoice that is not Checked (for example the checks went stale) is Being checked.
 CREATE FUNCTION portal_invoice_stage(p_customer uuid, p_invoice uuid) RETURNS text
 LANGUAGE sql
 STABLE
@@ -178,6 +181,7 @@ AS $fn$
         AND (r.invoice_id = i.id OR r.document_id = i.document_id OR r.kind IN ('rules', 'report'))
     )
     OR (i.unresolved IS NOT NULL AND jsonb_typeof(i.unresolved) = 'array' AND jsonb_array_length(i.unresolved) > 0)
+    OR invoice_is_approved(i.customer_id, i.id) IS TRUE
     OR EXISTS (
       SELECT 1 FROM "ProcessingRun" latest
       WHERE latest.id = (
@@ -389,6 +393,7 @@ BEGIN
     END IF;
 
     -- Validated, and an approval that cannot be shown yet: the eligible published run's own finding.
+    -- portal_invoice_checked requires the run to be fresh, so stale checks show no unsent Validated amount.
     IF label IS NULL AND v_status.status IN ('validated', 'approved') AND v_run.id IS NOT NULL
        AND portal_invoice_checked(p_customer, v_status.invoice_id) THEN
       SELECT f.id INTO v_found
@@ -441,8 +446,8 @@ $fn$;
 -- ---------------------------------------------------------------------------
 
 -- One row per invoice. status is the customer's label. stage is Received, Being checked, or Checked.
--- open_amount: the shown amounts of findings still in Validated, Approved, or Under dispute, once per
--- finding status, in the invoice's currency. recovered: per currency, once per finding status.
+-- recovered: per currency, once per finding status. There is no summed open amount: findings can
+-- overlap (R1 and R2 on one invoice, R3 and R4 on one line), and only money-v1 counted() may total them.
 CREATE FUNCTION portal_invoice_view(p_customer uuid)
 RETURNS TABLE (
   invoice_id uuid,
@@ -450,7 +455,6 @@ RETURNS TABLE (
   currency text,
   stage text,
   status text,
-  open_amount numeric,
   recovered jsonb
 )
 LANGUAGE plpgsql
@@ -540,14 +544,6 @@ BEGIN
              THEN 'Being checked'
            ELSE 'Checked'
          END)::text,
-         (
-           SELECT sum(f.amount)
-           FROM findings f
-           WHERE f.invoice_id = m.id
-             AND f.label IN ('Validated', 'Approved', 'Under dispute')
-             AND f.amount IS NOT NULL
-             AND f.currency = m.currency
-         ),
          COALESCE((
            SELECT jsonb_agg(jsonb_build_object('currency', money.currency, 'amount', money_text(money.amount)) ORDER BY money.currency)
            FROM money
@@ -629,7 +625,12 @@ BEGIN
          s.recovered,
          s.ok,
          CASE WHEN s.ok THEN i.invoice_date END,
-         CASE WHEN s.ok THEN NULLIF(btrim((SELECT config.config->'party_names'->>party.id FROM config)), '') END,
+         -- The name in settings for the approved billing party, else the reviewed name printed on this
+         -- invoice. Never a carrier a dispute was later sent to.
+         CASE WHEN s.ok THEN COALESCE(
+           NULLIF(btrim((SELECT config.config->'party_names'->>party.id FROM config)), ''),
+           NULLIF(btrim(i.billing_party), '')
+         ) END,
          CASE WHEN s.ok THEN (SELECT b.kind FROM "Biller" b WHERE b.customer_id = v_customer AND b.party_id = party.id) END,
          CASE WHEN s.ok THEN (
            SELECT e.value FROM "ElementValue" e
@@ -704,9 +705,10 @@ BEGIN
 END
 $fn$;
 
--- Account totals, per currency: the open amount of findings still in progress, and money recovered.
+-- Account totals, per currency: money recovered only. No open amount is summed here, because findings
+-- can overlap. Overlap-safe totals built on money-v1 come with the Overview.
 CREATE FUNCTION portal_money_totals(p_sub text)
-RETURNS TABLE (currency text, open_amount numeric, recovered numeric)
+RETURNS TABLE (currency text, recovered numeric)
 LANGUAGE plpgsql
 STABLE
 SECURITY DEFINER
@@ -721,23 +723,15 @@ BEGIN
   WITH findings AS (
     SELECT * FROM portal_finding_view(v_customer)
   ),
-  open_money AS (
-    SELECT f.currency, sum(f.amount) AS amount
-    FROM findings f
-    WHERE f.label IN ('Validated', 'Approved', 'Under dispute') AND f.amount IS NOT NULL
-    GROUP BY f.currency
-  ),
   back AS (
     SELECT r.currency, sum(r.amount) AS amount
     FROM findings f
     CROSS JOIN LATERAL portal_status_recovered(v_customer, f.finding_status_id) r
     GROUP BY r.currency
   )
-  SELECT c.currency::text, COALESCE(o.amount, 0), COALESCE(b.amount, 0)
-  FROM (SELECT o2.currency FROM open_money o2 UNION SELECT b2.currency FROM back b2) c
-  LEFT JOIN open_money o ON o.currency = c.currency
-  LEFT JOIN back b ON b.currency = c.currency
-  ORDER BY c.currency;
+  SELECT b.currency::text, b.amount
+  FROM back b
+  ORDER BY b.currency;
 END
 $fn$;
 
@@ -761,7 +755,7 @@ $fn$;
 -- ---------------------------------------------------------------------------
 -- The old views keep their columns for portal builds deployed before this one.
 -- They now read the same rows as the new functions, so neither shows an unvalidated finding.
--- disputable is the open amount (Validated, Approved, Under dispute), only while Checked.
+-- disputable is always null now: a sum of overlapping findings would count money twice.
 -- ---------------------------------------------------------------------------
 
 CREATE OR REPLACE FUNCTION portal_invoice_rows()
@@ -782,7 +776,7 @@ BEGIN
          i.invoice_date,
          v.currency,
          v.stage,
-         CASE WHEN v.stage = 'Checked' THEN v.open_amount END
+         NULL::numeric
   FROM portal_invoice_view(v_customer) v
   JOIN "Invoice" i ON i.id = v.invoice_id AND i.customer_id = v_customer
   ORDER BY v.invoice_number, v.invoice_id;

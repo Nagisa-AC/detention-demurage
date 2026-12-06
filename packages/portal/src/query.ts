@@ -150,7 +150,7 @@ export type PortalInvoiceFinding = {
   recovered: PortalMoney[];
 };
 
-export type PortalTotals = { currency: string; open_amount: string; recovered: string };
+export type PortalTotals = { currency: string; recovered: string };
 
 /** Money statuses for the signed-in account. Every call passes the verified sub, and the database checks it again. */
 export type PortalMoneyReads = {
@@ -200,7 +200,7 @@ export async function withPortalMoney<T>(account: PortalAccount, run: (reads: Po
       totals: async () =>
         (
           await client.query<PortalTotals>(
-            `SELECT currency, open_amount::text AS open_amount, recovered::text AS recovered FROM portal_money_totals($1)`,
+            `SELECT currency, recovered::text AS recovered FROM portal_money_totals($1)`,
             [sub],
           )
         ).rows,
