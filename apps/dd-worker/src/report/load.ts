@@ -81,6 +81,7 @@ export type PreparedReport = {
     day1: Convention;
     invoices: SourceInvoice[];
     notAudited: { invoice: string; reason: string }[];
+    coveredAt: string;
   };
 };
 
