@@ -5,6 +5,7 @@ import { Button, ListPanel, Notice, PageTitle, StatusPill } from "ui";
 import { elementStateSummary } from "../../../review-format";
 import type { BlockerTarget, ScreenField, ScreenModel } from "../../../review-screen-model";
 import { approveInvoice, markPageReviewed, setReissueLink } from "./actions";
+import type { SentCarrier } from "../../../dispute-sent";
 import type { ReissueChoice } from "../../../reissue";
 import { PdfPane } from "./pdf-pane";
 import type { AsideView } from "../../../set-aside";
@@ -67,6 +68,7 @@ export function ReviewScreen({
   reissue,
   rereadNote,
   aside,
+  sentTo = null,
 }: {
   invoiceId: string;
   customerId: string;
@@ -94,6 +96,8 @@ export function ReviewScreen({
   rereadNote: string | null;
   /** Re-read state. Null when there is nothing to show. */
   aside?: AsideView | null;
+  /** Where the invoice's latest dispute was sent. Null when no finding on it was sent. */
+  sentTo?: SentCarrier | null;
 }) {
   const [page, setPage] = useState(1);
   const firstKey = elements.find((element) => element.needsDecision)?.key ?? elements[0]?.key;
@@ -311,6 +315,7 @@ export function ReviewScreen({
         canBackfill={canBackfill}
         partyNote={partyNote}
         carrierUnconfirmed={model.carrierUnconfirmed}
+        sentTo={sentTo}
       />
     </div>
   );

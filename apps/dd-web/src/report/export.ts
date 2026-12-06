@@ -357,3 +357,39 @@ function isMissing(error: unknown): boolean {
   const record = error as { name?: string; $metadata?: { httpStatusCode?: number } };
   return record.name === "NotFound" || record.name === "NoSuchKey" || record.$metadata?.httpStatusCode === 404;
 }
+
+/**
+ * A report already built from the latest finished rules run and the current settings version, or null.
+ * The customer page warns before building another one. A report whose settings version was not recorded
+ * never matches. Read only: the export gate and the database guards are unchanged.
+ */
+export async function readSameRunExport(sql: ReviewSql, customerId: string): Promise<{ number: string; settingsVersion: number } | null> {
+  if (!isUuid(customerId)) return null;
+  const result = await sql.query<{ report_number: string; settings_version: number }>(
+    `WITH latest AS (
+       SELECT id FROM "ProcessingRun"
+       WHERE customer_id = $1::uuid AND kind = 'rules' AND finished_at IS NOT NULL
+       ORDER BY finished_at DESC, id DESC
+       LIMIT 1
+     ), current_settings AS (
+       SELECT version FROM "CustomerConfigVersion"
+       WHERE customer_id = $1::uuid
+       ORDER BY version DESC
+       LIMIT 1
+     )
+     SELECT re.report_number, re.settings_version
+     FROM "ReportExport" re
+     JOIN "ProcessingRun" named ON named.id = re.processing_run_id AND named.customer_id = re.customer_id
+     JOIN latest ON latest.id::text = CASE named.kind
+                                        WHEN 'rules' THEN named.id::text
+                                        WHEN 'report' THEN named.page_records->>'rules_run_id'
+                                      END
+     JOIN current_settings ON current_settings.version = re.settings_version
+     WHERE re.customer_id = $1::uuid
+     ORDER BY re.created_at DESC, re.sequence DESC
+     LIMIT 1`,
+    [customerId],
+  );
+  const row = result.rows[0];
+  return row === undefined ? null : { number: row.report_number, settingsVersion: row.settings_version };
+}

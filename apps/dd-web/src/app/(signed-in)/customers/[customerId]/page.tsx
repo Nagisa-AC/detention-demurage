@@ -9,16 +9,15 @@ import { withReviewDb } from "../../../../review-data";
 import { requireSession } from "../../../../session";
 import { feePercent, formatSavedAt, readCustomerSettings } from "../../../../settings";
 import { shellFrame } from "../../../../shell-frame";
-import { Shell } from "../../../../shell";
-import { exportStatus } from "../../../../report/export";
+import { StaffFrame } from "../../../../staff-frame";
+import { exportStatus, readSameRunExport } from "../../../../report/export";
 import { readPublishState } from "../../../../publish";
-import { ExportButton } from "../export-button";
-import { FindingsTable } from "../findings-table";
-import { PublishButton } from "../publish-button";
-import { RerunForm } from "../rerun-form";
+import { readWaitingInvoices } from "../../../../waiting-invoices";
+import { CustomerView } from "../customer-view";
 import { UploadForm } from "../upload-form";
 import { loadCustomerTrips } from "../../../../events";
 import { TripTable } from "../../../../events-view";
+import styles from "../customer-page.module.css";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -35,6 +34,8 @@ export default async function CustomerPage({ params }: { params: Promise<{ custo
   const recovered = await withReviewDb((sql) => readRecovered(sql, customer.id));
   const exported = await exportStatus(customer.id);
   const publication = await readPublishState(customer.id);
+  const waiting = (await withReviewDb((sql) => readWaitingInvoices(sql, customer.id, formatSavedAt))) ?? [];
+  const duplicate = (await withReviewDb((sql) => readSameRunExport(sql, customer.id))) ?? null;
   const current = customer.versions[0];
   const config = current?.config ?? null;
   const acceptsReal = config?.accepts_real_documents === true;
@@ -49,61 +50,39 @@ export default async function CustomerPage({ params }: { params: Promise<{ custo
   ].filter((part): part is string => part !== null);
 
   return (
-    <Shell session={session} active="customers" theme={frame.theme} waiting={frame.waiting}>
-      <div className="crumb">
-        <a href="/customers">Customers</a> / {customer.displayName}
-      </div>
-      <div className="title">
-        <h1>{customer.displayName}</h1>
-        <div className="meta">{meta.length === 0 ? customer.configId : meta.join(" · ")}</div>
-        <div className="actions">
-          <RerunForm customerId={customer.id} />
-          <a className="btn" href={`/customers/${customer.id}/settings`}>
-            Settings
-          </a>
-          <ExportButton customerId={customer.id} phase={exported.phase} reason={exported.reason} latest={exported.latest} />
-          <PublishButton customerId={customer.id} state={publication.state} reason={publication.reason} />
-        </div>
-      </div>
-      {checks?.status === "failed" ? (
-        <div className="banner" role="status">
-          <span>Checks failed — run again. {checks.message}</span>
-        </div>
-      ) : null}
-      {board === null ? <p className="empty">No invoices yet.</p> : <FindingsTable customerId={customer.id} board={board} recovered={recovered?.byCustomer.get(customer.id) ?? []} />}
-      <section className="panel trips-panel" aria-label="Container trips">
-        <div className="ph">
-          <h2>Container trips</h2>
-        </div>
-        <TripTable customerId={customer.id} trips={trips} />
-      </section>
-      <div className="page">
-        <section className="panel upload-panel" aria-label="Upload invoices">
-          <div className="ph">
-            <h2>Upload invoices</h2>
-          </div>
+    <StaffFrame session={session} active="customers" theme={frame.theme} waiting={frame.waiting}>
+      <CustomerView
+        customer={{ id: customer.id, displayName: customer.displayName, configId: customer.configId }}
+        meta={meta}
+        hasSettings={config !== null}
+        checksFailed={checks?.status === "failed" ? checks.message : null}
+        board={board}
+        recovered={recovered?.byCustomer.get(customer.id) ?? []}
+        waiting={waiting}
+        exported={exported}
+        publication={publication}
+        duplicate={duplicate}
+        trips={<TripTable customerId={customer.id} trips={trips} />}
+        upload={
           <UploadForm
             customers={[{ id: customer.id, displayName: customer.displayName }]}
             maxBytes={acceptsReal ? realPdfLimits().maxBytes : MAX_PDF_BYTES}
           />
-        </section>
-        <section className="panel" aria-label="Refused uploads">
-          <div className="ph">
-            <h2>Refused uploads</h2>
-          </div>
-          {refusals.length === 0 ? (
-            <p className="empty">No refused uploads.</p>
+        }
+        refusals={
+          refusals.length === 0 ? (
+            <p className={styles.empty}>No refused uploads.</p>
           ) : (
-            <ul className="history">
+            <ul className={styles.rows}>
               {refusals.map((refusal) => (
-                <li key={refusal.id}>
+                <li key={refusal.id} className={styles.row}>
                   {formatSavedAt(refusal.at)} — {refusal.label}
                 </li>
               ))}
             </ul>
-          )}
-        </section>
-      </div>
-    </Shell>
+          )
+        }
+      />
+    </StaffFrame>
   );
 }

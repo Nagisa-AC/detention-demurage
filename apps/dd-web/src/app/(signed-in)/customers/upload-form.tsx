@@ -85,6 +85,7 @@ export function UploadForm({ customers, maxBytes = MAX_PDF_BYTES }: { customers:
         uploadId: issued.value.uploadId,
         sha256,
         byteSize: bytes.byteLength,
+        fileName: file.name,
       });
       if (!confirmed.ok) {
         setMessage(confirmed.message);
