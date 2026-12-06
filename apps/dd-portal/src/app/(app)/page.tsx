@@ -5,7 +5,7 @@ import { HomeView, PageError } from "../../views";
 export default async function HomePage() {
   const account = await requireAccount();
   try {
-    const model = await loadHome(account.customer);
+    const model = await loadHome(account);
     return <HomeView model={model} />;
   } catch {
     return <PageError />;

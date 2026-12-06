@@ -1,9 +1,14 @@
 export { isPortalCustomer, resolvePortalCustomer } from "./customer";
 export type { PortalAccount, PortalCustomer, PortalLookup, PortalVerifier } from "./customer";
-export { lookupPortalCustomer, resolvePortalRequest, withPortalQuery, withPortalUploads } from "./query";
+export { isInvoiceId, lookupPortalCustomer, resolvePortalRequest, withPortalMoney, withPortalQuery, withPortalUploads } from "./query";
 export type {
   PortalFinding,
   PortalInvoice,
+  PortalInvoiceFinding,
+  PortalInvoiceSummary,
+  PortalMoney,
+  PortalMoneyReads,
+  PortalTotals,
   PortalProfile,
   PortalReport,
   PortalUploadRefusal,

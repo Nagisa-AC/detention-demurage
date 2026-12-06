@@ -46,6 +46,14 @@ a { color: inherit; }
 .finding p { margin: 2px 0 0; color: var(--tm-mute); font-size: 12.5px; line-height: 1.5; }
 
 .nowrap { white-space: nowrap; }
+.muted { color: var(--tm-mute); }
+.filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; }
+
+/* Invoice detail, drawn as P06: two columns that stack on a narrow screen. */
+.detail-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; align-items: start; }
+.stand-note { margin: 14px 0 0; color: var(--tm-ink-2); font-size: 13px; line-height: 1.5; }
+.finding-status { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin-top: 6px; color: var(--tm-mute); font-size: 12.5px; }
+@media (max-width: 900px) { .detail-grid { grid-template-columns: 1fr; } }
 .report-date { margin-top: 2px; color: var(--tm-mute); font-size: 12px; }
 .found { color: var(--tm-bad-ink); }
 .downloads { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }

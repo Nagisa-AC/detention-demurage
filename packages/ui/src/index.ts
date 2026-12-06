@@ -1,3 +1,4 @@
+export { AmountRow } from "./amount-row";
 export { Button, type ButtonVariant } from "./button";
 export { ButtonLink, type ButtonLinkProps } from "./button-link";
 export { Card } from "./card";
@@ -7,6 +8,7 @@ export { Chip, type ChipTone } from "./chip";
 export { CodeText } from "./code-text";
 export { DropZone, type DropZoneProps } from "./drop-zone";
 export { Eyebrow } from "./eyebrow";
+export { FactList, type Fact } from "./fact-list";
 export { Field, textTypes, type FieldProps, type TextType } from "./field";
 export { Gallery } from "./gallery";
 export { Header, type HeaderLink, type HeaderProps } from "./header";
