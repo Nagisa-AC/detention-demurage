@@ -1,9 +1,14 @@
+import { reviewMessage } from "./review-actions";
 import type { ReviewSql } from "./review-data";
+import type { Reviewer } from "./session";
 
-/** What the review screen shows about re-reading this invoice. */
+export const SET_ASIDE_REASON_MAX = 500;
+
+/** What the review screen shows about re-reading and setting this invoice aside. */
 export type AsideView = {
-  /** From invoice_reread_status(): eligible, replaced, pending, history, no_document. Null when the read is complete. */
+  /** From invoice_reread_status(): eligible, replaced, set_aside, pending, history, no_document. Null when the read is complete. */
   status: string | null;
+  setAside: { reason: string; by: string; at: string } | null;
   replacementId: string | null;
   /** The latest re-read's outcome: active, failed or replaced. Null when there was none. */
   lastReread: "active" | "failed" | "replaced" | null;
@@ -12,13 +17,17 @@ export type AsideView = {
 export async function readAside(sql: ReviewSql, invoiceId: string): Promise<AsideView | null> {
   const result = await sql.query<{
     status: string | null;
+    reason: string | null;
+    set_by_name: string | null;
+    set_at: Date | string | null;
     outcome: string | null;
     has_reread: boolean;
     replacement_invoice_id: string | null;
   }>(
-    `SELECT invoice_reread_status(i.id) AS status,
+    `SELECT invoice_reread_status(i.id) AS status, sa.reason, sa.set_by_name, sa.set_at,
             rr.outcome, rr.id IS NOT NULL AS has_reread, rr.replacement_invoice_id
      FROM "Invoice" i
+     LEFT JOIN "InvoiceSetAside" sa ON sa.invoice_id = i.id AND sa.undone_at IS NULL
      LEFT JOIN LATERAL (
        SELECT r.id, r.outcome, r.replacement_invoice_id FROM "InvoiceReread" r
        WHERE r.invoice_id = i.id ORDER BY r.queued_at DESC, r.id DESC LIMIT 1
@@ -30,7 +39,63 @@ export async function readAside(sql: ReviewSql, invoiceId: string): Promise<Asid
   if (row === undefined) return null;
   return {
     status: row.status,
+    setAside:
+      row.reason === null
+        ? null
+        : { reason: row.reason, by: row.set_by_name ?? "", at: row.set_at instanceof Date ? row.set_at.toISOString() : String(row.set_at ?? "") },
     replacementId: row.replacement_invoice_id,
     lastReread: !row.has_reread ? null : row.outcome === null ? "active" : row.outcome === "replaced" ? "replaced" : "failed",
   };
+}
+
+/** Sets an invoice aside through set_invoice_aside(), which checks every condition under the customer lock. */
+export async function setInvoiceAside(
+  sql: ReviewSql,
+  input: { invoiceId: string; reason: string; reviewer: Reviewer },
+): Promise<{ ok: true } | { ok: false; message: string }> {
+  const reason = input.reason.trim();
+  if (reason === "") return { ok: false, message: "Enter a reason for setting this invoice aside." };
+  if (reason.length > SET_ASIDE_REASON_MAX) return { ok: false, message: "Keep the reason to 500 characters." };
+  return write(sql, input.invoiceId, (customerId) =>
+    sql.query(`SELECT set_invoice_aside($1::uuid, $2::uuid, $3, $4, $5)`, [
+      customerId,
+      input.invoiceId,
+      reason,
+      input.reviewer.sub,
+      input.reviewer.name,
+    ]),
+  );
+}
+
+/** Undoes the current set-aside decision. The decision and its reason are kept. */
+export async function undoInvoiceAside(
+  sql: ReviewSql,
+  input: { invoiceId: string; reviewer: Reviewer },
+): Promise<{ ok: true } | { ok: false; message: string }> {
+  return write(sql, input.invoiceId, (customerId) =>
+    sql.query(`SELECT undo_invoice_aside($1::uuid, $2::uuid, $3, $4)`, [
+      customerId,
+      input.invoiceId,
+      input.reviewer.sub,
+      input.reviewer.name,
+    ]),
+  );
+}
+
+async function write(
+  sql: ReviewSql,
+  invoiceId: string,
+  run: (customerId: string) => Promise<unknown>,
+): Promise<{ ok: true } | { ok: false; message: string }> {
+  const found = await sql.query<{ customer_id: string }>(`SELECT customer_id FROM "Invoice" WHERE id = $1::uuid`, [invoiceId]);
+  const customerId = found.rows[0]?.customer_id;
+  if (customerId === undefined) return { ok: false, message: "That invoice was not found." };
+  try {
+    await run(customerId);
+    return { ok: true };
+  } catch (error) {
+    const message = reviewMessage(error);
+    if (message !== null) return { ok: false, message };
+    throw error;
+  }
 }

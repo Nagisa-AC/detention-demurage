@@ -24,7 +24,7 @@ import { describe, expect, it } from "vitest";
 import { renderReport } from "./assemble.js";
 import { clipInvoicePage, renderClip } from "./exhibits.js";
 import { sumAmounts } from "./format.js";
-import { buildReport, csvInvoiceTotals, type ConventionSource, type SourceInvoice } from "./model.js";
+import { buildReport, csvCell, csvInvoiceTotals, NOT_AUDITED_TITLE, type ConventionSource, type SourceInvoice } from "./model.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 const fixtureDir = path.join(repoRoot, "fixtures/synthetic");
@@ -234,6 +234,67 @@ describe("report export", () => {
     expect(old.csv).toContain("EXPIRED-CITE");
     expect(next.csv).toContain("OPEN-CITE");
     expect(next.csv).not.toContain("EXPIRED-CITE");
+  });
+});
+
+describe("not audited", () => {
+  const base = {
+    firmName: "Tidemark Recovery",
+    cityState: "New Haven, CT",
+    replyTo: "disputes@tidemark.example",
+    signerName: "Signer",
+    signerTitle: "Principal",
+    customerName: "Harbor Home Goods",
+    reportNumber: "TMR-2026-001",
+    runId: "8f3c1a20-6b14-4d55-9c0e-1a2b3c4d5e6f",
+    finishedAt: "2026-11-18T16:00:00.000Z",
+    feeLabel: "25%",
+    rates: [],
+    day0: storedConvention(),
+    day1: storedConvention(),
+    invoices: [{
+      number: "SYN-1",
+      carrier: "Sample",
+      container: "SLLU0000048",
+      billed: "100.00",
+      currency: "USD",
+      invoiceDate: "2026-02-25",
+      partyId: "sample_line",
+      lines: [],
+      pdf: null,
+    }],
+  };
+
+  it("lists set-aside invoices apart and keeps them out of every count, billed total and amount", () => {
+    const without = buildReport(base);
+    const withAside = buildReport({ ...base, notAudited: [{ invoice: "SYN-9", reason: "Pages are cut off" }] });
+    expect(withAside.notAudited).toEqual([{ invoice: "SYN-9", reason: "Pages are cut off" }]);
+    expect(withAside.notAuditedTitle).toBe(NOT_AUDITED_TITLE);
+    expect(withAside.notAuditedNote).not.toMatch(/no issues|\$0|0\.00|checked|approved/i);
+    expect(withAside.stats).toEqual(without.stats);
+    expect(withAside.callout).toEqual(without.callout);
+    expect(withAside.headline).toEqual(without.headline);
+    expect(withAside.rows).toEqual(without.rows);
+    expect(withAside.scope).toEqual(without.scope);
+    expect(withAside.letter).toEqual(without.letter);
+    expect(JSON.stringify([withAside.cards, withAside.scope, withAside.rows])).not.toContain("SYN-9");
+    const lines = withAside.csv.trim().split("\n");
+    const width = lines[0]?.split(",").length;
+    expect(lines.every((line) => line.split(",").length === width)).toBe(true);
+    expect(lines.at(-1)).toBe("SYN-9,,,Not audited,,,,,,Reason recorded: Pages are cut off");
+    expect(csvInvoiceTotals(withAside.csv, "in dispute (day 1)").get("SYN-9")).toBe("");
+  });
+
+  it("escapes staff text a spreadsheet would run as a formula, and leaves plain numbers alone", () => {
+    for (const value of ["=1+1", "+cmd", "-2+3", "@SUM(A1)", "\tx", "\rx"]) expect(csvCell(value).replace(/^"/, "").startsWith("'")).toBe(true);
+    expect(csvCell("-12.50")).toBe("-12.50");
+    expect(csvCell("10.00")).toBe("10.00");
+    expect(csvCell("a,b")).toBe("\"a,b\"");
+    expect(csvCell("=HYPERLINK(\"x\")")).toBe("\"'=HYPERLINK(\"\"x\"\")\"");
+    // The reason cell starts with fixed text, so a formula in it is never at the start of a cell.
+    // An invoice number that looks like a formula is escaped.
+    const report = buildReport({ ...base, notAudited: [{ invoice: "=SYN-9", reason: "=cmd|' /C calc'!A0" }] });
+    expect(report.csv.trim().split("\n").at(-1)).toBe("'=SYN-9,,,Not audited,,,,,,Reason recorded: =cmd|' /C calc'!A0");
   });
 });
 

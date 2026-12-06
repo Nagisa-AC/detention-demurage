@@ -5,7 +5,7 @@ import { Client } from "pg";
 import { CliError } from "./cli-error.js";
 
 /** Where an incomplete invoice stands, from invoice_reread_status(). */
-export type RereadStatus = "eligible" | "replaced" | "pending" | "history" | "no_document";
+export type RereadStatus = "eligible" | "replaced" | "set_aside" | "pending" | "history" | "no_document";
 
 export type RereadRow = {
   customerId: string;
@@ -38,6 +38,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const SECTIONS: { status: RereadStatus; title: string }[] = [
   { status: "eligible", title: "Eligible for a re-read" },
+  { status: "set_aside", title: "Already set aside" },
   { status: "replaced", title: "Already replaced" },
   { status: "pending", title: "Re-read pending or active" },
   { status: "no_document", title: "No source document" },

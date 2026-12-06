@@ -8,20 +8,25 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runReread, type RereadDb } from "../../dd-cli/src/reread-command";
 import { claimNext, finishRun, requeueRun, REREAD_RUN, type ClaimedExtract } from "../../dd-worker/src/queue";
 import { assembleRead } from "../../dd-worker/src/read";
+import { runReport } from "../../dd-worker/src/report/run";
 import { pagesFromFixture, textOf } from "../../dd-worker/src/synthetic-pages";
 import { appDatabaseUrl, testDatabaseUrl } from "./db/guard";
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./db/test-role";
+import { enqueueReport, readExportView } from "./report/export";
 import { readQueue, recordBillingParty, type ReviewSql } from "./review-data";
 import { runCustomerChecks } from "./rules-run";
+import { setInvoiceAside, undoInvoiceAside } from "./set-aside";
 import { insertSettingsVersion } from "./settings";
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = path.resolve(webRoot, "../..");
 const ADA = { name: "Ada", sub: "sub-ada" };
+const CLEAN_PDF = new Uint8Array(fs.readFileSync(path.join(repoRoot, "fixtures/synthetic/clean.pdf")));
+const CHANGED = "An invoice was approved, set aside or replaced after the export was queued. Export again.";
 
 type World = { customerId: string; version: number };
 
-describe("re-read and replacement", () => {
+describe("re-read and set aside", () => {
   let ownerUrl = "";
   let owner: Client;
   let app: Client;
@@ -68,6 +73,8 @@ describe("re-read and replacement", () => {
       await owner.query(`ALTER TABLE "Invoice" ENABLE TRIGGER USER`);
       const withFinding = await incomplete(world, await document(world));
       await insertFinding(world, withFinding);
+      const aside = await incomplete(world, await document(world));
+      expect(await setInvoiceAside(sqlOf(app), { invoiceId: aside, reason: "Pages are cut off", reviewer: ADA })).toEqual({ ok: true });
       const pending = await incomplete(world, await document(world));
       await queue(world, pending);
       // A complete read with ordinary blockers (pages not marked, carrier not chosen) is not eligible.
@@ -83,12 +90,14 @@ describe("re-read and replacement", () => {
       expect(statuses.get(noDocument)).toBe("no_document");
       expect(statuses.get(approvedOnce)).toBe("history");
       expect(statuses.get(withFinding)).toBe("history");
+      expect(statuses.get(aside)).toBe("set_aside");
       expect(statuses.get(pending)).toBe("pending");
       expect(statuses.has(ordinary)).toBe(false);
       expect(out.text).toContain("Dry run. Nothing was changed.");
       expect(out.text).toContain("Eligible for a re-read: 1");
+      expect(out.text).toContain("Already set aside: 1");
       // Every listed invoice line carries its UUID.
-      for (const id of [eligible, noDocument, approvedOnce, withFinding, pending]) expect(out.text).toContain(`(${id})`);
+      for (const id of [eligible, aside, noDocument, approvedOnce, withFinding, pending]) expect(out.text).toContain(`(${id})`);
       expect(out.text).toContain("Re-read pending or active: 1");
       expect(out.text).toContain("No source document: 1");
       expect(out.text).toContain("Excluded: approval, finding or money history: 2");
@@ -147,13 +156,13 @@ describe("re-read and replacement", () => {
       expect(link.rows[0]?.outcome).toBe("replaced");
       expect(replacement).not.toBe(original);
       expect(await originalState(original)).toEqual(before);
-      const replaced = await owner.query<{ replaced: boolean; approved: boolean; incomplete: boolean; doc: string }>(
-        `SELECT invoice_replaced($1) AS replaced,
+      const replaced = await owner.query<{ replaced: boolean; state: string; approved: boolean; incomplete: boolean; doc: string }>(
+        `SELECT invoice_replaced($1) AS replaced, invoice_export_state($2, $1) AS state,
                 invoice_is_approved($2, $3) AS approved, invoice_read_incomplete($3) AS incomplete,
                 (SELECT document_id::text FROM "Invoice" WHERE id = $3) AS doc`,
         [original, world.customerId, replacement],
       );
-      expect(replaced.rows[0]).toEqual({ replaced: true, approved: false, incomplete: false, doc: documentId });
+      expect(replaced.rows[0]).toEqual({ replaced: true, state: "replaced", approved: false, incomplete: false, doc: documentId });
       // The replacement starts unapproved with no approval columns and fresh verification.
       const fresh = await owner.query<{ approved_revision: string | null; approved_event_id: string | null; acks: number }>(
         `SELECT approved_revision, approved_event_id,
@@ -168,8 +177,9 @@ describe("re-read and replacement", () => {
       );
       expect(run.rows[0]).toEqual({ invoice_id: replacement, finished: true });
 
-      // A replaced invoice cannot be approved or re-read, and leaves the staff lists.
+      // A replaced invoice cannot be approved, set aside or re-read, and leaves the staff lists.
       await expect(forceApproval(original)).rejects.toThrow(/replaced by a new read/);
+      await expect(setAside(original)).resolves.toEqual({ ok: false, message: "This invoice was replaced by a new read. It cannot be set aside." });
       await expect(queue(world, original)).rejects.toThrow(/cannot be re-read \(replaced\)/);
       const queueView = await readQueue(sqlOf(app));
       expect(queueView.invoices.map((row) => row.id)).not.toContain(original);
@@ -193,7 +203,7 @@ describe("re-read and replacement", () => {
       expect(findings.rows.filter((row) => row.rule === "R5")).toEqual([]);
     });
 
-    it("leaves the original as it was when the re-read fails, and shows staff the failure", async () => {
+    it("leaves the original as it was when the re-read fails, so staff can set it aside", async () => {
       const world = await customer("failed");
       const original = await incomplete(world, await document(world));
       const before = await originalState(original);
@@ -214,7 +224,8 @@ describe("re-read and replacement", () => {
       expect(await originalState(original)).toEqual(before);
       expect((await statusesOf(world.customerId)).get(original)).toBe("eligible");
       const queueView = await readQueue(sqlOf(app));
-      expect(queueView.invoices.find((row) => row.id === original)?.note).toBe("A re-read failed. The stored read is still incomplete.");
+      expect(queueView.invoices.find((row) => row.id === original)?.note).toBe("A re-read failed. If it still can't be read, set it aside.");
+      expect(await setAside(original)).toEqual({ ok: true });
     });
 
     it("binds the replacement to the invoice this exact leased run stored", async () => {
@@ -411,6 +422,144 @@ describe("re-read and replacement", () => {
     });
   });
 
+  describe("set aside", () => {
+    it("needs a reason and a staff actor, is audited, blocks approval and re-read, and can be undone", async () => {
+      const world = await customer("aside");
+      const invoiceId = await incomplete(world, await document(world));
+      expect(await setInvoiceAside(sqlOf(app), { invoiceId, reason: "   ", reviewer: ADA })).toEqual({
+        ok: false,
+        message: "Enter a reason for setting this invoice aside.",
+      });
+      await expect(app.query(`SELECT set_invoice_aside($1, $2, '', $3, $4)`, [world.customerId, invoiceId, ADA.sub, ADA.name])).rejects.toThrow(/Enter a reason/);
+      await expect(app.query(`SELECT set_invoice_aside($1, $2, $3, $4, $5)`, [world.customerId, invoiceId, "x".repeat(501), ADA.sub, ADA.name])).rejects.toThrow(/500 characters/);
+      await expect(app.query(`SELECT set_invoice_aside($1, $2, 'r', '', '')`, [world.customerId, invoiceId])).rejects.toThrow(/needs a name/);
+      const other = await customer("aside-other");
+      await expect(app.query(`SELECT set_invoice_aside($1, $2, 'r', $3, $4)`, [other.customerId, invoiceId, ADA.sub, ADA.name])).rejects.toThrow(/not found/);
+      await expect(app.query(`INSERT INTO "InvoiceSetAside" (customer_id, invoice_id, reason, set_by_sub, set_by_name, set_event_id) VALUES ($1, $2, 'r', 's', 'n', gen_random_uuid())`, [world.customerId, invoiceId])).rejects.toThrow(/permission denied/);
+
+      expect(await setAside(invoiceId, "Scanned upside down")).toEqual({ ok: true });
+      expect(await setAside(invoiceId)).toEqual({ ok: false, message: "This invoice is already set aside." });
+      await expect(forceApproval(invoiceId)).rejects.toThrow(/set aside/);
+      await expect(queue(world, invoiceId)).rejects.toThrow(/cannot be re-read \(set_aside\)/);
+      const queueView = await readQueue(sqlOf(app));
+      expect(queueView.aside.find((row) => row.id === invoiceId)).toMatchObject({ kind: "set_aside", reason: "Scanned upside down" });
+      expect(queueView.invoices.map((row) => row.id)).not.toContain(invoiceId);
+
+      expect(await undoInvoiceAside(sqlOf(app), { invoiceId, reviewer: ADA })).toEqual({ ok: true });
+      const kept = await owner.query<{ reason: string; undone: boolean }>(
+        `SELECT reason, undone_at IS NOT NULL AS undone FROM "InvoiceSetAside" WHERE invoice_id = $1`,
+        [invoiceId],
+      );
+      expect(kept.rows).toEqual([{ reason: "Scanned upside down", undone: true }]);
+      await expect(owner.query(`UPDATE "InvoiceSetAside" SET reason = 'changed' WHERE invoice_id = $1`, [invoiceId])).rejects.toThrow(/is kept/);
+      const audit = await owner.query<{ action: string; actor: string }>(
+        `SELECT action, actor FROM "AuditEvent" WHERE customer_id = $1 AND action LIKE 'invoice_set_aside%' ORDER BY at, id`,
+        [world.customerId],
+      );
+      expect(audit.rows).toEqual([
+        { action: "invoice_set_aside", actor: "Ada" },
+        { action: "invoice_set_aside_undone", actor: "Ada" },
+      ]);
+      // Undone, it can be re-read again.
+      await queue(world, invoiceId);
+    });
+
+    it("is refused during an active re-read, for a complete read, and for an invoice with history", async () => {
+      const world = await customer("aside-refused");
+      const reading = await incomplete(world, await document(world));
+      await queue(world, reading);
+      expect(await setAside(reading)).toEqual({ ok: false, message: "A re-read of this invoice is still running. Wait for it to finish." });
+      const readable = await complete(world, await document(world));
+      expect(await setAside(readable)).toEqual({ ok: false, message: "Only an invoice whose stored read is incomplete can be set aside." });
+      const withHistory = await incomplete(world, await document(world));
+      await insertFinding(world, withHistory);
+      expect(await setAside(withHistory)).toEqual({
+        ok: false,
+        message: "This invoice has approval, finding or money history. It cannot be set aside.",
+      });
+    });
+  });
+
+  describe("export gate and report", () => {
+    it("passes with a set-aside invoice, lists it as Not audited, and blocks for an ordinary unapproved invoice", async () => {
+      const world = await customer("export");
+      const approved = await complete(world, await document(world));
+      await approve(world, approved);
+      const unreadable = await incomplete(world, await document(world));
+      await runCustomerChecks(sqlOf(app), world.customerId);
+      expect((await readExportView(sqlOf(app), world.customerId)).reason).toBe("An invoice is not approved.");
+      expect(await setAside(unreadable, "=HYPERLINK(\"http://x\")")).toEqual({ ok: true });
+      expect(await readExportView(sqlOf(app), world.customerId)).toMatchObject({ phase: "ready", reason: null });
+
+      // A replacement awaiting approval blocks, the same as any unapproved invoice.
+      const ordinary = await complete(world, await document(world), "arithmetic");
+      expect((await readExportView(sqlOf(app), world.customerId)).reason).toBe("An invoice is not approved.");
+      await approve(world, ordinary);
+      await runCustomerChecks(sqlOf(app), world.customerId);
+      expect(await readExportView(sqlOf(app), world.customerId)).toMatchObject({ phase: "ready", reason: null });
+
+      const puts = await exportReport(world);
+      expect(puts.failed).toBeNull();
+      const issued = await owner.query<{ not_audited: unknown }>(`SELECT not_audited FROM "ReportExport" WHERE customer_id = $1`, [world.customerId]);
+      expect(issued.rows[0]?.not_audited).toEqual([
+        expect.objectContaining({ invoice_id: unreadable, invoice_number: await numberOf(unreadable), reason: "=HYPERLINK(\"http://x\")" }),
+      ]);
+      const lines = puts.csv.trim().split("\n");
+      const header = lines[0]?.split(",") ?? [];
+      expect(header.at(-1)).toBe("note");
+      const row = lines.find((line) => line.includes("Not audited")) ?? "";
+      expect(row).toBe(`${await numberOf(unreadable)},,,Not audited,,,,,,"Reason recorded: =HYPERLINK(""http://x"")"`);
+      // The set-aside invoice's PDF was never downloaded.
+      expect(puts.downloads).toEqual(2);
+    });
+
+    it("still blocks when every invoice is set aside", async () => {
+      const world = await customer("all-aside");
+      const unreadable = await incomplete(world, await document(world));
+      expect(await setAside(unreadable)).toEqual({ ok: true });
+      // With nothing approved the checks cannot succeed either; the gate unit test covers the sentence.
+      await runCustomerChecks(sqlOf(app), world.customerId);
+      const view = await readExportView(sqlOf(app), world.customerId);
+      expect(view.phase).toBe("blocked");
+      expect(view.reason).not.toBeNull();
+    });
+
+    it("refuses a queued report when a set-aside decision is undone or changes during preparation, but not for a new upload", async () => {
+      const world = await customer("consistency");
+      const approved = await complete(world, await document(world));
+      await approve(world, approved);
+      const unreadable = await incomplete(world, await document(world));
+      expect(await setAside(unreadable)).toEqual({ ok: true });
+      await runCustomerChecks(sqlOf(app), world.customerId);
+
+      // Undone after queueing: refused.
+      const undone = await exportReport(world, async () => {
+        await undoInvoiceAside(sqlOf(app), { invoiceId: unreadable, reviewer: ADA });
+      }, "queued");
+      expect(undone.failed).toBe(CHANGED);
+
+      // Changed while the report is being prepared (undone and set aside again: a new decision): refused.
+      expect(await setAside(unreadable, "Second reason")).toEqual({ ok: true });
+      const during = await exportReport(world, async () => {
+        await undoInvoiceAside(sqlOf(app), { invoiceId: unreadable, reviewer: ADA });
+        expect(await setAside(unreadable, "Third reason")).toEqual({ ok: true });
+      }, "preparing");
+      expect(during.failed).toBe(CHANGED);
+
+      // A new upload and a new unapproved invoice after queueing do not refuse the build.
+      const upload = await exportReport(world, async () => {
+        await document(world);
+        await complete(world, await document(world));
+      }, "queued");
+      expect(upload.failed).toBeNull();
+      const issued = await owner.query<{ reasons: string[] }>(
+        `SELECT array_agg(item->>'reason') AS reasons FROM "ReportExport", jsonb_array_elements(not_audited) item WHERE customer_id = $1`,
+        [world.customerId],
+      );
+      expect(issued.rows[0]?.reasons).toEqual(["Third reason"]);
+    });
+  });
+
   // ---------------------------------------------------------------------------
 
   async function customer(name: string): Promise<World> {
@@ -486,6 +635,15 @@ describe("re-read and replacement", () => {
   async function revision(invoiceId: string): Promise<string> {
     const row = await owner.query<{ value: string }>(`SELECT review_revision::text AS value FROM "Invoice" WHERE id = $1`, [invoiceId]);
     return required(row.rows[0]?.value);
+  }
+
+  async function numberOf(invoiceId: string): Promise<string> {
+    const row = await owner.query<{ value: string }>(`SELECT invoice_number AS value FROM "Invoice" WHERE id = $1`, [invoiceId]);
+    return required(row.rows[0]?.value);
+  }
+
+  async function setAside(invoiceId: string, reason = "Cannot be read") {
+    return setInvoiceAside(sqlOf(app), { invoiceId, reason, reviewer: ADA });
   }
 
   async function queue(world: World, invoiceId: string): Promise<string> {
@@ -573,7 +731,7 @@ describe("re-read and replacement", () => {
 
   /** Tables a dry run could touch, as counts and a checksum of their rows. */
   async function snapshot(): Promise<unknown> {
-    const tables = ["Invoice", "ProcessingRun", "InvoiceReread", "AuditEvent", "ElementValue", "ChargeLine"];
+    const tables = ["Invoice", "ProcessingRun", "InvoiceReread", "InvoiceSetAside", "AuditEvent", "ElementValue", "ChargeLine"];
     const out: Record<string, string> = {};
     for (const table of tables) {
       const row = await owner.query<{ digest: string }>(
@@ -597,6 +755,49 @@ describe("re-read and replacement", () => {
     return row.rows[0]?.state;
   }
 
+  /**
+   * Queues an export the way the export button does and runs the worker job.
+   * `during` runs after queueing ("queued") or inside the PDF download ("preparing").
+   */
+  async function exportReport(
+    world: World,
+    during: (() => Promise<void>) | null = null,
+    when: "queued" | "preparing" = "queued",
+  ): Promise<{ failed: string | null; csv: string; downloads: number }> {
+    expect(await enqueueReport(sqlOf(app), { customerId: world.customerId, actor: "Ada" })).toEqual({ ok: true });
+    if (during !== null && when === "queued") await during();
+    const token = randomUUID();
+    const run = await owner.query<{ id: string }>(
+      `UPDATE "ProcessingRun" SET attempts = 1, lease_token = $2, leased_at = now()
+       WHERE customer_id = $1 AND kind = 'report' AND finished_at IS NULL RETURNING id`,
+      [world.customerId, token],
+    );
+    const id = required(run.rows[0]?.id);
+    let csv = "";
+    let downloads = 0;
+    let ran = false;
+    await runReport({
+      pool,
+      claimed: { kind: "report", id, customerId: world.customerId, attempts: 1, leaseToken: token },
+      download: async () => {
+        downloads += 1;
+        if (during !== null && when === "preparing" && !ran) {
+          ran = true;
+          await during();
+        }
+        return CLEAN_PDF;
+      },
+      put: async (key, body) => {
+        if (key.endsWith(".csv")) csv = new TextDecoder().decode(body);
+      },
+    });
+    const done = await owner.query<{ page_records: { failed?: boolean; reason?: string } }>(
+      `SELECT page_records FROM "ProcessingRun" WHERE id = $1`,
+      [id],
+    );
+    const records = done.rows[0]?.page_records;
+    return { failed: records?.failed === true ? (records.reason ?? "failed") : null, csv, downloads };
+  }
 });
 
 // ---------------------------------------------------------------------------

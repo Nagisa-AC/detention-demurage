@@ -7,6 +7,7 @@ export const REPORT_FAILURES = {
   large: "This report is too large to build at once.",
   money: RUN_CHECKS_FOR_MONEY,
   stale: "Checks have not run on every approved invoice. Run checks again.",
+  changed: "An invoice was approved, set aside or replaced after the export was queued. Export again.",
 } as const;
 
 export type ReportFailure = keyof typeof REPORT_FAILURES;

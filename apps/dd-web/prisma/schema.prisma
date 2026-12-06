@@ -735,6 +735,8 @@ model ReportExport {
   csvSha256        String   @map("csv_sha256") @db.Char(64)
   pdfKey           String   @map("pdf_key")
   csvKey           String   @map("csv_key")
+  /// The exact Not audited list issued with this report: set-aside invoices and their reasons.
+  notAudited       Json     @default("[]") @map("not_audited") @db.JsonB
   createdBy        String   @map("created_by")
   createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
@@ -1009,4 +1011,24 @@ model InvoiceReread {
 
   @@index([customerId])
   @@map("InvoiceReread")
+}
+
+/// A staff decision to leave an unreadable invoice out of the audit. Written only by
+/// set_invoice_aside and undo_invoice_aside. Undo keeps the row and its reason.
+model InvoiceSetAside {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId    String    @map("customer_id") @db.Uuid
+  invoiceId     String    @map("invoice_id") @db.Uuid
+  reason        String
+  setBySub      String    @map("set_by_sub")
+  setByName     String    @map("set_by_name")
+  setAt         DateTime  @default(now()) @map("set_at") @db.Timestamptz(6)
+  setEventId    String    @map("set_event_id") @db.Uuid
+  undoneBySub   String?   @map("undone_by_sub")
+  undoneByName  String?   @map("undone_by_name")
+  undoneAt      DateTime? @map("undone_at") @db.Timestamptz(6)
+  undoneEventId String?   @map("undone_event_id") @db.Uuid
+
+  @@index([customerId])
+  @@map("InvoiceSetAside")
 }

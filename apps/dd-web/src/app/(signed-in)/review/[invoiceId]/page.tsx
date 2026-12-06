@@ -64,7 +64,9 @@ export default async function InvoiceReviewPage({ params }: { params: Promise<{ 
     ? "Approved"
     : aside?.status === "replaced"
       ? "Replaced"
-      : index === -1
+      : aside?.setAside != null
+        ? "Set aside"
+        : index === -1
       ? "Review queue"
       : `${index + 1} of ${queue.invoices.length}`;
   const totalDue = invoice.rows.find((row) => row.elementKey === "total_due");
@@ -97,7 +99,7 @@ export default async function InvoiceReviewPage({ params }: { params: Promise<{ 
         approvedNote={approvedNote(invoice.approval)}
         reissue={reissue}
         rereadNote={queue.rereadNotes[invoice.id] ?? null}
-        aside={aside === null || aside.status === null ? null : aside}
+        aside={aside === null || (aside.status === null && aside.setAside === null) ? null : aside}
       />
     </StaffFrame>
   );

@@ -92,7 +92,7 @@ export function ReviewScreen({
   approvedNote: string | null;
   reissue: ReissueChoice | null;
   rereadNote: string | null;
-  /** Re-read state. Null when there is nothing to show. */
+  /** Re-read and set-aside state. Null when there is nothing to show. */
   aside?: AsideView | null;
 }) {
   const [page, setPage] = useState(1);
@@ -200,7 +200,7 @@ export function ReviewScreen({
           {rereadNote}
         </Notice>
       )}
-      {aside === null || aside === undefined ? null : <AsidePanel aside={aside} />}
+      {aside === null || aside === undefined ? null : <AsidePanel invoiceId={invoiceId} aside={aside} onMessage={setMessage} />}
       <div className={styles.grid}>
         <div className={styles.pdfCol} id={PANEL_IDS.pdf} tabIndex={-1} aria-label="Invoice pages">
           <PdfPane

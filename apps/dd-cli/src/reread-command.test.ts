@@ -65,7 +65,7 @@ describe("dd reread", () => {
   });
 
   it("queues only eligible invoices for one customer, and asks before --all", async () => {
-    const one = await run(["--customer", customerId], ["eligible", "replaced", "pending"]);
+    const one = await run(["--customer", customerId], ["eligible", "set_aside", "pending"]);
     expect(one.queued).toEqual([[customerId, "inv-0", "cli:ops"]]);
     expect(one.out).toContain("Queued 1 re-read.");
     const declined = await run(["--all"], ["eligible"], false);

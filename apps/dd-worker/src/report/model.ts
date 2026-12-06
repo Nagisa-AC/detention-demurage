@@ -153,6 +153,10 @@ export type ReportBuild = {
   method: string;
   limitsTitle: string;
   limits: string;
+  /** Set-aside invoices. Never counted, totaled or described as checked. Empty when there are none. */
+  notAudited: { invoice: string; reason: string }[];
+  notAuditedTitle: string;
+  notAuditedNote: string;
   csv: string;
 };
 
@@ -180,7 +184,10 @@ export function buildReport(input: {
   day0: ConventionSource;
   day1: ConventionSource;
   invoices: readonly SourceInvoice[];
+  /** Invoices staff set aside, with the recorded reason. They are not in `invoices` or any total. */
+  notAudited?: readonly { invoice: string; reason: string }[];
 }): ReportBuild {
+  const notAudited = [...(input.notAudited ?? [])].sort((left, right) => left.invoice.localeCompare(right.invoice));
   const day0 = policyFindings(input.day0, input.timeLimitPolicy);
   const day1 = policyFindings(input.day1, input.timeLimitPolicy);
   const finishedAt = new Date(input.finishedAt);
@@ -405,10 +412,14 @@ export function buildReport(input: {
     method: methodParagraph(),
     limitsTitle: "Limitations",
     limits: limitationsParagraph(),
+    notAudited,
+    notAuditedTitle: NOT_AUDITED_TITLE,
+    notAuditedNote: NOT_AUDITED_NOTE,
     csv: csvFrom({
       day0,
       day1,
       invoices: input.invoices,
+      notAudited,
       findings: chosen.findings.filter((finding) => {
         const amount = chosenAmount.get(finding.invoiceNumber);
         return amount !== undefined && !amount.doNotPursue && amount.supersededBy === "" && cents(amount.disputable) > 0;
@@ -430,6 +441,7 @@ export function csvFrom(input: {
   day1: ConventionSource;
   invoices: readonly SourceInvoice[];
   findings: readonly ReportFindingSource[];
+  notAudited?: readonly { invoice: string; reason: string }[];
 }): string {
   const invoices = new Map(input.invoices.map((invoice) => [invoice.number, invoice]));
   const day0 = new Map(input.day0.invoices.map((invoice) => [invoice.number, invoice]));
@@ -444,6 +456,7 @@ export function csvFrom(input: {
     "in dispute (day 1)",
     "in dispute (day 0)",
     "invoice date",
+    "note",
   ];
   const lines = [header.join(",")];
   const ordered = [...input.findings].sort((left, right) => left.invoiceNumber.localeCompare(right.invoiceNumber) || left.rule.localeCompare(right.rule));
@@ -463,8 +476,13 @@ export function csvFrom(input: {
         stored1?.disputable ?? "",
         stored0?.disputable ?? "",
         invoice?.invoiceDate ?? "",
+        "",
       ].map(csvCell).join(","),
     );
+  }
+  // Not audited rows have no amounts: blank, never 0.00.
+  for (const item of input.notAudited ?? []) {
+    lines.push([item.invoice, "", "", NOT_AUDITED_TITLE, "", "", "", "", "", `Reason recorded: ${item.reason}`].map(csvCell).join(","));
   }
   return `${lines.join("\n")}\n`;
 }
@@ -626,9 +644,18 @@ function bandsFor(
   return input.rates.find((rate) => rate.partyId === partyId)?.bands ?? [];
 }
 
-function csvCell(value: string): string {
-  if (/[",\n]/.test(value)) return `"${value.replaceAll("\"", "\"\"")}"`;
-  return value;
+export const NOT_AUDITED_TITLE = "Not audited";
+export const NOT_AUDITED_NOTE =
+  "We could not read these invoices reliably, so we did not audit them. They are not included in the invoice counts, billed totals or amounts in dispute in this report, and this report makes no finding about them either way.";
+
+/**
+ * One CSV cell. A value a spreadsheet would run as a formula (=, +, -, @, tab or carriage return
+ * first) gets a leading apostrophe, unless it is a plain number such as -12.50.
+ */
+export function csvCell(value: string): string {
+  const safe = /^[=+\-@\t\r]/.test(value) && !/^-?\d+(?:\.\d+)?$/.test(value) ? `'${value}` : value;
+  if (/[",\n\r]/.test(safe)) return `"${safe.replaceAll("\"", "\"\"")}"`;
+  return safe;
 }
 
 export function csvInvoiceTotals(csv: string, column: "in dispute (day 1)" | "in dispute (day 0)"): Map<string, string> {
