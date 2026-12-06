@@ -160,7 +160,7 @@ export function dryRunReport(rows: readonly RereadRow[]): string {
     const listed = rows.filter((row) => row.status === section.status);
     out.push(`${section.title}: ${listed.length}`);
     for (const row of listed) {
-      out.push(`  ${row.customer} (${row.customerId})  invoice ${row.invoiceNumber}  document ${row.documentId}  pages ${row.pageCount}`);
+      out.push(`  ${row.customer} (${row.customerId})  invoice ${row.invoiceNumber} (${row.invoiceId})  document ${row.documentId}  pages ${row.pageCount}`);
     }
     out.push("");
   }

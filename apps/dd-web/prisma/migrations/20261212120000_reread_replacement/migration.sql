@@ -166,19 +166,34 @@ CREATE TRIGGER invoice_approval_scope_guard
   BEFORE UPDATE OF approved_revision, approved_event_id ON "Invoice"
   FOR EACH ROW EXECUTE FUNCTION invoice_approval_scope_guard();
 
--- A re-read run can point at an invoice only once its replacement link names that invoice.
--- An older worker that finishes a re-read run without the link is refused, so it cannot store an unlinked copy.
+-- Guards a re-read run against direct writes, in both directions:
+-- * Before it finishes, its invoice_id can only be set to the replacement its re-read names, in the
+--   same update that finishes the run (complete_reread does both). An older worker that stores an
+--   unlinked copy is refused.
+-- * Once it has finished, the run cannot be changed: its invoice_id cannot be cleared or moved, and
+--   it cannot be reopened.
 CREATE FUNCTION reread_run_guard() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog, public
 AS $$
+DECLARE
+  v_row "InvoiceReread"%ROWTYPE;
 BEGIN
-  IF NEW.invoice_id IS NOT NULL AND NEW.invoice_id IS DISTINCT FROM OLD.invoice_id
-     AND EXISTS (SELECT 1 FROM "InvoiceReread" r WHERE r.run_id = NEW.id)
-     AND NOT EXISTS (
-       SELECT 1 FROM "InvoiceReread" r
-       WHERE r.run_id = NEW.id AND r.outcome = 'replaced' AND r.replacement_invoice_id = NEW.invoice_id
-     ) THEN
+  SELECT * INTO v_row FROM "InvoiceReread" WHERE run_id = OLD.id;
+  IF NOT FOUND THEN
+    RETURN NEW;
+  END IF;
+  IF OLD.finished_at IS NOT NULL THEN
+    IF NEW IS DISTINCT FROM OLD THEN
+      RAISE EXCEPTION 'A finished re-read run cannot be changed.';
+    END IF;
+    RETURN NEW;
+  END IF;
+  -- NULL fails closed: an unsettled re-read never allows a link.
+  IF NEW.invoice_id IS DISTINCT FROM OLD.invoice_id
+     AND (v_row.outcome IS NOT DISTINCT FROM 'replaced'
+          AND NEW.invoice_id IS NOT DISTINCT FROM v_row.replacement_invoice_id
+          AND NEW.finished_at IS NOT NULL) IS NOT TRUE THEN
     RAISE EXCEPTION 'A re-read run is linked only through its replacement.';
   END IF;
   RETURN NEW;
@@ -186,8 +201,49 @@ END;
 $$;
 
 CREATE TRIGGER reread_run_guard
-  BEFORE UPDATE OF invoice_id ON "ProcessingRun"
+  BEFORE UPDATE ON "ProcessingRun"
   FOR EACH ROW EXECUTE FUNCTION reread_run_guard();
+
+-- Checked at commit when a re-read is settled: its run has finished, a replacement is the invoice that
+-- run names, it was stored after the re-read was queued, and it is unapproved with no finding or money history. So a link cannot be
+-- committed without its finished run, even by a direct write.
+CREATE FUNCTION reread_settled_check() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+  v_row "InvoiceReread"%ROWTYPE;
+BEGIN
+  SELECT * INTO v_row FROM "InvoiceReread" WHERE id = NEW.id;
+  IF v_row.outcome IS NULL THEN
+    RETURN NULL;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM "ProcessingRun" p
+    WHERE p.id = v_row.run_id AND p.finished_at IS NOT NULL
+      AND p.invoice_id IS NOT DISTINCT FROM v_row.replacement_invoice_id
+  ) THEN
+    RAISE EXCEPTION 'A re-read is settled only together with its finished run.';
+  END IF;
+  -- An invoice that existed before this re-read was queued was not stored by it.
+  IF v_row.outcome = 'replaced' AND NOT EXISTS (
+    SELECT 1 FROM "Invoice" i WHERE i.id = v_row.replacement_invoice_id AND i.created_at >= v_row.queued_at
+  ) THEN
+    RAISE EXCEPTION 'The replacement must be the invoice this re-read stored.';
+  END IF;
+  IF v_row.outcome = 'replaced'
+     AND (invoice_is_approved(v_row.customer_id, v_row.replacement_invoice_id) IS NOT FALSE
+          OR invoice_has_history(v_row.replacement_invoice_id) IS NOT FALSE) THEN
+    RAISE EXCEPTION 'The replacement must be a new, unapproved invoice for the same customer and document.';
+  END IF;
+  RETURN NULL;
+END;
+$$;
+
+CREATE CONSTRAINT TRIGGER reread_settled_check
+  AFTER INSERT OR UPDATE ON "InvoiceReread"
+  DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW EXECUTE FUNCTION reread_settled_check();
 
 -- ---------------------------------------------------------------------------
 -- Writers. Lock order is customer, then invoice, then run.
@@ -266,36 +322,100 @@ BEGIN
 END;
 $$;
 
--- Links the replacement. Call after reread_claim_lock in the same transaction, before the run is finished.
--- Returns false, and changes nothing, when the new read is not structurally complete.
-CREATE FUNCTION finish_reread(p_run uuid, p_lease uuid, p_replacement uuid) RETURNS boolean
+-- True while the original can still be replaced: not replaced, not approved, its read still incomplete,
+-- and no approval, finding or money history. Checked again when a re-read completes.
+CREATE FUNCTION invoice_reread_open(invoice uuid) RETURNS boolean
+LANGUAGE sql
+STABLE
+SET search_path = pg_catalog, public
+AS $$
+  SELECT invoice_replaced(i.id) IS FALSE
+     AND invoice_is_approved(i.customer_id, i.id) IS FALSE
+     AND invoice_read_incomplete(i.id) IS TRUE
+     AND invoice_has_history(i.id) IS FALSE
+  FROM "Invoice" i
+  WHERE i.id = invoice;
+$$;
+
+-- Ends a re-read run that read its document. In one operation, under the customer, invoice and run
+-- locks and the lease token, it:
+--   1. checks the original can still be replaced (else the re-read fails as original_changed),
+--   2. stores the new read through store_extraction, for the re-read's own customer and document,
+--      so the replacement is always the invoice this exact run created,
+--   3. keeps nothing if the new read is still incomplete (the re-read fails as reread_incomplete),
+--   4. checks the replacement is unapproved with no finding or money history,
+--   5. links the replacement and finishes the run with invoice_id set to it.
+-- Returns the replacement id, or null when the re-read failed. The original is never edited.
+CREATE FUNCTION complete_reread(
+  p_run uuid, p_lease uuid, p_extraction jsonb, p_pages jsonb,
+  p_model text, p_prompt text, p_schema text
+) RETURNS uuid
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $$
 DECLARE
   v_row "InvoiceReread"%ROWTYPE;
+  v_new uuid;
+  v_failure text;
 BEGIN
   IF reread_claim_lock(p_run, p_lease) IS NOT TRUE THEN
     RAISE EXCEPTION 'The run lease was lost.';
   END IF;
   SELECT * INTO v_row FROM "InvoiceReread" WHERE run_id = p_run;
-  PERFORM 1 FROM "Invoice"
-  WHERE id = p_replacement AND customer_id = v_row.customer_id AND document_id = v_row.document_id
-    AND id <> v_row.invoice_id;
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'The replacement must be a new invoice for the same customer and document.';
+  IF invoice_reread_open(v_row.invoice_id) IS NOT TRUE THEN
+    v_failure := 'original_changed';
+  ELSE
+    BEGIN
+      v_new := store_extraction(
+        p_extraction || jsonb_build_object('customer_id', v_row.customer_id, 'document_id', v_row.document_id)
+      );
+      IF invoice_read_incomplete(v_new) IS NOT FALSE THEN
+        RAISE EXCEPTION USING ERRCODE = 'H4R01', MESSAGE = 'reread_incomplete';
+      END IF;
+    EXCEPTION WHEN SQLSTATE 'H4R01' THEN
+      -- Rolls back everything this block stored.
+      v_new := NULL;
+      v_failure := 'reread_incomplete';
+    END;
   END IF;
-  IF invoice_read_incomplete(p_replacement) IS NOT FALSE THEN
-    RETURN false;
+  IF v_failure IS NULL THEN
+    IF invoice_is_approved(v_row.customer_id, v_new) IS NOT FALSE OR invoice_has_history(v_new) IS NOT FALSE
+       OR NOT EXISTS (
+         SELECT 1 FROM "Invoice"
+         WHERE id = v_new AND customer_id = v_row.customer_id AND document_id = v_row.document_id
+           AND approved_revision IS NULL AND approved_event_id IS NULL
+       ) THEN
+      RAISE EXCEPTION 'The replacement must be a new, unapproved invoice for the same customer and document.';
+    END IF;
+    UPDATE "InvoiceReread"
+    SET outcome = 'replaced', replacement_invoice_id = v_new, finished_at = clock_timestamp()
+    WHERE id = v_row.id;
+    UPDATE "ProcessingRun"
+    SET finished_at = now(), lease_token = NULL, leased_at = NULL, invoice_id = v_new,
+        page_records = COALESCE(p_pages, '[]'::jsonb),
+        model_version = p_model, prompt_version = p_prompt, schema_version = p_schema
+    WHERE id = p_run AND lease_token = p_lease;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'The run lease was lost.';
+    END IF;
+    INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
+    VALUES (v_row.customer_id, 'worker', 'invoice_replaced',
+            jsonb_build_object('invoice_id', v_row.invoice_id, 'replacement_invoice_id', v_new, 'run_id', p_run));
+    RETURN v_new;
   END IF;
   UPDATE "InvoiceReread"
-  SET outcome = 'replaced', replacement_invoice_id = p_replacement, finished_at = clock_timestamp()
+  SET outcome = 'failed', reason = v_failure, finished_at = clock_timestamp()
   WHERE id = v_row.id;
+  UPDATE "ProcessingRun"
+  SET finished_at = now(), lease_token = NULL, leased_at = NULL,
+      page_records = jsonb_build_array(jsonb_build_object('page', 1, 'status', 'failed', 'reason', v_failure, 'ungrounded', '[]'::jsonb)),
+      model_version = p_model, prompt_version = p_prompt, schema_version = p_schema
+  WHERE id = p_run AND lease_token = p_lease;
   INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
-  VALUES (v_row.customer_id, 'worker', 'invoice_replaced',
-          jsonb_build_object('invoice_id', v_row.invoice_id, 'replacement_invoice_id', p_replacement, 'run_id', p_run));
-  RETURN true;
+  VALUES (v_row.customer_id, 'worker', 'invoice_reread_failed',
+          jsonb_build_object('invoice_id', v_row.invoice_id, 'run_id', p_run, 'reason', v_failure));
+  RETURN NULL;
 END;
 $$;
 
@@ -322,7 +442,7 @@ END;
 $$;
 
 -- Ends re-reads the worker can no longer finish: out of attempts with an expired lease (a crash on the
--- final attempt), or a run that finished without settling its re-read. Returns how many it ended.
+-- final attempt), or a run that finished without settling its re-read (only possible before H4a's worker). Returns how many it ended.
 CREATE FUNCTION fail_abandoned_rereads(p_lease_seconds double precision) RETURNS integer
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -378,7 +498,9 @@ REVOKE ALL ON FUNCTION reread_run_guard() FROM PUBLIC;
 REVOKE ALL ON FUNCTION reread_lock(uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION queue_reread(uuid, uuid, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION reread_claim_lock(uuid, uuid) FROM PUBLIC;
-REVOKE ALL ON FUNCTION finish_reread(uuid, uuid, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION invoice_reread_open(uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION reread_settled_check() FROM PUBLIC;
+REVOKE ALL ON FUNCTION complete_reread(uuid, uuid, jsonb, jsonb, text, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION fail_reread(uuid, uuid, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION fail_abandoned_rereads(double precision) FROM PUBLIC;
 
@@ -390,6 +512,8 @@ GRANT EXECUTE ON FUNCTION invoice_approval_scope_guard() TO dd_app;
 GRANT EXECUTE ON FUNCTION reread_run_guard() TO dd_app;
 GRANT EXECUTE ON FUNCTION queue_reread(uuid, uuid, text) TO dd_app;
 GRANT EXECUTE ON FUNCTION reread_claim_lock(uuid, uuid) TO dd_app;
-GRANT EXECUTE ON FUNCTION finish_reread(uuid, uuid, uuid) TO dd_app;
+GRANT EXECUTE ON FUNCTION invoice_reread_open(uuid) TO dd_app;
+GRANT EXECUTE ON FUNCTION reread_settled_check() TO dd_app;
+GRANT EXECUTE ON FUNCTION complete_reread(uuid, uuid, jsonb, jsonb, text, text, text) TO dd_app;
 GRANT EXECUTE ON FUNCTION fail_reread(uuid, uuid, text) TO dd_app;
 GRANT EXECUTE ON FUNCTION fail_abandoned_rereads(double precision) TO dd_app;

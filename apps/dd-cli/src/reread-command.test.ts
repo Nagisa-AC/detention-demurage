@@ -58,6 +58,10 @@ describe("dd reread", () => {
     expect(result.out).toContain("Estimated model calls: 4 (one per page)");
     expect(result.out).toContain("Retry-adjusted estimate: 8");
     expect(result.out).toContain("Real documents are off for: Harbor.");
+    // Every listed invoice line names the invoice id, not just its number.
+    const lines = result.out.split("\n").filter((line) => line.includes(" invoice "));
+    expect(lines).toHaveLength(3);
+    lines.forEach((line, index) => expect(line).toContain(`invoice SYN-${index} (inv-${index})`));
   });
 
   it("queues only eligible invoices for one customer, and asks before --all", async () => {

@@ -237,22 +237,19 @@ export async function finishRun(
       }
     }
     let rereadFailure: string | null = null;
-    if (reread && input.finish === "ok" && input.read !== undefined && invoiceId === null) {
-      await client.query("SAVEPOINT reread");
-      const stored = await insertRead(client, claimed, input.read, input.extraction);
-      const linked = await client.query<{ ok: boolean }>(`SELECT finish_reread($1::uuid, $2::uuid, $3::uuid) AS ok`, [
+    if (reread && input.finish === "ok" && input.read !== undefined) {
+      // One database operation checks the original, stores the new read, links it and finishes the run.
+      await client.query(`SELECT complete_reread($1::uuid, $2::uuid, $3::jsonb, $4::jsonb, $5, $6, $7)`, [
         claimed.id,
         claimed.leaseToken,
-        stored,
+        JSON.stringify(extractionPayload(claimed, input.read, input.extraction)),
+        JSON.stringify(pages),
+        input.modelVersion,
+        input.promptVersion,
+        input.schemaVersion,
       ]);
-      if (linked.rows[0]?.ok === true) {
-        invoiceId = stored;
-      } else {
-        // Not structurally complete. Nothing from this read is kept, and the original stays as it was.
-        await client.query("ROLLBACK TO SAVEPOINT reread");
-        pages = [{ page: 1, status: "failed", reason: "reread_incomplete", ungrounded: [] }];
-        rereadFailure = "reread_incomplete";
-      }
+      await client.query("COMMIT");
+      return;
     } else if (reread && input.permanent) {
       rereadFailure = rereadReason(input);
     } else if (input.finish === "ok" && input.read !== undefined && invoiceId === null) {
@@ -313,59 +310,64 @@ async function insertRead(
   extraction: ExtractionRecord | undefined,
 ): Promise<string> {
   const invoice = await client.query<{ id: string }>(`SELECT store_extraction($1::jsonb) AS id`, [
-    JSON.stringify({
-      customer_id: claimed.customerId,
-      document_id: claimed.documentId,
-      invoice_number: read.invoiceNumber,
-      billing_party: read.billingParty,
-      billed_party: read.billedParty,
-      currency: read.currency,
-      invoice_date: read.invoiceDate,
-      due_date: read.dueDate,
-      page_count: read.pageCount,
-      unresolved: read.unresolved,
-      extraction_record: extraction ?? null,
-      element_conflicts: read.elementConflicts,
-      header_fields: read.headerFields,
-      elements: read.elements.map((element) => ({
-        key: element.key,
-        state: element.state,
-        text: element.text ?? null,
-        value: element.value ?? null,
-        page: element.page,
-        grounded: element.grounded,
-        region_x: element.region?.x ?? null,
-        region_y: element.region?.y ?? null,
-        region_w: element.region?.w ?? null,
-        region_h: element.region?.h ?? null,
-      })),
-      lines: read.lines.map((line) => ({
-        line_id: line.lineId,
-        container: line.container,
-        charge: line.charge,
-        charged_from: line.chargedFrom,
-        charged_to: line.chargedTo,
-        days: line.days,
-        rate: line.rate,
-        amount: line.amount,
-        currency: line.currency,
-        grounded: line.grounded,
-        container_page: line.containerPage,
-        charge_page: line.chargePage,
-        from_page: line.fromPage,
-        to_page: line.toPage,
-        days_page: line.daysPage,
-        rate_page: line.ratePage,
-        amount_page: line.amountPage,
-        field_grounded: line.fieldGrounded,
-        occurrence_ids: line.occurrenceIds,
-        predecessor_line_ids: line.predecessorLineIds,
-      })),
-    }),
+    JSON.stringify(extractionPayload(claimed, read, extraction)),
   ]);
   const invoiceId = invoice.rows[0]?.id;
   if (invoiceId === undefined) throw new Error("The invoice was not saved.");
   return invoiceId;
+}
+
+/** The store_extraction payload for one read. complete_reread replaces customer_id and document_id with the re-read's own. */
+function extractionPayload(claimed: ClaimedExtract, read: SavedRead, extraction: ExtractionRecord | undefined) {
+  return {
+    customer_id: claimed.customerId,
+    document_id: claimed.documentId,
+    invoice_number: read.invoiceNumber,
+    billing_party: read.billingParty,
+    billed_party: read.billedParty,
+    currency: read.currency,
+    invoice_date: read.invoiceDate,
+    due_date: read.dueDate,
+    page_count: read.pageCount,
+    unresolved: read.unresolved,
+    extraction_record: extraction ?? null,
+    element_conflicts: read.elementConflicts,
+    header_fields: read.headerFields,
+    elements: read.elements.map((element) => ({
+      key: element.key,
+      state: element.state,
+      text: element.text ?? null,
+      value: element.value ?? null,
+      page: element.page,
+      grounded: element.grounded,
+      region_x: element.region?.x ?? null,
+      region_y: element.region?.y ?? null,
+      region_w: element.region?.w ?? null,
+      region_h: element.region?.h ?? null,
+    })),
+    lines: read.lines.map((line) => ({
+      line_id: line.lineId,
+      container: line.container,
+      charge: line.charge,
+      charged_from: line.chargedFrom,
+      charged_to: line.chargedTo,
+      days: line.days,
+      rate: line.rate,
+      amount: line.amount,
+      currency: line.currency,
+      grounded: line.grounded,
+      container_page: line.containerPage,
+      charge_page: line.chargePage,
+      from_page: line.fromPage,
+      to_page: line.toPage,
+      days_page: line.daysPage,
+      rate_page: line.ratePage,
+      amount_page: line.amountPage,
+      field_grounded: line.fieldGrounded,
+      occurrence_ids: line.occurrenceIds,
+      predecessor_line_ids: line.predecessorLineIds,
+    })),
+  };
 }
 
 /** A previous read already stored this invoice. H2a does not overwrite it. Re-reading is H4. */

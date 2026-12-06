@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { Client, Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runReread, type RereadDb } from "../../dd-cli/src/reread-command";
-import { claimNext, finishRun, type ClaimedExtract } from "../../dd-worker/src/queue";
+import { claimNext, finishRun, requeueRun, REREAD_RUN, type ClaimedExtract } from "../../dd-worker/src/queue";
 import { assembleRead } from "../../dd-worker/src/read";
 import { pagesFromFixture, textOf } from "../../dd-worker/src/synthetic-pages";
 import { appDatabaseUrl, testDatabaseUrl } from "./db/guard";
@@ -87,6 +87,8 @@ describe("re-read and replacement", () => {
       expect(statuses.has(ordinary)).toBe(false);
       expect(out.text).toContain("Dry run. Nothing was changed.");
       expect(out.text).toContain("Eligible for a re-read: 1");
+      // Every listed invoice line carries its UUID.
+      for (const id of [eligible, noDocument, approvedOnce, withFinding, pending]) expect(out.text).toContain(`(${id})`);
       expect(out.text).toContain("Re-read pending or active: 1");
       expect(out.text).toContain("No source document: 1");
       expect(out.text).toContain("Excluded: approval, finding or money history: 2");
@@ -215,26 +217,135 @@ describe("re-read and replacement", () => {
       expect(queueView.invoices.find((row) => row.id === original)?.note).toBe("A re-read failed. The stored read is still incomplete.");
     });
 
-    it("refuses a replacement for another customer or another document, and a lost lease", async () => {
+    it("binds the replacement to the invoice this exact leased run stored", async () => {
       const world = await customer("tenant");
       const other = await customer("tenant-other");
-      const original = await incomplete(world, await document(world));
+      const documentId = await document(world);
+      const original = await incomplete(world, documentId);
+      // An existing complete invoice for the same document, stored before the re-read was queued.
+      const existing = await complete(world, documentId);
       const foreign = await complete(other, await document(other));
-      const wrongDocument = await complete(world, await document(world));
       const runId = await queue(world, original);
       const claimed = await lease(runId);
-      const link = (replacement: string, token = claimed.leaseToken) =>
-        app.query(`SELECT finish_reread($1::uuid, $2::uuid, $3::uuid)`, [runId, token, replacement]);
-      await expect(link(foreign)).rejects.toThrow(/same customer and document/);
-      await expect(link(wrongDocument)).rejects.toThrow(/same customer and document/);
-      await expect(link(original)).rejects.toThrow(/same customer and document/);
-      await expect(link(wrongDocument, randomUUID())).rejects.toThrow(/lease was lost/);
-      // A run cannot be pointed at an invoice without the replacement link, even by an older worker.
+      // dd_app cannot point the run at another invoice, nor write the link.
+      for (const target of [existing, foreign, original]) {
+        await expect(
+          app.query(`UPDATE "ProcessingRun" SET invoice_id = $2, finished_at = now() WHERE id = $1`, [runId, target]),
+        ).rejects.toThrow(/only through its replacement/);
+      }
       await expect(
-        app.query(`UPDATE "ProcessingRun" SET invoice_id = $2 WHERE id = $1`, [runId, wrongDocument]),
-      ).rejects.toThrow(/only through its replacement/);
+        app.query(`UPDATE "InvoiceReread" SET outcome = 'replaced', replacement_invoice_id = $2, finished_at = now() WHERE run_id = $1`, [runId, existing]),
+      ).rejects.toThrow(/permission denied/);
+      // Even a direct owner write of both rows refuses an invoice the re-read did not store.
+      await expect(
+        ownerTx([
+          [`UPDATE "InvoiceReread" SET outcome = 'replaced', replacement_invoice_id = $2, finished_at = now() WHERE run_id = $1`, [runId, existing]],
+          [`UPDATE "ProcessingRun" SET invoice_id = $2, finished_at = now(), lease_token = NULL WHERE id = $1`, [runId, existing]],
+        ]),
+      ).rejects.toThrow(/the invoice this re-read stored/);
+      await expect(
+        ownerTx([[`UPDATE "InvoiceReread" SET outcome = 'replaced', replacement_invoice_id = $2, finished_at = now() WHERE run_id = $1`, [runId, foreign]]]),
+      ).rejects.toThrow(/foreign key/);
+      // A lost lease is refused and stores nothing.
+      await expect(finishRun(pool, { ...claimed, leaseToken: randomUUID() }, okRead())).rejects.toThrow(/lease was lost/);
+      // The payload cannot redirect the new read: it is stored under the re-read's own customer and document.
+      const redirected = await app.query<{ id: string }>(
+        `SELECT complete_reread($1::uuid, $2::uuid, $3::jsonb, '[]'::jsonb, 'test', 'test', 'test') AS id`,
+        [runId, claimed.leaseToken, JSON.stringify({ ...payloadOf(cleanRead()), customer_id: other.customerId, document_id: await document(other), extraction_record: extractionRecord() })],
+      );
+      const stored = required(redirected.rows[0]?.id);
+      const row = await owner.query<{ customer_id: string; document_id: string; run_invoice: string; replacement: string }>(
+        `SELECT i.customer_id, i.document_id, r.invoice_id AS run_invoice, x.replacement_invoice_id AS replacement
+         FROM "Invoice" i, "ProcessingRun" r, "InvoiceReread" x WHERE i.id = $1 AND r.id = $2 AND x.run_id = $2`,
+        [stored, runId],
+      );
+      expect(row.rows[0]).toEqual({ customer_id: world.customerId, document_id: documentId, run_invoice: stored, replacement: stored });
+    });
+
+    it("refuses an approved invoice as a replacement", async () => {
+      const world = await customer("approved-replacement");
+      const documentId = await document(world);
+      const original = await incomplete(world, documentId);
+      const runId = await queue(world, original);
+      await lease(runId);
+      // Stored after the re-read was queued and approved: still refused at commit.
+      const approved = await complete(world, documentId);
+      await approve(world, approved);
+      await expect(
+        ownerTx([
+          [`UPDATE "InvoiceReread" SET outcome = 'replaced', replacement_invoice_id = $2, finished_at = now() WHERE run_id = $1`, [runId, approved]],
+          [`UPDATE "ProcessingRun" SET invoice_id = $2, finished_at = now(), lease_token = NULL WHERE id = $1`, [runId, approved]],
+        ]),
+      ).rejects.toThrow(/new, unapproved invoice/);
       const state = await owner.query<{ outcome: string | null }>(`SELECT outcome FROM "InvoiceReread" WHERE run_id = $1`, [runId]);
       expect(state.rows[0]?.outcome).toBeNull();
+    });
+
+    it("rechecks the original when the re-read completes", async () => {
+      const world = await customer("recheck");
+      const documentId = await document(world);
+      const original = await incomplete(world, documentId);
+      const runId = await queue(world, original);
+      const claimed = await lease(runId);
+      // The original gains finding history while the re-read runs.
+      await insertFinding(world, original);
+      const before = await owner.query<{ n: number }>(`SELECT count(*)::int AS n FROM "Invoice" WHERE document_id = $1`, [documentId]);
+      await finishRun(pool, claimed, okRead());
+      const after = await owner.query<{ n: number }>(`SELECT count(*)::int AS n FROM "Invoice" WHERE document_id = $1`, [documentId]);
+      expect(after.rows[0]?.n).toBe(before.rows[0]?.n);
+      const link = await owner.query<{ outcome: string; reason: string; finished: boolean }>(
+        `SELECT x.outcome, x.reason, r.finished_at IS NOT NULL AS finished
+         FROM "InvoiceReread" x JOIN "ProcessingRun" r ON r.id = x.run_id WHERE x.run_id = $1`,
+        [runId],
+      );
+      expect(link.rows[0]).toEqual({ outcome: "failed", reason: "original_changed", finished: true });
+      expect((await owner.query(`SELECT invoice_replaced($1) AS r`, [original])).rows[0]).toEqual({ r: false });
+    });
+
+    it("cannot commit a replacement without its finished run", async () => {
+      const world = await customer("no-run");
+      const documentId = await document(world);
+      const original = await incomplete(world, documentId);
+      const runId = await queue(world, original);
+      await lease(runId);
+      const fresh = await complete(world, documentId);
+      await expect(
+        ownerTx([[`UPDATE "InvoiceReread" SET outcome = 'replaced', replacement_invoice_id = $2, finished_at = now() WHERE run_id = $1`, [runId, fresh]]]),
+      ).rejects.toThrow(/settled only together with its finished run/);
+      // A failure cannot be recorded without finishing the run either.
+      await expect(
+        ownerTx([[`UPDATE "InvoiceReread" SET outcome = 'failed', reason = 'x', finished_at = now() WHERE run_id = $1`, [runId]]]),
+      ).rejects.toThrow(/settled only together with its finished run/);
+      const state = await owner.query<{ outcome: string | null }>(`SELECT outcome FROM "InvoiceReread" WHERE run_id = $1`, [runId]);
+      expect(state.rows[0]?.outcome).toBeNull();
+    });
+
+    it("keeps a completed re-read's link and run as they are", async () => {
+      const world = await customer("sealed");
+      const documentId = await document(world);
+      const original = await incomplete(world, documentId);
+      const other = await complete(world, documentId);
+      const runId = await queue(world, original);
+      await finishRun(pool, await lease(runId), okRead());
+      const link = await owner.query<{ replacement: string }>(`SELECT replacement_invoice_id AS replacement FROM "InvoiceReread" WHERE run_id = $1`, [runId]);
+      const replacement = required(link.rows[0]?.replacement);
+      const sealed = /finished re-read run cannot be changed/;
+      await expect(app.query(`UPDATE "ProcessingRun" SET invoice_id = NULL WHERE id = $1`, [runId])).rejects.toThrow(sealed);
+      await expect(app.query(`UPDATE "ProcessingRun" SET invoice_id = $2 WHERE id = $1`, [runId, other])).rejects.toThrow(sealed);
+      await expect(
+        app.query(`UPDATE "ProcessingRun" SET finished_at = NULL, attempts = 0, lease_token = NULL, page_records = NULL WHERE id = $1`, [runId]),
+      ).rejects.toThrow(sealed);
+      await expect(app.query(`UPDATE "InvoiceReread" SET replacement_invoice_id = $2 WHERE run_id = $1`, [runId, other])).rejects.toThrow(/permission denied/);
+      await expect(
+        ownerTx([[`UPDATE "InvoiceReread" SET replacement_invoice_id = $2 WHERE run_id = $1`, [runId, other]]]),
+      ).rejects.toThrow(/settled only together with its finished run/);
+      await expect(requeueRun(pool, runId)).rejects.toThrow(REREAD_RUN);
+      const after = await owner.query<{ invoice_id: string; finished: boolean; replacement: string }>(
+        `SELECT r.invoice_id, r.finished_at IS NOT NULL AS finished, x.replacement_invoice_id AS replacement
+         FROM "ProcessingRun" r JOIN "InvoiceReread" x ON x.run_id = r.id WHERE r.id = $1`,
+        [runId],
+      );
+      expect(after.rows[0]).toEqual({ invoice_id: replacement, finished: true, replacement });
     });
 
     it("keeps nothing from a re-read whose new read is still incomplete", async () => {
@@ -380,6 +491,18 @@ describe("re-read and replacement", () => {
   async function queue(world: World, invoiceId: string): Promise<string> {
     const row = await app.query<{ id: string }>(`SELECT queue_reread($1::uuid, $2::uuid, 'cli:test') AS id`, [world.customerId, invoiceId]);
     return required(row.rows[0]?.id);
+  }
+
+  /** Runs statements as the owner in one transaction, so deferred checks run at COMMIT. */
+  async function ownerTx(statements: [string, unknown[]][]): Promise<void> {
+    await owner.query("BEGIN");
+    try {
+      for (const [text, values] of statements) await owner.query(text, values);
+      await owner.query("COMMIT");
+    } catch (error) {
+      await owner.query("ROLLBACK");
+      throw error;
+    }
   }
 
   /** Leases one run the way claimNext does, without racing other tests' runs. */
