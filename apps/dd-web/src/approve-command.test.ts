@@ -39,6 +39,7 @@ import { dismissedPieces, loadFindingDetail, readFindingsBoard, staffLines } fro
 import { readSentCarrier } from "./dispute-sent";
 import { readSameRunExport } from "./report/export";
 import { readWaitingInvoices } from "./waiting-invoices";
+import { pgIntake } from "./intake/db";
 import { readBillingChoice, readInvoice, recordApproval, recordBillingParty, type ReviewSql } from "./review-data";
 import { recoveredText } from "./recovered-view";
 import { listInvoices } from "./screen-data";
@@ -1203,6 +1204,18 @@ describe("approve command", () => {
       expect(await readSameRunExport(sqlOf(app), world.customerId)).toBeNull();
       // The waiting list reads as dd_app; an approved invoice is not on it.
       expect(await readWaitingInvoices(sqlOf(app), world.customerId, (iso) => iso)).toEqual([]);
+      // A staff upload keeps its file name in the upload_received event, and the list shows it.
+      await pgIntake(app).saveAccepted({
+        customerId: world.customerId,
+        sha256: "f".repeat(64),
+        byteSize: 1200,
+        storageKey: `documents/${world.customerId}/${"f".repeat(64)}.pdf`,
+        actor: "Ada",
+        fileName: "march-scan.pdf",
+      });
+      expect((await readWaitingInvoices(sqlOf(app), world.customerId, (iso) => iso)).map((item) => [item.label, item.status])).toEqual([
+        ["march-scan.pdf", "Being read"],
+      ]);
       // Built from the latest run with an unrecorded settings version: no warning.
       await build(first, 950, null);
       expect(await readSameRunExport(sqlOf(app), world.customerId)).toBeNull();

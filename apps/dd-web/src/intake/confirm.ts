@@ -13,6 +13,7 @@ export async function confirmUpload(input: {
   sha256: string;
   byteSize: number;
   actor: string;
+  fileName?: string;
   allow: ReadonlySet<string>;
   objects: ObjectStore;
   db: IntakeDb;
@@ -53,6 +54,7 @@ export async function confirmUpload(input: {
     byteSize: input.byteSize,
     storageKey,
     actor: input.actor,
+    ...(input.fileName === undefined ? {} : { fileName: input.fileName }),
   });
   return { kind: "stored", documentId: saved.id, duplicate: saved.duplicate };
 }

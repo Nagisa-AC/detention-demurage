@@ -196,12 +196,15 @@ export function FindingsTable({
               <th className="r">Invoice date</th>
               <th className="r">Days to invoice</th>
               <th>Status</th>
+              <th>
+                <span className="sr">More</span>
+              </th>
             </tr>
           </thead>
           <tbody>
             {visible.length === 0 ? (
               <tr>
-                <td colSpan={7} className="none">
+                <td colSpan={8} className="none">
                   No invoices in this view.
                 </td>
               </tr>
@@ -237,6 +240,7 @@ function FindingRow({
     row.carrier,
     row.container,
     row.pages > 1 ? `${row.pages} pages` : null,
+    row.unpaid === true ? "Marked unpaid" : null,
     row.replacedByNumber === null ? null : `Replaced by ${row.replacedByNumber}`,
     row.replacesNumber === null ? null : `Replaces ${row.replacesNumber}`,
   ]
@@ -260,8 +264,6 @@ function FindingRow({
             )}
           </span>
         </a>
-        <a href={`/review/${row.invoiceId}`}>Invoice</a>
-        <UnpaidForm customerId={customerId} invoiceId={row.invoiceId} number={row.number} unpaid={row.unpaid === true} />
       </td>
       <td>
         {row.partyNote !== null ? <span className="check none">{row.partyNote}</span> : null}
@@ -317,7 +319,25 @@ function FindingRow({
       <td className="r">{row.invoiceDate ?? "—"}</td>
       <td className={view.daysWarn ? "r days-warn" : "r"}>{row.days ?? "—"}</td>
       <td className={statusOf(row, view, warn) === "Passed every check" ? "none" : undefined}>{statusOf(row, view, warn)}</td>
+      <td className="row-menu-cell">
+        <RowMenu customerId={customerId} row={row} />
+      </td>
     </tr>
+  );
+}
+
+/** The row's own actions, behind a menu so the row reads as I03: open the invoice, and the unpaid mark. */
+function RowMenu({ customerId, row }: { customerId: string; row: FindingsTableRow }) {
+  return (
+    <details className="row-menu">
+      <summary aria-label={`More for ${row.number}`}>
+        <span aria-hidden="true">⋯</span>
+      </summary>
+      <div className="row-menu-panel">
+        <a href={`/review/${row.invoiceId}`}>Invoice</a>
+        <UnpaidForm customerId={customerId} invoiceId={row.invoiceId} number={row.number} unpaid={row.unpaid === true} />
+      </div>
+    </details>
   );
 }
 

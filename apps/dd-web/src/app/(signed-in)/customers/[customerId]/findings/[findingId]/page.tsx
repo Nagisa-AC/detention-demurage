@@ -9,6 +9,7 @@ import { formatSavedAt } from "../../../../../../settings";
 import { shellFrame } from "../../../../../../shell-frame";
 import { StaffFrame } from "../../../../../../staff-frame";
 import { FindingPdf } from "../../../finding-pdf";
+import { findingHeader } from "../../../finding-header";
 import { StatusPanel } from "../../../finding-status-panel";
 import styles from "../../../customer-page.module.css";
 
@@ -39,6 +40,8 @@ export default async function FindingDetailPage({ params }: { params: Promise<{ 
     newYorkDate(),
   ).join(" · ");
 
+  const header = findingHeader(finding, differs);
+
   return (
     <StaffFrame session={session} active="customers" theme={frame.theme} waiting={frame.waiting}>
       <div className={styles.page}>
@@ -61,13 +64,15 @@ export default async function FindingDetailPage({ params }: { params: Promise<{ 
                   · <span className={`${styles.carrier} approved-carrier`}>Current invoice carrier <CarrierLabel id={finding.party.id} name={finding.party.name} /></span>
                 </>
               )}
-              {limits === "" ? null : <span className={styles.limits}>{limits}</span>}
+              {header.settled !== null ? (
+                <span className={styles.limits}>{header.settled}</span>
+              ) : limits === "" ? null : (
+                <span className={styles.limits}>{limits}</span>
+              )}
             </>
           }
           actions={
-            <StatusPill tone={differs ? "warn" : "good"}>
-              {formatAmount(finding.amount)} {finding.currency} in dispute
-            </StatusPill>
+<StatusPill tone={header.tone}>{header.badge}</StatusPill>
           }
         />
         {differs || missing ? (

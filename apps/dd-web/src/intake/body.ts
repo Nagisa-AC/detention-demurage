@@ -13,7 +13,12 @@ export type ConfirmFields = {
   uploadId: string;
   sha256: string;
   byteSize: number;
+  /** The file's name on the uploader's computer, for staff to recognise it. Optional; never used as a path. */
+  fileName?: string;
 };
+
+/** At most this many characters of a file name are kept. */
+export const MAX_FILE_NAME = 200;
 
 export function readUploadFields(
   body: unknown,
@@ -60,7 +65,16 @@ export function readConfirmFields(
         : realPdfMessage("too_large", { maxBytes, maxPages: 1 });
     return { ok: false, error };
   }
-  return { ok: true, value: { customerId, uploadId, sha256, byteSize } };
+  const fileName = fileNameOf(record.fileName);
+  return { ok: true, value: { customerId, uploadId, sha256, byteSize, ...(fileName === null ? {} : { fileName }) } };
+}
+
+/** A shown-only file name: control characters dropped, trimmed, capped. Anything else is no name. */
+export function fileNameOf(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  // eslint-disable-next-line no-control-regex
+  const clean = value.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, MAX_FILE_NAME);
+  return clean === "" ? null : clean;
 }
 
 function recordOf(body: unknown): Record<string, unknown> | null {

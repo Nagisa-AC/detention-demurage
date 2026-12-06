@@ -27,6 +27,7 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: () => undefined
 const { CustomerView, RECOVERED_NO_SETTINGS } = await import("./customer-view");
 const { ReportFlow, PUBLISH_CONFIRM } = await import("./report-flow");
 const { readWaitingInvoices } = await import("../../../waiting-invoices");
+const { fileNameOf, readConfirmFields } = await import("../../../intake/body");
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -107,7 +108,7 @@ function view(patch: Partial<Parameters<typeof CustomerView>[0]>): string {
 
 const waiting: WaitingItem[] = [
   { key: "upload-1", label: "march.pdf", sub: "Customer upload", status: "Uploading", href: null },
-  { key: "document-1", label: "Uploaded file", sub: "Not read yet", status: "Being read", href: null },
+  { key: "document-1", label: "staff-scan.pdf", sub: "Not read yet", status: "Being read", href: null },
   { key: "invoice-1", label: "SYN-1009", sub: "Sample Line", status: "Waiting for review", href: "/review/invoice-1" },
 ];
 
@@ -170,10 +171,22 @@ describe("waiting invoices reader", () => {
     expect(items.map((item) => [item.label, item.status, item.href])).toEqual([
       ["queued.pdf", "Uploading", null],
       ["claimed.pdf", "Being read", null],
-      ["Uploaded file", "Being read", null],
+      ["Name not recorded", "Being read", null],
       ["scan.pdf", "Needs manual entry", "/review"],
       ["SYN-1009", "Waiting for review", "/review/i1"],
     ]);
+  });
+});
+
+describe("uploaded file names", () => {
+  it("keeps a staff upload's file name for display only: trimmed, no control characters, capped, and optional", () => {
+    const base = { customerId: CUSTOMER, uploadId: CUSTOMER, sha256: "a".repeat(64), byteSize: 10 };
+    expect(readConfirmFields({ ...base, fileName: "  march scan.pdf " })).toEqual({ ok: true, value: { ...base, fileName: "march scan.pdf" } });
+    expect(readConfirmFields(base)).toEqual({ ok: true, value: base });
+    expect(fileNameOf("a\u0000b\nc.pdf")).toBe("abc.pdf");
+    expect(fileNameOf("   ")).toBeNull();
+    expect(fileNameOf(42)).toBeNull();
+    expect(fileNameOf("x".repeat(500))?.length).toBe(200);
   });
 });
 

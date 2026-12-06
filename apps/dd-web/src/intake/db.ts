@@ -45,7 +45,7 @@ export function pgIntake(client: QueryClient): IntakeDb {
         await client.query(
           `INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
            VALUES ($1, $2, 'upload_received', $3::jsonb)`,
-          [row.customerId, row.actor, JSON.stringify({ document_id: id, sha256: row.sha256 })],
+          [row.customerId, row.actor, JSON.stringify({ document_id: id, sha256: row.sha256, ...(row.fileName === undefined ? {} : { file_name: row.fileName }) })],
         );
         await client.query("COMMIT");
         return { id, duplicate: false } satisfies SavedDocument;

@@ -17,7 +17,7 @@ import {
   ValidateFindingForm,
 } from "./finding-status-forms";
 
-const STATUS_LABELS: Record<string, string> = {
+export const STATUS_LABELS: Record<string, string> = {
   identified: "Identified",
   validated: "Validated",
   approved: "Approved",

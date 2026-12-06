@@ -30,7 +30,12 @@ export async function readWaitingInvoices(sql: ReviewSql, customerId: string, at
   );
   const documents = await sql.query<{ id: string; received_at: string | Date; file_name: string | null }>(
     `SELECT d.id, d.received_at,
-            (SELECT u.file_name FROM "PortalUpload" u WHERE u.document_id = d.id AND u.customer_id = d.customer_id LIMIT 1) AS file_name
+            COALESCE(
+              (SELECT u.file_name FROM "PortalUpload" u WHERE u.document_id = d.id AND u.customer_id = d.customer_id LIMIT 1),
+              (SELECT e.payload->>'file_name' FROM "AuditEvent" e
+               WHERE e.customer_id = d.customer_id AND e.action = 'upload_received' AND e.payload->>'document_id' = d.id::text
+               ORDER BY e.at, e.id LIMIT 1)
+            ) AS file_name
      FROM "Document" d
      WHERE d.customer_id = $1::uuid
        AND NOT EXISTS (SELECT 1 FROM "Invoice" i WHERE i.document_id = d.id)
@@ -80,7 +85,8 @@ export async function readWaitingInvoices(sql: ReviewSql, customerId: string, at
       const when = `received ${at(instant(row.received_at))}`;
       return {
         key: `document-${row.id}`,
-        label: row.file_name ?? "Uploaded file",
+        // Files stored before names were recorded have none.
+        label: row.file_name ?? "Name not recorded",
         sub: entry?.label === undefined ? `Not read yet · ${when}` : `${entry.label} · ${when}`,
         status: entry === undefined ? "Being read" : "Needs manual entry",
         href: entry === undefined ? null : "/review",
