@@ -13,6 +13,7 @@ import { appDatabaseUrl, testDatabaseUrl } from "./db/guard";
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./db/test-role";
 import { readQueue, recordBillingParty, type ReviewSql } from "./review-data";
 import { runCustomerChecks } from "./rules-run";
+import { readWaitingInvoices } from "./waiting-invoices";
 import { insertSettingsVersion } from "./settings";
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -175,6 +176,10 @@ describe("re-read and replacement", () => {
       expect(queueView.invoices.map((row) => row.id)).not.toContain(original);
       expect(queueView.aside.find((row) => row.id === original)?.kind).toBe("replaced");
       expect(queueView.invoices.map((row) => row.id)).toContain(replacement);
+      // The customer page's waiting list matches the export gate: the replacement waits, the original does not.
+      const waiting = (await readWaitingInvoices(sqlOf(app), world.customerId, (iso) => iso)).map((item) => item.key);
+      expect(waiting).toContain(`invoice-${replacement}`);
+      expect(waiting).not.toContain(`invoice-${original}`);
 
       // Approve the replacement and run the checks. The original never enters the rules input,
       // so the two copies of one document cannot produce a duplicate-billing finding.
