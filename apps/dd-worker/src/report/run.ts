@@ -59,8 +59,11 @@ async function finishReport(input: {
       if (message.includes("authorizing an amount")) throw new ReportJobError("money");
       throw new ReportJobError("stale");
     }
-    // Under the customer lock assert_fresh_rules_run took: the approvals, set-aside decisions and
-    // replacements must be the ones captured at queue time. A new upload does not change them.
+    // Coverage decision: a report covers the scope captured when it was queued (export.ts). Under the
+    // customer lock assert_fresh_rules_run took, the approvals, set-aside decisions and replacements
+    // must still be exactly that scope, or the build is refused. A new upload or a new unapproved
+    // invoice is not in the scope, so it does not refuse the build; the report states its queue time
+    // and that later invoices will be in a later report.
     const scope = await client.query<{ same: boolean }>(`SELECT report_scope($1::uuid) = $2::jsonb AS same`, [
       input.claimed.customerId,
       JSON.stringify(request.scope ?? null),
@@ -178,13 +181,14 @@ async function finishReport(input: {
 }
 
 async function readRequest(pool: Pool, claimed: ClaimedReport): Promise<ReportRequest> {
-  const result = await pool.query<{ page_records: unknown }>(
-    `SELECT page_records FROM "ProcessingRun" WHERE id = $1::uuid AND lease_token = $2::uuid AND kind = 'report'`,
+  const result = await pool.query<{ page_records: unknown; started_at: Date | null }>(
+    `SELECT page_records, started_at FROM "ProcessingRun" WHERE id = $1::uuid AND lease_token = $2::uuid AND kind = 'report'`,
     [claimed.id, claimed.leaseToken],
   );
   const request = parseReportRequest(result.rows[0]?.page_records);
-  if (request === null) throw new ReportJobError("build");
-  return request;
+  const queuedAt = result.rows[0]?.started_at;
+  if (request === null || !(queuedAt instanceof Date)) throw new ReportJobError("build");
+  return { ...request, queuedAt };
 }
 
 async function releaseLease(pool: Pool, claimed: ClaimedReport): Promise<void> {

@@ -157,6 +157,8 @@ export type ReportBuild = {
   notAudited: { invoice: string; reason: string }[];
   notAuditedTitle: string;
   notAuditedNote: string;
+  /** What the report covers: invoices approved as of the queue time. On the cover and atop the CSV. */
+  coverage: string;
   csv: string;
 };
 
@@ -186,7 +188,10 @@ export function buildReport(input: {
   invoices: readonly SourceInvoice[];
   /** Invoices staff set aside, with the recorded reason. They are not in `invoices` or any total. */
   notAudited?: readonly { invoice: string; reason: string }[];
+  /** When the export was queued (ISO). The report covers the scope captured then. */
+  coveredAt: string;
 }): ReportBuild {
+  const coverage = coverageLine(new Date(input.coveredAt));
   const notAudited = [...(input.notAudited ?? [])].sort((left, right) => left.invoice.localeCompare(right.invoice));
   const day0 = policyFindings(input.day0, input.timeLimitPolicy);
   const day1 = policyFindings(input.day1, input.timeLimitPolicy);
@@ -415,7 +420,9 @@ export function buildReport(input: {
     notAudited,
     notAuditedTitle: NOT_AUDITED_TITLE,
     notAuditedNote: NOT_AUDITED_NOTE,
+    coverage,
     csv: csvFrom({
+      coverage,
       day0,
       day1,
       invoices: input.invoices,
@@ -437,6 +444,8 @@ export function issuedYear(finishedAt: Date): number {
 }
 
 export function csvFrom(input: {
+  /** The coverage sentence. It is the CSV's first row, above the column names. */
+  coverage: string;
   day0: ConventionSource;
   day1: ConventionSource;
   invoices: readonly SourceInvoice[];
@@ -458,7 +467,7 @@ export function csvFrom(input: {
     "invoice date",
     "note",
   ];
-  const lines = [header.join(",")];
+  const lines = [csvCell(input.coverage), header.join(",")];
   const ordered = [...input.findings].sort((left, right) => left.invoiceNumber.localeCompare(right.invoiceNumber) || left.rule.localeCompare(right.rule));
   for (const finding of ordered) {
     const invoice = invoices.get(finding.invoiceNumber);
@@ -597,6 +606,17 @@ function issuedDate(date: Date): string {
   return `${months[parts.month - 1]} ${parts.day}, ${parts.year}`;
 }
 
+/** The coverage sentence, with the queue time in Eastern time. */
+export function coverageLine(queuedAt: Date): string {
+  const time = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York",
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  }).format(queuedAt);
+  return `Covers invoices approved as of ${issuedDate(queuedAt)}, ${time} ET. Invoices received after that will be in a later report.`;
+}
+
 function zoned(date: Date): { year: number; month: number; day: number } {
   const parts = new Intl.DateTimeFormat("en-US", {
     timeZone: "America/New_York",
@@ -659,14 +679,13 @@ export function csvCell(value: string): string {
 }
 
 export function csvInvoiceTotals(csv: string, column: "in dispute (day 1)" | "in dispute (day 0)"): Map<string, string> {
-  const lines = csv.trim().split("\n");
-  const header = splitCsv(lines[0] ?? "");
+  const rows = parseCsv(csv);
+  const headerAt = rows.findIndex((row) => row[0] === "invoice");
+  const header = rows[headerAt] ?? [];
   const invoiceAt = header.indexOf("invoice");
   const amountAt = header.indexOf(column);
   const totals = new Map<string, string>();
-  for (const line of lines.slice(1)) {
-    if (line === "") continue;
-    const cells = splitCsv(line);
+  for (const cells of rows.slice(headerAt + 1)) {
     const invoice = cells[invoiceAt];
     const amount = cells[amountAt];
     if (invoice === undefined || amount === undefined) continue;
@@ -675,14 +694,16 @@ export function csvInvoiceTotals(csv: string, column: "in dispute (day 1)" | "in
   return totals;
 }
 
-function splitCsv(line: string): string[] {
-  const cells: string[] = [];
+/** Parses CSV text into rows (RFC 4180: quoted cells may hold commas, quotes and line breaks). */
+export function parseCsv(csv: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
   let current = "";
   let quoted = false;
-  for (let index = 0; index < line.length; index += 1) {
-    const char = line[index];
+  for (let index = 0; index < csv.length; index += 1) {
+    const char = csv[index];
     if (quoted) {
-      if (char === "\"" && line[index + 1] === "\"") {
+      if (char === "\"" && csv[index + 1] === "\"") {
         current += "\"";
         index += 1;
       } else if (char === "\"") quoted = false;
@@ -691,10 +712,18 @@ function splitCsv(line: string): string[] {
     }
     if (char === "\"") quoted = true;
     else if (char === ",") {
-      cells.push(current);
+      row.push(current);
+      current = "";
+    } else if (char === "\n") {
+      row.push(current);
+      rows.push(row);
+      row = [];
       current = "";
     } else current += char;
   }
-  cells.push(current);
-  return cells;
+  if (current !== "" || row.length > 0) {
+    row.push(current);
+    rows.push(row);
+  }
+  return rows;
 }

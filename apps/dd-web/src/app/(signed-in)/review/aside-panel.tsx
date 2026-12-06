@@ -73,7 +73,11 @@ export function AsidePanel({
             ? "A re-read of this invoice failed. "
             : "This invoice's stored read is incomplete. "}
           If it still can't be read, set it aside. Set aside means not audited. It is not approved and is not counted
-          as $0. The reason appears in the customer's report.
+          as $0.
+        </p>
+        <p className={styles.note}>
+          Explain why this invoice couldn&apos;t be audited. This reason will appear in the customer&apos;s report.
+          Don&apos;t paste raw errors or internal notes.
         </p>
         <span className={styles.inline}>
           <input

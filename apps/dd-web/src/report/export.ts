@@ -113,8 +113,12 @@ export async function enqueueReport(sql: ReviewSql, input: { customerId: string;
       await sql.query("COMMIT");
       return { ok: true };
     }
-    // The approvals, set-aside decisions and replacements this report is built on, captured under the
-    // customer lock. The worker compares them again under the same lock before it issues the report.
+    // Coverage decision: a report covers the scope captured here, when it is queued. The scope is the
+    // approvals, set-aside decisions and replacements, read under the customer lock; the run's
+    // started_at (this transaction's time) is the queue time the report prints as "approved as of".
+    // The worker compares the scope again under the same lock and refuses the build if it changed.
+    // Uploads and unapproved invoices that arrive after this point are not in the scope and do not
+    // block the build; they go in a later report.
     await sql.query(
       `INSERT INTO "ProcessingRun" (customer_id, kind, page_records)
        VALUES ($1::uuid, 'report', jsonb_build_object(

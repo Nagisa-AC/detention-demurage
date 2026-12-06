@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runReread, type RereadDb } from "../../dd-cli/src/reread-command";
 import { claimNext, finishRun, requeueRun, REREAD_RUN, type ClaimedExtract } from "../../dd-worker/src/queue";
 import { assembleRead } from "../../dd-worker/src/read";
+import { coverageLine, parseCsv } from "../../dd-worker/src/report/model";
 import { runReport } from "../../dd-worker/src/report/run";
 import { pagesFromFixture, textOf } from "../../dd-worker/src/synthetic-pages";
 import { appDatabaseUrl, testDatabaseUrl } from "./db/guard";
@@ -505,7 +506,7 @@ describe("re-read and set aside", () => {
         expect.objectContaining({ invoice_id: unreadable, invoice_number: await numberOf(unreadable), reason: "=HYPERLINK(\"http://x\")" }),
       ]);
       const lines = puts.csv.trim().split("\n");
-      const header = lines[0]?.split(",") ?? [];
+      const header = parseCsv(puts.csv)[1] ?? [];
       expect(header.at(-1)).toBe("note");
       const row = lines.find((line) => line.includes("Not audited")) ?? "";
       expect(row).toBe(`${await numberOf(unreadable)},,,Not audited,,,,,,"Reason recorded: =HYPERLINK(""http://x"")"`);
@@ -538,6 +539,15 @@ describe("re-read and set aside", () => {
       }, "queued");
       expect(undone.failed).toBe(CHANGED);
 
+      // Undone and set aside again after queueing, same invoice, before issuance: a new decision, refused.
+      expect(await setAside(unreadable, "First reason")).toEqual({ ok: true });
+      const reset = await exportReport(world, async () => {
+        await undoInvoiceAside(sqlOf(app), { invoiceId: unreadable, reviewer: ADA });
+        expect(await setAside(unreadable, "First reason")).toEqual({ ok: true });
+      }, "queued");
+      expect(reset.failed).toBe(CHANGED);
+      await undoInvoiceAside(sqlOf(app), { invoiceId: unreadable, reviewer: ADA });
+
       // Changed while the report is being prepared (undone and set aside again: a new decision): refused.
       expect(await setAside(unreadable, "Second reason")).toEqual({ ok: true });
       const during = await exportReport(world, async () => {
@@ -552,11 +562,25 @@ describe("re-read and set aside", () => {
         await complete(world, await document(world));
       }, "queued");
       expect(upload.failed).toBeNull();
-      const issued = await owner.query<{ reasons: string[] }>(
-        `SELECT array_agg(item->>'reason') AS reasons FROM "ReportExport", jsonb_array_elements(not_audited) item WHERE customer_id = $1`,
-        [world.customerId],
-      );
-      expect(issued.rows[0]?.reasons).toEqual(["Third reason"]);
+      // The report states the queue time, in Eastern time, from the report run's started_at.
+      expect(parseCsv(upload.csv)[0]).toEqual([coverageLine(upload.queuedAt)]);
+      expect(coverageLine(upload.queuedAt)).toMatch(/^Covers invoices approved as of [A-Z][a-z]+ \d{1,2}, \d{4}, \d{1,2}:\d{2} [AP]M ET\. Invoices received after that will be in a later report\.$/);
+      const issuedRow = async () =>
+        (await owner.query<{ reasons: string[]; csv_sha256: string; pdf_sha256: string; n: number }>(
+          `SELECT array_agg(item->>'reason') AS reasons, min(e.csv_sha256) AS csv_sha256, min(e.pdf_sha256) AS pdf_sha256, count(DISTINCT e.id)::int AS n
+           FROM "ReportExport" e, jsonb_array_elements(e.not_audited) item WHERE e.customer_id = $1`,
+          [world.customerId],
+        )).rows[0];
+      const issued = await issuedRow();
+      expect(issued?.reasons).toEqual(["Third reason"]);
+      expect(issued?.n).toBe(1);
+
+      // A later undo does not change the issued report: its Not audited list and file hashes stay.
+      await undoInvoiceAside(sqlOf(app), { invoiceId: unreadable, reviewer: ADA });
+      expect(await issuedRow()).toEqual(issued);
+      await expect(
+        app.query(`UPDATE "ReportExport" SET not_audited = '[]' WHERE customer_id = $1`, [world.customerId]),
+      ).rejects.toThrow(/permission denied/);
     });
   });
 
@@ -763,13 +787,13 @@ describe("re-read and set aside", () => {
     world: World,
     during: (() => Promise<void>) | null = null,
     when: "queued" | "preparing" = "queued",
-  ): Promise<{ failed: string | null; csv: string; downloads: number }> {
+  ): Promise<{ failed: string | null; csv: string; downloads: number; queuedAt: Date }> {
     expect(await enqueueReport(sqlOf(app), { customerId: world.customerId, actor: "Ada" })).toEqual({ ok: true });
     if (during !== null && when === "queued") await during();
     const token = randomUUID();
-    const run = await owner.query<{ id: string }>(
+    const run = await owner.query<{ id: string; started_at: Date }>(
       `UPDATE "ProcessingRun" SET attempts = 1, lease_token = $2, leased_at = now()
-       WHERE customer_id = $1 AND kind = 'report' AND finished_at IS NULL RETURNING id`,
+       WHERE customer_id = $1 AND kind = 'report' AND finished_at IS NULL RETURNING id, started_at`,
       [world.customerId, token],
     );
     const id = required(run.rows[0]?.id);
@@ -796,7 +820,7 @@ describe("re-read and set aside", () => {
       [id],
     );
     const records = done.rows[0]?.page_records;
-    return { failed: records?.failed === true ? (records.reason ?? "failed") : null, csv, downloads };
+    return { failed: records?.failed === true ? (records.reason ?? "failed") : null, csv, downloads, queuedAt: required(run.rows[0]?.started_at) };
   }
 });
 

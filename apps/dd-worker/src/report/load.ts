@@ -16,6 +16,12 @@ export type ReportRequest = {
    * job refuses to issue it (run.ts). A preview with no scope lists nothing as Not audited.
    */
   scope?: unknown;
+  /**
+   * When the export was queued: the report run's started_at. The report covers the scope captured
+   * then, and its cover and CSV say so. The report job always sets it; callers that build a report
+   * outside the job (tests) may leave it out, and the rules run's finish time is used.
+   */
+  queuedAt?: Date;
 };
 
 /** One invoice a staff member set aside. The reason is staff-entered text. */
@@ -170,6 +176,7 @@ export async function prepareReport(
       day1: conventionOf(run, "day1", findings, byId),
       invoices: sources,
       notAudited: notAudited.map((item) => ({ invoice: item.invoiceNumber, reason: item.reason })),
+      coveredAt: (request.queuedAt ?? run.finishedAt).toISOString(),
     },
   };
 }

@@ -132,6 +132,7 @@ function Front({ model }: { model: ReportBuild }) {
         <Text style={styles.re}>
           Re: Demurrage and detention audit · report <Text style={styles.mono}>{model.reportNumber}</Text>
         </Text>
+        <Text style={styles.muted}>{model.coverage}</Text>
         <Text style={styles.letter}>{headline}</Text>
         <View style={styles.callout}>
           {model.callout.map((item, index) => (
