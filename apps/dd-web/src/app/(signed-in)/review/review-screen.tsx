@@ -7,6 +7,8 @@ import type { BlockerTarget, ScreenField, ScreenModel } from "../../../review-sc
 import { approveInvoice, markPageReviewed, setReissueLink } from "./actions";
 import type { ReissueChoice } from "../../../reissue";
 import { PdfPane } from "./pdf-pane";
+import type { AsideView } from "../../../set-aside";
+import { AsidePanel } from "./aside-panel";
 import { DecisionBar, type PartyChoice, type SelectedField } from "./decision-bar";
 import {
   BlockerList,
@@ -64,6 +66,7 @@ export function ReviewScreen({
   approvedNote,
   reissue,
   rereadNote,
+  aside,
 }: {
   invoiceId: string;
   customerId: string;
@@ -89,6 +92,8 @@ export function ReviewScreen({
   approvedNote: string | null;
   reissue: ReissueChoice | null;
   rereadNote: string | null;
+  /** Re-read state. Null when there is nothing to show. */
+  aside?: AsideView | null;
 }) {
   const [page, setPage] = useState(1);
   const firstKey = elements.find((element) => element.needsDecision)?.key ?? elements[0]?.key;
@@ -195,6 +200,7 @@ export function ReviewScreen({
           {rereadNote}
         </Notice>
       )}
+      {aside === null || aside === undefined ? null : <AsidePanel aside={aside} />}
       <div className={styles.grid}>
         <div className={styles.pdfCol} id={PANEL_IDS.pdf} tabIndex={-1} aria-label="Invoice pages">
           <PdfPane

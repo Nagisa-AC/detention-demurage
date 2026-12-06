@@ -106,6 +106,21 @@ export type BillingChoice = {
   partyNote: string | null;
 };
 
+/** A replaced original. Kept for history, never waiting for approval. */
+export type AsideInvoice = {
+  id: string;
+  customer: string;
+  invoiceNumber: string;
+  billingParty: string;
+  pageCount: number;
+  createdAt: string;
+  kind: "replaced";
+  reason: string | null;
+};
+
+export const REREAD_QUEUED_NOTE = "A re-read is queued.";
+export const REREAD_FAILED_NOTE = "A re-read failed. The stored read is still incomplete.";
+
 export async function withReviewDb<T>(run: (sql: ReviewSql) => Promise<T>): Promise<T | null> {
   const url = process.env.DATABASE_URL;
   if (url === undefined || url === "") return null;
@@ -130,6 +145,7 @@ export async function readQueue(
   manual: ManualDocument[];
   mismatches: { customerId: string; invoiceId: string; message: string }[];
   rereadNotes: Record<string, string>;
+  aside: AsideInvoice[];
 }> {
   const invoices = await sql.query<{
     id: string;
@@ -143,15 +159,41 @@ export async function readQueue(
     display_name: string;
     sha256: string;
     approved: boolean;
+    reread_outcome: string | null;
+    has_reread: boolean;
   }>(
     `SELECT i.id, i.customer_id, i.invoice_number, i.billing_party, i.billed_party, i.currency,
             i.page_count, i.created_at, c.display_name, d.sha256,
-            invoice_is_approved(i.customer_id, i.id) AS approved
+            invoice_is_approved(i.customer_id, i.id) AS approved,
+            rr.outcome AS reread_outcome, rr.id IS NOT NULL AS has_reread
      FROM "Invoice" i
      JOIN "Customer" c ON c.id = i.customer_id
      JOIN "Document" d ON d.id = i.document_id
+     LEFT JOIN LATERAL (
+       SELECT r.id, r.outcome FROM "InvoiceReread" r WHERE r.invoice_id = i.id ORDER BY r.queued_at DESC, r.id DESC LIMIT 1
+     ) rr ON true
      ORDER BY i.created_at ASC, i.id ASC`,
   );
+  // A replaced original is not waiting for approval. It is listed apart.
+  const aside: AsideInvoice[] = invoices.rows
+    .filter((row) => row.reread_outcome === "replaced")
+    .map((row) => ({
+      id: row.id,
+      customer: row.display_name,
+      invoiceNumber: row.invoice_number,
+      billingParty: row.billing_party,
+      pageCount: row.page_count,
+      createdAt: instant(row.created_at),
+      kind: "replaced",
+      reason: null,
+    }));
+  const asideIds = new Set(aside.map((row) => row.id));
+  const rereadState = new Map<string, string>();
+  for (const row of invoices.rows) {
+    if (asideIds.has(row.id) || !row.has_reread) continue;
+    rereadState.set(row.id, row.reread_outcome === null ? REREAD_QUEUED_NOTE : REREAD_FAILED_NOTE);
+  }
+  invoices.rows = invoices.rows.filter((row) => !asideIds.has(row.id));
   const ids = invoices.rows.map((row) => row.id);
   const elements = ids.length === 0 ? [] : await elementRows(sql, ids);
   const customerIds = [...new Set(invoices.rows.map((row) => row.customer_id))];
@@ -207,11 +249,16 @@ export async function readQueue(
       ...(found === undefined ? {} : { conflicts: found }),
     };
   });
+  const queued = reviewQueue(sources, finished).map((invoice) => ({
+    ...invoice,
+    note: rereadState.get(invoice.id) ?? invoice.note,
+  }));
   return {
-    invoices: reviewQueue(sources, finished),
+    invoices: queued,
     manual: manualEntries(finished),
     mismatches: await readFindingMismatches(sql),
-    rereadNotes: rereadNotes(finished),
+    rereadNotes: { ...rereadNotes(finished), ...Object.fromEntries(rereadState) },
+    aside,
   };
 }
 

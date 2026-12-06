@@ -1,0 +1,599 @@
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { Client, Pool } from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { runReread, type RereadDb } from "../../dd-cli/src/reread-command";
+import { claimNext, finishRun, type ClaimedExtract } from "../../dd-worker/src/queue";
+import { assembleRead } from "../../dd-worker/src/read";
+import { pagesFromFixture, textOf } from "../../dd-worker/src/synthetic-pages";
+import { appDatabaseUrl, testDatabaseUrl } from "./db/guard";
+import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./db/test-role";
+import { readQueue, recordBillingParty, type ReviewSql } from "./review-data";
+import { runCustomerChecks } from "./rules-run";
+import { insertSettingsVersion } from "./settings";
+
+const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const repoRoot = path.resolve(webRoot, "../..");
+const ADA = { name: "Ada", sub: "sub-ada" };
+
+type World = { customerId: string; version: number };
+
+describe("re-read and replacement", () => {
+  let ownerUrl = "";
+  let owner: Client;
+  let app: Client;
+  let pool: Pool;
+  let seq = 0;
+
+  beforeAll(async () => {
+    const base = new URL(testDatabaseUrl());
+    base.pathname = "/dd_reread_test";
+    ownerUrl = base.toString();
+    await recreateDatabase(ownerUrl);
+    const admin = new Client({ connectionString: ownerUrl });
+    await admin.connect();
+    await queryIgnoringDuplicateRole(admin, "CREATE ROLE dd_app LOGIN PASSWORD 'dd_app_test'");
+    await admin.end();
+    execFileSync("pnpm", ["exec", "prisma", "migrate", "deploy"], {
+      cwd: webRoot,
+      env: { ...process.env, DATABASE_URL: ownerUrl },
+      stdio: "inherit",
+    });
+    owner = new Client({ connectionString: ownerUrl });
+    await owner.connect();
+    await allowDdAppLogin(owner);
+    app = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
+    await app.connect();
+    pool = new Pool({ connectionString: appDatabaseUrl(ownerUrl), max: 4 });
+  }, 180_000);
+
+  afterAll(async () => {
+    await pool?.end();
+    await app?.end();
+    await owner?.end();
+  });
+
+  describe("eligibility and the dry run", () => {
+    it("lists each kind of incomplete invoice, leaves ordinary review work out, and changes nothing", async () => {
+      const world = await customer("dry");
+      const eligible = await incomplete(world, await document(world));
+      const noDocument = await incomplete(world, await document(world, false));
+      const approvedOnce = await incomplete(world, await document(world));
+      // Ever approved: approval history excludes it, even though the read is incomplete now.
+      await owner.query(`ALTER TABLE "Invoice" DISABLE TRIGGER USER`);
+      await owner.query(`UPDATE "Invoice" SET approved_revision = 0, approved_at = now(), approved_by = 'old' WHERE id = $1`, [approvedOnce]);
+      await owner.query(`ALTER TABLE "Invoice" ENABLE TRIGGER USER`);
+      const withFinding = await incomplete(world, await document(world));
+      await insertFinding(world, withFinding);
+      const pending = await incomplete(world, await document(world));
+      await queue(world, pending);
+      // A complete read with ordinary blockers (pages not marked, carrier not chosen) is not eligible.
+      const ordinary = await complete(world, await document(world));
+
+      const before = await snapshot();
+      const out = await cli(["--dry-run", "--customer", world.customerId]);
+      expect(out.code).toBe(0);
+      expect(await snapshot()).toEqual(before);
+
+      const statuses = await statusesOf(world.customerId);
+      expect(statuses.get(eligible)).toBe("eligible");
+      expect(statuses.get(noDocument)).toBe("no_document");
+      expect(statuses.get(approvedOnce)).toBe("history");
+      expect(statuses.get(withFinding)).toBe("history");
+      expect(statuses.get(pending)).toBe("pending");
+      expect(statuses.has(ordinary)).toBe(false);
+      expect(out.text).toContain("Dry run. Nothing was changed.");
+      expect(out.text).toContain("Eligible for a re-read: 1");
+      expect(out.text).toContain("Re-read pending or active: 1");
+      expect(out.text).toContain("No source document: 1");
+      expect(out.text).toContain("Excluded: approval, finding or money history: 2");
+      expect(out.text).toContain("Estimated model calls: 1 (one per page)");
+      expect(out.text).toContain("Retry-adjusted estimate: 2");
+      expect(out.text).not.toContain("maximum");
+    });
+
+    it("queues one re-read per invoice when CLI runs and direct calls race", async () => {
+      const world = await customer("race");
+      const invoiceId = await incomplete(world, await document(world));
+      const clients = await Promise.all([0, 1, 2].map(async () => {
+        const client = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
+        await client.connect();
+        return client;
+      }));
+      const results = await Promise.all(
+        clients.map((client) => cli(["--customer", world.customerId], client)),
+      );
+      await Promise.all(clients.map((client) => client.end()));
+      expect(results.every((result) => result.code === 0)).toBe(true);
+      await expect(queue(world, invoiceId)).rejects.toThrow(/cannot be re-read \(pending\)/);
+      const rows = await owner.query<{ n: number }>(`SELECT count(*)::int AS n FROM "InvoiceReread" WHERE invoice_id = $1`, [invoiceId]);
+      expect(rows.rows[0]?.n).toBe(1);
+      const runs = await owner.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM "ProcessingRun" r JOIN "InvoiceReread" x ON x.run_id = r.id WHERE x.invoice_id = $1`,
+        [invoiceId],
+      );
+      expect(runs.rows[0]?.n).toBe(1);
+      // dd_app cannot write the link directly.
+      await expect(app.query(`UPDATE "InvoiceReread" SET outcome = 'failed', finished_at = now() WHERE invoice_id = $1`, [invoiceId])).rejects.toThrow(/permission denied/);
+    });
+  });
+
+  describe("re-read and replacement", () => {
+    it("stores a new invoice as the replacement and leaves the original, its runs and its history intact", async () => {
+      const world = await customer("replace");
+      const documentId = await document(world);
+      const original = await incomplete(world, documentId);
+      await owner.query(
+        `INSERT INTO "ProcessingRun" (customer_id, document_id, invoice_id, kind, finished_at, page_records)
+         VALUES ($1, $2, $3, 'extract', now(), '[{"page":1,"status":"ok","ungrounded":[]}]')`,
+        [world.customerId, documentId, original],
+      );
+      const before = await originalState(original);
+      const runId = await queue(world, original);
+      const claimed = await lease(runId);
+      expect(claimed.rereadOf).toBe(original);
+      await finishRun(pool, claimed, okRead());
+
+      const link = await owner.query<{ outcome: string; replacement_invoice_id: string }>(
+        `SELECT outcome, replacement_invoice_id FROM "InvoiceReread" WHERE run_id = $1`,
+        [runId],
+      );
+      const replacement = link.rows[0]?.replacement_invoice_id ?? "";
+      expect(link.rows[0]?.outcome).toBe("replaced");
+      expect(replacement).not.toBe(original);
+      expect(await originalState(original)).toEqual(before);
+      const replaced = await owner.query<{ replaced: boolean; approved: boolean; incomplete: boolean; doc: string }>(
+        `SELECT invoice_replaced($1) AS replaced,
+                invoice_is_approved($2, $3) AS approved, invoice_read_incomplete($3) AS incomplete,
+                (SELECT document_id::text FROM "Invoice" WHERE id = $3) AS doc`,
+        [original, world.customerId, replacement],
+      );
+      expect(replaced.rows[0]).toEqual({ replaced: true, approved: false, incomplete: false, doc: documentId });
+      // The replacement starts unapproved with no approval columns and fresh verification.
+      const fresh = await owner.query<{ approved_revision: string | null; approved_event_id: string | null; acks: number }>(
+        `SELECT approved_revision, approved_event_id,
+                (SELECT count(*)::int FROM "PageAcknowledgement" WHERE invoice_id = $1) AS acks
+         FROM "Invoice" WHERE id = $1`,
+        [replacement],
+      );
+      expect(fresh.rows[0]).toEqual({ approved_revision: null, approved_event_id: null, acks: 0 });
+      const run = await owner.query<{ invoice_id: string; finished: boolean }>(
+        `SELECT invoice_id, finished_at IS NOT NULL AS finished FROM "ProcessingRun" WHERE id = $1`,
+        [runId],
+      );
+      expect(run.rows[0]).toEqual({ invoice_id: replacement, finished: true });
+
+      // A replaced invoice cannot be approved or re-read, and leaves the staff lists.
+      await expect(forceApproval(original)).rejects.toThrow(/replaced by a new read/);
+      await expect(queue(world, original)).rejects.toThrow(/cannot be re-read \(replaced\)/);
+      const queueView = await readQueue(sqlOf(app));
+      expect(queueView.invoices.map((row) => row.id)).not.toContain(original);
+      expect(queueView.aside.find((row) => row.id === original)?.kind).toBe("replaced");
+      expect(queueView.invoices.map((row) => row.id)).toContain(replacement);
+
+      // Approve the replacement and run the checks. The original never enters the rules input,
+      // so the two copies of one document cannot produce a duplicate-billing finding.
+      await approve(world, replacement);
+      await runCustomerChecks(sqlOf(app), world.customerId);
+      const checks = await owner.query<{ ids: string[] }>(
+        `SELECT page_records->'invoice_ids' AS ids FROM "ProcessingRun" WHERE customer_id = $1 AND kind = 'rules' ORDER BY finished_at DESC LIMIT 1`,
+        [world.customerId],
+      );
+      expect(checks.rows[0]?.ids).toEqual([replacement]);
+      const findings = await owner.query<{ invoice_id: string; rule: string }>(
+        `SELECT invoice_id, rule FROM "Finding" WHERE customer_id = $1`,
+        [world.customerId],
+      );
+      expect(findings.rows.filter((row) => row.invoice_id === original)).toEqual([]);
+      expect(findings.rows.filter((row) => row.rule === "R5")).toEqual([]);
+    });
+
+    it("leaves the original as it was when the re-read fails, and shows staff the failure", async () => {
+      const world = await customer("failed");
+      const original = await incomplete(world, await document(world));
+      const before = await originalState(original);
+      const runId = await queue(world, original);
+      await finishRun(pool, await lease(runId), {
+        permanent: true,
+        finish: "failed",
+        pages: [{ page: 1, status: "failed", reason: "not_synthetic", ungrounded: [] }],
+        modelVersion: null,
+        promptVersion: null,
+        schemaVersion: null,
+      });
+      const link = await owner.query<{ outcome: string; reason: string; replacement_invoice_id: string | null }>(
+        `SELECT outcome, reason, replacement_invoice_id FROM "InvoiceReread" WHERE run_id = $1`,
+        [runId],
+      );
+      expect(link.rows[0]).toEqual({ outcome: "failed", reason: "not_synthetic", replacement_invoice_id: null });
+      expect(await originalState(original)).toEqual(before);
+      expect((await statusesOf(world.customerId)).get(original)).toBe("eligible");
+      const queueView = await readQueue(sqlOf(app));
+      expect(queueView.invoices.find((row) => row.id === original)?.note).toBe("A re-read failed. The stored read is still incomplete.");
+    });
+
+    it("refuses a replacement for another customer or another document, and a lost lease", async () => {
+      const world = await customer("tenant");
+      const other = await customer("tenant-other");
+      const original = await incomplete(world, await document(world));
+      const foreign = await complete(other, await document(other));
+      const wrongDocument = await complete(world, await document(world));
+      const runId = await queue(world, original);
+      const claimed = await lease(runId);
+      const link = (replacement: string, token = claimed.leaseToken) =>
+        app.query(`SELECT finish_reread($1::uuid, $2::uuid, $3::uuid)`, [runId, token, replacement]);
+      await expect(link(foreign)).rejects.toThrow(/same customer and document/);
+      await expect(link(wrongDocument)).rejects.toThrow(/same customer and document/);
+      await expect(link(original)).rejects.toThrow(/same customer and document/);
+      await expect(link(wrongDocument, randomUUID())).rejects.toThrow(/lease was lost/);
+      // A run cannot be pointed at an invoice without the replacement link, even by an older worker.
+      await expect(
+        app.query(`UPDATE "ProcessingRun" SET invoice_id = $2 WHERE id = $1`, [runId, wrongDocument]),
+      ).rejects.toThrow(/only through its replacement/);
+      const state = await owner.query<{ outcome: string | null }>(`SELECT outcome FROM "InvoiceReread" WHERE run_id = $1`, [runId]);
+      expect(state.rows[0]?.outcome).toBeNull();
+    });
+
+    it("keeps nothing from a re-read whose new read is still incomplete", async () => {
+      const world = await customer("still-incomplete");
+      const original = await incomplete(world, await document(world));
+      const runId = await queue(world, original);
+      const before = await owner.query<{ n: number }>(`SELECT count(*)::int AS n FROM "Invoice" WHERE customer_id = $1`, [world.customerId]);
+      // A stored element row is missing: element_missing_row, a structural blocker.
+      const result = okRead();
+      result.read = { ...result.read, elements: result.read.elements.filter((element) => element.key !== "bl_number") };
+      await finishRun(pool, await lease(runId), result);
+      const after = await owner.query<{ n: number }>(`SELECT count(*)::int AS n FROM "Invoice" WHERE customer_id = $1`, [world.customerId]);
+      expect(after.rows[0]?.n).toBe(before.rows[0]?.n);
+      const link = await owner.query<{ outcome: string; reason: string }>(`SELECT outcome, reason FROM "InvoiceReread" WHERE run_id = $1`, [runId]);
+      expect(link.rows[0]).toEqual({ outcome: "failed", reason: "reread_incomplete" });
+    });
+
+    it("moves a re-read whose final attempt crashed to failed instead of leaving it pending", async () => {
+      const world = await customer("crash");
+      const original = await incomplete(world, await document(world));
+      const runId = await queue(world, original);
+      await owner.query(
+        `UPDATE "ProcessingRun" SET attempts = 3, lease_token = $2, leased_at = now() - interval '1 hour' WHERE id = $1`,
+        [runId, randomUUID()],
+      );
+      await claimNext(pool, 900);
+      const state = await owner.query<{ outcome: string; reason: string; finished: boolean }>(
+        `SELECT x.outcome, x.reason, r.finished_at IS NOT NULL AS finished
+         FROM "InvoiceReread" x JOIN "ProcessingRun" r ON r.id = x.run_id WHERE x.run_id = $1`,
+        [runId],
+      );
+      expect(state.rows[0]).toEqual({ outcome: "failed", reason: "worker_stopped", finished: true });
+      expect((await statusesOf(world.customerId)).get(original)).toBe("eligible");
+    });
+
+    it("alternates re-reads and normal work when both are waiting", async () => {
+      await owner.query(`UPDATE "ProcessingRun" SET finished_at = now() WHERE finished_at IS NULL`);
+      await owner.query(`UPDATE "InvoiceReread" SET outcome = 'failed', reason = 'test', finished_at = now() WHERE outcome IS NULL`);
+      const world = await customer("fair");
+      const normal: string[] = [];
+      for (let index = 0; index < 3; index += 1) {
+        const documentId = await document(world);
+        const run = await owner.query<{ id: string }>(
+          `INSERT INTO "ProcessingRun" (customer_id, document_id, kind, started_at) VALUES ($1, $2, 'extract', now() - interval '1 day') RETURNING id`,
+          [world.customerId, documentId],
+        );
+        normal.push(run.rows[0]?.id ?? "");
+      }
+      const rereads: string[] = [];
+      for (let index = 0; index < 2; index += 1) rereads.push(await queue(world, await incomplete(world, await document(world))));
+      const order: string[] = [];
+      let prefer: "normal" | "reread" = "normal";
+      for (let index = 0; index < 5; index += 1) {
+        const claimed = await claimNext(pool, 900, prefer);
+        if (claimed === null) break;
+        const reread = claimed.kind === "extract" && claimed.rereadOf !== null;
+        order.push(reread ? "reread" : "normal");
+        prefer = reread ? "normal" : "reread";
+      }
+      expect(order).toEqual(["normal", "reread", "normal", "reread", "normal"]);
+      await owner.query(`UPDATE "ProcessingRun" SET finished_at = now() WHERE id = ANY($1::uuid[])`, [[...normal, ...rereads]]);
+      await owner.query(`UPDATE "InvoiceReread" SET outcome = 'failed', reason = 'test', finished_at = now() WHERE outcome IS NULL`);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+
+  async function customer(name: string): Promise<World> {
+    seq += 1;
+    const configId = `reread_${seq}`;
+    const row = await owner.query<{ id: string }>(
+      `INSERT INTO "Customer" (config_id, display_name) VALUES ($1, $2) RETURNING id`,
+      [configId, `Reread ${name}`],
+    );
+    const customerId = required(row.rows[0]?.id);
+    const settings = await insertSettingsVersion(sqlOf(app), { customerId, yaml: settingsYaml(configId), actor: "Ada" });
+    if (!settings.ok) throw new Error(JSON.stringify(settings.problems));
+    return { customerId, version: settings.version };
+  }
+
+  async function document(world: World, stored = true): Promise<string> {
+    const hash = (randomUUID().replace(/-/g, "") + randomUUID().replace(/-/g, "")).slice(0, 64);
+    const row = await owner.query<{ id: string }>(
+      `INSERT INTO "Document" (customer_id, sha256, byte_size, storage_key) VALUES ($1, $2, 32, $3) RETURNING id`,
+      [world.customerId, hash, stored ? `documents/${world.customerId}/${hash}.pdf` : null],
+    );
+    return required(row.rows[0]?.id);
+  }
+
+  /** A read from before the H2a checks: no extract-v1 record. */
+  async function incomplete(world: World, documentId: string): Promise<string> {
+    return store(world, documentId, null);
+  }
+
+  async function complete(world: World, documentId: string, fixture = "clean"): Promise<string> {
+    return store(world, documentId, extractionRecord(fixture), fixture);
+  }
+
+  async function store(world: World, documentId: string, extraction: unknown, fixture = "clean"): Promise<string> {
+    const read = cleanRead(fixture);
+    const row = await app.query<{ id: string }>(`SELECT store_extraction($1::jsonb) AS id`, [
+      JSON.stringify({ ...payloadOf(read), customer_id: world.customerId, document_id: documentId, extraction_record: extraction }),
+    ]);
+    return required(row.rows[0]?.id);
+  }
+
+  async function approve(world: World, invoiceId: string): Promise<void> {
+    const pages = await owner.query<{ page_count: number }>(`SELECT page_count FROM "Invoice" WHERE id = $1`, [invoiceId]);
+    for (let page = 1; page <= required(pages.rows[0]?.page_count); page += 1) {
+      await app.query(`SELECT acknowledge_invoice_page($1::uuid, $2::uuid, $3, $4)`, [world.customerId, invoiceId, ADA.sub, page]);
+    }
+    const chosen = await recordBillingParty(sqlOf(app), {
+      invoiceId,
+      expectedRevision: Number(await revision(invoiceId)),
+      partyId: "sample_line",
+      actor: ADA.name,
+      reviewerSub: ADA.sub,
+      at: new Date().toISOString(),
+      backfill: false,
+    });
+    expect(chosen).toEqual({ ok: true });
+    await app.query(`SELECT approve_invoice($1::uuid, $2::uuid, $3, $4, $5::bigint, $6, $7::integer)`, [
+      world.customerId,
+      invoiceId,
+      ADA.sub,
+      ADA.name,
+      await revision(invoiceId),
+      "sample_line",
+      world.version,
+    ]);
+  }
+
+  /** Writes the approval columns directly as the owner. Only the guard trigger stands in the way. */
+  async function forceApproval(invoiceId: string): Promise<void> {
+    await owner.query(`UPDATE "Invoice" SET approved_revision = review_revision WHERE id = $1`, [invoiceId]);
+  }
+
+  async function revision(invoiceId: string): Promise<string> {
+    const row = await owner.query<{ value: string }>(`SELECT review_revision::text AS value FROM "Invoice" WHERE id = $1`, [invoiceId]);
+    return required(row.rows[0]?.value);
+  }
+
+  async function queue(world: World, invoiceId: string): Promise<string> {
+    const row = await app.query<{ id: string }>(`SELECT queue_reread($1::uuid, $2::uuid, 'cli:test') AS id`, [world.customerId, invoiceId]);
+    return required(row.rows[0]?.id);
+  }
+
+  /** Leases one run the way claimNext does, without racing other tests' runs. */
+  async function lease(runId: string): Promise<ClaimedExtract> {
+    const token = randomUUID();
+    const row = await owner.query<{ customer_id: string; document_id: string; attempts: number; storage_key: string; sha256: string; reread_of: string | null }>(
+      `UPDATE "ProcessingRun" r SET attempts = attempts + 1, lease_token = $2, leased_at = now()
+       FROM "Document" d WHERE r.id = $1 AND d.id = r.document_id
+       RETURNING r.customer_id, r.document_id, r.attempts, d.storage_key, d.sha256,
+                 (SELECT x.invoice_id FROM "InvoiceReread" x WHERE x.run_id = r.id) AS reread_of`,
+      [runId, token],
+    );
+    const found = row.rows[0];
+    if (found === undefined) throw new Error("missing run");
+    return {
+      kind: "extract",
+      id: runId,
+      customerId: found.customer_id,
+      documentId: found.document_id,
+      attempts: found.attempts,
+      leaseToken: token,
+      storageKey: found.storage_key,
+      sha256: found.sha256,
+      rereadOf: found.reread_of,
+    };
+  }
+
+  async function statusesOf(customerId: string): Promise<Map<string, string>> {
+    const rows = await owner.query<{ id: string; status: string | null }>(
+      `SELECT id, invoice_reread_status(id) AS status FROM "Invoice" WHERE customer_id = $1`,
+      [customerId],
+    );
+    return new Map(rows.rows.flatMap((row) => (row.status === null ? [] : [[row.id, row.status] as [string, string]])));
+  }
+
+  async function insertFinding(world: World, invoiceId: string): Promise<void> {
+    const run = await owner.query<{ id: string }>(
+      `INSERT INTO "ProcessingRun" (customer_id, kind, finished_at, page_records) VALUES ($1, 'rules', now(), '{"failed": true}') RETURNING id`,
+      [world.customerId],
+    );
+    await owner.query(
+      `INSERT INTO "Finding" (customer_id, invoice_id, processing_run_id, rule, rule_version, ground, citations, line_ids,
+                              expected, actual, disputable_amount, currency, evidence, explain)
+       VALUES ($1, $2, $3, 'R1', 1, 'missing_information', '[]', '[]', 'x', 'y', 0, 'USD', '[]', 'seed')`,
+      [world.customerId, invoiceId, required(run.rows[0]?.id)],
+    );
+  }
+
+  async function cli(argv: string[], client: Client = app): Promise<{ code: number; text: string }> {
+    const out: string[] = [];
+    const db: RereadDb = {
+      async query<T extends Record<string, unknown>>(text: string, values?: readonly unknown[]) {
+        const result = await client.query(text, values === undefined ? undefined : [...values]);
+        return { rows: result.rows as T[] };
+      },
+      end: async () => undefined,
+    };
+    const code = await runReread({
+      argv,
+      env: { DATABASE_URL: "postgres://unused", DD_ACTOR: "test" } as unknown as NodeJS.ProcessEnv,
+      stdout: { write: (chunk) => out.push(chunk) },
+      stderr: { write: (chunk) => out.push(chunk) },
+      connect: async () => db,
+      confirm: async () => true,
+    });
+    return { code, text: out.join("") };
+  }
+
+  /** Tables a dry run could touch, as counts and a checksum of their rows. */
+  async function snapshot(): Promise<unknown> {
+    const tables = ["Invoice", "ProcessingRun", "InvoiceReread", "AuditEvent", "ElementValue", "ChargeLine"];
+    const out: Record<string, string> = {};
+    for (const table of tables) {
+      const row = await owner.query<{ digest: string }>(
+        `SELECT md5(COALESCE(string_agg(t::text, '|' ORDER BY t::text), '')) AS digest FROM "${table}" t`,
+      );
+      out[table] = required(row.rows[0]?.digest);
+    }
+    return out;
+  }
+
+  async function originalState(invoiceId: string): Promise<unknown> {
+    const row = await owner.query<{ state: unknown }>(
+      `SELECT jsonb_build_object(
+         'invoice', (SELECT to_jsonb(i) FROM "Invoice" i WHERE i.id = $1),
+         'elements', (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM "ElementValue" e WHERE e.invoice_id = $1),
+         'lines', (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM "ChargeLine" l WHERE l.invoice_id = $1),
+         'runs', (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.id) FROM "ProcessingRun" r WHERE r.invoice_id = $1)
+       ) AS state`,
+      [invoiceId],
+    );
+    return row.rows[0]?.state;
+  }
+
+});
+
+// ---------------------------------------------------------------------------
+
+function cleanRead(fixture = "clean") {
+  const pages = pagesFromFixture(fixture as Parameters<typeof pagesFromFixture>[0]);
+  return assembleRead(pages, pages.map((page) => textOf(page)));
+}
+
+function extractionRecord(fixture = "clean") {
+  const read = cleanRead(fixture);
+  return {
+    extraction_policy: "extract-v1" as const,
+    extraction_id: randomUUID(),
+    page_set: {
+      complete: true,
+      pages: Array.from({ length: read.pageCount }, (_, index) => index + 1),
+      pdf_page_count: read.pageCount,
+      missing: [] as number[],
+      duplicate: [] as number[],
+      out_of_range: [] as number[],
+    },
+  };
+}
+
+function okRead() {
+  const read = cleanRead();
+  return {
+    permanent: true,
+    finish: "ok" as const,
+    pages: Array.from({ length: read.pageCount }, (_, index) => ({ page: index + 1, status: "ok" as const, ungrounded: [] })),
+    read,
+    extraction: extractionRecord(),
+    modelVersion: "test",
+    promptVersion: "test",
+    schemaVersion: "test",
+  };
+}
+
+function payloadOf(read: ReturnType<typeof cleanRead>) {
+  return {
+    invoice_number: read.invoiceNumber,
+    billing_party: read.billingParty,
+    billed_party: read.billedParty,
+    currency: read.currency,
+    invoice_date: read.invoiceDate,
+    due_date: read.dueDate,
+    page_count: read.pageCount,
+    unresolved: read.unresolved,
+    element_conflicts: read.elementConflicts,
+    header_fields: read.headerFields,
+    elements: read.elements.map((element) => ({
+      key: element.key,
+      state: element.state,
+      text: element.text ?? null,
+      value: element.value ?? null,
+      page: element.page,
+      grounded: element.grounded,
+    })),
+    lines: read.lines.map((line) => ({
+      line_id: line.lineId,
+      container: line.container,
+      charge: line.charge,
+      charged_from: line.chargedFrom,
+      charged_to: line.chargedTo,
+      days: line.days,
+      rate: line.rate,
+      amount: line.amount,
+      currency: line.currency,
+      grounded: line.grounded,
+      container_page: line.containerPage,
+      charge_page: line.chargePage,
+      from_page: line.fromPage,
+      to_page: line.toPage,
+      days_page: line.daysPage,
+      rate_page: line.ratePage,
+      amount_page: line.amountPage,
+      field_grounded: line.fieldGrounded,
+      occurrence_ids: line.occurrenceIds,
+      predecessor_line_ids: line.predecessorLineIds,
+    })),
+  };
+}
+
+function settingsYaml(configId: string): string {
+  const yaml = fs.readFileSync(path.join(repoRoot, "fixtures/config/harbor_home.yaml"), "utf8");
+  return `${yaml.replace(/^id: harbor_home/m, `id: ${configId}`).trimEnd()}
+billing_party_kinds:
+  sample_line: ocean_carrier
+  cobalt_line: ocean_carrier
+  northbay_line: ocean_carrier
+`;
+}
+
+function sqlOf(client: Client): ReviewSql {
+  return {
+    async query<T extends Record<string, unknown>>(text: string, values?: readonly unknown[]) {
+      const result = await client.query(text, values === undefined ? undefined : [...values]);
+      return { rows: result.rows as T[] };
+    },
+  };
+}
+
+function required<T>(value: T | undefined | null): T {
+  if (value === undefined || value === null) throw new Error("missing row");
+  return value;
+}
+
+async function recreateDatabase(url: string): Promise<void> {
+  const name = new URL(url).pathname.slice(1);
+  if (!/^[a-z0-9_]+$/.test(name)) throw new Error(`unexpected database name ${name}`);
+  const adminUrl = new URL(url);
+  adminUrl.pathname = "/postgres";
+  const admin = new Client({ connectionString: adminUrl.toString() });
+  await admin.connect();
+  try {
+    await admin.query(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`, [name]);
+    await admin.query(`DROP DATABASE IF EXISTS "${name}"`);
+    await admin.query(`CREATE DATABASE "${name}"`);
+  } finally {
+    await admin.end();
+  }
+}

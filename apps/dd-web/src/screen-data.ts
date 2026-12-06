@@ -14,7 +14,7 @@ export type ListedInvoice = {
   approvedAt: string | null;
 };
 
-/** Every saved invoice. Approval and its time come from current_approval() only. Null when the database is not configured. */
+/** Every saved invoice except a replaced original (see invoice_replaced()). Approval and its time come from current_approval() only. Null when the database is not configured. */
 export async function listInvoices(): Promise<ListedInvoice[] | null> {
   const url = process.env.DATABASE_URL;
   if (url === undefined || url === "") return null;
@@ -42,6 +42,7 @@ export async function listInvoices(): Promise<ListedInvoice[] | null> {
        JOIN "Customer" c ON c.id = i.customer_id
        JOIN "Document" d ON d.id = i.document_id
        LEFT JOIN "ElementValue" ev ON ev.invoice_id = i.id AND ev.element_key = 'total_due'
+       WHERE invoice_replaced(i.id) IS NOT TRUE
        ORDER BY i.created_at ASC, i.id ASC`,
     );
     return invoices.rows.map((row) => {
