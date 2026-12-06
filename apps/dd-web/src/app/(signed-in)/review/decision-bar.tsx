@@ -4,6 +4,7 @@ import { useState, type ReactNode } from "react";
 import { Button, CarrierLabel, Checkbox, carrierText } from "ui";
 import { setBillingParty } from "./actions";
 import type { Run } from "./review-forms";
+import type { SentCarrier } from "../../../dispute-sent";
 import type { ScreenElement } from "./review-screen";
 import styles from "./review.module.css";
 
@@ -39,6 +40,7 @@ export function DecisionBar({
   canBackfill,
   partyNote,
   carrierUnconfirmed = false,
+  sentTo = null,
 }: {
   invoiceId: string;
   /** The revision this page was rendered at. A carrier choice from an older page is refused. */
@@ -61,6 +63,8 @@ export function DecisionBar({
   canBackfill: boolean;
   partyNote: string | null;
   carrierUnconfirmed?: boolean;
+  /** The carrier the invoice's latest dispute was sent to, or null when nothing was sent. */
+  sentTo?: SentCarrier | null;
 }) {
   const [approving, setApproving] = useState(false);
   // Element decisions stay open after approval. A change clears the approval in the database.
@@ -101,6 +105,7 @@ export function DecisionBar({
             canBackfill={canBackfill}
             partyNote={partyNote}
             carrierUnconfirmed={carrierUnconfirmed}
+            sentTo={sentTo}
             onMessage={onMessage}
           />
           {approved ? null : (
@@ -296,6 +301,7 @@ function BillingParty({
   canBackfill,
   partyNote,
   carrierUnconfirmed,
+  sentTo,
   onMessage,
 }: {
   invoiceId: string;
@@ -308,8 +314,11 @@ function BillingParty({
   canBackfill: boolean;
   partyNote: string | null;
   carrierUnconfirmed: boolean;
+  sentTo: SentCarrier | null;
   onMessage: (message: string) => void;
 }) {
+  // Shown beside the dropdown only. The change itself is not blocked.
+  const sent = sentTo === null || partyOptions.length === 0 ? null : <SentWarning sentTo={sentTo} />;
   const printed = <span>Printed on the invoice: {printedName}</span>;
   const missing = partyNote === null ? null : <span>{partyNote}</span>;
   const known = partyOptions.find((option) => option.id === chosenPartyId);
@@ -339,6 +348,7 @@ function BillingParty({
           )}
         </label>
         <span className={styles.note}>Choosing another carrier clears the approval.</span>
+        {sent}
         {missing}
         {printed}
       </div>
@@ -374,12 +384,23 @@ function BillingParty({
           />
         )}
       </label>
+      {sent}
       {missing}
       {printed}
       {carrierUnconfirmed && known !== undefined && chosenPartyId !== null ? (
         <ConfirmCarrier invoiceId={invoiceId} reviewRevision={reviewRevision} partyId={chosenPartyId} label={carrierText(known.id, known.name)} onMessage={onMessage} />
       ) : null}
     </div>
+  );
+}
+
+/** A dispute on this invoice was already sent. Names the carrier it went to: the name when settings have one, else the id. */
+export function SentWarning({ sentTo }: { sentTo: SentCarrier }) {
+  const name = sentTo.name?.trim() ?? "";
+  return (
+    <span className={styles.sentWarn} role="note">
+      A dispute was already sent to {name === "" ? sentTo.id : name}. Changing the carrier means sending it again.
+    </span>
   );
 }
 

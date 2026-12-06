@@ -17,6 +17,7 @@ import { enqueueReport, readExportView } from "./report/export";
 import { readQueue, recordBillingParty, type ReviewSql } from "./review-data";
 import { runCustomerChecks } from "./rules-run";
 import { setInvoiceAside, undoInvoiceAside } from "./set-aside";
+import { readWaitingInvoices } from "./waiting-invoices";
 import { insertSettingsVersion } from "./settings";
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -186,6 +187,10 @@ describe("re-read and set aside", () => {
       expect(queueView.invoices.map((row) => row.id)).not.toContain(original);
       expect(queueView.aside.find((row) => row.id === original)?.kind).toBe("replaced");
       expect(queueView.invoices.map((row) => row.id)).toContain(replacement);
+      // The customer page's waiting list matches the export gate: the replacement waits, the original does not.
+      const waiting = (await readWaitingInvoices(sqlOf(app), world.customerId, (iso) => iso)).map((item) => item.key);
+      expect(waiting).toContain(`invoice-${replacement}`);
+      expect(waiting).not.toContain(`invoice-${original}`);
 
       // Approve the replacement and run the checks. The original never enters the rules input,
       // so the two copies of one document cannot produce a duplicate-billing finding.
@@ -491,6 +496,8 @@ describe("re-read and set aside", () => {
       expect((await readExportView(sqlOf(app), world.customerId)).reason).toBe("An invoice is not approved.");
       expect(await setAside(unreadable, "=HYPERLINK(\"http://x\")")).toEqual({ ok: true });
       expect(await readExportView(sqlOf(app), world.customerId)).toMatchObject({ phase: "ready", reason: null });
+      // The customer page's waiting list matches the gate: a set-aside invoice no longer waits.
+      expect((await readWaitingInvoices(sqlOf(app), world.customerId, (iso) => iso)).map((item) => item.key)).not.toContain(`invoice-${unreadable}`);
 
       // A replacement awaiting approval blocks, the same as any unapproved invoice.
       const ordinary = await complete(world, await document(world), "arithmetic");

@@ -1,6 +1,7 @@
 "use client";
 
 import { useFormStatus } from "react-dom";
+import { Button } from "ui";
 import { rerunChecks } from "./rerun-checks";
 
 export function RerunForm({ customerId }: { customerId: string }) {
@@ -15,8 +16,8 @@ export function RerunForm({ customerId }: { customerId: string }) {
 function RerunButton() {
   const { pending } = useFormStatus();
   return (
-    <button id="run-checks" type="submit" className="btn" disabled={pending} aria-busy={pending}>
+    <Button id="run-checks" variant="secondary" type="submit" disabled={pending} aria-busy={pending}>
       {pending ? "Running…" : "Run checks"}
-    </button>
+    </Button>
   );
 }

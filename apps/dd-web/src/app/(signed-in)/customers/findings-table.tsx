@@ -1,11 +1,11 @@
 "use client";
 
 import { useState } from "react";
-import { CarrierLabel } from "ui";
+import { CarrierLabel, Money, StatTile, StatTiles } from "ui";
 import { useKeptForm } from "../kept-form";
 import { deadlineState, newYorkDate } from "dd-core/time-limits";
 import { amountsDiffer, groupOf, limitLines } from "../../../findings-view";
-import { RECOVERED_NOTE, RecoveredValue, type RecoveredAmount } from "../../../recovered-view";
+import { RECOVERED_NOTE, recoveredText, type RecoveredAmount } from "../../../recovered-view";
 import { formatAmount, minusAmount } from "../../../review-format";
 import type { FindingsBoard, FindingsTableRow } from "../../../findings-data";
 import { saveUnpaidAction, type UnpaidFormState } from "./unpaid-action";
@@ -19,12 +19,15 @@ export function FindingsTable({
   customerId,
   board,
   recovered = [],
+  recoveredMissing,
   today,
 }: {
   customerId: string;
   board: FindingsBoard;
   /** Recovered for this customer only, one total per currency. */
   recovered?: readonly RecoveredAmount[];
+  /** Set when the customer has no settings: Recovered shows a dash with this note instead of 0.00. */
+  recoveredMissing?: string | undefined;
   today?: string;
 }) {
   const asOf = today ?? newYorkDate();
@@ -60,42 +63,32 @@ export function FindingsTable({
 
   return (
     <>
-      <section className="stats">
-        <div className="stat">
-          <div className="k mono">Disputable</div>
-          {board.outOfDate ? <div className="v word">Out of date</div> : <StatMoney total={total} />}
-          {board.outOfDate ? <div className="s">These checks are out of date. Run them again.</div> : <div className="s">{dayNote(convention, total, other)}</div>}
-          <div className="s">
-            {deadlines.soon} within 60 days · {deadlines.past} past the estimated file-by
-          </div>
-        </div>
-        <div className="stat">
-          <div className="k mono">Defense only — for review</div>
-          <StatMoney total={defense} />
-          <div className="s">Not savings</div>
-        </div>
-        <div className="stat">
-          <div className="k mono">Invoices</div>
-          <div className="v">{board.approved + board.waiting}</div>
-          <div className="s">
-            {board.approved} approved · {board.waiting} waiting for review
-          </div>
-        </div>
-        <div className="stat">
-          <div className="k mono">Largest finding</div>
-          {largest === null ? (
-            <div className="v word">—</div>
-          ) : (
-            <div className="v word mono">{largest.number}</div>
-          )}
-          <div className="s">{largest === null ? "—" : `${largest.label} · ${formatAmount(largest.amount)}`}</div>
-        </div>
-        <div className="stat">
-          <div className="k mono">Recovered</div>
-          <RecoveredValue totals={recovered} />
-          <div className="s">{RECOVERED_NOTE}</div>
-        </div>
-      </section>
+      <StatTiles className="stat-tiles">
+        <StatTile
+          label="Disputable"
+          value={board.outOfDate ? <span className="v word">Out of date</span> : <StatMoney total={total} />}
+          sub={
+            <>
+              {board.outOfDate ? "These checks are out of date. Run them again." : dayNote(convention, total, other)}
+              <span className="s">
+                {deadlines.soon} within 60 days · {deadlines.past} past the estimated file-by
+              </span>
+            </>
+          }
+        />
+        <StatTile label="Defense only — for review" value={<StatMoney total={defense} />} sub="Not savings" />
+        <StatTile label="Invoices" value={board.approved + board.waiting} sub={`${board.approved} approved · ${board.waiting} waiting for review`} />
+        <StatTile
+          label="Largest finding"
+          value={largest === null ? "—" : <span className="v word mono">{largest.number}</span>}
+          sub={largest === null ? "—" : `${largest.label} · ${formatAmount(largest.amount)}`}
+        />
+        <StatTile
+          label="Recovered"
+          value={recoveredMissing === undefined ? <RecoveredTile totals={recovered} /> : "—"}
+          sub={recoveredMissing ?? RECOVERED_NOTE}
+        />
+      </StatTiles>
       <div className="filters">
         <div className="f" style={{ width: 340 }}>
           <label className="mono" htmlFor="finding-search">
@@ -203,12 +196,15 @@ export function FindingsTable({
               <th className="r">Invoice date</th>
               <th className="r">Days to invoice</th>
               <th>Status</th>
+              <th>
+                <span className="sr">More</span>
+              </th>
             </tr>
           </thead>
           <tbody>
             {visible.length === 0 ? (
               <tr>
-                <td colSpan={7} className="none">
+                <td colSpan={8} className="none">
                   No invoices in this view.
                 </td>
               </tr>
@@ -244,6 +240,7 @@ function FindingRow({
     row.carrier,
     row.container,
     row.pages > 1 ? `${row.pages} pages` : null,
+    row.unpaid === true ? "Marked unpaid" : null,
     row.replacedByNumber === null ? null : `Replaced by ${row.replacedByNumber}`,
     row.replacesNumber === null ? null : `Replaces ${row.replacesNumber}`,
   ]
@@ -267,8 +264,6 @@ function FindingRow({
             )}
           </span>
         </a>
-        <a href={`/review/${row.invoiceId}`}>Invoice</a>
-        <UnpaidForm customerId={customerId} invoiceId={row.invoiceId} number={row.number} unpaid={row.unpaid === true} />
       </td>
       <td>
         {row.partyNote !== null ? <span className="check none">{row.partyNote}</span> : null}
@@ -324,7 +319,25 @@ function FindingRow({
       <td className="r">{row.invoiceDate ?? "—"}</td>
       <td className={view.daysWarn ? "r days-warn" : "r"}>{row.days ?? "—"}</td>
       <td className={statusOf(row, view, warn) === "Passed every check" ? "none" : undefined}>{statusOf(row, view, warn)}</td>
+      <td className="row-menu-cell">
+        <RowMenu customerId={customerId} row={row} />
+      </td>
     </tr>
+  );
+}
+
+/** The row's own actions, behind a menu so the row reads as I03: open the invoice, and the unpaid mark. */
+function RowMenu({ customerId, row }: { customerId: string; row: FindingsTableRow }) {
+  return (
+    <details className="row-menu">
+      <summary aria-label={`More for ${row.number}`}>
+        <span aria-hidden="true">⋯</span>
+      </summary>
+      <div className="row-menu-panel">
+        <a href={`/review/${row.invoiceId}`}>Invoice</a>
+        <UnpaidForm customerId={customerId} invoiceId={row.invoiceId} number={row.number} unpaid={row.unpaid === true} />
+      </div>
+    </details>
   );
 }
 
@@ -350,13 +363,15 @@ function TabButton({
 }
 
 function StatMoney({ total }: { total: { amount: string; currency: string } | null }) {
-  if (total === null) return <div className="v word">—</div>;
-  return (
-    <div className="v">
-      {formatAmount(total.amount)}
-      <small>{total.currency}</small>
-    </div>
-  );
+  if (total === null) return "—";
+  return <Money amount={formatAmount(total.amount)} currency={total.currency} size="headline" />;
+}
+
+/** One currency shows like the other money tiles. None is 0.00, and several are listed. */
+function RecoveredTile({ totals }: { totals: readonly RecoveredAmount[] }) {
+  const only = totals.length === 1 ? totals[0] : undefined;
+  if (only !== undefined) return <Money amount={formatAmount(only.amount)} currency={only.currency} size="headline" />;
+  return <span className={totals.length === 0 ? undefined : "v word"}>{recoveredText(totals)}</span>;
 }
 
 function dayNote(
@@ -470,7 +485,7 @@ function LimitGroups({
     ["outside", "Outside time limits"],
   ] as const;
   return (
-    <>
+    <div className="limit-groups">
       {groups.map(([id, title]) => {
         const items = rows.flatMap((row) =>
           (slice(row, convention).limits ?? [])
@@ -497,7 +512,7 @@ function LimitGroups({
           </section>
         );
       })}
-    </>
+    </div>
   );
 }
 
