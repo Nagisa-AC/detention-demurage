@@ -53,16 +53,54 @@ export function tick(clock: ReviewClock, now: number, visible: boolean): ReviewC
   return { ...clock, lastTick: now, unsentMs: clock.unsentMs + counted, paused: !counting(clock, now, visible) };
 }
 
-/** Whole seconds ready to send now, at most BEAT_MAX_SECONDS. Zero when fewer than `min` are waiting. */
-export function beatSeconds(clock: ReviewClock, min: number = BEAT_EVERY_SECONDS): number {
-  const whole = Math.floor(clock.unsentMs / 1000);
-  if (whole < Math.max(1, min)) return 0;
-  return Math.min(whole, BEAT_MAX_SECONDS);
-}
-
-/** Takes sent seconds off the unsent time. A failed send keeps them waiting for the next beat. */
+/** Takes seconds off the unsent time once the database answered for them. */
 export function markSent(clock: ReviewClock, seconds: number): ReviewClock {
   return { ...clock, unsentMs: Math.max(0, clock.unsentMs - seconds * 1000), sentSeconds: clock.sentSeconds + seconds };
+}
+
+/** One numbered heartbeat. A retry sends the same seq and seconds, and the database answers it once. */
+export type Beat = { seq: number; seconds: number; inFlight: boolean };
+export type BeatQueue = { nextSeq: number; beats: Beat[] };
+
+export function emptyQueue(): BeatQueue {
+  return { nextSeq: 1, beats: [] };
+}
+
+/** Counted whole seconds not yet in any heartbeat. */
+export function unqueuedSeconds(clock: ReviewClock, queue: BeatQueue): number {
+  return Math.floor(clock.unsentMs / 1000) - queue.beats.reduce((sum, beat) => sum + beat.seconds, 0);
+}
+
+/**
+ * Adds heartbeats for counted seconds. On a regular tick one new beat waits until the last one is answered and
+ * BEAT_EVERY_SECONDS are counted. On a flush (hide, leave, Approve) every counted second goes now, in beats of
+ * at most BEAT_MAX_SECONDS, even with one in flight.
+ */
+export function queueBeats(clock: ReviewClock, queue: BeatQueue, flush: boolean): BeatQueue {
+  if (!flush && queue.beats.length > 0) return queue;
+  const beats = [...queue.beats];
+  let nextSeq = queue.nextSeq;
+  let left = unqueuedSeconds(clock, queue);
+  if (!flush && left < BEAT_EVERY_SECONDS) return queue;
+  while (left >= 1) {
+    const seconds = Math.min(left, BEAT_MAX_SECONDS);
+    beats.push({ seq: nextSeq, seconds, inFlight: false });
+    nextSeq += 1;
+    left -= seconds;
+    if (!flush) break;
+  }
+  return { nextSeq, beats };
+}
+
+export function markInFlight(queue: BeatQueue, seq: number, inFlight: boolean): BeatQueue {
+  return { ...queue, beats: queue.beats.map((beat) => (beat.seq === seq ? { ...beat, inFlight } : beat)) };
+}
+
+/** The database answered this beat (stored or refused for good): it leaves the queue and the unsent time. */
+export function settleBeat(clock: ReviewClock, queue: BeatQueue, seq: number): { clock: ReviewClock; queue: BeatQueue } {
+  const beat = queue.beats.find((item) => item.seq === seq);
+  if (beat === undefined) return { clock, queue };
+  return { clock: markSent(clock, beat.seconds), queue: { ...queue, beats: queue.beats.filter((item) => item.seq !== seq) } };
 }
 
 /** "3:42", or "1:05:09" past an hour. */
@@ -79,6 +117,11 @@ export function formatAverageMinutes(seconds: number): string {
   const tenths = Math.round(seconds / 6);
   const text = `${Math.floor(tenths / 10)}.${tenths % 10}`;
   return `${text} ${text === "1.0" ? "minute" : "minutes"}`;
+}
+
+/** The queue footer's average: invoices approved today for the chosen customer ("all" for everyone). */
+export function customerAverage(rows: readonly { customer: string; reviewSeconds?: number | null }[], customer: string): number | null {
+  return averageSeconds(rows.filter((row) => customer === "all" || row.customer === customer).map((row) => row.reviewSeconds));
 }
 
 /** The average of each invoice's total, over invoices that have time. Null when none do. */

@@ -696,7 +696,7 @@ describe("review approval", () => {
       }),
     ).toEqual({ ok: true });
     const logTime = () =>
-      app.query(`SELECT record_review_time($1::uuid, $2::uuid, $3, $4::uuid, 60)`, [world.customerId, invoiceId, REVIEWER, randomUUID()]);
+      app.query(`SELECT record_review_time($1::uuid, $2::uuid, $3, $4::uuid, 1, 60)`, [world.customerId, invoiceId, REVIEWER, randomUUID()]);
     const before = await revision(invoiceId);
     // Time on the screen is not a page check: still not ready, same revision.
     await logTime();
@@ -714,8 +714,9 @@ describe("review approval", () => {
       ready,
       settings.version,
     ]);
-    // Time logged after approval keeps the approval current.
-    await logTime();
+    // Time sent after approval is not stored, and the approval stays current.
+    const after = await logTime();
+    expect(after.rows[0]?.record_review_time).toBe(0);
     const approved = await owner.query<{ approved: boolean }>(
       `SELECT invoice_is_approved(customer_id, id) AS approved FROM "Invoice" WHERE id = $1`,
       [invoiceId],

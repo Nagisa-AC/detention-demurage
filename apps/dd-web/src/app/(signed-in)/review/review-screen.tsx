@@ -10,7 +10,7 @@ import type { ReissueChoice } from "../../../reissue";
 import { PdfPane } from "./pdf-pane";
 import type { AsideView } from "../../../set-aside";
 import { AsidePanel } from "./aside-panel";
-import { ReviewTimer } from "./review-timer";
+import { ReviewTimer, flushReviewTime } from "./review-timer";
 import { DecisionBar, type PartyChoice, type SelectedField } from "./decision-bar";
 import {
   BlockerList,
@@ -198,7 +198,13 @@ export function ReviewScreen({
         actions={
           <>
             {reviewSeconds === null ? null : (
-              <ReviewTimer customerId={customerId} invoiceId={invoiceId} savedSeconds={reviewSeconds} />
+              <ReviewTimer
+                customerId={customerId}
+                invoiceId={invoiceId}
+                savedSeconds={reviewSeconds}
+                // Review time stops at approval and never runs on a replaced or set-aside invoice.
+                running={!approved && !viewOnly && (aside?.setAside ?? null) === null}
+              />
             )}
             {viewOnly ? (
               <StatusPill tone="neutral">Replaced · view only</StatusPill>
@@ -326,6 +332,8 @@ export function ReviewScreen({
               setMessage("Choose a billing party before approving.");
               return;
             }
+            // The last few counted seconds go first, so they count before the approval stops the timer.
+            await flushReviewTime();
             // The revision rendered with this page. An older tab carries an older number and is refused.
             const result = await approveInvoice(invoiceId, model.reviewRevision, chosenPartyId, settingsVersion);
             setMessage(result.message);

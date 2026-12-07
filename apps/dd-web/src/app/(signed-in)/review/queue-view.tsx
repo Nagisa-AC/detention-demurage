@@ -3,7 +3,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { ButtonLink, PageTitle, SearchInput, StatusPill, Table, Tabs, type Column } from "ui";
 import { initials } from "../../../initials";
-import { averageSeconds, formatAverageMinutes } from "../../../review-clock";
+import { customerAverage, formatAverageMinutes } from "../../../review-clock";
 import styles from "./review.module.css";
 
 export type QueueRow = {
@@ -82,7 +82,7 @@ export function QueueView({
   const approvedShown = approved.filter((row) => matches(needle, customer, row.customer, row.invoiceNumber, row.billingParty));
   const asideShown = aside.filter((row) => matches(needle, customer, row.customer, row.invoiceNumber, row.billingParty));
   // Over the invoices approved today for the chosen customer (or all), each counted once with all its visits.
-  const average = averageSeconds(approved.filter((row) => customer === "all" || row.customer === customer).map((row) => row.reviewSeconds));
+  const average = customerAverage(approved, customer);
   const visible =
     tab === "waiting" ? waitingShown.length : tab === "manual" ? manualShown.length : tab === "approved" ? approvedShown.length : asideShown.length;
 

@@ -2,11 +2,15 @@ import { describe, expect, it } from "vitest";
 import {
   IDLE_MS,
   averageSeconds,
-  beatSeconds,
+  customerAverage,
+  emptyQueue,
   formatAverageMinutes,
   formatReviewTime,
-  markSent,
+  markInFlight,
   noteActivity,
+  queueBeats,
+  settleBeat,
+  unqueuedSeconds,
   startClock,
   tick,
   type ReviewClock,
@@ -60,16 +64,51 @@ describe("review clock", () => {
     expect(clock.unsentMs).toBeLessThanOrEqual(5_000);
   });
 
-  it("sends heartbeats of at most 60 seconds and keeps unsent time after a failed send", () => {
+  it("numbers heartbeats, keeps a failed one for a retry with the same number, and flushes past one in flight", () => {
     let clock = run(startClock(0), 0, 14_000, true, true);
-    expect(beatSeconds(clock)).toBe(0);
-    expect(beatSeconds(clock, 1)).toBe(14);
+    let queue = emptyQueue();
+    // Fewer than 15 counted seconds: nothing yet on a tick, everything on a flush.
+    expect(queueBeats(clock, queue, false)).toBe(queue);
+    expect(queueBeats(clock, queue, true).beats).toEqual([{ seq: 1, seconds: 14, inFlight: false }]);
     clock = run(clock, 14_000, 100_000, true, true);
-    expect(beatSeconds(clock)).toBe(60);
-    // A failed send leaves the clock alone; the next beat carries the time.
-    clock = markSent(clock, 60);
-    expect(beatSeconds(clock)).toBe(40);
-    expect(seconds(clock)).toBe(100);
+    queue = queueBeats(clock, queue, false);
+    expect(queue.beats).toEqual([{ seq: 1, seconds: 60, inFlight: false }]);
+    queue = markInFlight(queue, 1, true);
+    // A regular tick waits for the answer.
+    expect(queueBeats(clock, queue, false)).toBe(queue);
+    // A failed send keeps seq 1 for the retry.
+    queue = markInFlight(queue, 1, false);
+    expect(queue.beats).toEqual([{ seq: 1, seconds: 60, inFlight: false }]);
+    // Hiding the tab with seq 1 in flight still sends the rest, under the next number.
+    queue = markInFlight(queue, 1, true);
+    queue = queueBeats(clock, queue, true);
+    expect(queue.beats).toEqual([
+      { seq: 1, seconds: 60, inFlight: true },
+      { seq: 2, seconds: 40, inFlight: false },
+    ]);
+    expect(unqueuedSeconds(clock, queue)).toBe(0);
+    // Answers settle each beat once.
+    let settled = settleBeat(clock, queue, 1);
+    settled = settleBeat(settled.clock, settled.queue, 1);
+    settled = settleBeat(settled.clock, settled.queue, 2);
+    expect(settled.queue.beats).toEqual([]);
+    expect(settled.clock.sentSeconds).toBe(100);
+    expect(seconds(settled.clock)).toBe(100);
+  });
+
+  it("averages the queue footer over the chosen customer only", () => {
+    const rows = [
+      { customer: "Harbor Home Goods", reviewSeconds: 240 },
+      { customer: "Harbor Home Goods", reviewSeconds: 300 },
+      { customer: "Acme Imports", reviewSeconds: 60 },
+      { customer: "Acme Imports", reviewSeconds: null },
+      { customer: "Blue Fin", reviewSeconds: null },
+    ];
+    expect(formatAverageMinutes(required(customerAverage(rows, "all")))).toBe("3.3 minutes");
+    expect(formatAverageMinutes(required(customerAverage(rows, "Harbor Home Goods")))).toBe("4.5 minutes");
+    expect(formatAverageMinutes(required(customerAverage(rows, "Acme Imports")))).toBe("1.0 minute");
+    expect(customerAverage(rows, "Blue Fin")).toBeNull();
+    expect(customerAverage(rows, "Nobody")).toBeNull();
   });
 
   it("formats times and averages", () => {
@@ -82,3 +121,8 @@ describe("review clock", () => {
     expect(averageSeconds([null, undefined])).toBeNull();
   });
 });
+
+function required(value: number | null): number {
+  if (value === null) throw new Error("expected a number");
+  return value;
+}
