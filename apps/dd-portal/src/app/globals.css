@@ -119,6 +119,14 @@ a { color: inherit; }
 
 /* Items in the navy header */
 .header-email { color: var(--tm-header-link); }
+.header-account { padding: 4px 10px; border-radius: 999px; color: var(--tm-header-link); text-decoration: none; }
+.header-account[aria-current="page"] { background: var(--tm-navy-2); color: var(--tm-accent-ink); }
+.header-account:focus-visible { outline: 2px solid var(--tm-focus-on-accent); outline-offset: 2px; }
+@media (hover: hover) { .header-account:hover { color: var(--tm-accent-ink); } }
+
+/* Account (P15) */
+.account { display: grid; gap: 20px; max-width: 1000px; margin: 0 auto; }
+.account-none { color: var(--tm-mute); }
 .theme { display: flex; overflow: hidden; border: 1px solid var(--tm-header-link); border-radius: 999px; }
 .theme button {
   margin: 0;

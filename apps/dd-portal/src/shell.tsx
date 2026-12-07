@@ -15,6 +15,9 @@ export const NAV = [
   { href: "/upload", label: "Upload" },
 ] as const;
 
+/** P15 puts Account in the user menu at the top right, not in the main nav. */
+export const ACCOUNT_HREF = "/account";
+
 export function navLinks(path: string): HeaderLink[] {
   return NAV.map((item) => ({
     href: item.href,
@@ -42,6 +45,9 @@ export function Shell({
       extra={
         <>
           {email === null ? null : <span className="header-email">{email}</span>}
+          <Link href={ACCOUNT_HREF} className="header-account" aria-current={path === ACCOUNT_HREF ? "page" : undefined}>
+            Account
+          </Link>
           <ThemeToggle theme={theme} />
         </>
       }

@@ -1530,3 +1530,43 @@ a.buttonLink.buttonPrimary:focus-visible {
   .moneyBarTrack { grid-column: 1 / -1; grid-row: 2; }
   .moneyBarCaption { grid-column: 1 / -1; }
 }
+
+/* Setting rows in one card, drawn as P15 Account. */
+.settingsList {
+  background: var(--tm-panel);
+  border: 1px solid var(--tm-line);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.settingsRow {
+  display: flex;
+  align-items: center;
+  gap: 8px 20px;
+  min-height: 64px;
+  padding: 14px 22px;
+  border-bottom: 1px solid var(--tm-line-2);
+}
+
+.settingsRow:last-child { border-bottom: 0; }
+
+.settingsLabel {
+  flex: 0 0 200px;
+  margin: 0;
+  color: var(--tm-ink);
+  font: 400 18px/1.3 var(--tm-font-serif), Fraunces, serif;
+}
+
+.settingsValue {
+  flex: 1;
+  min-width: 0;
+  color: var(--tm-ink-2);
+  overflow-wrap: anywhere;
+}
+
+.settingsAction { flex: none; }
+
+@media (max-width: 760px) {
+  .settingsRow { flex-wrap: wrap; padding: 14px 16px; }
+  .settingsLabel { flex-basis: 100%; }
+}
