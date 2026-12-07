@@ -1,5 +1,6 @@
 import { readQueue, withReviewDb } from "../../../review-data";
 import { formatAmount } from "../../../review-format";
+import { readReviewTimes } from "../../../review-time";
 import { isSameEtDay, listInvoices } from "../../../screen-data";
 import { requireSession } from "../../../session";
 import { formatSavedAt } from "../../../settings";
@@ -47,8 +48,9 @@ export default async function ReviewPage() {
     ...(document.note === undefined ? {} : { note: document.note }),
     ...(document.conflicts === undefined ? {} : { conflicts: document.conflicts }),
   }));
-  const approved: ApprovedRow[] = invoices
-    .filter((invoice) => invoice.approved && invoice.approvedAt !== null && isSameEtDay(invoice.approvedAt))
+  const approvedToday = invoices.filter((invoice) => invoice.approved && invoice.approvedAt !== null && isSameEtDay(invoice.approvedAt));
+  const reviewTimes = (await withReviewDb((sql) => readReviewTimes(sql, approvedToday.map((invoice) => invoice.id)))) ?? new Map<string, number>();
+  const approved: ApprovedRow[] = approvedToday
     .map((invoice) => ({
       id: invoice.id,
       customer: invoice.customer,
@@ -58,6 +60,7 @@ export default async function ReviewPage() {
       total: invoice.total === null ? null : `${formatAmount(invoice.total)} ${invoice.currency}`,
       received: formatSavedAt(invoice.receivedAt),
       note: queue.rereadNotes[invoice.id] ?? null,
+      reviewSeconds: reviewTimes.get(invoice.id) ?? null,
     }));
   const aside: AsideRow[] = queue.aside.map((invoice) => ({
     id: invoice.id,

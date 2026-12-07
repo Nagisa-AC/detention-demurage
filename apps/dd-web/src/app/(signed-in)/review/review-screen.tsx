@@ -10,6 +10,7 @@ import type { ReissueChoice } from "../../../reissue";
 import { PdfPane } from "./pdf-pane";
 import type { AsideView } from "../../../set-aside";
 import { AsidePanel } from "./aside-panel";
+import { ReviewTimer, flushReviewTime } from "./review-timer";
 import { DecisionBar, type PartyChoice, type SelectedField } from "./decision-bar";
 import {
   BlockerList,
@@ -72,6 +73,7 @@ export function ReviewScreen({
   aside,
   sentTo = null,
   manual = null,
+  reviewSeconds = null,
 }: {
   invoiceId: string;
   customerId: string;
@@ -103,6 +105,8 @@ export function ReviewScreen({
   sentTo?: SentCarrier | null;
   /** Set when staff typed this invoice from a scan: who started the entry. */
   manual?: { by: string } | null;
+  /** Seconds logged on this invoice by everyone. Null hides the timer (before the review-time migration). */
+  reviewSeconds?: number | null;
 }) {
   // A replaced original is view-only: PDF, values, history and the link to the new read stay; every
   // edit control is left out. The database refuses review writes on it too (replaced_invoice_view_only).
@@ -198,16 +202,27 @@ export function ReviewScreen({
           </>
         }
         actions={
-          viewOnly ? (
-            <StatusPill tone="neutral">Replaced · view only</StatusPill>
-          ) : model.blockers.length === 0 ? (
-            <StatusPill tone="good">Ready for approval</StatusPill>
-          ) : (
-            // The same count as the "Before approval" panel. Readiness still comes from `blockers`.
-            <StatusPill tone="warn">
-              {model.blockerItems.length} {model.blockerItems.length === 1 ? "item" : "items"} before approval
-            </StatusPill>
-          )
+          <>
+            {reviewSeconds === null ? null : (
+              <ReviewTimer
+                customerId={customerId}
+                invoiceId={invoiceId}
+                savedSeconds={reviewSeconds}
+                // Review time stops at approval and never runs on a replaced or set-aside invoice.
+                running={!approved && !viewOnly && (aside?.setAside ?? null) === null}
+              />
+            )}
+            {viewOnly ? (
+              <StatusPill tone="neutral">Replaced · view only</StatusPill>
+            ) : model.blockers.length === 0 ? (
+              <StatusPill tone="good">Ready for approval</StatusPill>
+            ) : (
+              // The same count as the "Before approval" panel. Readiness still comes from `blockers`.
+              <StatusPill tone="warn">
+                {model.blockerItems.length} {model.blockerItems.length === 1 ? "item" : "items"} before approval
+              </StatusPill>
+            )}
+          </>
         }
       />
       {rereadNote === null ? null : (
@@ -323,6 +338,8 @@ export function ReviewScreen({
               setMessage("Choose a billing party before approving.");
               return;
             }
+            // The last few counted seconds go first, so they count before the approval stops the timer.
+            await flushReviewTime();
             // The revision rendered with this page. An older tab carries an older number and is refused.
             const result = await approveInvoice(invoiceId, model.reviewRevision, chosenPartyId, settingsVersion);
             setMessage(result.message);

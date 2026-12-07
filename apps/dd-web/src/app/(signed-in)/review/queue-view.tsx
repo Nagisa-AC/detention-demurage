@@ -3,6 +3,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { ButtonLink, PageTitle, SearchInput, StatusPill, Table, Tabs, type Column } from "ui";
 import { initials } from "../../../initials";
+import { customerAverage, formatAverageMinutes } from "../../../review-clock";
 import styles from "./review.module.css";
 
 export type QueueRow = {
@@ -40,6 +41,8 @@ export type ApprovedRow = {
   total: string | null;
   received: string;
   note: string | null;
+  /** Seconds logged on the review screen, by everyone. Optional: informational only. */
+  reviewSeconds?: number | null;
 };
 
 /** A replaced original or a set-aside invoice. Kept for history, not waiting for approval. */
@@ -83,6 +86,8 @@ export function QueueView({
   const manualShown = manual.filter((row) => matches(needle, customer, row.customer, "no text layer", ""));
   const approvedShown = approved.filter((row) => matches(needle, customer, row.customer, row.invoiceNumber, row.billingParty));
   const asideShown = aside.filter((row) => matches(needle, customer, row.customer, row.invoiceNumber, row.billingParty));
+  // Over the invoices approved today for the chosen customer (or all), each counted once with all its visits.
+  const average = customerAverage(approved, customer);
   const visible =
     tab === "waiting" ? waitingShown.length : tab === "manual" ? manualShown.length : tab === "approved" ? approvedShown.length : asideShown.length;
 
@@ -132,7 +137,10 @@ export function QueueView({
             { id: "aside", label: "Set aside or replaced", count: aside.length, panel: <AsideTable rows={asideShown} /> },
           ]}
         />
-        <div className={styles.queueFoot}>An invoice counts only after a person approves it</div>
+        <div className={styles.queueFoot}>
+          An invoice counts only after a person approves it
+          {average === null ? null : ` · average review time today: ${formatAverageMinutes(average)}`}
+        </div>
       </div>
     </>
   );

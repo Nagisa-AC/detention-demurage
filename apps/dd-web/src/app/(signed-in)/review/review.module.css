@@ -37,6 +37,21 @@
   font-size: 13px;
 }
 
+/* Review timer (I06): the info pill beside the readiness pill, same shape and size as the kit pill. */
+.timer {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  gap: 4px;
+  padding: 3px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  background: var(--tm-info);
+  color: var(--tm-info-ink);
+}
+
 /* Review queue (I05) */
 
 .filters {
