@@ -290,6 +290,7 @@ export function LinesPanel({
   busy,
   selected,
   onSelect,
+  readOnly = false,
 }: {
   lines: readonly ScreenLineRow[];
   liveLineIds: readonly string[];
@@ -297,6 +298,8 @@ export function LinesPanel({
   busy: boolean;
   selected: Selection | null;
   onSelect: (lineId: string, field: LineField) => void;
+  /** A replaced original: the lines are shown with no edit controls. */
+  readOnly?: boolean;
 }) {
   const [adding, setAdding] = useState(false);
   return (
@@ -317,9 +320,10 @@ export function LinesPanel({
                 : null
           }
           onSelect={(field) => onSelect(line.lineId, field)}
+          readOnly={readOnly}
         />
       ))}
-      {adding ? (
+      {readOnly ? null : adding ? (
         <AddLineForm run={run} busy={busy} onDone={() => setAdding(false)} />
       ) : (
         <div className={styles.row}>
@@ -339,6 +343,7 @@ function LineRow({
   busy,
   selectedField,
   onSelect,
+  readOnly,
 }: {
   line: ScreenLineRow;
   liveLineIds: readonly string[];
@@ -347,6 +352,7 @@ function LineRow({
   /** The selected field on this line, or "line" when a blocker selected the whole line. */
   selectedField: LineField | "line" | null;
   onSelect: (field: LineField) => void;
+  readOnly: boolean;
 }) {
   const [expanded, setExpanded] = useState(line.open);
   const [removing, setRemoving] = useState(false);
@@ -392,7 +398,7 @@ function LineRow({
               onSelect={() => onSelect(item.field)}
             />
           ))}
-          {removing ? (
+          {readOnly ? null : removing ? (
             <BasisForm
               id={`remove-${line.lineId}`}
               intro="Remove this line only if it is not a charge the customer owes."
@@ -873,6 +879,7 @@ export function DecisionsPanel({
   removedReferences,
   run,
   busy,
+  readOnly = false,
 }: {
   dismissed: readonly ScreenDecision[];
   removed: readonly ScreenDecision[];
@@ -882,6 +889,8 @@ export function DecisionsPanel({
   removedReferences: readonly string[];
   run: Run;
   busy: boolean;
+  /** A replaced original: decisions are shown as history with no actions. */
+  readOnly?: boolean;
 }) {
   const showRemoved = removed.length > 0;
   if (!showDismissed && !showRemoved) return null;
@@ -898,7 +907,7 @@ export function DecisionsPanel({
           <h3 className={styles.subhead}>Dismissed pieces</h3>
           {dismissed.length === 0 ? <p className={styles.empty}>No pieces were dismissed.</p> : null}
           {dismissed.map((decision) => (
-            <DecisionRow key={decision.seq} decision={decision} references={dismissedReferences} run={run} busy={busy} />
+            <DecisionRow key={decision.seq} decision={decision} references={dismissedReferences} run={run} busy={busy} readOnly={readOnly} />
           ))}
         </section>
       ) : null}
@@ -906,7 +915,7 @@ export function DecisionsPanel({
         <section aria-label="Removed lines">
           <h3 className={styles.subhead}>Removed lines</h3>
           {removed.map((decision) => (
-            <DecisionRow key={decision.seq} decision={decision} references={removedReferences} run={run} busy={busy} />
+            <DecisionRow key={decision.seq} decision={decision} references={removedReferences} run={run} busy={busy} readOnly={readOnly} />
           ))}
         </section>
       ) : null}
@@ -919,11 +928,13 @@ function DecisionRow({
   references,
   run,
   busy,
+  readOnly,
 }: {
   decision: ScreenDecision;
   references: readonly string[];
   run: Run;
   busy: boolean;
+  readOnly: boolean;
 }) {
   const [mode, setMode] = useState<"none" | "restore" | "repoint" | "not_a_charge">("none");
   const [target, setTarget] = useState("");
@@ -965,7 +976,7 @@ function DecisionRow({
           <StatusPill tone="warn">Points at a line that is gone</StatusPill>
         </span>
       ) : null}
-      {decision.invalid && mode === "none" ? (
+      {!readOnly && decision.invalid && mode === "none" ? (
         <span className={styles.actions}>
           {decision.kind === "dismiss" ? (
             <Button variant="secondary" onClick={() => setMode("restore")}>

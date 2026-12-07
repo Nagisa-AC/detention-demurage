@@ -245,6 +245,156 @@ CREATE CONSTRAINT TRIGGER reread_settled_check
   DEFERRABLE INITIALLY DEFERRED
   FOR EACH ROW EXECUTE FUNCTION reread_settled_check();
 
+-- A replaced original is view-only. Every review write lands in one of these tables, so a write from
+-- any path (a review function, a stale tab, a direct dd_app statement) is refused once the invoice is
+-- replaced. complete_reread never writes the original, and reads are unaffected. The trigger names
+-- start with a_ so they fire before the tables' other row triggers and give this message first.
+CREATE FUNCTION replaced_invoice_view_only() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+  v_invoice uuid;
+BEGIN
+  IF TG_TABLE_NAME = 'Invoice' THEN
+    v_invoice := OLD.id;
+    IF NEW IS NOT DISTINCT FROM OLD THEN
+      RETURN NEW;
+    END IF;
+  ELSIF TG_OP = 'DELETE' THEN
+    v_invoice := OLD.invoice_id;
+  ELSE
+    v_invoice := NEW.invoice_id;
+  END IF;
+  IF invoice_replaced(v_invoice) IS NOT FALSE AND v_invoice IS NOT NULL THEN
+    RAISE EXCEPTION 'This invoice was replaced by a new read. It is view-only.';
+  END IF;
+  -- Nested, not ANDed: PL/pgSQL resolves OLD.invoice_id before it evaluates the
+  -- condition, and "Invoice" has no such column.
+  IF TG_OP = 'UPDATE' AND TG_TABLE_NAME <> 'Invoice' THEN
+    IF OLD.invoice_id IS DISTINCT FROM NEW.invoice_id AND invoice_replaced(OLD.invoice_id) IS NOT FALSE THEN
+      RAISE EXCEPTION 'This invoice was replaced by a new read. It is view-only.';
+    END IF;
+  END IF;
+  IF TG_OP = 'DELETE' THEN
+    RETURN OLD;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER a_replaced_invoice_view_only BEFORE UPDATE ON "Invoice"
+  FOR EACH ROW EXECUTE FUNCTION replaced_invoice_view_only();
+CREATE TRIGGER a_replaced_invoice_view_only BEFORE INSERT OR UPDATE OR DELETE ON "ElementValue"
+  FOR EACH ROW EXECUTE FUNCTION replaced_invoice_view_only();
+CREATE TRIGGER a_replaced_invoice_view_only BEFORE INSERT OR UPDATE OR DELETE ON "ChargeLine"
+  FOR EACH ROW EXECUTE FUNCTION replaced_invoice_view_only();
+CREATE TRIGGER a_replaced_invoice_view_only BEFORE INSERT OR UPDATE OR DELETE ON "HeaderFieldEvent"
+  FOR EACH ROW EXECUTE FUNCTION replaced_invoice_view_only();
+CREATE TRIGGER a_replaced_invoice_view_only BEFORE INSERT OR UPDATE OR DELETE ON "ElementConflictPick"
+  FOR EACH ROW EXECUTE FUNCTION replaced_invoice_view_only();
+CREATE TRIGGER a_replaced_invoice_view_only BEFORE INSERT OR UPDATE OR DELETE ON "PageAcknowledgement"
+  FOR EACH ROW EXECUTE FUNCTION replaced_invoice_view_only();
+
+-- The review functions check a stale review revision and the old-read state before they write, so on
+-- their own they would refuse a replaced original with a less useful message. Each one now runs
+-- behind a guard that takes the customer lock (the same first lock complete_reread takes, so the
+-- check cannot race a replacement) and refuses with the view-only message. The original bodies are
+-- renamed, unchanged, and only these guards can call them. The trigger above stays the backstop.
+CREATE FUNCTION review_refuse_replaced(p_customer uuid, p_invoices uuid[]) RETURNS void
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+  v_invoice uuid;
+BEGIN
+  PERFORM 1 FROM "Customer" WHERE id = p_customer FOR UPDATE;
+  FOREACH v_invoice IN ARRAY COALESCE(p_invoices, ARRAY[]::uuid[]) LOOP
+    IF v_invoice IS NOT NULL AND invoice_replaced(v_invoice) IS NOT FALSE THEN
+      RAISE EXCEPTION 'This invoice was replaced by a new read. It is view-only.';
+    END IF;
+  END LOOP;
+END;
+$$;
+
+ALTER FUNCTION record_element_state(uuid, uuid, bigint, text, text, text, text, integer, jsonb, text, text, text)
+  RENAME TO record_element_state_unguarded;
+ALTER FUNCTION apply_line_edits(uuid, jsonb) RENAME TO apply_line_edits_unguarded;
+ALTER FUNCTION acknowledge_invoice_page(uuid, uuid, text, integer) RENAME TO acknowledge_invoice_page_unguarded;
+
+CREATE FUNCTION record_element_state(
+  p_customer uuid,
+  p_invoice uuid,
+  p_expected bigint,
+  p_key text,
+  p_action text,
+  p_text text,
+  p_value text,
+  p_page integer,
+  p_pick jsonb,
+  p_reason text,
+  p_reviewer_sub text,
+  p_reviewer_name text
+) RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+BEGIN
+  PERFORM review_refuse_replaced(p_customer, ARRAY[p_invoice]);
+  PERFORM record_element_state_unguarded(
+    p_customer, p_invoice, p_expected, p_key, p_action, p_text, p_value, p_page, p_pick, p_reason,
+    p_reviewer_sub, p_reviewer_name
+  );
+END;
+$$;
+
+CREATE FUNCTION apply_line_edits(p_customer uuid, p_edits jsonb) RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+BEGIN
+  -- The same item lists apply_line_edits reads its invoices from.
+  PERFORM review_refuse_replaced(p_customer, ARRAY(
+    SELECT (item->>'invoice_id')::uuid
+    FROM jsonb_array_elements(
+      COALESCE(p_edits->'updates', '[]'::jsonb) || COALESCE(p_edits->'verify', '[]'::jsonb)
+      || COALESCE(p_edits->'header', '[]'::jsonb) || COALESCE(p_edits->'retire', '[]'::jsonb)
+      || COALESCE(p_edits->'insert', '[]'::jsonb) || COALESCE(p_edits->'fragments', '[]'::jsonb)
+    ) AS item
+  ));
+  PERFORM apply_line_edits_unguarded(p_customer, p_edits);
+END;
+$$;
+
+CREATE FUNCTION acknowledge_invoice_page(
+  p_customer uuid,
+  p_invoice uuid,
+  p_reviewer text,
+  p_page integer
+) RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+BEGIN
+  PERFORM review_refuse_replaced(p_customer, ARRAY[p_invoice]);
+  PERFORM acknowledge_invoice_page_unguarded(p_customer, p_invoice, p_reviewer, p_page);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION review_refuse_replaced(uuid, uuid[]) FROM PUBLIC;
+REVOKE ALL ON FUNCTION record_element_state_unguarded(uuid, uuid, bigint, text, text, text, text, integer, jsonb, text, text, text) FROM PUBLIC, dd_app;
+REVOKE ALL ON FUNCTION apply_line_edits_unguarded(uuid, jsonb) FROM PUBLIC, dd_app;
+REVOKE ALL ON FUNCTION acknowledge_invoice_page_unguarded(uuid, uuid, text, integer) FROM PUBLIC, dd_app;
+REVOKE ALL ON FUNCTION record_element_state(uuid, uuid, bigint, text, text, text, text, integer, jsonb, text, text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION apply_line_edits(uuid, jsonb) FROM PUBLIC;
+REVOKE ALL ON FUNCTION acknowledge_invoice_page(uuid, uuid, text, integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION record_element_state(uuid, uuid, bigint, text, text, text, text, integer, jsonb, text, text, text) TO dd_app;
+GRANT EXECUTE ON FUNCTION apply_line_edits(uuid, jsonb) TO dd_app;
+GRANT EXECUTE ON FUNCTION acknowledge_invoice_page(uuid, uuid, text, integer) TO dd_app;
+
 -- ---------------------------------------------------------------------------
 -- Writers. Lock order is customer, then invoice, then run.
 -- ---------------------------------------------------------------------------
@@ -495,6 +645,7 @@ REVOKE ALL ON FUNCTION invoice_has_history(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION invoice_reread_status(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION invoice_approval_scope_guard() FROM PUBLIC;
 REVOKE ALL ON FUNCTION reread_run_guard() FROM PUBLIC;
+REVOKE ALL ON FUNCTION replaced_invoice_view_only() FROM PUBLIC;
 REVOKE ALL ON FUNCTION reread_lock(uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION queue_reread(uuid, uuid, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION reread_claim_lock(uuid, uuid) FROM PUBLIC;
@@ -510,6 +661,7 @@ GRANT EXECUTE ON FUNCTION invoice_has_history(uuid) TO dd_app;
 GRANT EXECUTE ON FUNCTION invoice_reread_status(uuid) TO dd_app;
 GRANT EXECUTE ON FUNCTION invoice_approval_scope_guard() TO dd_app;
 GRANT EXECUTE ON FUNCTION reread_run_guard() TO dd_app;
+GRANT EXECUTE ON FUNCTION replaced_invoice_view_only() TO dd_app;
 GRANT EXECUTE ON FUNCTION queue_reread(uuid, uuid, text) TO dd_app;
 GRANT EXECUTE ON FUNCTION reread_claim_lock(uuid, uuid) TO dd_app;
 GRANT EXECUTE ON FUNCTION invoice_reread_open(uuid) TO dd_app;

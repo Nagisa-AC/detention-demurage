@@ -99,6 +99,9 @@ export function ReviewScreen({
   /** Where the invoice's latest dispute was sent. Null when no finding on it was sent. */
   sentTo?: SentCarrier | null;
 }) {
+  // A replaced original is view-only: PDF, values, history and the link to the new read stay; every
+  // edit control is left out. The database refuses review writes on it too (replaced_invoice_view_only).
+  const viewOnly = aside?.status === "replaced";
   const [page, setPage] = useState(1);
   const firstKey = elements.find((element) => element.needsDecision)?.key ?? elements[0]?.key;
   const [selection, setSelection] = useState<Selection | null>(firstKey === undefined ? null : { kind: "element", key: firstKey });
@@ -189,7 +192,9 @@ export function ReviewScreen({
           </>
         }
         actions={
-          model.blockers.length === 0 ? (
+          viewOnly ? (
+            <StatusPill tone="neutral">Replaced · view only</StatusPill>
+          ) : model.blockers.length === 0 ? (
             <StatusPill tone="good">Ready for approval</StatusPill>
           ) : (
             // The same count as the "Before approval" panel. Readiness still comes from `blockers`.
@@ -213,22 +218,26 @@ export function ReviewScreen({
             page={page}
             query={query}
             onPage={showPage}
-            review={{
-              reviewed: model.acknowledged,
-              total: model.pages.length,
-              busy: marking,
-              onMark: (mark) => {
-                if (marking) return;
-                setMarking(true);
-                markPageReviewed(invoiceId, mark)
-                  .then((result) => setMessage(result.message))
-                  .finally(() => setMarking(false));
-              },
-            }}
+            {...(viewOnly
+              ? {}
+              : {
+                  review: {
+                    reviewed: model.acknowledged,
+                    total: model.pages.length,
+                    busy: marking,
+                    onMark: (mark: number) => {
+                      if (marking) return;
+                      setMarking(true);
+                      markPageReviewed(invoiceId, mark)
+                        .then((result) => setMessage(result.message))
+                        .finally(() => setMarking(false));
+                    },
+                  },
+                })}
           />
         </div>
         <div className={styles.stack}>
-          <BlockerList items={model.blockerItems} onJump={jump} />
+          {viewOnly ? null : <BlockerList items={model.blockerItems} onJump={jump} />}
           <HeaderPanel headers={model.headers} selected={selection} onSelect={(field) => select({ kind: "header", field })} />
           <ListPanel
             aria-label="Required elements"
@@ -262,7 +271,7 @@ export function ReviewScreen({
                 </button>
               );
             })}
-            {selectedElement !== null && conflict !== undefined ? (
+            {!viewOnly && selectedElement !== null && conflict !== undefined ? (
               <ConflictPick conflict={conflict} elementKey={selectedElement.key} run={run} busy={busy} onShowPage={showPage} />
             ) : null}
           </ListPanel>
@@ -273,8 +282,11 @@ export function ReviewScreen({
             busy={busy}
             selected={selection}
             onSelect={(lineId, field) => select({ kind: "line", lineId, field })}
+            readOnly={viewOnly}
           />
-          <PiecesPanel pieces={model.pieces} liveLineIds={model.liveLineIds} run={run} busy={busy} onShowPage={showPage} />
+          {viewOnly ? null : (
+            <PiecesPanel pieces={model.pieces} liveLineIds={model.liveLineIds} run={run} busy={busy} onShowPage={showPage} />
+          )}
           <DecisionsPanel
             dismissed={model.dismissed}
             removed={model.removed}
@@ -283,40 +295,43 @@ export function ReviewScreen({
             removedReferences={model.liveLineIds}
             run={run}
             busy={busy}
+            readOnly={viewOnly}
           />
-          {reissue === null ? null : <ReissueForm invoiceId={invoiceId} choice={reissue} onMessage={setMessage} />}
+          {viewOnly || reissue === null ? null : <ReissueForm invoiceId={invoiceId} choice={reissue} onMessage={setMessage} />}
         </div>
       </div>
-      <DecisionBar
-        invoiceId={invoiceId}
-        reviewRevision={model.reviewRevision}
-        customerId={customerId}
-        selected={selectedElement}
-        selectedField={barField(selection, selectedField, run, busy)}
-        approved={approved}
-        ready={model.blockers.length === 0}
-        message={message}
-        onMessage={setMessage}
-        approvedNote={approvedNote}
-        onApprove={async () => {
-          if (chosenPartyId === null || settingsVersion === null) {
-            setMessage("Choose a billing party before approving.");
-            return;
-          }
-          // The revision rendered with this page. An older tab carries an older number and is refused.
-          const result = await approveInvoice(invoiceId, model.reviewRevision, chosenPartyId, settingsVersion);
-          setMessage(result.message);
-        }}
-        run={run}
-        busy={busy}
-        printedName={billingParty}
-        partyOptions={partyOptions}
-        chosenPartyId={chosenPartyId}
-        canBackfill={canBackfill}
-        partyNote={partyNote}
-        carrierUnconfirmed={model.carrierUnconfirmed}
-        sentTo={sentTo}
-      />
+      {viewOnly ? null : (
+        <DecisionBar
+          invoiceId={invoiceId}
+          reviewRevision={model.reviewRevision}
+          customerId={customerId}
+          selected={selectedElement}
+          selectedField={barField(selection, selectedField, run, busy)}
+          approved={approved}
+          ready={model.blockers.length === 0}
+          message={message}
+          onMessage={setMessage}
+          approvedNote={approvedNote}
+          onApprove={async () => {
+            if (chosenPartyId === null || settingsVersion === null) {
+              setMessage("Choose a billing party before approving.");
+              return;
+            }
+            // The revision rendered with this page. An older tab carries an older number and is refused.
+            const result = await approveInvoice(invoiceId, model.reviewRevision, chosenPartyId, settingsVersion);
+            setMessage(result.message);
+          }}
+          run={run}
+          busy={busy}
+          printedName={billingParty}
+          partyOptions={partyOptions}
+          chosenPartyId={chosenPartyId}
+          canBackfill={canBackfill}
+          partyNote={partyNote}
+          carrierUnconfirmed={model.carrierUnconfirmed}
+          sentTo={sentTo}
+        />
+      )}
     </div>
   );
 }

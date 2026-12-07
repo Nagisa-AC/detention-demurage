@@ -14,6 +14,7 @@ import { pagesFromFixture, textOf } from "../../dd-worker/src/synthetic-pages";
 import { appDatabaseUrl, testDatabaseUrl } from "./db/guard";
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./db/test-role";
 import { enqueueReport, readExportView } from "./report/export";
+import { acknowledgePage, runReviewCommand } from "./review-actions";
 import { readQueue, recordBillingParty, type ReviewSql } from "./review-data";
 import { runCustomerChecks } from "./rules-run";
 import { setInvoiceAside, undoInvoiceAside } from "./set-aside";
@@ -207,6 +208,51 @@ describe("re-read and set aside", () => {
       );
       expect(findings.rows.filter((row) => row.invoice_id === original)).toEqual([]);
       expect(findings.rows.filter((row) => row.rule === "R5")).toEqual([]);
+    });
+
+    it("keeps a replaced original view-only, even from a tab opened before the replacement", async () => {
+      const world = await customer("view-only");
+      const documentId = await document(world);
+      const original = await incomplete(world, documentId);
+      // A tab opened before the re-read holds this revision.
+      const staleRevision = Number(await revision(original));
+      const lineId = required((await owner.query<{ line_id: string }>(`SELECT line_id FROM "ChargeLine" WHERE invoice_id = $1 ORDER BY line_id LIMIT 1`, [original])).rows[0]?.line_id);
+      const runId = await queue(world, original);
+      await finishRun(pool, await lease(runId), okRead());
+      const replacement = required((await owner.query<{ id: string }>(`SELECT replacement_invoice_id AS id FROM "InvoiceReread" WHERE run_id = $1`, [runId])).rows[0]?.id);
+      const before = await originalState(original);
+      const viewOnly = { ok: false, message: "This invoice was replaced by a new read. It is view-only." };
+      const correct = (invoiceId: string, expectedRevision: number) =>
+        runReviewCommand(sqlOf(app), {
+          invoiceId,
+          reviewer: ADA,
+          expectedRevision,
+          command: { kind: "element", key: "bl_number", action: "correct", text: "BL-CHANGED", page: 1 },
+        });
+      // Normal path (current revision) and stale tab (revision from before the replacement).
+      expect(await correct(original, Number(await revision(original)))).toEqual(viewOnly);
+      expect(await correct(original, staleRevision)).toEqual(viewOnly);
+      expect(
+        await runReviewCommand(sqlOf(app), {
+          invoiceId: original,
+          reviewer: ADA,
+          expectedRevision: staleRevision,
+          command: { kind: "line_correct", lineId, field: "container", value: "ZZZU0000001", page: 1 },
+        }),
+      ).toEqual(viewOnly);
+      expect(await acknowledgePage(sqlOf(app), { invoiceId: original, reviewer: ADA, page: 1 })).toEqual(viewOnly);
+      // dd_app has no direct write grant; even a write that skips the review functions hits the trigger.
+      await expect(owner.query(`UPDATE "ElementValue" SET text = 'x' WHERE invoice_id = $1`, [original])).rejects.toThrow(/view-only/);
+      await expect(owner.query(`DELETE FROM "ElementValue" WHERE invoice_id = $1`, [original])).rejects.toThrow(/view-only/);
+      await expect(owner.query(`UPDATE "ChargeLine" SET container = 'ZZZU0000001' WHERE invoice_id = $1`, [original])).rejects.toThrow(/view-only/);
+      // The unguarded bodies are not callable by the app.
+      await expect(
+        app.query(`SELECT acknowledge_invoice_page_unguarded($1::uuid, $2::uuid, $3, 1)`, [world.customerId, original, ADA.sub]),
+      ).rejects.toThrow(/permission denied/);
+      expect(await originalState(original)).toEqual(before);
+      // The replacement is reviewed normally.
+      expect(await correct(replacement, Number(await revision(replacement)))).toEqual({ ok: true });
+      expect(await acknowledgePage(sqlOf(app), { invoiceId: replacement, reviewer: ADA, page: 1 })).toEqual({ ok: true });
     });
 
     it("leaves the original as it was when the re-read fails, so staff can set it aside", async () => {
