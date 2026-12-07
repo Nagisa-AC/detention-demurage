@@ -30,6 +30,8 @@ describe("design gallery", () => {
       "app/(signed-in)/design/page.tsx",
       "app/(signed-in)/review/aside-panel.tsx",
       "app/(signed-in)/review/decision-bar.tsx",
+      "app/(signed-in)/review/manual/[documentId]/page.tsx",
+      "app/(signed-in)/review/manual/manual-entry-view.tsx",
       "app/(signed-in)/review/queue-view.tsx",
       "app/(signed-in)/review/review-forms.tsx",
       "app/(signed-in)/review/review-screen.tsx",

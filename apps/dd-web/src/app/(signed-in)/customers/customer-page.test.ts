@@ -172,7 +172,7 @@ describe("waiting invoices reader", () => {
       ["queued.pdf", "Uploading", null],
       ["claimed.pdf", "Being read", null],
       ["Name not recorded", "Being read", null],
-      ["scan.pdf", "Needs manual entry", "/review"],
+      ["scan.pdf", "Needs manual entry", "/review/manual/d2"],
       ["SYN-1009", "Waiting for review", "/review/i1"],
     ]);
   });

@@ -85,18 +85,14 @@ export async function runReviewCommand(
       await sql.query("ROLLBACK");
       return { ok: false, message: NOT_FOUND };
     }
-    const command = input.command;
-    if (command.kind === "element") {
-      await sql.query(
-        `SELECT record_element_state($1::uuid, $2::uuid, $3::bigint, $4, $5, $6, $7, $8::integer, $9::jsonb, $10, $11, $12)`,
-        elementArgs(invoice.customer_id, input.invoiceId, input.expectedRevision, command, invoice.currency, input.reviewer),
-      );
-    } else {
-      await sql.query(`SELECT apply_line_edits($1::uuid, $2::jsonb)`, [
-        invoice.customer_id,
-        JSON.stringify(lineEdits(input.invoiceId, input.expectedRevision, command, input.reviewer)),
-      ]);
-    }
+    await applyReviewCommand(sql, {
+      customerId: invoice.customer_id,
+      currency: invoice.currency,
+      invoiceId: input.invoiceId,
+      expectedRevision: input.expectedRevision,
+      command: input.command,
+      reviewer: input.reviewer,
+    });
     await sql.query("COMMIT");
     return { ok: true };
   } catch (error) {
@@ -104,6 +100,35 @@ export async function runReviewCommand(
     const message = reviewMessage(error);
     if (message !== null) return { ok: false, message };
     throw error;
+  }
+}
+
+/**
+ * Calls the review writer for one command inside the caller's transaction: record_element_state for an
+ * element, apply_line_edits for everything else. Manual entry uses it after manual_entry_guard.
+ */
+export async function applyReviewCommand(
+  sql: ReviewSql,
+  input: {
+    customerId: string;
+    currency: string;
+    invoiceId: string;
+    expectedRevision: number;
+    command: ReviewCommand;
+    reviewer: Reviewer;
+  },
+): Promise<void> {
+  const command = input.command;
+  if (command.kind === "element") {
+    await sql.query(
+      `SELECT record_element_state($1::uuid, $2::uuid, $3::bigint, $4, $5, $6, $7, $8::integer, $9::jsonb, $10, $11, $12)`,
+      elementArgs(input.customerId, input.invoiceId, input.expectedRevision, command, input.currency, input.reviewer),
+    );
+  } else {
+    await sql.query(`SELECT apply_line_edits($1::uuid, $2::jsonb)`, [
+      input.customerId,
+      JSON.stringify(lineEdits(input.invoiceId, input.expectedRevision, command, input.reviewer)),
+    ]);
   }
 }
 
@@ -297,7 +322,7 @@ export function reviewMessage(error: unknown): string | null {
   return null;
 }
 
-async function rollback(sql: ReviewSql): Promise<void> {
+export async function rollback(sql: ReviewSql): Promise<void> {
   try {
     await sql.query("ROLLBACK");
   } catch {

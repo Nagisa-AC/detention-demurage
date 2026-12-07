@@ -215,7 +215,7 @@ function ElementForm({ selected, run, busy }: { selected: ScreenElement; run: Ru
                 disabled={busy}
                 onClick={() => void run({ kind: "element", key, action: "confirm_absent" })}
               >
-                Confirm missing
+                {selected.manual === true ? "Not printed anywhere on this scan" : "Confirm missing"}
               </Button>
             ) : null}
           </>

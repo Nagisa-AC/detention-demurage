@@ -5,6 +5,8 @@ import type { ReviewSql } from "./review-data";
 
 export type PdfSource = {
   findKey(customerId: string, invoiceId: string): Promise<string | null>;
+  /** The stored key of one document of this customer. Manual entry reads the file before any invoice exists. */
+  findDocumentKey?(customerId: string, documentId: string): Promise<string | null>;
   open(key: string): Promise<ReadableStream<Uint8Array> | null>;
 };
 
@@ -21,6 +23,27 @@ export async function openInvoicePdf(customerId: string, invoiceId: string): Pro
   const key = await active.findKey(customerId, invoiceId);
   if (key === null || !isDocumentKey(customerId, key)) return null;
   return active.open(key);
+}
+
+/**
+ * The PDF of one stored document, for the manual entry page. Scoped to the customer and the document id;
+ * it never takes a storage key from the request, and the key must be under that customer's documents/.
+ */
+export async function openDocumentPdf(customerId: string, documentId: string): Promise<ReadableStream<Uint8Array> | null> {
+  if (!isUuid(customerId) || !isUuid(documentId)) return null;
+  const active = source ?? productionSource();
+  if (active.findDocumentKey === undefined) return null;
+  const key = await active.findDocumentKey(customerId, documentId);
+  if (key === null || !isDocumentKey(customerId, key)) return null;
+  return active.open(key);
+}
+
+export async function findStoredDocumentKey(sql: ReviewSql, customerId: string, documentId: string): Promise<string | null> {
+  const result = await sql.query<{ storage_key: string | null }>(
+    `SELECT d.storage_key FROM "Document" d WHERE d.id = $1 AND d.customer_id = $2`,
+    [documentId, customerId],
+  );
+  return result.rows[0]?.storage_key ?? null;
 }
 
 export async function findDocumentKey(sql: ReviewSql, customerId: string, invoiceId: string): Promise<string | null> {
@@ -44,6 +67,11 @@ function productionSource(): PdfSource {
     async findKey(customerId, invoiceId) {
       const { withReviewDb } = await import("./review-data");
       const key = await withReviewDb((sql) => findDocumentKey(sql, customerId, invoiceId));
+      return key ?? null;
+    },
+    async findDocumentKey(customerId, documentId) {
+      const { withReviewDb } = await import("./review-data");
+      const key = await withReviewDb((sql) => findStoredDocumentKey(sql, customerId, documentId));
       return key ?? null;
     },
     open: openStoredObject,

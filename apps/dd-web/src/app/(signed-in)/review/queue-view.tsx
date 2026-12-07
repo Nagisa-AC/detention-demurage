@@ -21,6 +21,11 @@ export type ManualRow = {
   id: string;
   customer: string;
   received: string;
+  /** No-text-layer files whose page records qualify: the page count, and the manual entry page. */
+  pageCount?: number;
+  href?: string;
+  /** No-text-layer files: the uploaded file name, when one was recorded. */
+  fileName?: string;
   label?: string;
   note?: string;
   conflicts?: { field: string; page: number; text: string }[];
@@ -242,12 +247,12 @@ function ManualTable({ rows }: { rows: ManualRow[] }) {
       header: "Document",
       cell: (row) => (
         <InvoiceCell
-          href={null}
+          href={row.href ?? null}
           badge={initials(row.customer)}
-          number={row.label ?? "No text layer"}
+          number={row.label ?? row.fileName ?? "No text layer"}
           tag={row.label === undefined ? "No text" : "Refused"}
           lines={[
-            row.note ?? (row.label === undefined ? "No invoice was read" : "The file was not stored for reading"),
+            row.note ?? (row.label === undefined ? "Carrier unknown" : "The file was not stored for reading"),
             row.conflicts === undefined || row.conflicts.length === 0
               ? null
               : row.conflicts.map((conflict) => `${conflict.field} on page ${conflict.page}: ${conflict.text}`).join(" · "),
@@ -256,10 +261,21 @@ function ManualTable({ rows }: { rows: ManualRow[] }) {
       ),
     },
     { key: "customer", header: "Customer", cell: (row) => row.customer },
-    { key: "pages", header: "Pages", kind: "numeric", cell: () => dash },
+    { key: "pages", header: "Pages", kind: "numeric", cell: (row) => row.pageCount ?? dash },
     { key: "total", header: "Total", kind: "numeric", cell: () => dash },
     { key: "decision", header: "Needs a decision", cell: () => <StatusPill tone="neutral">Needs manual entry</StatusPill> },
     { key: "received", header: "Received", cell: (row) => row.received },
+    {
+      key: "open",
+      header: "",
+      kind: "numeric",
+      cell: (row) =>
+        row.href === undefined ? null : (
+          <ButtonLink variant="secondary" href={row.href} aria-label={`Enter ${row.label ?? "the scanned file"} for ${row.customer}`}>
+            Enter
+          </ButtonLink>
+        ),
+    },
   ];
   return <Table label="Needs manual entry" columns={columns} rows={rows} rowKey={(row) => row.id} empty="Nothing needs manual entry." />;
 }

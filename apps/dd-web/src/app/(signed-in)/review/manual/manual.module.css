@@ -1,0 +1,42 @@
+/*
+ * Manual entry (I08) in the Tidemark INTERNAL theme. Every color is a --tm-* variable from
+ * packages/ui/src/tokens.ts. The frame, crumb, grid and PDF pane come from ../review.module.css.
+ */
+
+/* I08 draws the entry panel at 400px. */
+.grid { grid-template-columns: minmax(0, 1fr) 400px; }
+
+@media (max-width: 1100px) {
+  .grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+
+.form { display: flex; flex-direction: column; gap: 14px; }
+
+.lead { margin: 0; color: var(--tm-mute); font-size: 13px; }
+.lead strong { color: var(--tm-ink); font-weight: 600; }
+
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.push { margin-left: auto; }
+
+.error { margin: 0; color: var(--tm-bad-ink); font-size: 13px; }
+
+.note { color: var(--tm-mute); font-size: 12.5px; }
+
+.confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--tm-line);
+  border-radius: 6px;
+  background: var(--tm-panel-2);
+}
+
+.lines { margin: 0 0 14px; padding: 0; list-style: none; font-size: 13px; }
+.lines li { padding: 8px 0; border-bottom: 1px solid var(--tm-line-2); }
+.lines li:last-child { border-bottom: 0; }
+
+.mono { font-family: ui-monospace, monospace; font-size: 13px; }
+
+.lineForm { padding-top: 14px; border-top: 1px solid var(--tm-line-2); }

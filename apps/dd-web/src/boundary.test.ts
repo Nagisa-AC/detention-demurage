@@ -48,6 +48,7 @@ describe("dd-web boundary", () => {
       "(signed-in)/firm/page.tsx",
       "(signed-in)/page.tsx",
       "(signed-in)/review/[invoiceId]/page.tsx",
+      "(signed-in)/review/manual/[documentId]/page.tsx",
       "(signed-in)/review/page.tsx",
     ]);
     for (const file of pages) expect(fs.readFileSync(file, "utf8")).toContain("requireSession(");
@@ -63,6 +64,7 @@ describe("dd-web boundary", () => {
       "api/evidence/route.ts",
       "api/pdf-worker/route.ts",
       "api/reports/[customerId]/[exportId]/route.ts",
+      "api/review/[customerId]/documents/[documentId]/pdf/route.ts",
       "api/review/[customerId]/invoices/[invoiceId]/pdf/route.ts",
       "api/session/route.ts",
       "api/uploads/confirm/route.ts",
@@ -88,6 +90,7 @@ describe("dd-web boundary", () => {
       "(signed-in)/customers/unpaid-action.ts",
       "(signed-in)/firm/save-firm.ts",
       "(signed-in)/review/actions.ts",
+      "(signed-in)/review/manual/actions.ts",
       "(signed-in)/sign-out.ts",
     ]);
     for (const file of actions) expect(fs.readFileSync(file, "utf8")).toContain("requireSession(");

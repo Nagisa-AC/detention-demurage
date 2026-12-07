@@ -91,7 +91,7 @@ export async function readWaitingInvoices(sql: ReviewSql, customerId: string, at
         label: row.file_name ?? "Name not recorded",
         sub: entry?.label === undefined ? `Not read yet · ${when}` : `${entry.label} · ${when}`,
         status: entry === undefined ? "Being read" : "Needs manual entry",
-        href: entry === undefined ? null : "/review",
+        href: entry === undefined ? null : entry.label === undefined ? `/review/manual/${row.id}` : "/review",
       };
     }),
     ...invoices.rows.map(
