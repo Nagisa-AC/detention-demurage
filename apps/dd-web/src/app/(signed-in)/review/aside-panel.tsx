@@ -29,19 +29,20 @@ export function AsidePanel({
   if (aside.status === "replaced") {
     return (
       <Notice tone="info" style={{ marginBottom: 18 }}>
-        This invoice was read again and replaced by a new read. It is kept for history and cannot be approved.{" "}
+        This invoice was read again and replaced by a new read. It is kept for history and is view-only.{" "}
         {aside.replacementId === null ? null : <a href={`/review/${aside.replacementId}`}>Open the new read</a>}
       </Notice>
     );
   }
   if (aside.setAside !== null) {
+    const decisionId = aside.setAside.id;
     return (
       <Notice
         tone="warn"
         style={{ marginBottom: 18 }}
         title="Set aside"
         action={
-          <Button variant="secondary" disabled={busy} onClick={() => !busy && act(undoAside(invoiceId))}>
+          <Button variant="secondary" disabled={busy} onClick={() => !busy && act(undoAside(invoiceId, decisionId))}>
             Undo set aside
           </Button>
         }

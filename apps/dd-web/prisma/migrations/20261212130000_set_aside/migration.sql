@@ -232,7 +232,10 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION undo_invoice_aside(p_customer uuid, p_invoice uuid, p_sub text, p_name text) RETURNS void
+-- p_decision is the set-aside the reviewer saw. If it is no longer the active one (it was undone,
+-- or undone and replaced by a new set-aside), the undo is refused, so a stale tab can't undo a
+-- newer decision.
+CREATE FUNCTION undo_invoice_aside(p_customer uuid, p_invoice uuid, p_decision uuid, p_sub text, p_name text) RETURNS void
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, public
@@ -248,6 +251,9 @@ BEGIN
   FOR UPDATE;
   IF v_id IS NULL THEN
     RAISE EXCEPTION 'This invoice is not set aside.';
+  END IF;
+  IF (v_id = p_decision) IS NOT TRUE THEN
+    RAISE EXCEPTION 'This changed since you opened it. Reload.';
   END IF;
   INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
   VALUES (p_customer, btrim(p_name), 'invoice_set_aside_undone',
@@ -271,11 +277,11 @@ REVOKE ALL ON FUNCTION invoice_set_aside_id(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION invoice_export_state(uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION report_scope(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION set_invoice_aside(uuid, uuid, text, text, text) FROM PUBLIC;
-REVOKE ALL ON FUNCTION undo_invoice_aside(uuid, uuid, text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION undo_invoice_aside(uuid, uuid, uuid, text, text) FROM PUBLIC;
 
 GRANT EXECUTE ON FUNCTION invoice_set_aside_immutable() TO dd_app;
 GRANT EXECUTE ON FUNCTION invoice_set_aside_id(uuid) TO dd_app;
 GRANT EXECUTE ON FUNCTION invoice_export_state(uuid, uuid) TO dd_app;
 GRANT EXECUTE ON FUNCTION report_scope(uuid) TO dd_app;
 GRANT EXECUTE ON FUNCTION set_invoice_aside(uuid, uuid, text, text, text) TO dd_app;
-GRANT EXECUTE ON FUNCTION undo_invoice_aside(uuid, uuid, text, text) TO dd_app;
+GRANT EXECUTE ON FUNCTION undo_invoice_aside(uuid, uuid, uuid, text, text) TO dd_app;

@@ -3,12 +3,14 @@ import type { ReviewSql } from "./review-data";
 import type { Reviewer } from "./session";
 
 export const SET_ASIDE_REASON_MAX = 500;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** What the review screen shows about re-reading and setting this invoice aside. */
 export type AsideView = {
   /** From invoice_reread_status(): eligible, replaced, set_aside, pending, history, no_document. Null when the read is complete. */
   status: string | null;
-  setAside: { reason: string; by: string; at: string } | null;
+  /** The active set-aside decision. id is its InvoiceSetAside id, which undo passes back. */
+  setAside: { id: string; reason: string; by: string; at: string } | null;
   replacementId: string | null;
   /** The latest re-read's outcome: active, failed or replaced. Null when there was none. */
   lastReread: "active" | "failed" | "replaced" | null;
@@ -17,6 +19,7 @@ export type AsideView = {
 export async function readAside(sql: ReviewSql, invoiceId: string): Promise<AsideView | null> {
   const result = await sql.query<{
     status: string | null;
+    set_aside_id: string | null;
     reason: string | null;
     set_by_name: string | null;
     set_at: Date | string | null;
@@ -24,7 +27,7 @@ export async function readAside(sql: ReviewSql, invoiceId: string): Promise<Asid
     has_reread: boolean;
     replacement_invoice_id: string | null;
   }>(
-    `SELECT invoice_reread_status(i.id) AS status, sa.reason, sa.set_by_name, sa.set_at,
+    `SELECT invoice_reread_status(i.id) AS status, sa.id AS set_aside_id, sa.reason, sa.set_by_name, sa.set_at,
             rr.outcome, rr.id IS NOT NULL AS has_reread, rr.replacement_invoice_id
      FROM "Invoice" i
      LEFT JOIN "InvoiceSetAside" sa ON sa.invoice_id = i.id AND sa.undone_at IS NULL
@@ -40,9 +43,9 @@ export async function readAside(sql: ReviewSql, invoiceId: string): Promise<Asid
   return {
     status: row.status,
     setAside:
-      row.reason === null
+      row.set_aside_id === null || row.reason === null
         ? null
-        : { reason: row.reason, by: row.set_by_name ?? "", at: row.set_at instanceof Date ? row.set_at.toISOString() : String(row.set_at ?? "") },
+        : { id: row.set_aside_id, reason: row.reason, by: row.set_by_name ?? "", at: row.set_at instanceof Date ? row.set_at.toISOString() : String(row.set_at ?? "") },
     replacementId: row.replacement_invoice_id,
     lastReread: !row.has_reread ? null : row.outcome === null ? "active" : row.outcome === "replaced" ? "replaced" : "failed",
   };
@@ -67,15 +70,20 @@ export async function setInvoiceAside(
   );
 }
 
-/** Undoes the current set-aside decision. The decision and its reason are kept. */
+/**
+ * Undoes the set-aside decision the reviewer saw (decisionId). The database refuses if that decision
+ * is no longer the active one. The decision and its reason are kept.
+ */
 export async function undoInvoiceAside(
   sql: ReviewSql,
-  input: { invoiceId: string; reviewer: Reviewer },
+  input: { invoiceId: string; decisionId: string; reviewer: Reviewer },
 ): Promise<{ ok: true } | { ok: false; message: string }> {
+  if (!UUID.test(input.decisionId)) return { ok: false, message: "This changed since you opened it. Reload." };
   return write(sql, input.invoiceId, (customerId) =>
-    sql.query(`SELECT undo_invoice_aside($1::uuid, $2::uuid, $3, $4)`, [
+    sql.query(`SELECT undo_invoice_aside($1::uuid, $2::uuid, $3::uuid, $4, $5)`, [
       customerId,
       input.invoiceId,
+      input.decisionId,
       input.reviewer.sub,
       input.reviewer.name,
     ]),

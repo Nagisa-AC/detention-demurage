@@ -17,7 +17,7 @@ import { enqueueReport, readExportView } from "./report/export";
 import { acknowledgePage, runReviewCommand } from "./review-actions";
 import { readQueue, recordBillingParty, type ReviewSql } from "./review-data";
 import { runCustomerChecks } from "./rules-run";
-import { setInvoiceAside, undoInvoiceAside } from "./set-aside";
+import { readAside, setInvoiceAside, undoInvoiceAside } from "./set-aside";
 import { readWaitingInvoices } from "./waiting-invoices";
 import { insertSettingsVersion } from "./settings";
 
@@ -497,7 +497,7 @@ describe("re-read and set aside", () => {
       expect(queueView.aside.find((row) => row.id === invoiceId)).toMatchObject({ kind: "set_aside", reason: "Scanned upside down" });
       expect(queueView.invoices.map((row) => row.id)).not.toContain(invoiceId);
 
-      expect(await undoInvoiceAside(sqlOf(app), { invoiceId, reviewer: ADA })).toEqual({ ok: true });
+      expect(await undo(invoiceId)).toEqual({ ok: true });
       const kept = await owner.query<{ reason: string; undone: boolean }>(
         `SELECT reason, undone_at IS NOT NULL AS undone FROM "InvoiceSetAside" WHERE invoice_id = $1`,
         [invoiceId],
@@ -578,6 +578,41 @@ describe("re-read and set aside", () => {
       expect(view.reason).not.toBeNull();
     });
 
+    it("undoes only the set-aside decision the reviewer saw", async () => {
+      const world = await customer("aside-undo-id");
+      const invoiceId = await incomplete(world, await document(world));
+      expect(await setAside(invoiceId, "Reason A")).toEqual({ ok: true });
+      const decisionA = await activeAside(invoiceId);
+      // A second tab opened now holds decision A.
+      expect(await undoInvoiceAside(sqlOf(app), { invoiceId, decisionId: decisionA, reviewer: ADA })).toEqual({ ok: true });
+      expect(await setAside(invoiceId, "Reason B")).toEqual({ ok: true });
+      const decisionB = await activeAside(invoiceId);
+      expect(decisionB).not.toBe(decisionA);
+      const changed = { ok: false, message: "This changed since you opened it. Reload." };
+      // The stale tab undoes with A's id: refused, and B stays.
+      expect(await undoInvoiceAside(sqlOf(app), { invoiceId, decisionId: decisionA, reviewer: ADA })).toEqual(changed);
+      await expect(
+        app.query(`SELECT undo_invoice_aside($1::uuid, $2::uuid, $3::uuid, $4, $5)`, [world.customerId, invoiceId, decisionA, ADA.sub, ADA.name]),
+      ).rejects.toThrow(/changed since you opened it/);
+      expect(await undoInvoiceAside(sqlOf(app), { invoiceId, decisionId: "not-a-uuid", reviewer: ADA })).toEqual(changed);
+      const rows = await owner.query<{ id: string; reason: string; undone: boolean }>(
+        `SELECT id, reason, undone_at IS NOT NULL AS undone FROM "InvoiceSetAside" WHERE invoice_id = $1 ORDER BY set_at`,
+        [invoiceId],
+      );
+      expect(rows.rows).toEqual([
+        { id: decisionA, reason: "Reason A", undone: true },
+        { id: decisionB, reason: "Reason B", undone: false },
+      ]);
+      const undoneEvents = await owner.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM "AuditEvent" WHERE action = 'invoice_set_aside_undone' AND payload->>'invoice_id' = $1`,
+        [invoiceId],
+      );
+      expect(undoneEvents.rows[0]?.n).toBe(1);
+      expect((await readAside(sqlOf(app), invoiceId))?.setAside).toMatchObject({ id: decisionB, reason: "Reason B" });
+      // B's own id undoes it.
+      expect(await undoInvoiceAside(sqlOf(app), { invoiceId, decisionId: decisionB, reviewer: ADA })).toEqual({ ok: true });
+    });
+
     it("refuses a queued report when a set-aside decision is undone or changes during preparation, but not for a new upload", async () => {
       const world = await customer("consistency");
       const approved = await complete(world, await document(world));
@@ -588,23 +623,23 @@ describe("re-read and set aside", () => {
 
       // Undone after queueing: refused.
       const undone = await exportReport(world, async () => {
-        await undoInvoiceAside(sqlOf(app), { invoiceId: unreadable, reviewer: ADA });
+        await undo(unreadable);
       }, "queued");
       expect(undone.failed).toBe(CHANGED);
 
       // Undone and set aside again after queueing, same invoice, before issuance: a new decision, refused.
       expect(await setAside(unreadable, "First reason")).toEqual({ ok: true });
       const reset = await exportReport(world, async () => {
-        await undoInvoiceAside(sqlOf(app), { invoiceId: unreadable, reviewer: ADA });
+        await undo(unreadable);
         expect(await setAside(unreadable, "First reason")).toEqual({ ok: true });
       }, "queued");
       expect(reset.failed).toBe(CHANGED);
-      await undoInvoiceAside(sqlOf(app), { invoiceId: unreadable, reviewer: ADA });
+      await undo(unreadable);
 
       // Changed while the report is being prepared (undone and set aside again: a new decision): refused.
       expect(await setAside(unreadable, "Second reason")).toEqual({ ok: true });
       const during = await exportReport(world, async () => {
-        await undoInvoiceAside(sqlOf(app), { invoiceId: unreadable, reviewer: ADA });
+        await undo(unreadable);
         expect(await setAside(unreadable, "Third reason")).toEqual({ ok: true });
       }, "preparing");
       expect(during.failed).toBe(CHANGED);
@@ -629,7 +664,7 @@ describe("re-read and set aside", () => {
       expect(issued?.n).toBe(1);
 
       // A later undo does not change the issued report: its Not audited list and file hashes stay.
-      await undoInvoiceAside(sqlOf(app), { invoiceId: unreadable, reviewer: ADA });
+      await undo(unreadable);
       expect(await issuedRow()).toEqual(issued);
       await expect(
         app.query(`UPDATE "ReportExport" SET not_audited = '[]' WHERE customer_id = $1`, [world.customerId]),
@@ -721,6 +756,16 @@ describe("re-read and set aside", () => {
 
   async function setAside(invoiceId: string, reason = "Cannot be read") {
     return setInvoiceAside(sqlOf(app), { invoiceId, reason, reviewer: ADA });
+  }
+
+  /** The active set-aside decision, as the review page shows it. */
+  async function activeAside(invoiceId: string): Promise<string> {
+    return required((await readAside(sqlOf(app), invoiceId))?.setAside?.id);
+  }
+
+  /** Undoes the decision that is active now, as a reviewer with a fresh page would. */
+  async function undo(invoiceId: string) {
+    return undoInvoiceAside(sqlOf(app), { invoiceId, decisionId: await activeAside(invoiceId), reviewer: ADA });
   }
 
   async function queue(world: World, invoiceId: string): Promise<string> {

@@ -200,12 +200,15 @@ export async function setAside(invoiceId: string, reason: string): Promise<Revie
   return { message: "" };
 }
 
-/** Undoes a set-aside decision. The decision and its reason stay on record. */
-export async function undoAside(invoiceId: string): Promise<ReviewActionState> {
+/**
+ * Undoes the set-aside decision the page showed (decisionId). The database refuses if a different
+ * decision is active now. The decision and its reason stay on record.
+ */
+export async function undoAside(invoiceId: string, decisionId: string): Promise<ReviewActionState> {
   const reviewer = await reviewerFor("/review/set-aside");
   if (reviewer === null) return { message: SIGN_IN_AGAIN };
   try {
-    const result = await withReviewDb((sql) => undoInvoiceAside(sql, { invoiceId, reviewer }));
+    const result = await withReviewDb((sql) => undoInvoiceAside(sql, { invoiceId, decisionId, reviewer }));
     if (result === null) return { message: NOT_CONFIGURED };
     if (!result.ok) return { message: result.message };
   } catch {
