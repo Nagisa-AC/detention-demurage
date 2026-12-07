@@ -7,6 +7,7 @@ import { readBillingChoice, readInvoice, readQueue, withReviewDb } from "../../.
 import { formatAmount, sumAmounts } from "../../../../review-format";
 import { screenModel } from "../../../../review-screen-model";
 import { readReviewState } from "../../../../review-state";
+import { readInvoiceReviewTime } from "../../../../review-time";
 import { readAside } from "../../../../set-aside";
 import { reviewLabel } from "../../../../review-view";
 import { SIGN_IN_AGAIN, requireSession } from "../../../../session";
@@ -31,10 +32,11 @@ export default async function InvoiceReviewPage({ params }: { params: Promise<{ 
     const state = await readReviewState(sql, invoice.id, session.sub ?? "");
     const aside = await readAside(sql, invoice.id);
     const sentTo = await readSentCarrier(sql, invoice.customerId, invoice.id);
-    return { invoice, queue, billing, reissue, state, aside, sentTo };
+    const reviewSeconds = await readInvoiceReviewTime(sql, invoice.id);
+    return { invoice, queue, billing, reissue, state, aside, sentTo, reviewSeconds };
   });
   if (loaded === null || loaded.state === null) notFound();
-  const { invoice, queue, billing, reissue, state, aside, sentTo } = loaded;
+  const { invoice, queue, billing, reissue, state, aside, sentTo, reviewSeconds } = loaded;
   const model = screenModel(state);
   const conflicts = new Map(model.conflicts.map((conflict) => [conflict.key, conflict]));
   const elements: ScreenElement[] = ELEMENT_KEYS.flatMap((key) => {
@@ -103,6 +105,7 @@ export default async function InvoiceReviewPage({ params }: { params: Promise<{ 
         rereadNote={queue.rereadNotes[invoice.id] ?? null}
         aside={aside === null || (aside.status === null && aside.setAside === null) ? null : aside}
         sentTo={sentTo}
+        reviewSeconds={reviewSeconds}
       />
     </StaffFrame>
   );

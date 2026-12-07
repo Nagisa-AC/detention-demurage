@@ -64,6 +64,7 @@ describe("dd-web boundary", () => {
       "api/pdf-worker/route.ts",
       "api/reports/[customerId]/[exportId]/route.ts",
       "api/review/[customerId]/invoices/[invoiceId]/pdf/route.ts",
+      "api/review/[customerId]/invoices/[invoiceId]/time/route.ts",
       "api/session/route.ts",
       "api/uploads/confirm/route.ts",
       "api/uploads/route.ts",
