@@ -120,6 +120,7 @@ model Invoice {
   chargeLines   ChargeLine[]
   conflictPicks ElementConflictPick[]
   pageAcknowledgements PageAcknowledgement[]
+  reviewTimes   ReviewTime[]
   headerFieldEvents HeaderFieldEvent[]
   runs          ProcessingRun[]
   findings        Finding[]
@@ -900,6 +901,25 @@ model HeaderFieldEvent {
   @@index([customerId])
   @@index([invoiceId])
   @@map("HeaderFieldEvent")
+}
+
+/// One review-screen heartbeat: seconds counted while the screen was visible and in use. Append-only.
+/// Written only by record_review_time. Informational: never read by approval or money.
+model ReviewTime {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId  String   @map("customer_id") @db.Uuid
+  invoiceId   String   @map("invoice_id") @db.Uuid
+  reviewerSub String   @map("reviewer_sub")
+  visitId     String   @map("visit_id") @db.Uuid
+  seconds     Int
+  recordedAt  DateTime @default(now()) @map("recorded_at") @db.Timestamptz(6)
+
+  invoice Invoice @relation(fields: [invoiceId, customerId], references: [id, customerId], onDelete: Restrict, onUpdate: Restrict)
+
+  @@index([customerId])
+  @@index([invoiceId, reviewerSub])
+  @@index([visitId])
+  @@map("ReviewTime")
 }
 
 /// One reviewer acknowledgement of one extraction page. Written by acknowledge_invoice_page.

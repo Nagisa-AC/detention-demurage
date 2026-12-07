@@ -675,6 +675,55 @@ describe("review approval", () => {
     expect(approved.rows[0]).toEqual({ approved: true, approved_by: REVIEWER });
   });
 
+  it("review time never makes an invoice ready, changes its revision, or blocks approval", async () => {
+    const world = await seedWorld("timer");
+    const invoiceId = await storeReady(app, world, extractionId(41), [1]);
+    const config = await owner.query<{ config_id: string }>(`SELECT config_id FROM "Customer" WHERE id = $1`, [world.customerId]);
+    const yaml = fs
+      .readFileSync(path.resolve(webRoot, "../../fixtures/config/harbor_home.yaml"), "utf8")
+      .replace(/^id: harbor_home/m, `id: ${required(config.rows[0]?.config_id)}`);
+    const settings = await insertSettingsVersion(sqlOf(app), { customerId: world.customerId, yaml: `${yaml.trimEnd()}\nbilling_party_kinds:\n  sample_line: ocean_carrier\n`, actor: "Ada" });
+    if (!settings.ok) throw new Error(JSON.stringify(settings.problems));
+    expect(
+      await recordBillingParty(sqlOf(app), {
+        invoiceId,
+        expectedRevision: Number(await revision(invoiceId)),
+        partyId: "sample_line",
+        actor: "Ada",
+        reviewerSub: REVIEWER,
+        at: new Date().toISOString(),
+        backfill: false,
+      }),
+    ).toEqual({ ok: true });
+    const logTime = () =>
+      app.query(`SELECT record_review_time($1::uuid, $2::uuid, $3, $4::uuid, 60)`, [world.customerId, invoiceId, REVIEWER, randomUUID()]);
+    const before = await revision(invoiceId);
+    // Time on the screen is not a page check: still not ready, same revision.
+    await logTime();
+    await expectReady(invoiceId, REVIEWER, false);
+    expect(await revision(invoiceId)).toBe(before);
+    await app.query(`SELECT acknowledge_invoice_page($1::uuid, $2::uuid, $3, 1)`, [world.customerId, invoiceId, REVIEWER]);
+    await expectReady(invoiceId, REVIEWER, true);
+    const ready = await revision(invoiceId);
+    await logTime();
+    expect(await revision(invoiceId)).toBe(ready);
+    await app.query(`SELECT approve_invoice($1::uuid, $2::uuid, $3, 'Ada', $4::bigint, 'sample_line', $5::integer)`, [
+      world.customerId,
+      invoiceId,
+      REVIEWER,
+      ready,
+      settings.version,
+    ]);
+    // Time logged after approval keeps the approval current.
+    await logTime();
+    const approved = await owner.query<{ approved: boolean }>(
+      `SELECT invoice_is_approved(customer_id, id) AS approved FROM "Invoice" WHERE id = $1`,
+      [invoiceId],
+    );
+    expect(approved.rows[0]?.approved).toBe(true);
+    expect(await revision(invoiceId)).toBe(ready);
+  });
+
   it("authorizes from the stored finding, refuses a second authorization, and refuses a changed claim", async () => {
     const world = await seedWorld("claim");
     const first = await storeReady(app, world, extractionId(11), [1]);

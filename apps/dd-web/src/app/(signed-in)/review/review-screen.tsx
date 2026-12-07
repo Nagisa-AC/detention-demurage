@@ -10,6 +10,7 @@ import type { ReissueChoice } from "../../../reissue";
 import { PdfPane } from "./pdf-pane";
 import type { AsideView } from "../../../set-aside";
 import { AsidePanel } from "./aside-panel";
+import { ReviewTimer } from "./review-timer";
 import { DecisionBar, type PartyChoice, type SelectedField } from "./decision-bar";
 import {
   BlockerList,
@@ -69,6 +70,7 @@ export function ReviewScreen({
   rereadNote,
   aside,
   sentTo = null,
+  reviewSeconds = null,
 }: {
   invoiceId: string;
   customerId: string;
@@ -98,6 +100,8 @@ export function ReviewScreen({
   aside?: AsideView | null;
   /** Where the invoice's latest dispute was sent. Null when no finding on it was sent. */
   sentTo?: SentCarrier | null;
+  /** Seconds logged on this invoice by everyone. Null hides the timer (before the review-time migration). */
+  reviewSeconds?: number | null;
 }) {
   // A replaced original is view-only: PDF, values, history and the link to the new read stay; every
   // edit control is left out. The database refuses review writes on it too (replaced_invoice_view_only).
@@ -192,16 +196,21 @@ export function ReviewScreen({
           </>
         }
         actions={
-          viewOnly ? (
-            <StatusPill tone="neutral">Replaced · view only</StatusPill>
-          ) : model.blockers.length === 0 ? (
-            <StatusPill tone="good">Ready for approval</StatusPill>
-          ) : (
-            // The same count as the "Before approval" panel. Readiness still comes from `blockers`.
-            <StatusPill tone="warn">
-              {model.blockerItems.length} {model.blockerItems.length === 1 ? "item" : "items"} before approval
-            </StatusPill>
-          )
+          <>
+            {reviewSeconds === null ? null : (
+              <ReviewTimer customerId={customerId} invoiceId={invoiceId} savedSeconds={reviewSeconds} />
+            )}
+            {viewOnly ? (
+              <StatusPill tone="neutral">Replaced · view only</StatusPill>
+            ) : model.blockers.length === 0 ? (
+              <StatusPill tone="good">Ready for approval</StatusPill>
+            ) : (
+              // The same count as the "Before approval" panel. Readiness still comes from `blockers`.
+              <StatusPill tone="warn">
+                {model.blockerItems.length} {model.blockerItems.length === 1 ? "item" : "items"} before approval
+              </StatusPill>
+            )}
+          </>
         }
       />
       {rereadNote === null ? null : (
