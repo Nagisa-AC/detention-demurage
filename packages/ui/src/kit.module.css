@@ -1213,7 +1213,8 @@ a.buttonLink.buttonPrimary:focus-visible {
   border-bottom: 1px solid var(--tm-line-2);
 }
 
-.tableCard > .tableWrap {
+.tableCard > .tableWrap,
+.listPanel > .tableWrap {
   border: 0;
   border-radius: 0;
 }

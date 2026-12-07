@@ -350,7 +350,7 @@ describe("portal overview totals", () => {
     const overview = await overviewOf(w);
     expect(overview.validated).toEqual([{ currency: "USD", amount: "100.00", invoices: 1, changed: 0, pending: 1 }]);
     const page = render(w, overview);
-    expect(page).toContain("$100.00");
+    expect(page).toContain(">$100<");
     expect(page).toContain("Not included: 1 invoice not counted yet. The amount is being confirmed.");
 
     // Nothing can be established: "Amount being confirmed", never $0.
@@ -453,7 +453,7 @@ describe("portal overview totals", () => {
     expect(sum).toBe(20200);
     expect(table.total.validated).toEqual(required(overview.validated[0]));
     const page = render(w, overview);
-    expect(page).toContain("Drayage · contract checks only");
+    expect(page).toContain("Contract checks only");
     expect(page).not.toMatch(/not audited/i);
   });
 

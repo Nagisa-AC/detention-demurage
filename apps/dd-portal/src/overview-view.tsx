@@ -51,7 +51,7 @@ export function OverviewView({ model }: { model: OverviewModel }) {
           overview.billerTypes.map((table) => <BillerTypes key={table.currency} table={table} many={overview.billerTypes.length > 1} />)
         )}
         <p className="box-body biller-note">
-          Validated counts only findings a reviewer validated on the latest checks. Drayage and chassis bills get contract checks only.
+          Validated counts only findings a reviewer validated on the latest checks.
         </p>
       </ListPanel>
     </div>
@@ -88,7 +88,7 @@ function barsFor(overview: PortalOverview, currency: string): MoneyBar[] {
     stageBar("Under dispute", dispute, currency, "warn", largest, "after they were sent"),
     {
       label: "Realized",
-      amount: formatMoney(realized?.amount ?? "0.00", currency),
+      amount: short(realized?.amount ?? "0.00", currency),
       share: shareOf(realized?.amount ?? "0.00", largest),
       tone: "good",
     },
@@ -103,10 +103,10 @@ function stageBar(
   largest: Decimal,
   changedWhen: string,
 ): MoneyBar {
-  if (stage === undefined) return { label, amount: formatMoney("0.00", currency), share: 0, tone };
+  if (stage === undefined) return { label, amount: short("0.00", currency), share: 0, tone };
   const caption = leftOutCaption(stage, changedWhen);
   if (stage.invoices === 0) return { label, amount: null, note: "Amount being confirmed", share: null, tone, caption };
-  return { label, amount: formatMoney(stage.amount, currency), share: shareOf(stage.amount, largest), tone, caption };
+  return { label, amount: short(stage.amount, currency), share: shareOf(stage.amount, largest), tone, caption };
 }
 
 /** What a total leaves out, said plainly. Null when it leaves nothing out. */
@@ -129,11 +129,11 @@ export function acceptedLine(overview: PortalOverview): string | null {
   return `${accepted.findings} ${accepted.findings === 1 ? "finding" : "findings"} accepted, awaiting recovery.`;
 }
 
-const TYPE_LABELS: Record<BillerType, { label: string; tone: ChipTone }> = {
+const TYPE_LABELS: Record<BillerType, { label: string; tone: ChipTone; note?: string }> = {
   carrier: { label: "Carrier D&D", tone: "carrier" },
   terminal: { label: "Terminal", tone: "terminal" },
-  drayage: { label: "Drayage · contract checks only", tone: "trucker" },
-  chassis: { label: "Chassis · contract checks only", tone: "tag" },
+  drayage: { label: "Drayage", tone: "trucker", note: "Contract checks only" },
+  chassis: { label: "Chassis", tone: "tag", note: "Contract checks only" },
   unclassified: { label: "Unclassified", tone: "tag" },
 };
 
@@ -149,7 +149,14 @@ function BillerTypes({ table, many }: { table: BillerTypeTable; many: boolean })
       key: "type",
       header: many ? `Biller type · ${table.currency}` : "Biller type",
       cell: (row) =>
-        row.type === "total" ? <span className="muted">Total</span> : <Chip tone={TYPE_LABELS[row.type].tone}>{TYPE_LABELS[row.type].label}</Chip>,
+        row.type === "total" ? (
+          <span className="muted">Total</span>
+        ) : (
+          <>
+            <Chip tone={TYPE_LABELS[row.type].tone}>{TYPE_LABELS[row.type].label}</Chip>
+            {TYPE_LABELS[row.type].note === undefined ? null : <span className="cell-note">{TYPE_LABELS[row.type].note}</span>}
+          </>
+        ),
     },
     { key: "billed", header: "Billed", kind: "numeric", cell: (row) => formatMoney(row.billed, table.currency) },
     { key: "validated", header: "Validated", kind: "numeric", cell: (row) => <ValidatedCell stage={row.validated} currency={table.currency} /> },
@@ -195,7 +202,7 @@ function isZero(amount: string): boolean {
   return !/[1-9]/.test(amount);
 }
 
-/** "$2,400" for a whole amount, "$2,400.50" otherwise. */
+/** "$2,400" for a whole amount, "$2,400.50" otherwise, as P01 draws the headline and bars. Never rounds. */
 function short(amount: string, currency: string): string {
   return formatMoney(amount, currency).replace(/\.00$/, "");
 }

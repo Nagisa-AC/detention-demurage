@@ -253,3 +253,7 @@ html[data-theme="dark"] .strip { border-color: var(--tm-header-link); background
 .biller-note { color: var(--tm-mute); font-size: 12.5px; border-top: 1px solid var(--tm-line-2); }
 .cell-note { display: block; color: var(--tm-mute); font-size: 12px; }
 .aside-reason { margin-top: 2px; max-width: 32ch; color: var(--tm-mute); font-size: 12px; white-space: normal; }
+@media (max-width: 760px) {
+  table.biller-rows th, table.biller-rows td { padding-left: 10px; padding-right: 10px; }
+  .money-box { padding: 18px 16px; }
+}
