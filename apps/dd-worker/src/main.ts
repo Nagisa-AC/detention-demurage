@@ -17,7 +17,7 @@ import { inspectPdf, readPdfPages } from "./pdf-text.js";
 import { intakeNext, serveOnce, type UploadObjects } from "./portal-intake.js";
 import { processDocument, sha256Hex } from "./process.js";
 import { acceptsRealDocuments } from "./real-documents.js";
-import { claimNext, finishRun, loadRunDocument, requeueRun, REREAD_PAUSED } from "./queue.js";
+import { alternatingClaim, finishRun, loadRunDocument, requeueRun, REREAD_PAUSED, REREAD_RUN } from "./queue.js";
 import { renderProbePage } from "./report/check.js";
 import { runReport } from "./report/run.js";
 import { assertDatabaseTls, DATABASE_PARAMETER, readWorkerSecrets } from "./ssm.js";
@@ -43,6 +43,7 @@ export async function main(): Promise<void> {
   const s3 = new S3Client({ region: REGION, credentials });
   const allow = syntheticAllowlist();
   const uploads = uploadObjects(s3, bucket);
+  const claim = alternatingClaim(pool, 900);
   for (;;) {
     const outcome = await serveOnce({
       intake: () =>
@@ -57,7 +58,7 @@ export async function main(): Promise<void> {
       log: (line) => console.info(line),
       run: () =>
         runOnce({
-          claim: () => claimNext(pool, 900),
+          claim,
           download: async (key) => {
             const out = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
             const bytes = await out.Body?.transformToByteArray();
@@ -262,7 +263,7 @@ async function requeue(runId: string): Promise<void> {
     }
     console.log(`requeued ${runId}`);
   } catch (error) {
-    if (error instanceof Error && error.message === REREAD_PAUSED) {
+    if (error instanceof Error && (error.message === REREAD_PAUSED || error.message === REREAD_RUN)) {
       console.error(error.message);
       process.exit(1);
     }

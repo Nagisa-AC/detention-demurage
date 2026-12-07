@@ -16,7 +16,7 @@ export type WaitingItem = {
  * Everything for one customer that is not an approved invoice yet, oldest first:
  * - customer uploads still queued (Uploading, or Being read once a worker holds them),
  * - stored files with no invoice yet (Being read, or Needs manual entry when the read could not save one),
- * - invoices that are not approved (Waiting for review).
+ * - invoices that are not approved (Waiting for review), except a replaced original (H4), which no longer waits.
  * Stored files with no invoice and unapproved invoices are exactly what the export gate counts.
  * Queued customer uploads do not block the export yet; they become stored files once read. Read only.
  */
@@ -57,6 +57,7 @@ export async function readWaitingInvoices(sql: ReviewSql, customerId: string, at
      FROM "Invoice" i
      WHERE i.customer_id = $1::uuid
        AND invoice_is_approved(i.customer_id, i.id) IS NOT TRUE
+       AND invoice_replaced(i.id) IS NOT TRUE
      ORDER BY i.created_at, i.id`,
     [customerId],
   );

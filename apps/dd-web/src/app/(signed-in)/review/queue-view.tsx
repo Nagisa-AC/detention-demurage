@@ -37,16 +37,30 @@ export type ApprovedRow = {
   note: string | null;
 };
 
-type Tab = "waiting" | "manual" | "approved";
+/** A replaced original. Kept for history, not waiting for approval. */
+export type AsideRow = {
+  id: string;
+  customer: string;
+  invoiceNumber: string;
+  billingParty: string;
+  pageCount: number;
+  received: string;
+  kind: "replaced";
+  reason: string | null;
+};
+
+type Tab = "waiting" | "manual" | "approved" | "aside";
 
 export function QueueView({
   waiting,
   manual,
   approved,
+  aside = [],
 }: {
   waiting: QueueRow[];
   manual: ManualRow[];
   approved: ApprovedRow[];
+  aside?: AsideRow[];
 }) {
   const [tab, setTab] = useState<Tab>("waiting");
   const [query, setQuery] = useState("");
@@ -56,13 +70,16 @@ export function QueueView({
     for (const row of waiting) names.add(row.customer);
     for (const row of manual) names.add(row.customer);
     for (const row of approved) names.add(row.customer);
+    for (const row of aside) names.add(row.customer);
     return [...names].sort((left, right) => left.localeCompare(right));
-  }, [waiting, manual, approved]);
+  }, [waiting, manual, approved, aside]);
   const needle = query.trim().toLowerCase();
   const waitingShown = waiting.filter((row) => matches(needle, customer, row.customer, row.invoiceNumber, row.billingParty));
   const manualShown = manual.filter((row) => matches(needle, customer, row.customer, "no text layer", ""));
   const approvedShown = approved.filter((row) => matches(needle, customer, row.customer, row.invoiceNumber, row.billingParty));
-  const visible = tab === "waiting" ? waitingShown.length : tab === "manual" ? manualShown.length : approvedShown.length;
+  const asideShown = aside.filter((row) => matches(needle, customer, row.customer, row.invoiceNumber, row.billingParty));
+  const visible =
+    tab === "waiting" ? waitingShown.length : tab === "manual" ? manualShown.length : tab === "approved" ? approvedShown.length : asideShown.length;
 
   return (
     <>
@@ -107,6 +124,7 @@ export function QueueView({
             { id: "waiting", label: "Waiting", count: waiting.length, panel: <WaitingTable rows={waitingShown} /> },
             { id: "manual", label: "Needs manual entry", count: manual.length, panel: <ManualTable rows={manualShown} /> },
             { id: "approved", label: "Approved today", count: approved.length, panel: <ApprovedTable rows={approvedShown} /> },
+            { id: "aside", label: "Replaced", count: aside.length, panel: <AsideTable rows={asideShown} /> },
           ]}
         />
         <div className={styles.queueFoot}>An invoice counts only after a person approves it</div>
@@ -190,6 +208,28 @@ function WaitingTable({ rows }: { rows: QueueRow[] }) {
     },
   ];
   return <Table label="Waiting for review" columns={columns} rows={rows} rowKey={(row) => row.id} empty="No invoices are waiting for review." />;
+}
+
+function AsideTable({ rows }: { rows: AsideRow[] }) {
+  const columns: Column<AsideRow>[] = [
+    {
+      key: "invoice",
+      header: "Invoice",
+      cell: (row) => (
+        <InvoiceCell
+          href={`/review/${row.id}`}
+          badge={initials(row.billingParty)}
+          number={row.invoiceNumber}
+          tag="Replaced"
+          lines={["Replaced by a new read. Kept for history."]}
+        />
+      ),
+    },
+    { key: "customer", header: "Customer", cell: (row) => row.customer },
+    { key: "pages", header: "Pages", kind: "numeric", cell: (row) => row.pageCount },
+    { key: "received", header: "Received", cell: (row) => row.received },
+  ];
+  return <Table label="Replaced" columns={columns} rows={rows} rowKey={(row) => row.id} empty="No invoices were replaced." />;
 }
 
 function ManualTable({ rows }: { rows: ManualRow[] }) {

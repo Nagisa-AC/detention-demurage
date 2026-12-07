@@ -28,6 +28,7 @@ describe("design gallery", () => {
       "app/(signed-in)/customers/settings-form.tsx",
       "app/(signed-in)/customers/settings-view.tsx",
       "app/(signed-in)/design/page.tsx",
+      "app/(signed-in)/review/aside-panel.tsx",
       "app/(signed-in)/review/decision-bar.tsx",
       "app/(signed-in)/review/queue-view.tsx",
       "app/(signed-in)/review/review-forms.tsx",

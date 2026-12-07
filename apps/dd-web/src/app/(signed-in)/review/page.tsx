@@ -5,7 +5,7 @@ import { requireSession } from "../../../session";
 import { formatSavedAt } from "../../../settings";
 import { shellFrame } from "../../../shell-frame";
 import { StaffFrame } from "./staff-frame";
-import { QueueView, type ApprovedRow, type ManualRow, type QueueRow } from "./queue-view";
+import { QueueView, type ApprovedRow, type AsideRow, type ManualRow, type QueueRow } from "./queue-view";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -18,6 +18,7 @@ export default async function ReviewPage() {
     manual: [],
     mismatches: [],
     rereadNotes: {},
+    aside: [],
   };
   const invoices = (await listInvoices()) ?? [];
   const byId = new Map(invoices.map((invoice) => [invoice.id, invoice]));
@@ -55,9 +56,19 @@ export default async function ReviewPage() {
       received: formatSavedAt(invoice.receivedAt),
       note: queue.rereadNotes[invoice.id] ?? null,
     }));
+  const aside: AsideRow[] = queue.aside.map((invoice) => ({
+    id: invoice.id,
+    customer: invoice.customer,
+    invoiceNumber: invoice.invoiceNumber,
+    billingParty: invoice.billingParty,
+    pageCount: invoice.pageCount,
+    received: formatSavedAt(invoice.createdAt),
+    kind: invoice.kind,
+    reason: invoice.reason,
+  }));
   return (
     <StaffFrame session={session} theme={frame.theme} waiting={frame.waiting}>
-      <QueueView waiting={waiting} manual={manual} approved={approved} />
+      <QueueView waiting={waiting} manual={manual} approved={approved} aside={aside} />
     </StaffFrame>
   );
 }

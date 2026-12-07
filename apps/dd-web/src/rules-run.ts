@@ -447,7 +447,7 @@ async function approvedInvoices(sql: ReviewSql, customerId: string): Promise<App
             invoice_is_approved(i.customer_id, i.id) AS approved, current_approval(i.customer_id, i.id) AS approval
      FROM "Invoice" i
      JOIN "Document" d ON d.id = i.document_id
-     WHERE i.customer_id = $1
+     WHERE i.customer_id = $1 AND invoice_replaced(i.id) IS NOT TRUE
      ORDER BY i.invoice_number, i.id`,
     [customerId],
   );

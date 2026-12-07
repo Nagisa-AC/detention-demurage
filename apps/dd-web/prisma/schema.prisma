@@ -989,3 +989,24 @@ model FindingDelivery {
   @@index([findingStatusId])
   @@map("FindingDelivery")
 }
+
+/// One re-read of an invoice whose stored read is incomplete. Written only by queue_reread,
+/// finish_reread, fail_reread and fail_abandoned_rereads. A replacement is a new invoice for the
+/// same customer and document; the original and its history are never edited.
+model InvoiceReread {
+  id                   String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId           String    @map("customer_id") @db.Uuid
+  invoiceId            String    @map("invoice_id") @db.Uuid
+  documentId           String    @map("document_id") @db.Uuid
+  runId                String    @unique @map("run_id") @db.Uuid
+  queuedBy             String    @map("queued_by")
+  queuedAt             DateTime  @default(now()) @map("queued_at") @db.Timestamptz(6)
+  /// Null while active. replaced or failed once it ends.
+  outcome              String?
+  replacementInvoiceId String?   @unique @map("replacement_invoice_id") @db.Uuid
+  reason               String?
+  finishedAt           DateTime? @map("finished_at") @db.Timestamptz(6)
+
+  @@index([customerId])
+  @@map("InvoiceReread")
+}

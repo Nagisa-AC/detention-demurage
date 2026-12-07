@@ -7,6 +7,7 @@ import { readBillingChoice, readInvoice, readQueue, withReviewDb } from "../../.
 import { formatAmount, sumAmounts } from "../../../../review-format";
 import { screenModel } from "../../../../review-screen-model";
 import { readReviewState } from "../../../../review-state";
+import { readAside } from "../../../../set-aside";
 import { reviewLabel } from "../../../../review-view";
 import { SIGN_IN_AGAIN, requireSession } from "../../../../session";
 import { shellFrame } from "../../../../shell-frame";
@@ -28,11 +29,12 @@ export default async function InvoiceReviewPage({ params }: { params: Promise<{ 
     const reissue = invoice.approved ? await readReissueChoice(sql, invoice.id) : null;
     // A session from before reviewer ids can read, but its acknowledgements are empty and every write asks to sign in again.
     const state = await readReviewState(sql, invoice.id, session.sub ?? "");
+    const aside = await readAside(sql, invoice.id);
     const sentTo = await readSentCarrier(sql, invoice.customerId, invoice.id);
-    return { invoice, queue, billing, reissue, state, sentTo };
+    return { invoice, queue, billing, reissue, state, aside, sentTo };
   });
   if (loaded === null || loaded.state === null) notFound();
-  const { invoice, queue, billing, reissue, state, sentTo } = loaded;
+  const { invoice, queue, billing, reissue, state, aside, sentTo } = loaded;
   const model = screenModel(state);
   const conflicts = new Map(model.conflicts.map((conflict) => [conflict.key, conflict]));
   const elements: ScreenElement[] = ELEMENT_KEYS.flatMap((key) => {
@@ -62,7 +64,9 @@ export default async function InvoiceReviewPage({ params }: { params: Promise<{ 
   const index = queue.invoices.findIndex((item) => item.id === invoice.id);
   const position = invoice.approved
     ? "Approved"
-    : index === -1
+    : aside?.status === "replaced"
+      ? "Replaced"
+      : index === -1
       ? "Review queue"
       : `${index + 1} of ${queue.invoices.length}`;
   const totalDue = invoice.rows.find((row) => row.elementKey === "total_due");
@@ -95,6 +99,7 @@ export default async function InvoiceReviewPage({ params }: { params: Promise<{ 
         approvedNote={approvedNote(invoice.approval)}
         reissue={reissue}
         rereadNote={queue.rereadNotes[invoice.id] ?? null}
+        aside={aside === null || aside.status === null ? null : aside}
         sentTo={sentTo}
       />
     </StaffFrame>

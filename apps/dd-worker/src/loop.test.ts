@@ -15,6 +15,7 @@ function claimedRun(id: string, attempts: number): ClaimedRun {
     leaseToken: "token",
     storageKey: "documents/cust/file.pdf",
     sha256: "ab".repeat(32),
+    rereadOf: null,
   };
 }
 
@@ -34,6 +35,7 @@ describe("runOnce", () => {
       leaseToken: "token",
       storageKey: `documents/cust/${secret}.pdf`,
       sha256: "ab".repeat(32),
+      rereadOf: null,
     };
     const downloadError = new Error(secret);
     downloadError.name = "NoSuchKey";
@@ -150,6 +152,7 @@ describe("runOnce", () => {
         leaseToken: "token",
         storageKey: "documents/cust/file.pdf",
         sha256: "ab".repeat(32),
+        rereadOf: null,
       }),
       download: async () => Promise.reject(new Error("down")),
       process: () => Promise.reject(new Error("no")),
@@ -174,6 +177,7 @@ describe("runOnce", () => {
         leaseToken: "token",
         storageKey: "documents/cust/file.pdf",
         sha256: "ab".repeat(32),
+        rereadOf: null,
       }),
       download: async () => new Uint8Array([1]),
       process: async (_pdf, _hash, log) => {

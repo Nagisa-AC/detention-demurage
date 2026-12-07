@@ -124,7 +124,13 @@ describe("review approval", () => {
 
   it("keeps definer functions owned outside dd_app and executable by dd_app", async () => {
     // record_finding_send runs only inside record_finding_send_delivery, so a new send always has its delivery record.
-    const DEFINER_NOT_FOR_APP = ["record_finding_send"];
+    // The *_unguarded review bodies run only behind their guards, which refuse a replaced original first.
+    const DEFINER_NOT_FOR_APP = [
+      "record_finding_send",
+      "record_element_state_unguarded",
+      "apply_line_edits_unguarded",
+      "acknowledge_invoice_page_unguarded",
+    ];
     const functions = await owner.query<{
       name: string;
       owner: string;
