@@ -4,15 +4,17 @@ import s from "../site.module.css";
 
 export const config = { unstable_runtimeJS: false };
 
-const charges: { title: string; who: string; what: string; when: "Now" | "Next" | "Later" }[] = [
+type When = "Now" | "Contract checks" | "Later";
+
+const charges: { title: string; who: string; what: string; when: When }[] = [
   { title: "Demurrage and detention", who: "Ocean carriers", what: "Required items, late billing, free time, math, double billing, charges you couldn’t avoid", when: "Now" },
   { title: "Terminal storage and demurrage", who: "Marine terminals", what: "Same 20 required items and 30-day billing rule as carriers, for terminal bills from May 28, 2024; storage billed twice", when: "Now" },
-  { title: "Drayage and trucking", who: "Your truckers", what: "Wait time, pre-pulls, storage, chassis and dry runs against your trucking contract and gate records", when: "Next" },
-  { title: "Chassis and other fees", who: "Truckers, chassis pools, carriers", what: "Chassis days after return, pre-pulls and other add-on fees against your records", when: "Next" },
+  { title: "Drayage and trucking", who: "Your truckers", what: "Wait time, pre-pulls, storage, chassis and dry runs checked against your trucking contract", when: "Contract checks" },
+  { title: "Chassis and other fees", who: "Truckers, chassis pools, carriers", what: "Chassis days, pre-pulls and other add-on fees checked against your contract", when: "Contract checks" },
   { title: "Ocean freight and surcharges", who: "Carriers and forwarders", what: "Base rate, fuel, peak-season and congestion surcharges against your contract", when: "Later" },
 ];
 
-const tone: Record<"Now" | "Next" | "Later", PillTone> = { Now: "good", Next: "warn", Later: "neutral" };
+const tone: Record<When, PillTone> = { Now: "good", "Contract checks": "warn", Later: "neutral" };
 
 const lines: { party: "carrier" | "terminal" | "trucker"; label: string; charge: string; amount: string }[] = [
   { party: "carrier", label: "Carrier", charge: "Demurrage Feb 13–20", amount: "$1,600" },
@@ -48,7 +50,7 @@ export default function WhatWeAudit() {
                 <span style={{ fontWeight: 500 }}>{line.amount}</span>
               </p>
             ))}
-            <p className={s.matchNote}>$450 storage billed twice · trucker bills checked once trucker audits launch</p>
+            <p className={s.matchNote}>$450 storage billed twice · trucker bills checked against your contract</p>
           </div>
         </div>
       </section>
