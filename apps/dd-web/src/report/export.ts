@@ -24,6 +24,7 @@ const FAILURES = new Set([
   "The report could not be built.",
   "The report could not be stored.",
   "This report is too large to build at once.",
+  "An invoice was approved, set aside or replaced after the export was queued. Export again.",
   RUN_CHECKS_FOR_MONEY,
 ]);
 
@@ -112,17 +113,17 @@ export async function enqueueReport(sql: ReviewSql, input: { customerId: string;
       await sql.query("COMMIT");
       return { ok: true };
     }
+    // Coverage decision: a report covers the scope captured here, when it is queued. The scope is the
+    // approvals, set-aside decisions and replacements, read under the customer lock; the run's
+    // started_at (this transaction's time) is the queue time the report prints as "approved as of".
+    // The worker compares the scope again under the same lock and refuses the build if it changed.
+    // Uploads and unapproved invoices that arrive after this point are not in the scope and do not
+    // block the build; they go in a later report.
     await sql.query(
       `INSERT INTO "ProcessingRun" (customer_id, kind, page_records)
-       VALUES ($1::uuid, 'report', $2::jsonb)`,
-      [
-        input.customerId,
-        JSON.stringify({
-          rules_run_id: loaded.runId,
-          firm_profile_version: loaded.firmVersion,
-          actor: input.actor,
-        }),
-      ],
+       VALUES ($1::uuid, 'report', jsonb_build_object(
+         'rules_run_id', $2::text, 'firm_profile_version', $3::int, 'actor', $4::text, 'scope', report_scope($1::uuid)))`,
+      [input.customerId, loaded.runId, loaded.firmVersion, input.actor],
     );
     await sql.query("COMMIT");
     return { ok: true };
@@ -176,9 +177,10 @@ function gateOf(input: {
   firm: FirmProfile | null;
   settings: { version: number } | null;
   run: RulesRun | null;
-  invoices: readonly { id: string; approved: boolean }[];
+  invoices: readonly { id: string; state: string }[];
   pending: number;
 }): ExportGate {
+  const inScope = input.invoices.filter((invoice) => invoice.state !== "replaced");
   const recorded = input.run?.summary !== null && input.run?.summary !== undefined;
   return {
     firmReady: input.firm !== null,
@@ -187,8 +189,11 @@ function gateOf(input: {
     recorded: input.run?.state === "ok" && recorded,
     checksCurrent: input.run?.state === "ok" && recorded && input.run.fresh,
     moneyCurrent: input.run?.state === "ok" && input.run.moneyPolicy === MONEY_POLICY,
-    invoiceCount: input.invoices.length,
-    unapproved: input.invoices.filter((invoice) => !invoice.approved).length,
+    invoiceCount: inScope.length,
+    approved: inScope.filter((invoice) => invoice.state === "approved").length,
+    // Anything not approved and not set aside blocks, including an unknown state.
+    unapproved: inScope.filter((invoice) => invoice.state !== "approved" && invoice.state !== "set_aside").length,
+    setAside: inScope.filter((invoice) => invoice.state === "set_aside").length,
     pendingDocuments: input.pending,
   };
 }
@@ -279,18 +284,16 @@ async function currentConfig(sql: ReviewSql, customerId: string): Promise<{ vers
   return { version: row.version, config: parsed.data };
 }
 
-async function loadInvoices(sql: ReviewSql, customerId: string): Promise<{ id: string; approved: boolean }[]> {
-  const headers = await sql.query<{ id: string; approved: boolean }>(
-    `SELECT i.id, invoice_is_approved(i.customer_id, i.id) AS approved
+/** Each invoice's export state from invoice_export_state(): approved, set_aside, replaced or blocks. */
+async function loadInvoices(sql: ReviewSql, customerId: string): Promise<{ id: string; state: string }[]> {
+  const headers = await sql.query<{ id: string; state: string | null }>(
+    `SELECT i.id, invoice_export_state(i.customer_id, i.id) AS state
      FROM "Invoice" i
      WHERE i.customer_id = $1::uuid
      ORDER BY i.invoice_number, i.id`,
     [customerId],
   );
-  return headers.rows.map((header) => ({
-    id: header.id,
-    approved: header.approved === true,
-  }));
+  return headers.rows.map((header) => ({ id: header.id, state: header.state ?? "blocks" }));
 }
 
 async function pendingDocuments(sql: ReviewSql, customerId: string): Promise<number> {

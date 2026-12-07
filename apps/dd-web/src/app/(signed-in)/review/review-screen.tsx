@@ -94,7 +94,7 @@ export function ReviewScreen({
   approvedNote: string | null;
   reissue: ReissueChoice | null;
   rereadNote: string | null;
-  /** Re-read state. Null when there is nothing to show. */
+  /** Re-read and set-aside state. Null when there is nothing to show. */
   aside?: AsideView | null;
   /** Where the invoice's latest dispute was sent. Null when no finding on it was sent. */
   sentTo?: SentCarrier | null;
@@ -209,7 +209,7 @@ export function ReviewScreen({
           {rereadNote}
         </Notice>
       )}
-      {aside === null || aside === undefined ? null : <AsidePanel aside={aside} />}
+      {aside === null || aside === undefined ? null : <AsidePanel invoiceId={invoiceId} aside={aside} onMessage={setMessage} />}
       <div className={styles.grid}>
         <div className={styles.pdfCol} id={PANEL_IDS.pdf} tabIndex={-1} aria-label="Invoice pages">
           <PdfPane

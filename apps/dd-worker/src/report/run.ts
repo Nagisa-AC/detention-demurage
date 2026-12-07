@@ -59,6 +59,16 @@ async function finishReport(input: {
       if (message.includes("authorizing an amount")) throw new ReportJobError("money");
       throw new ReportJobError("stale");
     }
+    // Coverage decision: a report covers the scope captured when it was queued (export.ts). Under the
+    // customer lock assert_fresh_rules_run took, the approvals, set-aside decisions and replacements
+    // must still be exactly that scope, or the build is refused. A new upload or a new unapproved
+    // invoice is not in the scope, so it does not refuse the build; the report states its queue time
+    // and that later invoices will be in a later report.
+    const scope = await client.query<{ same: boolean }>(`SELECT report_scope($1::uuid) = $2::jsonb AS same`, [
+      input.claimed.customerId,
+      JSON.stringify(request.scope ?? null),
+    ]);
+    if (request.scope === undefined || request.scope === null || scope.rows[0]?.same !== true) throw new ReportJobError("changed");
     const locked = await client.query<{ page_records: unknown }>(
       `SELECT page_records FROM "ProcessingRun"
        WHERE id = $1::uuid AND lease_token = $2::uuid AND kind = 'report' AND finished_at IS NULL
@@ -91,10 +101,10 @@ async function finishReport(input: {
     await client.query(
       `INSERT INTO "ReportExport" (
          id, customer_id, processing_run_id, firm_profile_id, report_number, series, year, sequence,
-         settings_version, firm_version, convention, pdf_sha256, csv_sha256, pdf_key, csv_key, created_by
+         settings_version, firm_version, convention, pdf_sha256, csv_sha256, pdf_key, csv_key, created_by, not_audited
        ) VALUES (
          $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6, $7::int, $8::int,
-         $9::int, $10::int, $11, $12, $13, $14, $15, $16
+         $9::int, $10::int, $11, $12, $13, $14, $15, $16, $17::jsonb
        )`,
       [
         id,
@@ -113,6 +123,14 @@ async function finishReport(input: {
         pdfKey,
         csvKey,
         request.actor,
+        JSON.stringify(
+          prepared.notAudited.map((item) => ({
+            invoice_id: item.invoiceId,
+            set_aside_id: item.decisionId,
+            invoice_number: item.invoiceNumber,
+            reason: item.reason,
+          })),
+        ),
       ],
     );
     await client.query(
@@ -129,6 +147,7 @@ async function finishReport(input: {
           pdf_sha256: pdfSha,
           csv_sha256: csvSha,
           report_number: number,
+          not_audited: prepared.notAudited.map((item) => item.invoiceId),
         }),
       ],
     );
@@ -162,13 +181,14 @@ async function finishReport(input: {
 }
 
 async function readRequest(pool: Pool, claimed: ClaimedReport): Promise<ReportRequest> {
-  const result = await pool.query<{ page_records: unknown }>(
-    `SELECT page_records FROM "ProcessingRun" WHERE id = $1::uuid AND lease_token = $2::uuid AND kind = 'report'`,
+  const result = await pool.query<{ page_records: unknown; started_at: Date | null }>(
+    `SELECT page_records, started_at FROM "ProcessingRun" WHERE id = $1::uuid AND lease_token = $2::uuid AND kind = 'report'`,
     [claimed.id, claimed.leaseToken],
   );
   const request = parseReportRequest(result.rows[0]?.page_records);
-  if (request === null) throw new ReportJobError("build");
-  return request;
+  const queuedAt = result.rows[0]?.started_at;
+  if (request === null || !(queuedAt instanceof Date)) throw new ReportJobError("build");
+  return { ...request, queuedAt };
 }
 
 async function releaseLease(pool: Pool, claimed: ClaimedReport): Promise<void> {

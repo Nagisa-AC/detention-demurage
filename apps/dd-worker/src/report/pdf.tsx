@@ -132,6 +132,7 @@ function Front({ model }: { model: ReportBuild }) {
         <Text style={styles.re}>
           Re: Demurrage and detention audit · report <Text style={styles.mono}>{model.reportNumber}</Text>
         </Text>
+        <Text style={styles.muted}>{model.coverage}</Text>
         <Text style={styles.letter}>{headline}</Text>
         <View style={styles.callout}>
           {model.callout.map((item, index) => (
@@ -288,6 +289,18 @@ function Scope({ model }: { model: ReportBuild }) {
         <Text style={styles.body}>{model.method}</Text>
         <Text style={styles.h3}>{model.limitsTitle}</Text>
         <Text style={styles.body}>{model.limits}</Text>
+        {model.notAudited.length === 0 ? null : (
+          <View>
+            <Text style={styles.h3}>{model.notAuditedTitle}</Text>
+            <Text style={styles.body}>{model.notAuditedNote}</Text>
+            {model.notAudited.map((row) => (
+              <View key={row.invoice} style={styles.scopeRow}>
+                <Text style={[styles.mono, { width: 80 }]}>{row.invoice}</Text>
+                <Text style={{ flex: 1, paddingLeft: 12, fontSize: 8.5 }}>Reason recorded: {row.reason}</Text>
+              </View>
+            ))}
+          </View>
+        )}
       </Page>
     </Document>
   );

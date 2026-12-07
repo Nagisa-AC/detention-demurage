@@ -16,7 +16,9 @@ const open: ExportGate = {
   checksCurrent: true,
   moneyCurrent: true,
   invoiceCount: 8,
+  approved: 1,
   unapproved: 0,
+  setAside: 0,
   pendingDocuments: 0,
 };
 
@@ -32,6 +34,10 @@ describe("report export", () => {
     expect(exportRefusal({ ...open, moneyCurrent: false })).toBe("Run the checks again before authorizing an amount.");
     expect(exportRefusal({ ...open, invoiceCount: 0 })).toBe("There are no invoices to report.");
     expect(exportRefusal({ ...open, unapproved: 1 })).toBe("An invoice is not approved.");
+    expect(exportRefusal({ ...open, unapproved: 1, setAside: 2 })).toBe("An invoice is not approved.");
+    // Set-aside invoices are not unapproved, but a report still needs one approved invoice.
+    expect(exportRefusal({ ...open, setAside: 2 })).toBeNull();
+    expect(exportRefusal({ ...open, approved: 0, setAside: 2 })).toBe("There are no approved invoices to report.");
     expect(exportRefusal({ ...open, pendingDocuments: 1 })).toBe("An upload is waiting for review.");
     expect(exportRefusal(open)).toBeNull();
 

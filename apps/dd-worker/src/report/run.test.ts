@@ -330,7 +330,7 @@ async function claimReport(
   const token = randomUUID();
   const report = await pool.query<{ id: string }>(
     `INSERT INTO "ProcessingRun" (customer_id, kind, attempts, lease_token, leased_at, page_records)
-     VALUES ($1, 'report', 1, $2::uuid, now(), $3::jsonb) RETURNING id`,
+     VALUES ($1, 'report', 1, $2::uuid, now(), $3::jsonb || jsonb_build_object('scope', report_scope($1::uuid))) RETURNING id`,
     [customerId, token, JSON.stringify({ rules_run_id: rulesRunId, firm_profile_version: 1, actor: "Ada" })],
   );
   return { kind: "report", id: required(report.rows[0]?.id), customerId, attempts: 1, leaseToken: token };
@@ -398,7 +398,7 @@ async function seed(configId: string, extra: Record<string, unknown> = {}): Prom
   const token = randomUUID();
   const report = await pool.query<{ id: string }>(
     `INSERT INTO "ProcessingRun" (customer_id, kind, attempts, lease_token, leased_at, page_records)
-     VALUES ($1, 'report', 1, $2::uuid, now(), $3::jsonb) RETURNING id`,
+     VALUES ($1, 'report', 1, $2::uuid, now(), $3::jsonb || jsonb_build_object('scope', report_scope($1::uuid))) RETURNING id`,
     [customerId, token, JSON.stringify({ rules_run_id: rulesRunId, firm_profile_version: 1, actor: "Ada" })],
   );
   return {

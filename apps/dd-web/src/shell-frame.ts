@@ -7,6 +7,6 @@ export async function shellFrame(): Promise<{ theme: ThemeName; waiting: number 
   const invoices = await listInvoices();
   return {
     theme,
-    waiting: invoices === null ? null : invoices.filter((invoice) => !invoice.approved).length,
+    waiting: invoices === null ? null : invoices.filter((invoice) => !invoice.approved && !invoice.setAside).length,
   };
 }

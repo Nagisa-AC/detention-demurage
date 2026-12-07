@@ -24,7 +24,7 @@ import { describe, expect, it } from "vitest";
 import { renderReport } from "./assemble.js";
 import { clipInvoicePage, renderClip } from "./exhibits.js";
 import { sumAmounts } from "./format.js";
-import { buildReport, csvInvoiceTotals, type ConventionSource, type SourceInvoice } from "./model.js";
+import { buildReport, csvCell, csvInvoiceTotals, NOT_AUDITED_TITLE, parseCsv, type ConventionSource, type SourceInvoice } from "./model.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 const fixtureDir = path.join(repoRoot, "fixtures/synthetic");
@@ -143,6 +143,7 @@ describe("report export", () => {
       reportNumber: "TMR-2026-001",
       runId: "8f3c1a20-6b14-4d55-9c0e-1a2b3c4d5e6f",
       finishedAt: "2026-11-18T16:00:00.000Z",
+      coveredAt: "2026-11-18T18:35:00.000Z",
       feeLabel: "25%",
       rates: [{ partyId: "sample_line", bands: [{ fromDay: 1, perDay: "400.00" }] }],
       versionRates: [{ versionId, bands: [{ fromDay: 1, toDay: 4, perDay: "150.00" }, { fromDay: 5, perDay: "250.00" }] }],
@@ -167,6 +168,7 @@ describe("report export", () => {
       reportNumber: "TMR-2026-001",
       runId: "8f3c1a20-6b14-4d55-9c0e-1a2b3c4d5e6f",
       finishedAt: "2026-11-18T16:00:00.000Z",
+      coveredAt: "2026-11-18T18:35:00.000Z",
       feeLabel: "25%",
       rates: [{ partyId: "sample_line", bands: [{ fromDay: 1, toDay: 4, perDay: "150.00" }, { fromDay: 5, perDay: "250.00" }] }],
       versionRates: [{ versionId, bands: [{ fromDay: 1, perDay: "400.00" }] }],
@@ -188,6 +190,7 @@ describe("report export", () => {
       reportNumber: "TMR-2026-001",
       runId: "8f3c1a20-6b14-4d55-9c0e-1a2b3c4d5e6f",
       finishedAt: "2026-11-18T16:00:00.000Z",
+      coveredAt: "2026-11-18T18:35:00.000Z",
       feeLabel: "25%",
       rates: [{ partyId: "sample_line", bands: [{ fromDay: 1, perDay: "400.00" }] }],
       ratesRecorded: false,
@@ -211,6 +214,7 @@ describe("report export", () => {
       reportNumber: "TMR-2026-001",
       runId: "8f3c1a20-6b14-4d55-9c0e-1a2b3c4d5e6f",
       finishedAt: "2026-11-18T16:00:00.000Z",
+      coveredAt: "2026-11-18T18:35:00.000Z",
       feeLabel: "25%",
       rates: [],
       day0: storedConvention(),
@@ -234,6 +238,106 @@ describe("report export", () => {
     expect(old.csv).toContain("EXPIRED-CITE");
     expect(next.csv).toContain("OPEN-CITE");
     expect(next.csv).not.toContain("EXPIRED-CITE");
+  });
+});
+
+// 18:35 UTC on November 18, 2026 is 1:35 PM Eastern (EST).
+const COVERAGE = "Covers invoices approved as of November 18, 2026, 1:35 PM ET. Invoices received after that will be in a later report.";
+
+describe("not audited", () => {
+  const base = {
+    firmName: "Tidemark Recovery",
+    cityState: "New Haven, CT",
+    replyTo: "disputes@tidemark.example",
+    signerName: "Signer",
+    signerTitle: "Principal",
+    customerName: "Harbor Home Goods",
+    reportNumber: "TMR-2026-001",
+    runId: "8f3c1a20-6b14-4d55-9c0e-1a2b3c4d5e6f",
+    finishedAt: "2026-11-18T16:00:00.000Z",
+    coveredAt: "2026-11-18T18:35:00.000Z",
+    feeLabel: "25%",
+    rates: [],
+    day0: storedConvention(),
+    day1: storedConvention(),
+    invoices: [{
+      number: "SYN-1",
+      carrier: "Sample",
+      container: "SLLU0000048",
+      billed: "100.00",
+      currency: "USD",
+      invoiceDate: "2026-02-25",
+      partyId: "sample_line",
+      lines: [],
+      pdf: null,
+    }],
+  };
+
+  it("lists set-aside invoices apart and keeps them out of every count, billed total and amount", () => {
+    const without = buildReport(base);
+    const withAside = buildReport({ ...base, notAudited: [{ invoice: "SYN-9", reason: "Pages are cut off" }] });
+    expect(withAside.notAudited).toEqual([{ invoice: "SYN-9", reason: "Pages are cut off" }]);
+    expect(withAside.notAuditedTitle).toBe(NOT_AUDITED_TITLE);
+    expect(withAside.notAuditedNote).not.toMatch(/no issues|\$0|0\.00|checked|approved/i);
+    expect(withAside.stats).toEqual(without.stats);
+    expect(withAside.callout).toEqual(without.callout);
+    expect(withAside.headline).toEqual(without.headline);
+    expect(withAside.rows).toEqual(without.rows);
+    expect(withAside.scope).toEqual(without.scope);
+    expect(withAside.letter).toEqual(without.letter);
+    expect(JSON.stringify([withAside.cards, withAside.scope, withAside.rows])).not.toContain("SYN-9");
+    const [coverage, header, ...rows] = parseCsv(withAside.csv);
+    expect(coverage).toEqual([COVERAGE]);
+    expect(rows.every((row) => row.length === header?.length)).toBe(true);
+    expect(withAside.csv.trim().split("\n").at(-1)).toBe("SYN-9,,,Not audited,,,,,,Reason recorded: Pages are cut off");
+    expect(csvInvoiceTotals(withAside.csv, "in dispute (day 1)").get("SYN-9")).toBe("");
+  });
+
+  it("escapes staff text a spreadsheet would run as a formula, and leaves plain numbers alone", () => {
+    for (const value of ["=1+1", "+cmd", "-2+3", "@SUM(A1)", "\tx", "\rx"]) expect(csvCell(value).replace(/^"/, "").startsWith("'")).toBe(true);
+    expect(csvCell("-12.50")).toBe("-12.50");
+    expect(csvCell("10.00")).toBe("10.00");
+    expect(csvCell("a,b")).toBe("\"a,b\"");
+    expect(csvCell("=HYPERLINK(\"x\")")).toBe("\"'=HYPERLINK(\"\"x\"\")\"");
+    // The reason cell starts with fixed text, so a formula in it is never at the start of a cell.
+    // An invoice number that looks like a formula is escaped.
+    const report = buildReport({ ...base, notAudited: [{ invoice: "=SYN-9", reason: "=cmd|' /C calc'!A0" }] });
+    expect(report.csv.trim().split("\n").at(-1)).toBe("'=SYN-9,,,Not audited,,,,,,Reason recorded: =cmd|' /C calc'!A0");
+  });
+
+  it("keeps reasons with commas, quotes and line breaks in one cell of a consistent row", () => {
+    const reasons = ["Cut off, pages 2 and 3", "Carrier wrote \"see attached\"", "Line one\nLine two\r\nLine three", "A, \"B\",\nC"];
+    const report = buildReport({ ...base, notAudited: reasons.map((reason, index) => ({ invoice: `SYN-9${index}`, reason })) });
+    const [coverage, header, ...rows] = parseCsv(report.csv);
+    expect(coverage).toEqual([COVERAGE]);
+    const width = header?.length;
+    expect(rows.every((row) => row.length === width)).toBe(true);
+    const notAudited = rows.filter((row) => row[3] === NOT_AUDITED_TITLE);
+    expect(notAudited.map((row) => row.at(-1))).toEqual(reasons.map((reason) => `Reason recorded: ${reason}`));
+    expect(notAudited.map((row) => row.slice(4, 9))).toEqual(reasons.map(() => ["", "", "", "", ""]));
+  });
+
+  it("states the queue time on the cover and atop the CSV", async () => {
+    const report = buildReport(base);
+    expect(report.coverage).toBe(COVERAGE);
+    expect(report.csv.split("\n")[0]).toBe(`"${COVERAGE}"`);
+    // Summer time: 17:35 UTC on July 1 is 1:35 PM EDT.
+    expect(buildReport({ ...base, coveredAt: "2026-07-01T17:35:00.000Z" }).coverage).toContain("July 1, 2026, 1:35 PM ET.");
+    const text = await pdfText(await renderReport(report));
+    expect(text.replace(/\s+/g, " ")).toContain(COVERAGE);
+  });
+
+  it("renders every Not audited row across pages when there are many with long reasons", async () => {
+    const long = "The carrier sent a scan with the charge table cut off at the right margin, the totals missing, and two pages out of order, so the amounts could not be read reliably.";
+    const notAudited = Array.from({ length: 60 }, (_, index) => ({ invoice: `NA-${String(index + 1).padStart(3, "0")}`, reason: `${long} (${index + 1})` }));
+    const few = await renderReport(buildReport(base));
+    const many = await renderReport(buildReport({ ...base, notAudited }));
+    expect(await pdfPages(many)).toBeGreaterThan((await pdfPages(few)) + 1);
+    const text = (await pdfText(many)).replace(/\s+/g, " ");
+    for (const item of notAudited) {
+      expect(text).toContain(item.invoice);
+      expect(text).toContain(`(${item.invoice.slice(3).replace(/^0+/, "")})`);
+    }
   });
 });
 
@@ -284,6 +388,7 @@ function harborReport(only?: readonly (typeof ids)[number][]) {
     reportNumber: "TMR-2026-001",
     runId: "8f3c1a20-6b14-4d55-9c0e-1a2b3c4d5e6f",
     finishedAt: "2026-11-18T16:00:00.000Z",
+    coveredAt: "2026-11-18T18:35:00.000Z",
     feeLabel: "25%",
     rates,
     day0: convention(day0),
@@ -479,4 +584,11 @@ function recordedCarriers(config: ReturnType<typeof loadCustomerConfig>): Return
     if (kinds[id] === undefined) kinds[id] = "ocean_carrier";
   }
   return { ...config, billing_party_kinds: kinds };
+}
+
+async function pdfPages(bytes: Uint8Array): Promise<number> {
+  const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs") as unknown as {
+    getDocument: (input: { data: Uint8Array; verbosity?: number }) => { promise: Promise<{ numPages: number }> };
+  };
+  return (await pdfjs.getDocument({ data: bytes.slice(), verbosity: 0 }).promise).numPages;
 }

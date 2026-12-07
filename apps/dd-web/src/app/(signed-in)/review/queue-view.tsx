@@ -37,7 +37,7 @@ export type ApprovedRow = {
   note: string | null;
 };
 
-/** A replaced original. Kept for history, not waiting for approval. */
+/** A replaced original or a set-aside invoice. Kept for history, not waiting for approval. */
 export type AsideRow = {
   id: string;
   customer: string;
@@ -45,7 +45,7 @@ export type AsideRow = {
   billingParty: string;
   pageCount: number;
   received: string;
-  kind: "replaced";
+  kind: "replaced" | "set_aside";
   reason: string | null;
 };
 
@@ -124,7 +124,7 @@ export function QueueView({
             { id: "waiting", label: "Waiting", count: waiting.length, panel: <WaitingTable rows={waitingShown} /> },
             { id: "manual", label: "Needs manual entry", count: manual.length, panel: <ManualTable rows={manualShown} /> },
             { id: "approved", label: "Approved today", count: approved.length, panel: <ApprovedTable rows={approvedShown} /> },
-            { id: "aside", label: "Replaced", count: aside.length, panel: <AsideTable rows={asideShown} /> },
+            { id: "aside", label: "Set aside or replaced", count: aside.length, panel: <AsideTable rows={asideShown} /> },
           ]}
         />
         <div className={styles.queueFoot}>An invoice counts only after a person approves it</div>
@@ -220,8 +220,11 @@ function AsideTable({ rows }: { rows: AsideRow[] }) {
           href={`/review/${row.id}`}
           badge={initials(row.billingParty)}
           number={row.invoiceNumber}
-          tag="Replaced"
-          lines={["Replaced by a new read. Kept for history."]}
+          tag={row.kind === "replaced" ? "Replaced" : "Set aside"}
+          lines={[
+            row.kind === "replaced" ? "Replaced by a new read. Kept for history." : "Not audited. Not approved.",
+            row.reason === null ? null : `Reason: ${row.reason}`,
+          ]}
         />
       ),
     },
@@ -229,7 +232,7 @@ function AsideTable({ rows }: { rows: AsideRow[] }) {
     { key: "pages", header: "Pages", kind: "numeric", cell: (row) => row.pageCount },
     { key: "received", header: "Received", cell: (row) => row.received },
   ];
-  return <Table label="Replaced" columns={columns} rows={rows} rowKey={(row) => row.id} empty="No invoices were replaced." />;
+  return <Table label="Set aside or replaced" columns={columns} rows={rows} rowKey={(row) => row.id} empty="No invoices are set aside or replaced." />;
 }
 
 function ManualTable({ rows }: { rows: ManualRow[] }) {

@@ -11,7 +11,21 @@ export type ReportRequest = {
   rulesRunId: string;
   firmVersion: number;
   actor: string;
+  /**
+   * report_scope() captured when the export was queued. Null on a run queued before H4: the
+   * job refuses to issue it (run.ts). A preview with no scope lists nothing as Not audited.
+   */
+  scope?: unknown;
+  /**
+   * When the export was queued: the report run's started_at. The report covers the scope captured
+   * then, and its cover and CSV say so. The report job always sets it; callers that build a report
+   * outside the job (tests) may leave it out, and the rules run's finish time is used.
+   */
+  queuedAt?: Date;
 };
+
+/** One invoice a staff member set aside. The reason is staff-entered text. */
+export type NotAudited = { invoiceId: string; decisionId: string; invoiceNumber: string; reason: string };
 
 /** Source PDFs above this are refused. The 8-fixture report is far under it; a larger set is capped so the 768M worker is not killed. */
 export const REPORT_PDF_BYTE_CAP = 8 * 1024 * 1024;
@@ -31,7 +45,12 @@ export function parseReportRequest(value: unknown): ReportRequest | null {
     return null;
   }
   if (typeof value.actor !== "string" || value.actor.trim() === "" || value.actor.length > 200) return null;
-  return { rulesRunId: value.rules_run_id, firmVersion: value.firm_profile_version, actor: value.actor };
+  return {
+    rulesRunId: value.rules_run_id,
+    firmVersion: value.firm_profile_version,
+    actor: value.actor,
+    scope: isRecord(value.scope) ? value.scope : null,
+  };
 }
 
 export type PreparedReport = {
@@ -43,6 +62,7 @@ export type PreparedReport = {
   firmId: string;
   firmVersion: number;
   pdfBytes: number;
+  notAudited: NotAudited[];
   build: {
     firmName: string;
     cityState: string;
@@ -60,6 +80,8 @@ export type PreparedReport = {
     day0: Convention;
     day1: Convention;
     invoices: SourceInvoice[];
+    notAudited: { invoice: string; reason: string }[];
+    coveredAt: string;
   };
 };
 
@@ -109,8 +131,12 @@ export async function prepareReport(
   const settings = run.settingsVersion === null ? null : await configAt(sql, customerId, run.settingsVersion);
   const invoices = await loadInvoices(sql, customerId);
   const findings = await loadFindings(sql, run.id, invoices);
+  const notAudited = await loadNotAudited(sql, customerId, request.scope);
+  // Only the audited invoices' PDFs. A replaced, set-aside or unapproved invoice is never downloaded.
+  const audited = new Set(run.invoice_ids);
   let pdfBytes = 0;
   for (const invoice of invoices) {
+    if (!audited.has(invoice.id)) continue;
     const key = invoice.storageKey;
     if (key === null || !key.startsWith("documents/")) continue;
     const pdf = await download(key);
@@ -132,6 +158,7 @@ export async function prepareReport(
     firmId: firm.id,
     firmVersion: firm.version,
     pdfBytes,
+    notAudited,
     build: {
       firmName: firm.firmName,
       cityState: firm.cityState,
@@ -149,8 +176,32 @@ export async function prepareReport(
       day0: conventionOf(run, "day0", findings, byId),
       day1: conventionOf(run, "day1", findings, byId),
       invoices: sources,
+      notAudited: notAudited.map((item) => ({ invoice: item.invoiceNumber, reason: item.reason })),
+      coveredAt: (request.queuedAt ?? run.finishedAt).toISOString(),
     },
   };
+}
+
+/** The set-aside decisions named in the queued scope, with their recorded reasons. */
+async function loadNotAudited(sql: Sql, customerId: string, scope: unknown): Promise<NotAudited[]> {
+  if (scope === undefined || scope === null) return [];
+  if (!isRecord(scope) || !Array.isArray(scope.set_aside)) throw new ReportJobError("changed");
+  const ids: string[] = [];
+  for (const item of scope.set_aside) {
+    if (!Array.isArray(item) || typeof item[1] !== "string" || !UUID.test(item[1])) throw new ReportJobError("changed");
+    ids.push(item[1]);
+  }
+  if (ids.length === 0) return [];
+  const result = await sql.query<{ id: string; invoice_id: string; invoice_number: string; reason: string }>(
+    `SELECT s.id, s.invoice_id, i.invoice_number, s.reason
+     FROM "InvoiceSetAside" s
+     JOIN "Invoice" i ON i.id = s.invoice_id AND i.customer_id = s.customer_id
+     WHERE s.customer_id = $1::uuid AND s.id = ANY($2::uuid[])
+     ORDER BY i.invoice_number, s.id`,
+    [customerId, ids],
+  );
+  if (result.rows.length !== ids.length) throw new ReportJobError("changed");
+  return result.rows.map((row) => ({ invoiceId: row.invoice_id, decisionId: row.id, invoiceNumber: row.invoice_number, reason: row.reason }));
 }
 
 export async function nextSequence(sql: Sql, year: number): Promise<number> {

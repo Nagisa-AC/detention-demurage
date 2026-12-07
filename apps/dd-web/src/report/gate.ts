@@ -8,8 +8,14 @@ export type ExportGate = {
   checksCurrent: boolean;
   /** False when the latest successful rules run is not the current money policy. */
   moneyCurrent: boolean;
+  /** Invoices in scope. A replaced original is left out. */
   invoiceCount: number;
+  /** Approved now, through invoice_is_approved(). */
+  approved: number;
+  /** Neither approved nor set aside. Includes incomplete reads, pending re-reads and replacements awaiting approval. */
   unapproved: number;
+  /** Set aside. Not counted as unapproved; listed under Not audited. */
+  setAside: number;
   pendingDocuments: number;
 };
 
@@ -25,6 +31,7 @@ export function exportRefusal(gate: ExportGate): string | null {
   if (!gate.moneyCurrent) return RUN_CHECKS_FOR_MONEY;
   if (gate.invoiceCount === 0) return "There are no invoices to report.";
   if (gate.unapproved > 0) return "An invoice is not approved.";
+  if (gate.approved === 0) return "There are no approved invoices to report.";
   if (gate.pendingDocuments > 0) return "An upload is waiting for review.";
   return null;
 }

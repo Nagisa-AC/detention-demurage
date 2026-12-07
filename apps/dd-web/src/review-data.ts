@@ -106,7 +106,7 @@ export type BillingChoice = {
   partyNote: string | null;
 };
 
-/** A replaced original. Kept for history, never waiting for approval. */
+/** A replaced original or a set-aside invoice. Kept for history, never waiting for approval. */
 export type AsideInvoice = {
   id: string;
   customer: string;
@@ -114,12 +114,12 @@ export type AsideInvoice = {
   billingParty: string;
   pageCount: number;
   createdAt: string;
-  kind: "replaced";
+  kind: "replaced" | "set_aside";
   reason: string | null;
 };
 
 export const REREAD_QUEUED_NOTE = "A re-read is queued.";
-export const REREAD_FAILED_NOTE = "A re-read failed. The stored read is still incomplete.";
+export const REREAD_FAILED_NOTE = "A re-read failed. If it still can't be read, set it aside.";
 
 export async function withReviewDb<T>(run: (sql: ReviewSql) => Promise<T>): Promise<T | null> {
   const url = process.env.DATABASE_URL;
@@ -159,24 +159,26 @@ export async function readQueue(
     display_name: string;
     sha256: string;
     approved: boolean;
+    aside_reason: string | null;
     reread_outcome: string | null;
     has_reread: boolean;
   }>(
     `SELECT i.id, i.customer_id, i.invoice_number, i.billing_party, i.billed_party, i.currency,
             i.page_count, i.created_at, c.display_name, d.sha256,
             invoice_is_approved(i.customer_id, i.id) AS approved,
-            rr.outcome AS reread_outcome, rr.id IS NOT NULL AS has_reread
+            sa.reason AS aside_reason, rr.outcome AS reread_outcome, rr.id IS NOT NULL AS has_reread
      FROM "Invoice" i
      JOIN "Customer" c ON c.id = i.customer_id
      JOIN "Document" d ON d.id = i.document_id
+     LEFT JOIN "InvoiceSetAside" sa ON sa.invoice_id = i.id AND sa.undone_at IS NULL
      LEFT JOIN LATERAL (
        SELECT r.id, r.outcome FROM "InvoiceReread" r WHERE r.invoice_id = i.id ORDER BY r.queued_at DESC, r.id DESC LIMIT 1
      ) rr ON true
      ORDER BY i.created_at ASC, i.id ASC`,
   );
-  // A replaced original is not waiting for approval. It is listed apart.
+  // A replaced original and a set-aside invoice are not waiting for approval. They are listed apart.
   const aside: AsideInvoice[] = invoices.rows
-    .filter((row) => row.reread_outcome === "replaced")
+    .filter((row) => row.reread_outcome === "replaced" || row.aside_reason !== null)
     .map((row) => ({
       id: row.id,
       customer: row.display_name,
@@ -184,8 +186,8 @@ export async function readQueue(
       billingParty: row.billing_party,
       pageCount: row.page_count,
       createdAt: instant(row.created_at),
-      kind: "replaced",
-      reason: null,
+      kind: row.reread_outcome === "replaced" ? "replaced" : "set_aside",
+      reason: row.reread_outcome === "replaced" ? null : row.aside_reason,
     }));
   const asideIds = new Set(aside.map((row) => row.id));
   const rereadState = new Map<string, string>();

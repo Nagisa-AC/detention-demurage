@@ -7,6 +7,7 @@ import { saveReissueChoice } from "../../../reissue";
 import { acknowledgePage, parseReviewCommand, runReviewCommand } from "../../../review-actions";
 import { recordApproval, recordBillingParty, withReviewDb } from "../../../review-data";
 import { runChecksForInvoice } from "../../../rules-run";
+import { setInvoiceAside, undoInvoiceAside } from "../../../set-aside";
 import { ReviewerRequired, SIGN_IN_AGAIN, requireSession, reviewerOf, type Reviewer } from "../../../session";
 
 export type ReviewActionState = { message: string };
@@ -180,6 +181,44 @@ export async function setBillingParty(
 }
 
 /** The signed-in reviewer, or null for a session from before reviewer ids. Never from the form. */
+/**
+ * Sets an invoice whose stored read is incomplete aside, with a required reason. The reviewer comes from the
+ * session only. set_invoice_aside checks every condition again under the customer lock and writes the audit event.
+ */
+export async function setAside(invoiceId: string, reason: string): Promise<ReviewActionState> {
+  const reviewer = await reviewerFor("/review/set-aside");
+  if (reviewer === null) return { message: SIGN_IN_AGAIN };
+  try {
+    const result = await withReviewDb((sql) => setInvoiceAside(sql, { invoiceId, reason, reviewer }));
+    if (result === null) return { message: NOT_CONFIGURED };
+    if (!result.ok) return { message: result.message };
+  } catch {
+    return { message: NOT_SAVED };
+  }
+  revalidatePath("/review");
+  revalidatePath(`/review/${invoiceId}`);
+  return { message: "" };
+}
+
+/**
+ * Undoes the set-aside decision the page showed (decisionId). The database refuses if a different
+ * decision is active now. The decision and its reason stay on record.
+ */
+export async function undoAside(invoiceId: string, decisionId: string): Promise<ReviewActionState> {
+  const reviewer = await reviewerFor("/review/set-aside");
+  if (reviewer === null) return { message: SIGN_IN_AGAIN };
+  try {
+    const result = await withReviewDb((sql) => undoInvoiceAside(sql, { invoiceId, decisionId, reviewer }));
+    if (result === null) return { message: NOT_CONFIGURED };
+    if (!result.ok) return { message: result.message };
+  } catch {
+    return { message: NOT_SAVED };
+  }
+  revalidatePath("/review");
+  revalidatePath(`/review/${invoiceId}`);
+  return { message: "" };
+}
+
 async function reviewerFor(path: string): Promise<Reviewer | null> {
   const session = await requireSession({ path });
   try {

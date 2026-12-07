@@ -12,6 +12,8 @@ export type ListedInvoice = {
   total: string | null;
   approved: boolean;
   approvedAt: string | null;
+  /** Set aside: not audited and not waiting for approval. */
+  setAside: boolean;
 };
 
 /** Every saved invoice except a replaced original (see invoice_replaced()). Approval and its time come from current_approval() only. Null when the database is not configured. */
@@ -34,10 +36,12 @@ export async function listInvoices(): Promise<ListedInvoice[] | null> {
       total: string | null;
       approved: boolean;
       approved_at: string | null;
+      set_aside: boolean;
     }>(
       `SELECT i.id, i.customer_id, c.display_name, i.invoice_number, i.billing_party, i.page_count, i.currency,
               i.created_at, d.sha256, ev.value AS total, invoice_is_approved(i.customer_id, i.id) AS approved,
-              current_approval(i.customer_id, i.id)->>'decided_at' AS approved_at
+              current_approval(i.customer_id, i.id)->>'decided_at' AS approved_at,
+              invoice_set_aside_id(i.id) IS NOT NULL AS set_aside
        FROM "Invoice" i
        JOIN "Customer" c ON c.id = i.customer_id
        JOIN "Document" d ON d.id = i.document_id
@@ -59,6 +63,7 @@ export async function listInvoices(): Promise<ListedInvoice[] | null> {
         total: row.total,
         approved: row.approved === true,
         approvedAt,
+        setAside: row.set_aside === true,
       };
     });
   } finally {
