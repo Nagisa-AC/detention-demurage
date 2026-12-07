@@ -48,6 +48,8 @@ export type ConventionSlice = {
   limits?: FindingLimitView[];
   /** What the lead finding recovered, as on its finding page header. Absent or null while nothing was recovered. */
   recovered?: RecoveredState | null;
+  /** The lead finding's rule, to label its recovery note when the slice holds several findings. */
+  leadRule?: string | null;
 };
 
 /** A carrier id with the display name staff typed in settings, or null when none is stored. */
@@ -717,6 +719,7 @@ function sliceOf(
     undetermined,
     limits: findings.map(limitView),
     recovered: statusId === null ? null : (recovered.get(statusId) ?? null),
+    leadRule: lead?.rule ?? null,
   };
 }
 

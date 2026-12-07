@@ -5,7 +5,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import SignedInLayout from "./app/(signed-in)/layout";
-import CasesPage from "./app/(signed-in)/cases/page";
 import CustomersPage from "./app/(signed-in)/customers/page";
 import HomePage from "./app/(signed-in)/page";
 import ReviewPage from "./app/(signed-in)/review/page";
@@ -47,12 +46,9 @@ function useSession(name: string): void {
   setCookieReader(async () => token);
 }
 
-/** The Cases page reads its tab from the URL. */
-const casesPage = () => CasesPage({ searchParams: Promise.resolve({}) });
-
 describe("shell", () => {
   it("redirects each signed-in page when there is no session, and the body is not the shell", async () => {
-    const pages = [HomePage, CustomersPage, ReviewPage, casesPage];
+    const pages = [HomePage, CustomersPage, ReviewPage];
     for (const page of pages) {
       redirectCalls.urls.length = 0;
       await expect(page()).rejects.toMatchObject({ digest: expect.stringContaining("/sign-in") });
@@ -71,7 +67,8 @@ describe("shell", () => {
     expect(review).toContain("Sign out");
     expect(review).toContain("Customers");
     expect(review).toContain("Review queue");
-    expect(review).toContain("Cases");
+    expect(review).toContain("Containers");
+    expect(review).not.toContain('href="/cases"');
     expect(review).toContain('aria-label="Main"');
     expect(review).toMatch(/href="\/review"[^>]* aria-current="page"/);
     expect(review).not.toContain('href="/customers" aria-current');
@@ -81,8 +78,6 @@ describe("shell", () => {
 
     const customers = renderToStaticMarkup(await CustomersPage());
     expect(customers).toContain('href="/customers" aria-current="page"');
-    const cases = renderToStaticMarkup(await casesPage());
-    expect(cases).toContain('href="/cases" aria-current="page"');
   });
 
   it("renders a display name that contains a tag as text", async () => {

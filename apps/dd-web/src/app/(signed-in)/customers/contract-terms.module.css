@@ -6,6 +6,10 @@
 
 .saveNote { margin: -8px 0 18px; color: var(--tm-mute); font-size: 12.5px; text-align: right; }
 .picker { margin: 0 0 18px; max-width: 100%; overflow-x: auto; }
+/* Version labels carry their dates, so they wrap instead of scrolling out of view at 390px. */
+.versions { margin: 0 0 18px; max-width: 100%; }
+.versions > nav { flex-wrap: wrap; }
+.versions > nav > a[href] { white-space: normal; }
 
 .grid {
   display: grid;
@@ -44,6 +48,8 @@
 
 .value { font-weight: 500; }
 .unit { color: var(--tm-mute); font-size: 13px; }
+
+.unconfirmed { margin: 0; padding: 12px 20px; border-bottom: 1px solid var(--tm-line-2); color: var(--tm-warn-ink); font-size: 13px; line-height: 1.5; }
 
 .termsFoot { margin: 0; padding: 14px 20px 18px; color: var(--tm-mute); font-size: 13px; line-height: 1.6; }
 

@@ -37,8 +37,7 @@ import {
 } from "./finding-status";
 import { dismissedPieces, loadFindingDetail, readFindingsBoard, staffLines } from "./findings-data";
 import { findingHeader } from "./app/(signed-in)/customers/finding-header";
-import { recoveredCellText } from "./app/(signed-in)/customers/findings-table";
-import { caseTab, readCases } from "./cases-data";
+import { FindingsTable, recoveredCellText } from "./app/(signed-in)/customers/findings-table";
 import { haveText, readContainers } from "./containers-data";
 import { allocateCustomer } from "./allocate";
 import { readSentCarrier } from "./dispute-sent";
@@ -1455,10 +1454,39 @@ describe("approve command", () => {
       expect(await money(world.customerId, statusId, { amount: "200", kind: "credit_issued", proofRef: "Credit 9" })).toEqual(initial);
       expect(await cell()).toBe("Recovered 300.00");
       expect(await header()).toBe("300.00 USD recovered");
-      // The Cases screen reads the same status: realized is closed.
-      const cases = await readCases(sqlOf(app));
-      expect(cases.find((row) => row.id === statusId)).toMatchObject({ status: "realized", findingId, amount: "500.00", currency: "USD" });
-      expect(caseTab("realized")).toBe("closed");
+    });
+
+    it("keeps a second finding under dispute in the In dispute column when the lead finding is recovered", async () => {
+      const world = await approvedInvoice("money-table-two");
+      const runId = await insertFreshRun(world.customerId);
+      const lead = await linkStatus(world, "ln_1");
+      const second = await linkStatus(world, "ln_2");
+      const leadFindingId = await insertFinding(world, runId, lead, { amount: "500.00", lineIds: ["ln_1"] });
+      await insertFinding(world, runId, second, { amount: "300.00", lineIds: ["ln_2"] });
+      // The table shows the Day 1 count by default, so both findings exist under it too.
+      await insertFinding(world, runId, lead, { amount: "500.00", lineIds: ["ln_1"], convention: "day1" });
+      await insertFinding(world, runId, second, { amount: "300.00", lineIds: ["ln_2"], convention: "day1" });
+      for (const statusId of [lead, second]) {
+        await transitionFinding(sqlOf(app), { customerId: world.customerId, findingStatusId: statusId, step: { to: "validated", actor: "Ada" } });
+        await approveFinding(world, statusId, runId);
+        await send(world, statusId);
+      }
+      await accept(world, lead, "500.00");
+      expect(await money(world.customerId, lead, { amount: "500" })).toEqual(initial);
+      expect(await statusOf(lead)).toBe("realized");
+      expect(await statusOf(second)).toBe("disputed");
+
+      const board = required(await readFindingsBoard(world.customerId));
+      const row = required(board.rows.find((item) => item.invoiceId === world.invoiceId));
+      expect(row.day0.findingId).toBe(leadFindingId);
+      expect(row.day0.amounts).toHaveLength(2);
+      expect(row.day0.recovered).toMatchObject({ recovered: "500.00", partial: false });
+      expect(row.day1.amounts).toHaveLength(2);
+      const html = renderToStaticMarkup(createElement(FindingsTable, { customerId: world.customerId, board, today: "2026-12-05" }));
+      // The second finding's amount stays in the cell; the lead's recovery is a separate, labelled note.
+      expect(html).toContain(">300.00</span>");
+      expect(html).not.toContain("Recovered 500.00");
+      expect(html).toContain(`${row.number} free time: recovered 500.00`);
     });
 
     it("refuses more than the agreed amount, through the form and in the database as dd_app", async () => {

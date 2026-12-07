@@ -17,7 +17,6 @@ describe("design gallery", () => {
   it("is, with the reskinned staff pages and the staff frame, the only staff code that imports the kit", () => {
     const importers = sourceFiles(src).filter((file) => /from ["']ui["'/]/.test(readFileSync(file, "utf8")));
     expect(importers.map((file) => path.relative(src, file)).sort()).toEqual([
-      "app/(signed-in)/cases/cases-view.tsx",
       "app/(signed-in)/containers/containers-view.tsx",
       "app/(signed-in)/customers/[customerId]/findings/[findingId]/page.tsx",
       "app/(signed-in)/customers/add-customer-form.tsx",

@@ -8,8 +8,9 @@ export type ContractSummary = {
   reference: string;
   partyId: string;
   sourceKind: ContractSourceKind;
-  /** The highest version that is not superseded: the one the checks use for its dates. */
-  live: ContractVersionView;
+  /** Every version that is not superseded, highest first. Each applies to its own effective dates. */
+  versions: ContractVersionView[];
+  /** Every stored version, superseded ones included. */
   versionCount: number;
 };
 
@@ -29,7 +30,7 @@ export const SOURCE_KINDS: Record<ContractSourceKind, string> = {
   terminal_schedule: "terminal schedule",
 };
 
-/** One entry per contract, by reference. A contract whose versions are all superseded is left out. */
+/** One entry per contract, by reference, with its non-superseded versions. A contract whose versions are all superseded is left out. */
 export function contractsOf(catalog: ContractCatalog): ContractSummary[] {
   const byContract = new Map<string, ContractVersionView[]>();
   for (const version of catalog) {
@@ -39,9 +40,17 @@ export function contractsOf(catalog: ContractCatalog): ContractSummary[] {
   }
   const contracts: ContractSummary[] = [];
   for (const [contractId, versions] of byContract) {
-    const live = versions.filter((version) => version.supersededBy === null).sort((left, right) => right.version - left.version)[0];
-    if (live === undefined) continue;
-    contracts.push({ contractId, reference: live.reference, partyId: live.partyId, sourceKind: live.sourceKind, live, versionCount: versions.length });
+    const effective = versions.filter((version) => version.supersededBy === null).sort((left, right) => right.version - left.version);
+    const highest = effective[0];
+    if (highest === undefined) continue;
+    contracts.push({
+      contractId,
+      reference: highest.reference,
+      partyId: highest.partyId,
+      sourceKind: highest.sourceKind,
+      versions: effective,
+      versionCount: versions.length,
+    });
   }
   return contracts.sort((left, right) => left.reference.localeCompare(right.reference) || left.contractId.localeCompare(right.contractId));
 }
@@ -95,4 +104,16 @@ function day(date: string): string {
 /** "effective Jan 1, 2026 – Dec 31, 2026", or "from Jan 1, 2026" with no end. */
 export function effectiveText(version: Pick<ContractVersionView, "effectiveFrom" | "effectiveTo">): string {
   return version.effectiveTo === null ? `effective from ${day(version.effectiveFrom)}` : `effective ${day(version.effectiveFrom)} – ${day(version.effectiveTo)}`;
+}
+
+/** The version asked for by number, when it is one of the contract's non-superseded versions; otherwise the highest. */
+export function versionOf(contract: ContractSummary, wanted: number | null): ContractVersionView {
+  const highest = contract.versions[0] as ContractVersionView;
+  if (wanted === null) return highest;
+  return contract.versions.find((version) => version.version === wanted) ?? highest;
+}
+
+/** "Jan 1, 2026 – Dec 31, 2026", or "from Jan 1, 2026" with no end. */
+export function windowText(version: Pick<ContractVersionView, "effectiveFrom" | "effectiveTo">): string {
+  return version.effectiveTo === null ? `from ${day(version.effectiveFrom)}` : `${day(version.effectiveFrom)} – ${day(version.effectiveTo)}`;
 }

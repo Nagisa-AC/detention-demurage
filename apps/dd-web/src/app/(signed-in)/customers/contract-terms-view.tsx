@@ -1,5 +1,5 @@
 import { Button, ButtonLink, CarrierLabel, Notice, PageTitle, SegmentLinks, StatusPill, Table, carrierText, type Column } from "ui";
-import { SOURCE_KINDS, effectiveText, termRows, type ContractSummary, type TermRow } from "../../../contract-terms";
+import { SOURCE_KINDS, effectiveText, termRows, versionOf, windowText, type ContractSummary, type TermRow } from "../../../contract-terms";
 import styles from "./contract-terms.module.css";
 
 const columns: readonly Column<TermRow>[] = [
@@ -18,20 +18,27 @@ const columns: readonly Column<TermRow>[] = [
     key: "status",
     header: "Status",
     cell: (row) =>
-      row.status === "confirmed" ? <StatusPill tone="good">Confirmed</StatusPill> : <StatusPill tone="warn">Needs second look</StatusPill>,
+      row.status === "confirmed" ? (
+        <StatusPill tone="good">Confirmed</StatusPill>
+      ) : (
+        <StatusPill tone="warn">Not confirmed · needs second look</StatusPill>
+      ),
   },
 ];
 
-/** I18 in the INTERNAL theme: one contract's live version and the terms the checks use. */
+/** I18 in the INTERNAL theme: one contract version's stored terms. Every non-superseded version is selectable. */
 export function ContractTermsView({
   customer,
   contracts,
   selected,
+  selectedVersion = null,
   names,
 }: {
   customer: { id: string; displayName: string };
   contracts: readonly ContractSummary[];
   selected: string | null;
+  /** The version number from the URL. Null, or a number that is not one of the contract's non-superseded versions, shows the highest. */
+  selectedVersion?: number | null;
   /** Carrier display names from the latest settings, by party id. */
   names: Readonly<Record<string, string | null>>;
 }) {
@@ -52,8 +59,11 @@ export function ContractTermsView({
       </>
     );
   }
-  const live = contract.live;
-  const rows = termRows(live);
+  const shown = versionOf(contract, selectedVersion);
+  const highest = contract.versions[0] ?? shown;
+  const rows = termRows(shown);
+  const unconfirmed = rows.filter((row) => row.status !== "confirmed").length;
+  const base = `/customers/${customer.id}/contracts?contract=${contract.contractId}`;
   const name = names[contract.partyId] ?? null;
   return (
     <>
@@ -61,14 +71,14 @@ export function ContractTermsView({
         eyebrow={crumb}
         className={styles.title}
         title={`Contract terms · ${contract.reference}`}
-        meta={`${carrierText(contract.partyId, name)} ${SOURCE_KINDS[contract.sourceKind]} · ${effectiveText(live)} · version ${live.version}`}
+        meta={`${carrierText(contract.partyId, name)} ${SOURCE_KINDS[contract.sourceKind]} · version ${shown.version} · ${effectiveText(shown)}`}
         actions={
           <>
             <ButtonLink variant="secondary" href={settings}>
               Add amendment
             </ButtonLink>
             <Button variant="primary" disabled aria-describedby="save-note">
-              Save version {live.version + 1}
+              Save version {highest.version + 1}
             </Button>
           </>
         }
@@ -84,6 +94,18 @@ export function ContractTermsView({
               href: `/customers/${customer.id}/contracts?contract=${item.contractId}`,
               label: item.reference,
               current: item.contractId === contract.contractId,
+            }))}
+          />
+        </div>
+      ) : null}
+      {contract.versions.length > 1 ? (
+        <div className={styles.versions}>
+          <SegmentLinks
+            label="Version"
+            links={contract.versions.map((version) => ({
+              href: `${base}&version=${version.version}`,
+              label: `Version ${version.version} · ${windowText(version)}`,
+              current: version.version === shown.version,
             }))}
           />
         </div>
@@ -104,14 +126,22 @@ export function ContractTermsView({
             <span />
           </div>
         </section>
-        <section className={styles.terms} aria-label="Terms the checks will use">
+        <section className={styles.terms} aria-label="Stored terms for this version">
           <div className={styles.termsHead}>
-            <h2>Terms the checks will use</h2>
-            <span>each one tied to its page</span>
+            <h2>Stored terms for this version</h2>
+            <span>
+              Version {shown.version} · {windowText(shown)}
+            </span>
           </div>
-          <Table label="Contract terms" stack columns={columns} rows={rows} rowKey={(row) => row.key} empty="This version has no terms the checks can read." />
+          {unconfirmed > 0 ? (
+            <p className={styles.unconfirmed}>
+              {unconfirmed === 1 ? "1 term is" : `${unconfirmed} terms are`} not confirmed. A term that needs a second look is stored as read and is not
+              accepted.
+            </p>
+          ) : null}
+          <Table label="Contract terms" stack columns={columns} rows={rows} rowKey={(row) => row.key} empty="This version has no stored terms." />
           <p className={styles.termsFoot}>
-            Applies to: <CarrierLabel id={contract.partyId} name={name} />. Old versions are kept so past reports can be rebuilt exactly.
+            Applies to: <CarrierLabel id={contract.partyId} name={name} />. Each term names its section and page. Old versions are kept so past reports can be rebuilt exactly.
             {contract.versionCount > 1 ? ` ${contract.versionCount} versions stored.` : ""}
           </p>
         </section>

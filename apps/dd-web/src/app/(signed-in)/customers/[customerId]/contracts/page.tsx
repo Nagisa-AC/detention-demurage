@@ -17,11 +17,12 @@ export default async function ContractTermsPage({
   searchParams,
 }: {
   params: Promise<{ customerId: string }>;
-  searchParams: Promise<{ contract?: string }>;
+  searchParams: Promise<{ contract?: string; version?: string }>;
 }) {
   const session = await requireSession({ path: "/customers/contracts" });
   const { customerId } = await params;
-  const { contract } = await searchParams;
+  const { contract, version } = await searchParams;
+  const wanted = version !== undefined && /^\d{1,6}$/.test(version) ? Number(version) : null;
   const frame = await shellFrame();
   const customer = (await readCustomerSettings()).find((item) => item.id === customerId);
   if (customer === undefined) notFound();
@@ -30,7 +31,7 @@ export default async function ContractTermsPage({
   const names = Object.fromEntries(contracts.map((item) => [item.partyId, config === null ? null : partyName(config, item.partyId)]));
   return (
     <StaffFrame session={session} active="customers" theme={frame.theme} waiting={frame.waiting}>
-      <ContractTermsView customer={{ id: customer.id, displayName: customer.displayName }} contracts={contracts} selected={contract ?? null} names={names} />
+      <ContractTermsView customer={{ id: customer.id, displayName: customer.displayName }} contracts={contracts} selected={contract ?? null} selectedVersion={wanted} names={names} />
     </StaffFrame>
   );
 }
