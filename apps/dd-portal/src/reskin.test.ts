@@ -5,7 +5,7 @@ import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { themeCss, themes } from "ui";
 import { describe, expect, it } from "vitest";
-import type { InvoiceRow } from "./model";
+import type { FindingRow, InvoiceRow } from "./model";
 import { reportHref } from "./reports";
 import { NAV, navLinks } from "./shell";
 import { HomeView, InvoiceDetailView, invoicesHref, InvoiceListView, invoiceStatus, progress, ReportListView } from "./views";
@@ -17,12 +17,51 @@ function html(node: ReactElement): string {
   return renderToStaticMarkup(node).replace(/\b_([A-Za-z]+)_[a-z0-9]+\b/g, "$1");
 }
 
+const base: InvoiceRow = {
+  id: "5f0c2a8e-1b7d-4c39-9a51-0d6f3e2b7c11",
+  invoiceNumber: "SL-88213",
+  receivedOn: "2026-02-25",
+  currency: "USD",
+  status: "Validated",
+  recovered: [],
+  approved: true,
+  invoiceDate: "2026-02-25",
+  fromName: "Sample Line",
+  fromGroup: "carrier",
+  container: "SLLU0000048",
+  billed: "2050.00",
+  chargedFrom: "2026-02-13",
+  chargedTo: "2026-02-20",
+};
+
+const unapproved = { approved: false, invoiceDate: null, fromName: null, fromGroup: null, container: null, billed: null, chargedFrom: null, chargedTo: null } as const;
+
 const rows: InvoiceRow[] = [
-  { invoiceNumber: "SL-88213", invoiceDate: "2026-02-25", currency: "USD", status: "Checked", disputable: "950.00" },
-  { invoiceNumber: "T/409 12", invoiceDate: "2026-02-27", currency: "USD", status: "Checked", disputable: null },
-  { invoiceNumber: "CB-55102", invoiceDate: "2026-11-19", currency: "USD", status: "Being checked", disputable: null },
-  { invoiceNumber: "NB-30911", invoiceDate: null, currency: "USD", status: "Received", disputable: null },
+  base,
+  { ...base, id: "6a1d3b9f-2c8e-4d4a-8b62-1e7a4f3c8d22", invoiceNumber: "T/409 12", status: "No issues found", fromName: "PNCT", fromGroup: "terminal", billed: "450.00" },
+  { ...base, ...unapproved, id: "7b2e4c0a-3d9f-4e5b-9c73-2f8b5a4d9e33", invoiceNumber: "CB-55102", receivedOn: "2026-11-19", status: "Being checked" },
+  {
+    ...base,
+    id: "8c3f5d1b-4e0a-4f6c-8d84-3a9c6b5e0f44",
+    invoiceNumber: "NB-30911",
+    status: "Partially recovered",
+    recovered: [{ currency: "USD", amount: "40.00" }],
+  },
 ];
+
+const finding = (status: string, values: Partial<FindingRow> = {}): FindingRow => ({
+  title: "Free time",
+  rule: "R3",
+  ruleVersion: 2,
+  reason: "Feb 13–14 billed inside free time",
+  page: 2,
+  status,
+  amount: "500.00",
+  amountNote: null,
+  currency: "USD",
+  recovered: [],
+  ...values,
+});
 
 describe("portal colors", () => {
   it("come only from the kit: no color literal anywhere in the portal source", () => {
@@ -128,107 +167,136 @@ describe("reports page", () => {
 });
 
 describe("invoice pages", () => {
-  it("lists invoices with an encoded link, the date and the drawn status words", () => {
-    const page = html(createElement(InvoiceListView, { rows, total: 4, search: "", status: null }));
-    expect(page).toContain('href="/invoices/T%2F409%2012"');
-    expect(page).toContain("Feb 25, 2026");
-    expect(page).toContain("Findings · $950.00");
-    expect(page).toContain("Passed");
+  const none = { search: "", status: null, biller: null } as const;
+
+  it("lists invoices by id with the drawn columns: invoice, from, container, received, billed, status", () => {
+    const page = html(createElement(InvoiceListView, { rows, total: 4, filters: none }));
+    expect(page).toContain(`href="/invoices/${base.id}"`);
+    expect(page).not.toContain('href="/invoices/SL-88213"');
+    const headers = [...page.matchAll(/<th[^>]*>([^<]*)<\/th>/g)].map((match) => match[1]);
+    expect(headers).toEqual(["Invoice", "From", "Container", "Received", "Billed", "Status"]);
+    expect(page).toContain("chipCarrier");
+    expect(page).toContain("chipTerminal");
+    expect(page).toContain("SLLU0000048");
+    expect(page).toContain("Feb 25");
+    expect(page).toContain("$2,050.00");
+    expect(page).toContain("Partially recovered · $40.00");
+    expect(page).toContain("No issues found");
     expect(page).toContain("Invoices · 4");
   });
 
-  it("filters by status with plain links in the table header, keeping the search, with no Apply button", () => {
-    const page = html(createElement(InvoiceListView, { rows, total: 4, search: "SL 1", status: "Checked" }));
+  it("shows nothing read from an invoice until it is approved", () => {
+    const page = html(createElement(InvoiceListView, { rows: [rows[2] ?? base], total: 1, filters: none }));
+    expect(page).not.toContain("SLLU0000048");
+    expect(page).not.toContain("$");
+    expect(page).toContain("Being checked");
+  });
+
+  it("filters by biller and status with plain links in the table header, keeping the search", () => {
+    const page = html(createElement(InvoiceListView, { rows, total: 4, filters: { search: "SL 1", status: "findings", biller: "terminal" } }));
     expect(page).not.toContain("Apply");
-    expect(page).not.toContain('type="radio"');
-    expect(page).toMatch(/<section class="tableCard"><div class="tableCardHead"><nav class="segmentLinks" aria-label="Status">/);
     for (const [label, href] of [
-      ["Any status", "/invoices?q=SL+1"],
-      ["Received", "/invoices?q=SL+1&amp;status=Received"],
-      ["Being checked", "/invoices?q=SL+1&amp;status=Being+checked"],
-      ["Checked", "/invoices?q=SL+1&amp;status=Checked"],
+      ["All", "/invoices?q=SL+1&amp;status=findings"],
+      ["Carrier", "/invoices?q=SL+1&amp;from=carrier&amp;status=findings"],
+      ["Any status", "/invoices?q=SL+1&amp;from=terminal"],
+      ["No issues found", "/invoices?q=SL+1&amp;from=terminal&amp;status=no-issues"],
+      ["Being checked", "/invoices?q=SL+1&amp;from=terminal&amp;status=in-progress"],
     ]) {
       expect(page).toContain(`href="${href}"`);
       expect(page).toContain(`>${label}</a>`);
     }
-    expect(page).toMatch(/aria-current="page">Checked<\/a>/);
-    expect([...page.matchAll(/aria-current="page"/g)]).toHaveLength(1);
-    expect(invoicesHref("", null)).toBe("/invoices");
+    expect([...page.matchAll(/aria-current="page"/g)]).toHaveLength(2);
+    expect(page).toContain('<input type="hidden" name="from" value="terminal"/>');
+    expect(page).toContain('<input type="hidden" name="status" value="findings"/>');
+    expect(invoicesHref(none)).toBe("/invoices");
   });
 
-  it("searches from the title row with a GET form that keeps the status filter", () => {
-    const page = html(createElement(InvoiceListView, { rows, total: 4, search: "SL", status: "Being checked" }));
-    expect(page).toMatch(/<div class="pageTitleActions"><form class="search-form" role="search" action="\/invoices" method="get">/);
-    expect(page).toMatch(/name="q"[^>]*value="SL"|value="SL"[^>]*name="q"/);
-    expect(page).toContain('<input type="hidden" name="status" value="Being checked"/>');
-    expect(page).toContain('type="submit"');
+  it("puts recovered money beside the label only when some came back", () => {
+    expect(invoiceStatus({ status: "Recovered", recovered: [{ currency: "USD", amount: "90.00" }] })).toEqual({ label: "Recovered · $90.00", tone: "good" });
+    expect(invoiceStatus({ status: "Accepted", recovered: [{ currency: "USD", amount: "0.00" }] })).toEqual({ label: "Accepted", tone: "good" });
+    expect(invoiceStatus({ status: "Validated", recovered: [] })).toEqual({ label: "Validated", tone: "warn" });
+    expect(invoiceStatus({ status: "Carrier declined", recovered: [] }).tone).toBe("bad");
+    expect(invoiceStatus({ status: "Closed", recovered: [] }).tone).toBe("neutral");
   });
 
-  it("calls a checked invoice with zero or no amount Passed, in the good tone, and one above zero Findings", () => {
-    const checked = (disputable: string | null): InvoiceRow => ({ invoiceNumber: "X-1", invoiceDate: null, currency: "USD", status: "Checked", disputable });
-    expect(invoiceStatus(checked("0.00"))).toEqual({ label: "Passed", tone: "good" });
-    expect(invoiceStatus(checked("0"))).toEqual({ label: "Passed", tone: "good" });
-    expect(invoiceStatus(checked(null))).toEqual({ label: "Passed", tone: "good" });
-    expect(invoiceStatus(checked("500.00"))).toEqual({ label: "Findings · $500.00", tone: "warn" });
-    expect(invoiceStatus(checked("0.01"))).toEqual({ label: "Findings · $0.01", tone: "warn" });
-    expect(invoiceStatus(checked("-5.00"))).toEqual({ label: "Checked", tone: "neutral" });
-    expect(rows.map((row) => invoiceStatus(row).tone)).toEqual(["warn", "good", "neutral", "neutral"]);
-    expect(rows.map((row) => invoiceStatus(row).label)).toEqual(["Findings · $950.00", "Passed", "Being checked", "Received"]);
+  it("shows progress through the dispute steps once there are findings, and the check steps before", () => {
+    const states = (status: string, findings: boolean) => progress({ status }, findings).map((step) => step.state);
+    expect(states("Validated", true)).toEqual(["current", "todo", "todo", "todo"]);
+    expect(states("Under dispute", true)).toEqual(["done", "done", "current", "todo"]);
+    expect(states("Accepted", true)).toEqual(["done", "done", "current", "todo"]);
+    expect(states("Partially recovered", true)).toEqual(["done", "done", "done", "current"]);
+    expect(states("Recovered", true)).toEqual(["done", "done", "done", "done"]);
+    expect(states("Received", false)).toEqual(["current", "todo", "todo"]);
+    expect(states("No issues found", false)).toEqual(["done", "done", "done"]);
   });
 
-  it("shows Passed and no amount on a checked invoice with 0.00 disputable", () => {
+  it("shows each finding's rule, reason, page, status, and the amount of its own step", () => {
     const page = html(
       createElement(InvoiceDetailView, {
-        detail: { invoice: { invoiceNumber: "Z-1", invoiceDate: "2026-02-25", currency: "USD", status: "Checked", disputable: "0.00" }, reviewing: false, findings: [] },
+        detail: {
+          invoice: base,
+          findings: [
+            finding("Validated"),
+            finding("Approved", { amount: null, amountNote: "being_reviewed" }),
+            finding("Partially recovered", { amount: "90.00", recovered: [{ currency: "USD", amount: "40.00" }] }),
+            finding("Carrier declined", { amount: null }),
+          ],
+        },
       }),
     );
-    expect(page).toContain("dotGood");
-    expect(page).toContain("Passed");
-    expect(page).not.toContain("disputable");
-    expect(page).not.toContain("dotBad");
-    expect(page).not.toContain("dotWarn");
+    expect(page).toContain("Feb 13–14 billed inside free time · Rule R3 v2 · page 2");
+    expect(page).toContain('<span class="amountRowAmount">$500.00</span>');
+    expect(page).toContain("Potential recovery. Nothing is counted as recovered until the recovery is confirmed.");
+    expect(page).toContain("The dispute was authorized");
+    expect(page).toContain("Recovery confirmed");
+    expect(page).toContain('<span class="amountRowNote">Being reviewed</span>');
+    expect(page).toContain('<span class="amountRowAmount">$40.00</span>');
+    expect(page).toContain("Recovered so far, of $90.00 agreed.");
+    expect(page).toContain("The carrier declined this dispute.");
+    expect(page).toContain("Read from this invoice");
+    expect(page).toContain("Feb 13, 2026 – Feb 20, 2026");
+    expect(page).toContain("$2,050.00");
+    expect(page).toContain("Download PDF");
+    expect(page).toMatch(/<button[^>]*disabled=""[^>]*>Download PDF<\/button>/);
+    expect(page).not.toContain("Open container");
+    expect(page).not.toContain("Free time</th>");
+    expect(page).not.toContain("Required items");
   });
 
-  it("shows progress: earlier steps done, the invoice's step current, the last step done when checked", () => {
-    const states = (status: InvoiceRow["status"]) => progress(status).map((step) => step.state);
-    expect(states("Received")).toEqual(["current", "todo", "todo"]);
-    expect(states("Being checked")).toEqual(["done", "current", "todo"]);
-    expect(states("Checked")).toEqual(["done", "done", "done"]);
+  it("never describes an approval as the customer's own", () => {
+    // Staff can record an authorization for the customer (approval_source), so the words stay neutral.
+    const page = html(createElement(InvoiceDetailView, { detail: { invoice: { ...base, status: "Approved" }, findings: [finding("Approved")] } }));
+    expect(page).toContain("This dispute is approved. We haven&#x27;t sent it yet.");
+    expect(page).not.toMatch(/You (approved|authorized)/);
   });
 
-  it("shows the findings and the disputable total on a checked invoice", () => {
-    const first = rows[0];
-    if (first === undefined) throw new Error("fixture");
-    const page = html(createElement(InvoiceDetailView, {
-      detail: { invoice: first, reviewing: false, findings: [{ title: "Charged during free time", plainText: "Two days inside free time." }] },
-    }));
-    expect(page).toContain("$950.00 disputable");
-    expect(page).toContain("Findings · $950.00");
-    expect(page).toContain("Charged during free time");
-    expect(page).toContain("Two days inside free time.");
-    expect(page).toContain('aria-label="Invoice progress"');
+  it("leaves out what was read from an invoice that is not approved", () => {
+    const page = html(createElement(InvoiceDetailView, { detail: { invoice: rows[2] ?? base, findings: [] } }));
+    expect(page).not.toContain("Read from this invoice");
+    expect(page).toContain("Nothing to show yet");
   });
 
-  it("shows the reviewing notice and no findings while an invoice is being checked", () => {
-    const third = rows[2];
-    if (third === undefined) throw new Error("fixture");
-    const page = html(createElement(InvoiceDetailView, { detail: { invoice: third, reviewing: true, findings: [] } }));
-    expect(page).toContain("We&#x27;re reviewing this invoice.");
-    expect(page).not.toContain("What we found");
+  it("tells No issues found apart from do not pursue", () => {
+    const clean = html(createElement(InvoiceDetailView, { detail: { invoice: { ...base, status: "No issues found" }, findings: [] } }));
+    expect(clean).toContain("We checked this invoice and found nothing to dispute.");
+    const refused = html(createElement(InvoiceDetailView, { detail: { invoice: { ...base, status: "Not pursued" }, findings: [] } }));
+    expect(refused).toContain("do-not-pursue list");
+    expect(refused).not.toContain("found nothing to dispute");
   });
 });
 
 describe("overview", () => {
   it("shows the three counts and the recent invoices", () => {
     const page = html(createElement(HomeView, {
-      model: { displayName: "Harbor Home Goods", received: 4, checking: 1, disputableLabel: "$950.00", disputableNote: "across 1 invoice", recent: rows },
+      model: { displayName: "Harbor Home Goods", received: 4, checking: 1, recoveredLabel: "$300.00", recent: rows },
     }));
     expect(page).toContain("Overview · Harbor Home Goods");
-    for (const label of ["Invoices received", "Being checked", "Disputable"]) expect(page).toContain(label);
-    expect(page).toContain("$950.00");
-    expect(page).toContain('href="/invoices/SL-88213"');
-    expect(page).toContain("Findings · $950.00");
-    expect(page).toContain("Passed");
+    for (const label of ["Invoices received", "Being checked", "Recovered"]) expect(page).toContain(label);
+    expect(page).toContain("$300.00");
+    expect(page).not.toContain("Disputable");
+    expect(page).not.toMatch(/across \d+ invoices?/);
+    expect(page).toContain(`href="/invoices/${base.id}"`);
+    expect(page).toContain("Validated");
   });
 });
 

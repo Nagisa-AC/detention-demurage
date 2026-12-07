@@ -84,7 +84,7 @@ describe("portal database", () => {
       `SELECT invoice_number, status, disputable::text AS disputable FROM portal_invoice ORDER BY invoice_number`,
     );
     expect(invoices).toEqual([
-      { invoice_number: "A-CHECKED", status: "Checked", disputable: "8.00" },
+      { invoice_number: "A-CHECKED", status: "Checked", disputable: null },
       { invoice_number: "A-OPEN", status: "Being checked", disputable: null },
       { invoice_number: "A-RECEIVED", status: "Received", disputable: null },
       { invoice_number: "A-SKIP", status: "Checked", disputable: null },
@@ -185,7 +185,8 @@ describe("portal database", () => {
       world.b,
       `SELECT status, disputable::text AS disputable FROM portal_invoice WHERE invoice_number = 'B-CHECKED'`,
     );
-    expect(checked).toEqual([{ status: "Checked", disputable: "8.00" }]);
+    // The old view no longer sums findings into an invoice amount: overlapping findings would count twice.
+    expect(checked).toEqual([{ status: "Checked", disputable: null }]);
     const reports = await asCustomer(world.b, `SELECT report_number, storage_key FROM portal_report`);
     expect(reports).toEqual([{ report_number: "TMR-2026-002", storage_key: "reports/b.pdf" }]);
     const skipped = await asCustomer(world.a, `SELECT plain_text FROM portal_finding`);
@@ -232,26 +233,8 @@ describe("portal database", () => {
       `SELECT id FROM "Invoice" WHERE customer_id = $1 AND invoice_number = 'A-CHECKED'`,
       [world.a],
     );
-    await owner.query(
-      `INSERT INTO "Finding" (
-         customer_id, invoice_id, processing_run_id, rule, rule_version, ground,
-         citations, line_ids, expected, actual, disputable_amount, currency, evidence, explain, convention, time_limit
-       ) VALUES (
-         $1, $2, $3, 'R3', 1, 'billing_error',
-         '[]'::jsonb, '[]'::jsonb, 'contract', 'billed', numeric '1.00', 'USD', '[]'::jsonb, 'Contract terms.', 'day1', 'contract'
-       )`,
-      [world.a, invoice.rows[0]?.id, runId],
-    );
-    await owner.query(
-      `INSERT INTO "Finding" (
-         customer_id, invoice_id, processing_run_id, rule, rule_version, ground,
-         citations, line_ids, expected, actual, disputable_amount, currency, evidence, explain, convention, time_limit
-       ) VALUES (
-         $1, $2, $3, 'R4', 1, 'billing_error',
-         '[]'::jsonb, '[]'::jsonb, 'math', 'billed', numeric '1.00', 'USD', '[]'::jsonb, 'Outside the limit.', 'day1', 'expired'
-       )`,
-      [world.a, invoice.rows[0]?.id, runId],
-    );
+    await insertFinding(world.a, invoice.rows[0]?.id ?? "", runId, "day1", "Contract terms.", { rule: "R3", timeLimit: "contract", amount: "1.00" });
+    await insertFinding(world.a, invoice.rows[0]?.id ?? "", runId, "day1", "Outside the limit.", { rule: "R4", timeLimit: "expired", amount: "1.00" });
     const shown = await asCustomer(world.a, `SELECT plain_text FROM portal_finding ORDER BY plain_text`);
     expect(shown.map((row) => row.plain_text)).toEqual(["Checked against .", "Contract terms."]);
   });
@@ -301,7 +284,7 @@ describe("portal database", () => {
       lookup: (sub) => lookupPortalCustomer(sub),
     });
     expect(account).not.toBeNull();
-    const home = await loadHome(account!.customer);
+    const home = await loadHome(account!);
     const homeHtml = renderToStaticMarkup(createElement(HomeView, { model: home }));
     expect(homeHtml).toContain("Welcome back");
     expect(homeHtml).toContain("A-CHECKED");
@@ -309,23 +292,30 @@ describe("portal database", () => {
     expect(homeHtml).not.toContain("B-CHECKED");
     expect(homeHtml).not.toContain("B-ATTENTION");
     expect(homeHtml).not.toContain("C-FAILED");
-    expect(home.disputableLabel).toBe("$8.00");
+    // Only ledger-confirmed recovery is totalled on the Overview. No finding amounts are summed.
+    expect(home.recoveredLabel).toBe("$0.00");
+    expect(homeHtml).not.toContain("$8.00");
 
-    const other = await loadInvoice(account!.customer, "B-CHECKED");
+    const other = await loadInvoice(account!, "B-CHECKED");
     expect(other).toBeNull();
     const missing = renderToStaticMarkup(createElement(MissingInvoice));
     expect(missing).toContain("in your account");
-
-    const checked = await loadInvoice(account!.customer, "A-CHECKED");
-    expect(checked?.findings.map((finding) => finding.plainText)).toEqual(["Checked against ."]);
-    const checkedHtml = renderToStaticMarkup(createElement(InvoiceDetailView, { detail: checked! }));
-    expect(checkedHtml).toContain("Checked against .");
-    expect(checkedHtml).not.toContain("Billed twice.");
 
     const checkedId = await owner.query<{ id: string }>(
       `SELECT id FROM "Invoice" WHERE customer_id = $1 AND invoice_number = 'A-CHECKED'`,
       [world.a],
     );
+    const invoiceId = checkedId.rows[0]?.id ?? "";
+    // An older link by invoice number goes to the invoice's id.
+    expect(await loadInvoice(account!, "A-CHECKED")).toEqual({ kind: "redirect", to: `/invoices/${invoiceId}` });
+    const checked = await loadInvoice(account!, invoiceId);
+    if (checked?.kind !== "detail") throw new Error("expected the invoice");
+    expect(checked.detail.findings.map((finding) => finding.reason)).toEqual(["Checked against ."]);
+    expect(checked.detail.findings.map((finding) => finding.status)).toEqual(["Validated"]);
+    const checkedHtml = renderToStaticMarkup(createElement(InvoiceDetailView, { detail: checked.detail }));
+    expect(checkedHtml).toContain("Checked against .");
+    expect(checkedHtml).not.toContain("Billed twice.");
+
     await owner.query(
       `INSERT INTO "ProcessingRun" (customer_id, kind, started_at, finished_at, page_records)
        VALUES ($1, 'rules', now() + interval '1 minute', now() + interval '1 minute', $2::jsonb)`,
@@ -340,15 +330,16 @@ describe("portal database", () => {
         }),
       ],
     );
-    const reviewing = await loadInvoice(account!.customer, "A-CHECKED");
-    expect(reviewing?.invoice.status).toBe("Being checked");
-    expect(reviewing?.findings).toEqual([]);
-    expect(reviewing?.reviewing).toBe(true);
-    const reviewingHtml = renderToStaticMarkup(createElement(InvoiceDetailView, { detail: reviewing! }));
-    expect(reviewingHtml).toContain("reviewing this invoice");
+    const reviewing = await loadInvoice(account!, invoiceId);
+    if (reviewing?.kind !== "detail") throw new Error("expected the invoice");
+    expect(reviewing.detail.invoice.status).toBe("Being checked");
+    expect(reviewing.detail.findings).toEqual([]);
+    const reviewingHtml = renderToStaticMarkup(createElement(InvoiceDetailView, { detail: reviewing.detail }));
+    expect(reviewingHtml).toContain("A person checks every invoice");
     expect(reviewingHtml).not.toContain("Checked against");
+    // A validated finding needs the invoice's eligible published run, so the old view hides it too while a newer run waits.
     const stillThere = await asCustomer(world.a, `SELECT plain_text FROM portal_finding`);
-    expect(stillThere.map((row) => row.plain_text)).toContain("Checked against .");
+    expect(stillThere).toEqual([]);
 
     await app.query(
       `INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
@@ -582,7 +573,8 @@ describe("portal database", () => {
     await insertFinding(customerId, invoice.id, second, "day1", "Second count.");
     await insertFinding(customerId, invoice.id, second, "day1", "Second line.");
     const during = await asCustomer(customerId, `SELECT plain_text FROM portal_finding ORDER BY plain_text`);
-    expect(during.map((row) => row.plain_text)).toEqual(["First count."]);
+    // While the newer run waits, the invoice is Being checked and its validated findings wait with it.
+    expect(during.map((row) => row.plain_text)).toEqual([]);
     const hidden = await asCustomer(customerId, `SELECT status FROM portal_invoice`);
     expect(hidden).toEqual([{ status: "Being checked" }]);
 
@@ -593,7 +585,8 @@ describe("portal database", () => {
       customerId,
       `SELECT count(*)::int AS invoices, COALESCE(sum(disputable), 0)::text AS disputable FROM portal_invoice`,
     );
-    expect(summed).toEqual([{ invoices: 1, disputable: "8.00" }]);
+    // The two findings stay separate. The old view never adds them into one disputable amount.
+    expect(summed).toEqual([{ invoices: 1, disputable: "0" }]);
   });
 
   it("shows a report built the way the worker builds it to that customer only, once its run is published", async () => {
@@ -1107,16 +1100,26 @@ describe("portal database", () => {
     runId: string,
     convention: "day0" | "day1",
     explain: string,
+    extra: { rule?: string; timeLimit?: string | null; amount?: string } = {},
   ): Promise<void> {
+    // Staff validated each finding: the portal shows nothing else. One status per explanation.
+    const status = await owner.query<{ id: string }>(
+      `INSERT INTO "FindingStatus" (customer_id, invoice_id, rule, ground, part, line_key, status)
+       VALUES ($1, $2, $3, 'missing_information', 'lines', $4, 'validated')
+       ON CONFLICT (customer_id, invoice_id, rule, ground, part, line_key) DO UPDATE SET line_key = EXCLUDED.line_key
+       RETURNING id`,
+      [customerId, invoiceId, extra.rule ?? "R1", explain],
+    );
     await owner.query(
       `INSERT INTO "Finding" (
          customer_id, invoice_id, processing_run_id, rule, rule_version, ground,
-         citations, line_ids, expected, actual, disputable_amount, currency, evidence, explain, convention
+         citations, line_ids, expected, actual, disputable_amount, currency, evidence, explain, convention,
+         finding_status_id, time_limit
        ) VALUES (
-         $1, $2, $3, 'R1', 1, 'missing_information',
-         '[]'::jsonb, '[]'::jsonb, 'present', 'absent', numeric '99.00', 'USD', '[]'::jsonb, $4, $5
+         $1, $2, $3, $6, 1, 'missing_information',
+         '[]'::jsonb, '[]'::jsonb, 'present', 'absent', $9::numeric, 'USD', '[]'::jsonb, $4, $5, $7, $8
        )`,
-      [customerId, invoiceId, runId, explain, convention],
+      [customerId, invoiceId, runId, explain, convention, extra.rule ?? "R1", status.rows[0]?.id, extra.timeLimit ?? null, extra.amount ?? "8.00"],
     );
   }
 

@@ -1,6 +1,11 @@
 import {
+  AmountRow,
+  Button,
   ButtonLink,
+  Chip,
   CodeText,
+  FactList,
+  ListPanel,
   Notice,
   PageTitle,
   SearchInput,
@@ -13,10 +18,11 @@ import {
   TableCard,
   type Column,
   type DotTone,
+  type Fact,
   type Step,
 } from "ui";
-import type { HomeModel, InvoiceDetail, InvoiceRow, Status } from "./model";
-import { formatMoney } from "./model";
+import type { BillerFilter, FindingRow, HomeModel, InvoiceDetail, InvoiceRow, StatusFilter } from "./model";
+import { anyAboveZero, formatMoney, formatMoneyList, invoiceHref } from "./model";
 import { ReportViewer } from "./report-viewer";
 import { reportHref, reportPageHref, type ReportRow } from "./reports";
 
@@ -31,7 +37,7 @@ export function HomeView({ model }: { model: HomeModel }) {
       <StatTiles>
         <StatTile label="Invoices received" value={model.received} sub="in your account" />
         <StatTile label="Being checked" value={model.checking} sub="usually 2–3 business days" />
-        <StatTile label="Disputable" value={model.disputableLabel} sub={model.disputableNote} />
+        <StatTile label="Recovered" value={model.recoveredLabel} sub="confirmed so far" />
       </StatTiles>
       <section>
         <div className="section-head">
@@ -44,33 +50,33 @@ export function HomeView({ model }: { model: HomeModel }) {
   );
 }
 
-const statusFilters: readonly { value: Status | null; label: string }[] = [
+const statusFilters: readonly { value: StatusFilter | null; label: string }[] = [
   { value: null, label: "Any status" },
-  { value: "Received", label: "Received" },
-  { value: "Being checked", label: "Being checked" },
-  { value: "Checked", label: "Checked" },
+  { value: "findings", label: "Findings" },
+  { value: "no-issues", label: "No issues found" },
+  { value: "in-progress", label: "Being checked" },
 ];
 
-/** The list URL for a filter. The search is kept. */
-export function invoicesHref(search: string, status: Status | null): string {
+const billerFilters: readonly { value: BillerFilter | null; label: string }[] = [
+  { value: null, label: "All" },
+  { value: "carrier", label: "Carrier" },
+  { value: "terminal", label: "Terminal" },
+  { value: "trucker", label: "Trucker" },
+];
+
+export type ListFilters = { search: string; status: StatusFilter | null; biller: BillerFilter | null };
+
+/** The list URL for a set of filters. */
+export function invoicesHref(filters: ListFilters): string {
   const params = new URLSearchParams();
-  if (search !== "") params.set("q", search);
-  if (status !== null) params.set("status", status);
+  if (filters.search !== "") params.set("q", filters.search);
+  if (filters.biller !== null) params.set("from", filters.biller);
+  if (filters.status !== null) params.set("status", filters.status);
   const query = params.toString();
   return query === "" ? "/invoices" : `/invoices?${query}`;
 }
 
-export function InvoiceListView({
-  rows,
-  total,
-  search,
-  status,
-}: {
-  rows: InvoiceRow[];
-  total: number;
-  search: string;
-  status: Status | null;
-}) {
+export function InvoiceListView({ rows, total, filters }: { rows: InvoiceRow[]; total: number; filters: ListFilters }) {
   return (
     <div className="stack">
       <PageTitle
@@ -78,8 +84,9 @@ export function InvoiceListView({
         title="Every bill you've sent us"
         actions={
           <form className="search-form" action="/invoices" method="get" role="search">
-            <SearchInput label="Search invoice number" name="q" defaultValue={search} placeholder="Invoice number" />
-            {status === null ? null : <input type="hidden" name="status" value={status} />}
+            <SearchInput label="Search invoice or container" name="q" defaultValue={filters.search} placeholder="Invoice or container" />
+            {filters.biller === null ? null : <input type="hidden" name="from" value={filters.biller} />}
+            {filters.status === null ? null : <input type="hidden" name="status" value={filters.status} />}
             <button className="sr-only" type="submit">
               Search
             </button>
@@ -88,14 +95,24 @@ export function InvoiceListView({
       />
       <TableCard
         head={
-          <SegmentLinks
-            label="Status"
-            links={statusFilters.map((filter) => ({
-              href: invoicesHref(search, filter.value),
-              label: filter.label,
-              current: filter.value === status,
-            }))}
-          />
+          <div className="filters">
+            <SegmentLinks
+              label="Billed by"
+              links={billerFilters.map((filter) => ({
+                href: invoicesHref({ ...filters, biller: filter.value }),
+                label: filter.label,
+                current: filter.value === filters.biller,
+              }))}
+            />
+            <SegmentLinks
+              label="Status"
+              links={statusFilters.map((filter) => ({
+                href: invoicesHref({ ...filters, status: filter.value }),
+                label: filter.label,
+                current: filter.value === filters.status,
+              }))}
+            />
+          </div>
         }
       >
         <InvoiceTable label="Invoices" rows={rows} empty="No invoices match." />
@@ -105,49 +122,63 @@ export function InvoiceListView({
 }
 
 export function InvoiceDetailView({ detail }: { detail: InvoiceDetail }) {
-  const { invoice } = detail;
-  const date = invoice.invoiceDate === null ? "Date not shown" : formatDate(invoice.invoiceDate);
+  const { invoice, findings } = detail;
+  const shown = invoiceStatus(invoice);
+  const eyebrow = ["Invoice", invoice.fromName, `received ${formatDate(invoice.receivedOn)}`].filter(Boolean).join(" · ");
   return (
     <div className="stack">
       <DetailNav list="invoices" current={invoice.invoiceNumber} />
       <PageTitle
-        eyebrow={`Invoice · ${date} · ${invoice.currency}`}
+        eyebrow={eyebrow}
         title={<span className="mono-title">{invoice.invoiceNumber}</span>}
-        meta={<StatusDot tone={invoiceStatus(invoice).tone}>{invoiceStatus(invoice).label}</StatusDot>}
-      />
-      <section className="box" aria-label="Progress">
-        <div className="box-body">
-          <Steps label="Invoice progress" steps={progress(invoice.status)} />
-        </div>
-      </section>
-      {detail.reviewing ? (
-        <Notice tone="info" title="We're reviewing this invoice.">
-          A person checks every invoice before anything is marked checked.
-        </Notice>
-      ) : null}
-      {invoice.status === "Checked" ? (
-        <section className="box">
-          <div className="box-head">
-            <h2>What we found</h2>
-            {invoiceStatus(invoice).tone !== "warn" || invoice.disputable === null ? null : (
-              <span className="box-side">{formatMoney(invoice.disputable, invoice.currency)} disputable</span>
-            )}
+        meta={<StatusDot tone={shown.tone}>{shown.label}</StatusDot>}
+        actions={
+          <div className="downloads">
+            <Button variant="secondary" disabled aria-describedby="pdf-soon">
+              Download PDF
+            </Button>
+            <span id="pdf-soon" className="sr-only">
+              Coming soon.
+            </span>
           </div>
-          {detail.findings.length === 0 ? (
-            <div className="finding">
-              <h3>We checked this invoice</h3>
-              <p>Nothing here needs a dispute.</p>
-            </div>
-          ) : (
-            detail.findings.map((finding) => (
-              <div className="finding" key={`${finding.title}-${finding.plainText}`}>
-                <h3>{finding.title}</h3>
-                <p>{finding.plainText}</p>
-              </div>
-            ))
-          )}
-        </section>
-      ) : null}
+        }
+      />
+      <div className="detail-grid">
+        <ListPanel title="Where this invoice stands" side={shown.label}>
+          <div className="box-body">
+            <Steps label="Invoice progress" steps={progress(invoice, findings.length > 0)} />
+            <p className="stand-note">{standNote(invoice, findings.length > 0)}</p>
+            <p className="stand-note">The PDF download is coming soon.</p>
+          </div>
+        </ListPanel>
+        <div className="stack">
+          {invoice.approved ? (
+            <ListPanel title="Read from this invoice" side="confirmed by a reviewer">
+              <FactList label="Read from this invoice" facts={facts(invoice)} />
+            </ListPanel>
+          ) : null}
+          <ListPanel title="Findings on this invoice">
+            {findings.length === 0 ? (
+              <AmountRow title={emptyTitle(invoice)} sub={emptySub(invoice)} />
+            ) : (
+              findings.map((finding, index) => (
+                <AmountRow
+                  key={`${finding.rule}-${index}`}
+                  title={finding.title}
+                  sub={findingSub(finding)}
+                  amount={findingAmount(finding)}
+                  amountNote={amountNote(finding)}
+                >
+                  <div className="finding-status">
+                    <StatusDot tone={statusTone(finding.status)}>{finding.status}</StatusDot>
+                    <span>{findingCaption(finding)}</span>
+                  </div>
+                </AmountRow>
+              ))
+            )}
+          </ListPanel>
+        </div>
+      </div>
     </div>
   );
 }
@@ -292,12 +323,19 @@ const invoiceColumns: readonly Column<InvoiceRow>[] = [
     key: "invoice",
     header: "Invoice",
     cell: (row) => (
-      <a className="code-link" href={`/invoices/${encodeURIComponent(row.invoiceNumber)}`}>
+      <a className="code-link" href={invoiceHref(row.id)}>
         <CodeText>{row.invoiceNumber}</CodeText>
       </a>
     ),
   },
-  { key: "date", header: "Date", cell: (row) => (row.invoiceDate === null ? "—" : formatDate(row.invoiceDate)) },
+  {
+    key: "from",
+    header: "From",
+    cell: (row) => (row.fromName === null ? "—" : <Chip tone={row.fromGroup ?? "tag"}>{row.fromName}</Chip>),
+  },
+  { key: "container", header: "Container", cell: (row) => (row.container === null ? "—" : <CodeText>{row.container}</CodeText>) },
+  { key: "received", header: "Received", cell: (row) => <span className="muted nowrap">{formatShortDate(row.receivedOn)}</span> },
+  { key: "billed", header: "Billed", kind: "numeric", cell: (row) => (row.billed === null ? "—" : formatMoney(row.billed, row.currency)) },
   {
     key: "status",
     header: "Status",
@@ -309,41 +347,157 @@ const invoiceColumns: readonly Column<InvoiceRow>[] = [
 ];
 
 function InvoiceTable({ label, rows, empty }: { label: string; rows: InvoiceRow[]; empty: string }) {
-  return <Table label={label} columns={invoiceColumns} rows={rows} rowKey={(row) => row.invoiceNumber} empty={empty} />;
+  return <Table className="invoice-rows" label={label} columns={invoiceColumns} rows={rows} rowKey={(row) => row.id} empty={empty} />;
 }
 
-const STEPS: readonly { status: Status; sub: string }[] = [
-  { status: "Received", sub: "We have the invoice" },
-  { status: "Being checked", sub: "A person reviews every invoice" },
-  { status: "Checked", sub: "Findings below, if any" },
+const DISPUTE_STEPS: readonly { label: string; sub: string; reached: readonly string[] }[] = [
+  { label: "Validated", sub: "Our team checked the finding", reached: ["Validated"] },
+  { label: "Approved", sub: "The dispute was authorized", reached: ["Approved"] },
+  { label: "Under dispute", sub: "Sent to the carrier", reached: ["Under dispute", "Carrier declined", "Accepted", "Closed"] },
+  { label: "Recovered", sub: "Recovery confirmed", reached: ["Partially recovered", "Recovered"] },
 ];
 
-/** Earlier steps are done. The invoice's own step is current, or done once it is the last. */
-export function progress(status: Status): Step[] {
-  const current = STEPS.findIndex((step) => step.status === status);
-  return STEPS.map((step, index) => ({
-    label: step.status,
+const CHECK_STEPS: readonly { label: string; sub: string; reached: readonly string[] }[] = [
+  { label: "Received", sub: "We have the invoice", reached: ["Received"] },
+  { label: "Being checked", sub: "A person reviews every invoice", reached: ["Being checked"] },
+  { label: "Checked", sub: "Findings below, if any", reached: ["Checked", "No issues found", "Not pursued", "Replaced"] },
+];
+
+/** Earlier steps are done. The invoice's own step is current, or done once it is the last or fully recovered. */
+export function progress(invoice: Pick<InvoiceRow, "status">, hasFindings: boolean): Step[] {
+  const steps = hasFindings ? DISPUTE_STEPS : CHECK_STEPS;
+  const current = steps.findIndex((step) => step.reached.includes(invoice.status));
+  return steps.map((step, index) => ({
+    label: step.label,
     sub: step.sub,
-    state: index < current || (index === current && index === STEPS.length - 1) ? "done" : index === current ? "current" : "todo",
+    state:
+      index < current || (index === current && (index === steps.length - 1 && invoice.status !== "Partially recovered"))
+        ? "done"
+        : index === current
+          ? "current"
+          : "todo",
   }));
 }
 
-/**
- * The status as drawn on P05. A checked invoice with an amount above zero has findings; one with zero
- * or no amount passed. An amount that is not a plain decimal shows as "Checked", so nothing is guessed.
- */
-export function invoiceStatus(row: InvoiceRow): { label: string; tone: DotTone } {
-  if (row.status !== "Checked") return { label: row.status, tone: "neutral" };
-  if (row.disputable === null) return { label: "Passed", tone: "good" };
-  if (!/^\d+(\.\d+)?$/.test(row.disputable)) return { label: "Checked", tone: "neutral" };
-  if (!/[1-9]/.test(row.disputable)) return { label: "Passed", tone: "good" };
-  return { label: `Findings · ${formatMoney(row.disputable, row.currency)}`, tone: "warn" };
+const TONES: Record<string, DotTone> = {
+  Validated: "warn",
+  Approved: "info",
+  "Under dispute": "info",
+  Accepted: "good",
+  "Partially recovered": "good",
+  Recovered: "good",
+  "No issues found": "good",
+  "Carrier declined": "bad",
+};
+
+export function statusTone(label: string): DotTone {
+  return TONES[label] ?? "neutral";
 }
+
+/** The status column: the label, and what came back once money was recovered. */
+export function invoiceStatus(row: Pick<InvoiceRow, "status" | "recovered">): { label: string; tone: DotTone } {
+  const tone = statusTone(row.status);
+  if ((row.status === "Recovered" || row.status === "Partially recovered") && anyAboveZero(row.recovered)) {
+    return { label: `${row.status} · ${formatMoneyList(row.recovered)}`, tone };
+  }
+  return { label: row.status, tone };
+}
+
+function facts(invoice: InvoiceRow): Fact[] {
+  const list: Fact[] = [];
+  if (invoice.invoiceDate !== null) list.push({ label: "Invoice date", value: formatDate(invoice.invoiceDate) });
+  if (invoice.chargedFrom !== null && invoice.chargedTo !== null) {
+    list.push({ label: "Charged", value: `${formatDate(invoice.chargedFrom)} – ${formatDate(invoice.chargedTo)}` });
+  }
+  if (invoice.billed !== null) list.push({ label: "Total", value: formatMoney(invoice.billed, invoice.currency) });
+  return list;
+}
+
+function findingSub(finding: FindingRow): string {
+  return [finding.reason, `Rule ${finding.rule} v${finding.ruleVersion}`, finding.page === null ? null : `page ${finding.page}`]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/** Recovered findings show what came back. Every other finding shows the amount of its own step. */
+function findingAmount(finding: FindingRow): string | null {
+  if (finding.status === "Recovered" || finding.status === "Partially recovered") return formatMoneyList(finding.recovered);
+  if (finding.amount === null || finding.currency === null) return null;
+  return formatMoney(finding.amount, finding.currency);
+}
+
+function amountNote(finding: FindingRow): string | null {
+  if (finding.amountNote === "being_reviewed") return "Being reviewed";
+  if (finding.amountNote === "to_be_confirmed") return "Amount to be confirmed";
+  return null;
+}
+
+function findingCaption(finding: FindingRow): string {
+  const agreed = finding.amount === null || finding.currency === null ? null : formatMoney(finding.amount, finding.currency);
+  switch (finding.status) {
+    case "Validated":
+      return "Potential recovery. Nothing is counted as recovered until the recovery is confirmed.";
+    case "Approved":
+      return "This dispute is approved. We haven't sent it yet.";
+    case "Under dispute":
+      return "Sent to the carrier. We're waiting for their answer.";
+    case "Accepted":
+      return finding.recovered.length > 0
+        ? `The carrier agreed. ${formatMoneyList(finding.recovered)} recovered so far.`
+        : "The carrier agreed. Nothing has come back yet.";
+    case "Partially recovered":
+      return agreed === null ? "Part of the recovery is confirmed." : `Recovered so far, of ${agreed} agreed.`;
+    case "Recovered":
+      return "Recovery confirmed.";
+    case "Carrier declined":
+      return "The carrier declined this dispute.";
+    case "Closed":
+      return "This dispute is closed.";
+    default:
+      return "";
+  }
+}
+
+function standNote(invoice: InvoiceRow, hasFindings: boolean): string {
+  if (hasFindings && anyAboveZero(invoice.recovered)) return `Recovered on this invoice: ${formatMoneyList(invoice.recovered)}.`;
+  if (hasFindings) return "Each finding below shows its own step.";
+  if (invoice.status === "Received") return "We have this invoice and will check it soon.";
+  if (invoice.status === "Being checked") return "A person checks every invoice before anything shows here.";
+  return emptySub(invoice);
+}
+
+function emptyTitle(invoice: InvoiceRow): string {
+  if (invoice.status === "No issues found") return "No issues found";
+  if (invoice.status === "Received" || invoice.status === "Being checked") return "Nothing to show yet";
+  return "Nothing to dispute";
+}
+
+function emptySub(invoice: InvoiceRow): string {
+  switch (invoice.status) {
+    case "No issues found":
+      return "We checked this invoice and found nothing to dispute.";
+    case "Not pursued":
+      return "This biller is on your do-not-pursue list, so we don't dispute its invoices.";
+    case "Replaced":
+      return "A newer invoice replaced this one.";
+    case "Checked":
+      return "We checked this invoice. Nothing on it is ready to dispute.";
+    default:
+      return "Findings show here once our team has checked them.";
+  }
+}
+
+function formatShortDate(value: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value);
+  if (match === null) return value;
+  return `${MONTHS[Number(match[2]) - 1] ?? match[2]} ${Number(match[3])}`;
+}
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 function formatDate(value: string): string {
   const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value);
   if (match === null) return value;
-  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  const month = months[Number(match[2]) - 1] ?? match[2];
+  const month = MONTHS[Number(match[2]) - 1] ?? match[2];
   return `${month} ${Number(match[3])}, ${match[1]}`;
 }

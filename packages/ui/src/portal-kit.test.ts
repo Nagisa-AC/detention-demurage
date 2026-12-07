@@ -1,7 +1,9 @@
 import { createElement, type ReactElement, type AnchorHTMLAttributes } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { AmountRow } from "./amount-row";
 import { ButtonLink } from "./button-link";
+import { FactList } from "./fact-list";
 import type { LinkComponent } from "./link";
 import { SearchInput } from "./search-input";
 import { SegmentLinks } from "./segment-links";
@@ -114,5 +116,24 @@ describe("TableCard", () => {
   it("puts the head row above the table in one card", () => {
     const html = markup(createElement(TableCard, { head: "Filters", children: "Table here" }));
     expect(html).toBe('<section class="tableCard"><div class="tableCardHead">Filters</div>Table here</section>');
+  });
+});
+
+describe("FactList", () => {
+  it("draws each fact as a row header and its value", () => {
+    const html = markup(createElement(FactList, { label: "Read from this invoice", facts: [{ label: "Total", value: "$2,050.00" }] }));
+    expect(html).toBe('<table class="factList" aria-label="Read from this invoice"><tbody><tr><th scope="row">Total</th><td>$2,050.00</td></tr></tbody></table>');
+  });
+});
+
+describe("AmountRow", () => {
+  it("shows the amount on the right, or the note when there is no amount", () => {
+    const withAmount = markup(createElement(AmountRow, { title: "Free time", sub: "Rule R3 v2", amount: "$500.00" }));
+    expect(withAmount).toBe(
+      '<div class="amountRow"><div class="amountRowMain"><div class="amountRowTitle">Free time</div><div class="amountRowSub">Rule R3 v2</div></div><span class="amountRowAmount">$500.00</span></div>',
+    );
+    const withNote = markup(createElement(AmountRow, { title: "Free time", amount: null, amountNote: "Being reviewed" }));
+    expect(withNote).toContain('<span class="amountRowNote">Being reviewed</span>');
+    expect(withNote).not.toContain("amountRowAmount");
   });
 });

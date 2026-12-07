@@ -1,122 +1,201 @@
-import { withPortalQuery, type PortalCustomer, type PortalFinding, type PortalInvoice } from "portal";
+import {
+  isInvoiceId,
+  withPortalMoney,
+  withPortalQuery,
+  type PortalAccount,
+  type PortalInvoiceFinding,
+  type PortalInvoiceSummary,
+  type PortalMoney,
+} from "portal";
 
-export type Status = "Received" | "Being checked" | "Checked";
+/** Who billed the invoice, as the filter tabs on P05 group them. */
+export type BillerGroup = "carrier" | "terminal" | "trucker";
 
+/** One invoice as the portal shows it. Every amount is the database's two-decimal string. */
 export type InvoiceRow = {
+  id: string;
   invoiceNumber: string;
-  invoiceDate: string | null;
+  receivedOn: string;
   currency: string;
-  status: Status;
-  disputable: string | null;
+  status: string;
+  recovered: PortalMoney[];
+  approved: boolean;
+  invoiceDate: string | null;
+  fromName: string | null;
+  fromGroup: BillerGroup | null;
+  container: string | null;
+  billed: string | null;
+  chargedFrom: string | null;
+  chargedTo: string | null;
 };
 
-export type InvoiceDetail = {
-  invoice: InvoiceRow;
-  findings: { title: string; plainText: string }[];
-  reviewing: boolean;
+export type FindingRow = {
+  title: string;
+  rule: string;
+  ruleVersion: number;
+  reason: string;
+  page: number | null;
+  status: string;
+  amount: string | null;
+  amountNote: PortalInvoiceFinding["amount_note"];
+  currency: string | null;
+  recovered: PortalMoney[];
 };
+
+export type InvoiceDetail = { invoice: InvoiceRow; findings: FindingRow[] };
 
 export type HomeModel = {
   displayName: string | null;
   received: number;
   checking: number;
-  disputableLabel: string;
-  disputableNote: string;
+  recoveredLabel: string;
   recent: InvoiceRow[];
 };
 
-const STATUSES: readonly Status[] = ["Received", "Being checked", "Checked"];
+/** The labels a finding can carry, in the order a dispute moves. */
+export const FINDING_LABELS = [
+  "Validated",
+  "Approved",
+  "Under dispute",
+  "Carrier declined",
+  "Accepted",
+  "Partially recovered",
+  "Recovered",
+  "Closed",
+] as const;
 
-export function knownStatus(value: string): Status {
-  return STATUSES.find((status) => status === value) ?? "Being checked";
+export type StatusFilter = "findings" | "no-issues" | "in-progress";
+export type BillerFilter = BillerGroup;
+
+const STATUS_FILTERS: readonly StatusFilter[] = ["findings", "no-issues", "in-progress"];
+const BILLER_FILTERS: readonly BillerFilter[] = ["carrier", "terminal", "trucker"];
+
+export function isStatusFilter(value: string | undefined): value is StatusFilter {
+  return STATUS_FILTERS.some((filter) => filter === value);
 }
 
-export function isStatus(value: string | undefined): value is Status {
-  return STATUSES.some((status) => status === value);
+export function isBillerFilter(value: string | undefined): value is BillerFilter {
+  return BILLER_FILTERS.some((filter) => filter === value);
 }
 
-export async function loadHome(customer: PortalCustomer): Promise<HomeModel> {
-  const { invoices, profile } = await withPortalQuery(customer, async (views) => ({
-    invoices: await views.invoices(),
-    profile: await views.profile(),
+export function matchesStatus(row: InvoiceRow, filter: StatusFilter): boolean {
+  if (filter === "findings") return (FINDING_LABELS as readonly string[]).includes(row.status);
+  if (filter === "no-issues") return row.status === "No issues found";
+  return row.status === "Received" || row.status === "Being checked";
+}
+
+export async function loadHome(account: PortalAccount): Promise<HomeModel> {
+  const { invoices, totals } = await withPortalMoney(account, async (reads) => ({
+    invoices: await reads.invoices(),
+    totals: await reads.totals(),
   }));
+  const profile = await withPortalQuery(account.customer, (views) => views.profile());
   const rows = invoices.map(toRow);
-  const checking = rows.filter((row) => row.status === "Being checked").length;
-  const counted = rows.filter((row) => row.status === "Checked" && row.disputable !== null);
+  // Only ledger-confirmed recovery is totalled. Findings can overlap, so their amounts are never added up here.
+  const shown = totals.filter((total) => /[1-9]/.test(total.recovered));
   return {
     displayName: profile?.display_name ?? null,
     received: rows.length,
-    checking,
-    disputableLabel: sumLabel(counted),
-    disputableNote: counted.length === 1 ? "across 1 invoice" : `across ${counted.length} invoices`,
-    recent: [...rows].sort(byDate).slice(0, 6),
+    checking: rows.filter((row) => row.status === "Being checked").length,
+    recoveredLabel: shown.length === 0 ? formatMoney("0.00", "USD") : shown.map((total) => formatMoney(total.recovered, total.currency)).join(" · "),
+    recent: rows.slice(0, 6),
   };
 }
 
 export async function loadInvoiceList(
-  customer: PortalCustomer,
+  account: PortalAccount,
   search: string,
-  status: Status | null,
+  status: StatusFilter | null,
+  biller: BillerFilter | null,
 ): Promise<{ rows: InvoiceRow[]; total: number }> {
-  const invoices = await withPortalQuery(customer, (views) => views.invoices());
-  const rows = invoices.map(toRow);
+  const rows = (await withPortalMoney(account, (reads) => reads.invoices())).map(toRow);
   const needle = search.trim().toLowerCase();
   const filtered = rows.filter((row) => {
-    if (status !== null && row.status !== status) return false;
-    if (needle !== "" && !row.invoiceNumber.toLowerCase().includes(needle)) return false;
+    if (status !== null && !matchesStatus(row, status)) return false;
+    if (biller !== null && row.fromGroup !== biller) return false;
+    if (needle !== "" && !row.invoiceNumber.toLowerCase().includes(needle) && !(row.container ?? "").toLowerCase().includes(needle)) return false;
     return true;
   });
   return { rows: filtered, total: rows.length };
 }
 
-export async function loadInvoice(customer: PortalCustomer, invoiceNumber: string): Promise<InvoiceDetail | null> {
-  const { invoices, findings } = await withPortalQuery(customer, async (views) => ({
-    invoices: await views.invoices(),
-    findings: await views.findings(),
-  }));
-  const invoice = invoices.map(toRow).find((row) => row.invoiceNumber === invoiceNumber);
-  if (invoice === undefined) return null;
-  const checked = invoice.status === "Checked";
-  return {
-    invoice,
-    findings: checked ? findings.filter((finding) => finding.invoice_number === invoice.invoiceNumber).map(toFinding) : [],
-    reviewing: invoice.status === "Being checked",
-  };
-}
-
-function toRow(invoice: PortalInvoice): InvoiceRow {
-  return {
-    invoiceNumber: invoice.invoice_number,
-    invoiceDate: invoice.invoice_date,
-    currency: invoice.currency,
-    status: knownStatus(invoice.status),
-    disputable: invoice.status === "Checked" ? invoice.disputable : null,
-  };
-}
-
-function toFinding(finding: PortalFinding): { title: string; plainText: string } {
-  return { title: finding.title, plainText: finding.plain_text };
-}
-
-function byDate(left: InvoiceRow, right: InvoiceRow): number {
-  const a = left.invoiceDate ?? "";
-  const b = right.invoiceDate ?? "";
-  if (a !== b) return a < b ? 1 : -1;
-  return left.invoiceNumber < right.invoiceNumber ? -1 : 1;
-}
-
-function sumLabel(rows: InvoiceRow[]): string {
-  const totals = new Map<string, number>();
-  for (const row of rows) {
-    if (row.disputable === null) continue;
-    const cents = toCents(row.disputable);
-    if (cents === null) continue;
-    totals.set(row.currency, (totals.get(row.currency) ?? 0) + cents);
+/**
+ * The invoice at /invoices/<id>. An older link by invoice number redirects to the id, when exactly one
+ * of the customer's invoices has that number.
+ */
+export async function loadInvoice(
+  account: PortalAccount,
+  param: string,
+): Promise<{ kind: "detail"; detail: InvoiceDetail } | { kind: "redirect"; to: string } | null> {
+  if (!isInvoiceId(param)) {
+    const matches = (await withPortalMoney(account, (reads) => reads.invoices())).filter((row) => row.invoice_number === param);
+    const only = matches.length === 1 ? matches[0] : undefined;
+    return only === undefined ? null : { kind: "redirect", to: invoiceHref(only.invoice_id) };
   }
-  if (totals.size === 0) return formatMoney("0.00", "USD");
-  return [...totals.entries()].map(([currency, cents]) => formatMoney(fromCents(cents), currency)).join(" · ");
+  const found = await withPortalMoney(account, async (reads) => {
+    const invoice = await reads.invoice(param);
+    return invoice === null ? null : { invoice, findings: await reads.findings(param) };
+  });
+  if (found === null) return null;
+  return { kind: "detail", detail: { invoice: toRow(found.invoice), findings: found.findings.map(toFinding) } };
 }
 
+export function invoiceHref(id: string): string {
+  return `/invoices/${encodeURIComponent(id)}`;
+}
+
+function toRow(invoice: PortalInvoiceSummary): InvoiceRow {
+  return {
+    id: invoice.invoice_id,
+    invoiceNumber: invoice.invoice_number,
+    receivedOn: invoice.received_on,
+    currency: invoice.currency,
+    status: invoice.status,
+    recovered: moneyList(invoice.recovered),
+    approved: invoice.approved,
+    invoiceDate: invoice.invoice_date,
+    fromName: invoice.from_name,
+    fromGroup: billerGroup(invoice.from_kind),
+    container: invoice.container,
+    billed: invoice.billed,
+    chargedFrom: invoice.charged_from,
+    chargedTo: invoice.charged_to,
+  };
+}
+
+function toFinding(finding: PortalInvoiceFinding): FindingRow {
+  return {
+    title: finding.title,
+    rule: finding.rule,
+    ruleVersion: finding.rule_version,
+    reason: finding.reason.replace(/\s+/g, " ").trim(),
+    page: finding.page,
+    status: finding.status,
+    amount: finding.amount,
+    amountNote: finding.amount_note,
+    currency: finding.currency,
+    recovered: moneyList(finding.recovered),
+  };
+}
+
+function billerGroup(kind: string | null): BillerGroup | null {
+  if (kind === "ocean_carrier" || kind === "nvocc") return "carrier";
+  if (kind === "terminal") return "terminal";
+  if (kind === "trucker") return "trucker";
+  return null;
+}
+
+/** Keeps only well-formed entries. The database writes amounts as strings, so nothing is parsed as a number. */
+function moneyList(value: unknown): PortalMoney[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item: unknown) => {
+    if (typeof item !== "object" || item === null) return [];
+    const { currency, amount } = item as Record<string, unknown>;
+    return typeof currency === "string" && typeof amount === "string" ? [{ currency, amount }] : [];
+  });
+}
+
+/** Formats a decimal string for display. It adds separators and a symbol; it never does arithmetic. */
 export function formatMoney(amount: string, currency: string): string {
   const negative = amount.startsWith("-");
   const body = negative ? amount.slice(1) : amount;
@@ -128,17 +207,12 @@ export function formatMoney(amount: string, currency: string): string {
   return `${negative ? "-" : ""}${prefix}${whole}.${cents}`;
 }
 
-function toCents(amount: string): number | null {
-  const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(amount);
-  if (match === null) return null;
-  const whole = Number(match[1]);
-  const cents = Number((match[2] ?? "").padEnd(2, "0") || "0");
-  if (!Number.isSafeInteger(whole) || !Number.isSafeInteger(cents)) return null;
-  return whole * 100 + cents;
+/** Each currency's amount, joined: "$90.00 · EUR 15.00". */
+export function formatMoneyList(list: readonly PortalMoney[]): string {
+  return list.map((item) => formatMoney(item.amount, item.currency)).join(" · ");
 }
 
-function fromCents(cents: number): string {
-  const whole = Math.floor(cents / 100);
-  const fraction = String(cents % 100).padStart(2, "0");
-  return `${whole}.${fraction}`;
+/** True when any entry is above zero, read from the string. */
+export function anyAboveZero(list: readonly PortalMoney[]): boolean {
+  return list.some((item) => !item.amount.startsWith("-") && /[1-9]/.test(item.amount));
 }

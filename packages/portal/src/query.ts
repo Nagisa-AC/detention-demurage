@@ -115,6 +115,100 @@ export async function withPortalQuery<T>(customer: PortalCustomer, run: (views: 
   });
 }
 
+/** An amount as the database wrote it: a two-decimal string, never a float. */
+export type PortalMoney = { currency: string; amount: string };
+
+/** One invoice from portal_invoices. Values read from the invoice are null until it is approved. */
+export type PortalInvoiceSummary = {
+  invoice_id: string;
+  invoice_number: string;
+  received_on: string;
+  currency: string;
+  status: string;
+  recovered: PortalMoney[];
+  approved: boolean;
+  invoice_date: string | null;
+  from_name: string | null;
+  from_kind: string | null;
+  container: string | null;
+  billed: string | null;
+  charged_from: string | null;
+  charged_to: string | null;
+};
+
+/** One finding from portal_invoice_findings. amount is null when amount_note says why. */
+export type PortalInvoiceFinding = {
+  title: string;
+  rule: string;
+  rule_version: number;
+  reason: string;
+  page: number | null;
+  status: string;
+  amount: string | null;
+  amount_note: "being_reviewed" | "to_be_confirmed" | null;
+  currency: string | null;
+  recovered: PortalMoney[];
+};
+
+export type PortalTotals = { currency: string; recovered: string };
+
+/** Money statuses for the signed-in account. Every call passes the verified sub, and the database checks it again. */
+export type PortalMoneyReads = {
+  invoices(): Promise<PortalInvoiceSummary[]>;
+  /** Null when the id is not one of this customer's invoices. */
+  invoice(invoiceId: string): Promise<PortalInvoiceSummary | null>;
+  findings(invoiceId: string): Promise<PortalInvoiceFinding[]>;
+  totals(): Promise<PortalTotals[]>;
+};
+
+const INVOICE_COLUMNS = `invoice_id::text AS invoice_id, invoice_number, received_on::text AS received_on, currency, status,
+  recovered, approved IS TRUE AS approved, invoice_date::text AS invoice_date, from_name, from_kind, container,
+  billed::text AS billed, charged_from::text AS charged_from, charged_to::text AS charged_to`;
+
+const INVOICE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** True for a string shaped like an invoice id. Anything else is never sent to the database. */
+export function isInvoiceId(value: string): boolean {
+  return INVOICE_ID.test(value);
+}
+
+export async function withPortalMoney<T>(account: PortalAccount, run: (reads: PortalMoneyReads) => Promise<T>): Promise<T> {
+  const sub = account.sub;
+  if (typeof sub !== "string" || sub.trim() === "" || sub.length > 256) throw new Error("The portal session has no sub.");
+  return inPortalTransaction(account.customer, async (client) => {
+    const reads: PortalMoneyReads = {
+      invoices: async () =>
+        (await client.query<PortalInvoiceSummary>(`SELECT ${INVOICE_COLUMNS} FROM portal_invoices($1)`, [sub])).rows,
+      invoice: async (invoiceId) => {
+        if (!isInvoiceId(invoiceId)) return null;
+        const result = await client.query<PortalInvoiceSummary>(`SELECT ${INVOICE_COLUMNS} FROM portal_invoices($1, $2::uuid)`, [
+          sub,
+          invoiceId,
+        ]);
+        return result.rows.length === 1 ? (result.rows[0] ?? null) : null;
+      },
+      findings: async (invoiceId) => {
+        if (!isInvoiceId(invoiceId)) return [];
+        return (
+          await client.query<PortalInvoiceFinding>(
+            `SELECT title, rule, rule_version, reason, page, status, amount::text AS amount, amount_note, currency, recovered
+             FROM portal_invoice_findings($1, $2::uuid)`,
+            [sub, invoiceId],
+          )
+        ).rows;
+      },
+      totals: async () =>
+        (
+          await client.query<PortalTotals>(
+            `SELECT currency, recovered::text AS recovered FROM portal_money_totals($1)`,
+            [sub],
+          )
+        ).rows,
+    };
+    return run(reads);
+  });
+}
+
 /** Uploads for the signed-in account. Same dd_portal connection and customer setting as withPortalQuery. */
 export async function withPortalUploads<T>(account: PortalAccount, run: (uploads: PortalUploads) => Promise<T>): Promise<T> {
   const sub = account.sub;

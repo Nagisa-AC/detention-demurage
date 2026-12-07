@@ -159,7 +159,25 @@ describe("back links", () => {
   it("points invoice detail back to the invoices list, with the breadcrumb, and drops the old button", () => {
     const page = html(
       createElement(InvoiceDetailView, {
-        detail: { invoice: { invoiceNumber: "SYN-1005", invoiceDate: "2026-02-25", currency: "USD", status: "Received", disputable: null }, reviewing: false, findings: [] },
+        detail: {
+          invoice: {
+            id: "5f0c2a8e-1b7d-4c39-9a51-0d6f3e2b7c11",
+            invoiceNumber: "SYN-1005",
+            receivedOn: "2026-02-25",
+            currency: "USD",
+            status: "Received",
+            recovered: [],
+            approved: false,
+            invoiceDate: null,
+            fromName: null,
+            fromGroup: null,
+            container: null,
+            billed: null,
+            chargedFrom: null,
+            chargedTo: null,
+          },
+          findings: [],
+        },
       }),
     );
     expect(links(page)).toEqual([
