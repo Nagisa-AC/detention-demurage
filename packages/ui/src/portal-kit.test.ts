@@ -6,6 +6,7 @@ import { ButtonLink } from "./button-link";
 import { FactList } from "./fact-list";
 import type { LinkComponent } from "./link";
 import { SearchInput } from "./search-input";
+import { SettingsList, SettingsRow } from "./settings-list";
 import { SegmentLinks } from "./segment-links";
 import { SplitScreen } from "./split-screen";
 import { StatusDot } from "./status-dot";
@@ -135,5 +136,24 @@ describe("AmountRow", () => {
     const withNote = markup(createElement(AmountRow, { title: "Free time", amount: null, amountNote: "Being reviewed" }));
     expect(withNote).toContain('<span class="amountRowNote">Being reviewed</span>');
     expect(withNote).not.toContain("amountRowAmount");
+  });
+});
+
+describe("SettingsList", () => {
+  it("draws each setting as a named row with its value and an optional action", () => {
+    const html = markup(
+      createElement(
+        SettingsList,
+        { "aria-label": "Account settings" },
+        createElement(SettingsRow, { label: "Company", children: "Harbor Home Goods" }),
+        createElement(SettingsRow, { label: "People", action: createElement("button", { type: "button" }, "Manage"), children: "Dana" }),
+      ),
+    );
+    expect(html).toBe(
+      '<section aria-label="Account settings" class="settingsList">' +
+        '<div class="settingsRow"><h2 class="settingsLabel">Company</h2><div class="settingsValue">Harbor Home Goods</div></div>' +
+        '<div class="settingsRow"><h2 class="settingsLabel">People</h2><div class="settingsValue">Dana</div><div class="settingsAction"><button type="button">Manage</button></div></div>' +
+        "</section>",
+    );
   });
 });
