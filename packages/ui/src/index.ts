@@ -20,6 +20,7 @@ export { Notice, type NoticeProps, type NoticeTone } from "./notice";
 export { PageTitle, type PageTitleProps } from "./page-title";
 export { Panel } from "./panel";
 export { SplitScreen } from "./split-screen";
+export { SettingsList, SettingsRow, type SettingsRowProps } from "./settings-list";
 export { SearchInput, type SearchInputProps } from "./search-input";
 export { Segmented, type SegmentedProps } from "./segmented";
 export { SegmentLinks, type SegmentLink } from "./segment-links";
