@@ -1,5 +1,6 @@
 import { Client } from "pg";
 import { isPortalCustomer, resolvePortalCustomer, type PortalAccount, type PortalCustomer } from "./customer";
+import { buildOverview, type OverviewInvoiceRow, type OverviewMoney, type PortalOverview } from "./overview";
 import { verifyPortalIdToken } from "./verify";
 
 export type PortalInvoice = {
@@ -134,6 +135,8 @@ export type PortalInvoiceSummary = {
   billed: string | null;
   charged_from: string | null;
   charged_to: string | null;
+  /** The reason staff recorded while the invoice is set aside (status Not audited). Null otherwise. */
+  aside_reason: string | null;
 };
 
 /** One finding from portal_invoice_findings. amount is null when amount_note says why. */
@@ -163,7 +166,7 @@ export type PortalMoneyReads = {
 
 const INVOICE_COLUMNS = `invoice_id::text AS invoice_id, invoice_number, received_on::text AS received_on, currency, status,
   recovered, approved IS TRUE AS approved, invoice_date::text AS invoice_date, from_name, from_kind, container,
-  billed::text AS billed, charged_from::text AS charged_from, charged_to::text AS charged_to`;
+  billed::text AS billed, charged_from::text AS charged_from, charged_to::text AS charged_to, aside_reason`;
 
 const INVOICE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -209,6 +212,34 @@ export async function withPortalMoney<T>(account: PortalAccount, run: (reads: Po
   });
 }
 
+/**
+ * The Overview for the signed-in account. Every input is read in one REPEATABLE READ, read-only
+ * transaction, so a review edit that commits meanwhile cannot mix revisions. The calculation runs here,
+ * on the server; only its totals leave this function.
+ */
+export async function loadPortalOverview(account: PortalAccount): Promise<PortalOverview> {
+  const sub = account.sub;
+  if (typeof sub !== "string" || sub.trim() === "" || sub.length > 256) throw new Error("The portal session has no sub.");
+  return inPortalTransaction(
+    account.customer,
+    async (client) => {
+      const rows = (
+        await client.query<OverviewInvoiceRow>(
+          `SELECT invoice_id::text AS invoice_id, currency, received_on::text AS received_on, status, stage, biller_kind,
+                  billed::text AS billed, review_revision, total_due, lines, findings
+           FROM portal_overview($1)`,
+          [sub],
+        )
+      ).rows;
+      const realized = (
+        await client.query<OverviewMoney>(`SELECT currency, recovered::text AS amount FROM portal_money_totals($1)`, [sub])
+      ).rows;
+      return buildOverview(rows, realized);
+    },
+    "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
+  );
+}
+
 /** Uploads for the signed-in account. Same dd_portal connection and customer setting as withPortalQuery. */
 export async function withPortalUploads<T>(account: PortalAccount, run: (uploads: PortalUploads) => Promise<T>): Promise<T> {
   const sub = account.sub;
@@ -249,12 +280,16 @@ export async function withPortalUploads<T>(account: PortalAccount, run: (uploads
   });
 }
 
-async function inPortalTransaction<T>(customer: PortalCustomer, run: (client: Client) => Promise<T>): Promise<T> {
+async function inPortalTransaction<T>(
+  customer: PortalCustomer,
+  run: (client: Client) => Promise<T>,
+  begin: "BEGIN" | "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY" = "BEGIN",
+): Promise<T> {
   if (!isPortalCustomer(customer)) throw new Error("The customer comes from the verified portal session.");
   const client = portalClient();
   await client.connect();
   try {
-    await client.query("BEGIN");
+    await client.query(begin);
     await client.query("SELECT set_config('app.customer_id', $1, true)", [customer.customerId]);
     const result = await run(client);
     await client.query("COMMIT");

@@ -3,10 +3,18 @@ import type { ContractCatalog } from "../contracts.js";
 import { billingPartyListed, type CustomerConfig } from "../config.js";
 import { ELEMENT_KEYS, type ElementKey } from "../elements.js";
 import { isUnreadable, parseDate, type DayConvention } from "../normalize/dates.js";
-import { parseMoney } from "../normalize/money.js";
 import { forRules, type Movement } from "../presence.js";
 import { isConfirmedAbsent, type ConfirmedAbsent } from "../review.js";
 import type { ElementValue, Finding } from "../schema.js";
+import {
+  amountOf,
+  classifyPrintedTotal,
+  counted,
+  isTotal,
+  minDecimal,
+  nonnegativePrinted,
+  nonnegativeSum,
+} from "./counted.js";
 import { arithmetic, type ArithmeticInvoice, type ArithmeticResult } from "./arithmetic.js";
 import { duplicates, type DuplicateInvoice, type DuplicateNeedsInfo, type ReissueLink } from "./duplicates.js";
 import { OSRA_2022_ELEMENTS, part541Elements, type ListedElement } from "./elementLists.js";
@@ -619,58 +627,8 @@ function r5Outcome(
   return { rule: "R5", outcome: "none" };
 }
 
-/**
- * R4's excess and R5's days are different dollars. R3 is computed from the printed sum, so it already
- * contains the excess and may contain the same days as R5. The total keeps the larger of those two views.
- * R1 and R2 claim the whole printed total, so they do not add on top of the line count.
- * R3 emits at most one finding per invoice, so this reduction does not depend on finding order.
- * A valid printed total caps the result. Any other total, including a confirmed absence, contributes nothing.
- */
-export function counted(invoice: RunInvoice, findings: readonly Finding[]): Decimal {
-  const r3 = findings.filter((finding) => finding.rule === "R3");
-  const r4Line = findings.filter((finding) => finding.rule === "R4" && !isTotal(finding));
-  const r4Total = findings.filter((finding) => finding.rule === "R4" && isTotal(finding));
-  const r5 = findings.filter((finding) => finding.rule === "R5");
-  const used = new Set<Finding>();
-  let lines = zero;
-
-  for (const finding of r3) {
-    const ids = new Set(finding.line_ids);
-    const lineFindings = [...r4Line, ...r5].filter((item) => !used.has(item) && overlaps(item, ids));
-    for (const item of lineFindings) used.add(item);
-    const lineSum = sumAmounts(lineFindings);
-    let group = maxDecimal(amountOf(finding), lineSum);
-    if (ids.size > 0) {
-      const printed = printedSum(invoice, [...ids]);
-      if (printed === null) continue;
-      group = minDecimal(group, printed);
-    }
-    lines = lines.plus(group);
-  }
-
-  const extras = new Map<string, Decimal>();
-  for (const finding of [...r4Line, ...r5]) {
-    if (used.has(finding)) continue;
-    const lineId = finding.line_ids[0];
-    if (lineId === undefined) continue;
-    extras.set(lineId, (extras.get(lineId) ?? zero).plus(amountOf(finding)));
-  }
-  for (const [lineId, amount] of extras) {
-    const printed = nonnegativePrinted(invoice, lineId);
-    if (printed === null) continue;
-    lines = lines.plus(minDecimal(amount, printed));
-  }
-  lines = lines.plus(sumAmounts(r4Total));
-
-  const whole = maxDecimal(
-    sumAmounts(findings.filter((finding) => finding.rule === "R1")),
-    sumAmounts(findings.filter((finding) => finding.rule === "R2")),
-  );
-  const raw = maxDecimal(maxDecimal(whole, lines), zero);
-  const total = classifyPrintedTotal(invoice);
-  if (total.kind !== "valid") return zero;
-  return minDecimal(raw, total.amount);
-}
+export { classifyPrintedTotal, counted } from "./counted.js";
+export type { CountedFinding, CountedInvoice } from "./counted.js";
 
 /** Keep findings that fit their ceilings. A finding that cannot be capped is a visible hold, including a manual one. */
 export function capFindings(
@@ -743,76 +701,6 @@ function findingShape(finding: Finding): "invoice" | "line" | "group" {
   if (finding.rule === "R1" || finding.rule === "R2" || isTotal(finding)) return "invoice";
   if (finding.line_ids.length > 1) return "group";
   return "line";
-}
-
-type PrintedTotal =
-  | { kind: "valid"; amount: Decimal }
-  | { kind: "confirmed_absent" }
-  | { kind: "unreadable" }
-  | { kind: "negative" }
-  | { kind: "unresolved" };
-
-/** An unreadable total is never reported as confirmed absent. */
-export function classifyPrintedTotal(invoice: RunInvoice): PrintedTotal {
-  const view = forRules(invoice.elements.total_due);
-  if (view.state === "unreadable") return { kind: "unreadable" };
-  if (isConfirmedAbsent(view)) return { kind: "confirmed_absent" };
-  if (view.state !== "present") return { kind: "unresolved" };
-  const parsed = parseMoney(view.value ?? view.text);
-  if ("status" in parsed) return { kind: "unreadable" };
-  if (parsed.currency !== null && parsed.currency !== invoice.currency) return { kind: "unresolved" };
-  if (parsed.amount.lessThan(0)) return { kind: "negative" };
-  return { kind: "valid", amount: parsed.amount };
-}
-
-function isTotal(finding: Finding): boolean {
-  return finding.evidence.some((item) => item.field === "total_due");
-}
-
-function overlaps(finding: Finding, ids: ReadonlySet<string>): boolean {
-  return finding.line_ids.some((id) => ids.has(id));
-}
-
-function sumAmounts(findings: readonly Finding[]): Decimal {
-  let sum = zero;
-  for (const finding of findings) sum = sum.plus(amountOf(finding));
-  return sum;
-}
-
-function amountOf(finding: Finding): Decimal {
-  return new Decimal(finding.disputable_amount);
-}
-
-function printedSum(invoice: RunInvoice, ids: readonly string[]): Decimal | null {
-  return nonnegativeSum(invoice, ids);
-}
-
-function nonnegativeSum(invoice: RunInvoice, ids: readonly string[]): Decimal | null {
-  let sum = zero;
-  for (const id of ids) {
-    const printed = nonnegativePrinted(invoice, id);
-    if (printed === null) return null;
-    sum = sum.plus(printed);
-  }
-  return sum;
-}
-
-function nonnegativePrinted(invoice: RunInvoice, id: string): Decimal | null {
-  const line = invoice.lines.find((item) => item.id === id);
-  if (line === undefined) return null;
-  const parsed = parseMoney(line.amount);
-  if ("status" in parsed) return null;
-  if (parsed.currency !== null && parsed.currency !== invoice.currency) return null;
-  if (parsed.amount.lessThan(0)) return null;
-  return parsed.amount;
-}
-
-function minDecimal(left: Decimal, right: Decimal): Decimal {
-  return left.comparedTo(right) <= 0 ? left : right;
-}
-
-function maxDecimal(left: Decimal, right: Decimal): Decimal {
-  return left.comparedTo(right) >= 0 ? left : right;
 }
 
 function stamp(finding: Finding, ruleSet: RuleSetId): Finding {

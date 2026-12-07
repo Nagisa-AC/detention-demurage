@@ -10,8 +10,6 @@ import {
   PageTitle,
   SearchInput,
   SegmentLinks,
-  StatTile,
-  StatTiles,
   StatusDot,
   Steps,
   Table,
@@ -21,34 +19,10 @@ import {
   type Fact,
   type Step,
 } from "ui";
-import type { BillerFilter, FindingRow, HomeModel, InvoiceDetail, InvoiceRow, StatusFilter } from "./model";
+import type { BillerFilter, FindingRow, InvoiceDetail, InvoiceRow, StatusFilter } from "./model";
 import { anyAboveZero, formatMoney, formatMoneyList, invoiceHref } from "./model";
 import { ReportViewer } from "./report-viewer";
 import { reportHref, reportPageHref, type ReportRow } from "./reports";
-
-export function HomeView({ model }: { model: HomeModel }) {
-  return (
-    <div className="stack">
-      <PageTitle
-        eyebrow={model.displayName === null || model.displayName === "" ? "Overview" : `Overview · ${model.displayName}`}
-        title="Welcome back"
-        meta="Here's where your container fee invoices stand."
-      />
-      <StatTiles>
-        <StatTile label="Invoices received" value={model.received} sub="in your account" />
-        <StatTile label="Being checked" value={model.checking} sub="usually 2–3 business days" />
-        <StatTile label="Recovered" value={model.recoveredLabel} sub="confirmed so far" />
-      </StatTiles>
-      <section>
-        <div className="section-head">
-          <h2>Recent invoices</h2>
-          <a href="/invoices">All invoices</a>
-        </div>
-        <InvoiceTable label="Recent invoices" rows={model.recent} empty="No invoices yet." />
-      </section>
-    </div>
-  );
-}
 
 const statusFilters: readonly { value: StatusFilter | null; label: string }[] = [
   { value: null, label: "Any status" },
@@ -146,7 +120,7 @@ export function InvoiceDetailView({ detail }: { detail: InvoiceDetail }) {
       <div className="detail-grid">
         <ListPanel title="Where this invoice stands" side={shown.label}>
           <div className="box-body">
-            <Steps label="Invoice progress" steps={progress(invoice, findings.length > 0)} />
+            {invoice.status === NOT_AUDITED ? null : <Steps label="Invoice progress" steps={progress(invoice, findings.length > 0)} />}
             <p className="stand-note">{standNote(invoice, findings.length > 0)}</p>
             <p className="stand-note">The PDF download is coming soon.</p>
           </div>
@@ -341,7 +315,12 @@ const invoiceColumns: readonly Column<InvoiceRow>[] = [
     header: "Status",
     cell: (row) => {
       const shown = invoiceStatus(row);
-      return <StatusDot tone={shown.tone}>{shown.label}</StatusDot>;
+      return (
+        <>
+          <StatusDot tone={shown.tone}>{shown.label}</StatusDot>
+          {row.status === NOT_AUDITED && row.asideReason !== null ? <div className="aside-reason">{row.asideReason}</div> : null}
+        </>
+      );
     },
   },
 ];
@@ -458,7 +437,11 @@ function findingCaption(finding: FindingRow): string {
   }
 }
 
+/** A set-aside invoice. Never No issues found, and never in a total. */
+const NOT_AUDITED = "Not audited";
+
 function standNote(invoice: InvoiceRow, hasFindings: boolean): string {
+  if (invoice.status === NOT_AUDITED) return notAuditedText(invoice);
   if (hasFindings && anyAboveZero(invoice.recovered)) return `Recovered on this invoice: ${formatMoneyList(invoice.recovered)}.`;
   if (hasFindings) return "Each finding below shows its own step.";
   if (invoice.status === "Received") return "We have this invoice and will check it soon.";
@@ -466,7 +449,15 @@ function standNote(invoice: InvoiceRow, hasFindings: boolean): string {
   return emptySub(invoice);
 }
 
+function notAuditedText(invoice: InvoiceRow): string {
+  const reason = invoice.asideReason?.trim() ?? "";
+  return reason === ""
+    ? "We couldn't audit this invoice, so it isn't counted in any total."
+    : `We couldn't audit this invoice, so it isn't counted in any total. Reason: ${reason}`;
+}
+
 function emptyTitle(invoice: InvoiceRow): string {
+  if (invoice.status === NOT_AUDITED) return NOT_AUDITED;
   if (invoice.status === "No issues found") return "No issues found";
   if (invoice.status === "Received" || invoice.status === "Being checked") return "Nothing to show yet";
   return "Nothing to dispute";
@@ -474,6 +465,8 @@ function emptyTitle(invoice: InvoiceRow): string {
 
 function emptySub(invoice: InvoiceRow): string {
   switch (invoice.status) {
+    case NOT_AUDITED:
+      return notAuditedText(invoice);
     case "No issues found":
       return "We checked this invoice and found nothing to dispute.";
     case "Not pursued":

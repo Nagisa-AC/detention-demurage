@@ -16,6 +16,7 @@ export type { LinkComponent, LinkComponentProps } from "./link";
 export { ListPanel, type ListPanelProps } from "./list-panel";
 export { Logo } from "./logo";
 export { Money } from "./money";
+export { MoneyBars, type MoneyBar, type MoneyBarTone } from "./money-bars";
 export { Notice, type NoticeProps, type NoticeTone } from "./notice";
 export { PageTitle, type PageTitleProps } from "./page-title";
 export { Panel } from "./panel";

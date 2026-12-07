@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 import type { FindingRow, InvoiceRow } from "./model";
 import { reportHref } from "./reports";
 import { NAV, navLinks } from "./shell";
-import { HomeView, InvoiceDetailView, invoicesHref, InvoiceListView, invoiceStatus, progress, ReportListView } from "./views";
+import { InvoiceDetailView, invoicesHref, InvoiceListView, invoiceStatus, progress, ReportListView } from "./views";
 
 const src = path.resolve(path.dirname(fileURLToPath(import.meta.url)));
 
@@ -32,6 +32,7 @@ const base: InvoiceRow = {
   billed: "2050.00",
   chargedFrom: "2026-02-13",
   chargedTo: "2026-02-20",
+  asideReason: null,
 };
 
 const unapproved = { approved: false, invoiceDate: null, fromName: null, fromGroup: null, container: null, billed: null, chargedFrom: null, chargedTo: null } as const;
@@ -276,27 +277,23 @@ describe("invoice pages", () => {
     expect(page).toContain("Nothing to show yet");
   });
 
+  it("shows a set-aside invoice as Not audited with its reason, in the list and on its page", () => {
+    const aside: InvoiceRow = { ...base, ...unapproved, status: "Not audited", asideReason: "Pages 2 and 3 are unreadable." };
+    const list = html(createElement(InvoiceListView, { rows: [aside], total: 1, filters: { search: "", status: null, biller: null } }));
+    expect(list).toContain("Not audited");
+    expect(list).toContain("Pages 2 and 3 are unreadable.");
+    const page = html(createElement(InvoiceDetailView, { detail: { invoice: aside, findings: [] } }));
+    expect(page).toContain("We couldn&#x27;t audit this invoice, so it isn&#x27;t counted in any total. Reason: Pages 2 and 3 are unreadable.");
+    expect(page).not.toContain("No issues found");
+    expect(page).not.toContain("Invoice progress");
+  });
+
   it("tells No issues found apart from do not pursue", () => {
     const clean = html(createElement(InvoiceDetailView, { detail: { invoice: { ...base, status: "No issues found" }, findings: [] } }));
     expect(clean).toContain("We checked this invoice and found nothing to dispute.");
     const refused = html(createElement(InvoiceDetailView, { detail: { invoice: { ...base, status: "Not pursued" }, findings: [] } }));
     expect(refused).toContain("do-not-pursue list");
     expect(refused).not.toContain("found nothing to dispute");
-  });
-});
-
-describe("overview", () => {
-  it("shows the three counts and the recent invoices", () => {
-    const page = html(createElement(HomeView, {
-      model: { displayName: "Harbor Home Goods", received: 4, checking: 1, recoveredLabel: "$300.00", recent: rows },
-    }));
-    expect(page).toContain("Overview · Harbor Home Goods");
-    for (const label of ["Invoices received", "Being checked", "Recovered"]) expect(page).toContain(label);
-    expect(page).toContain("$300.00");
-    expect(page).not.toContain("Disputable");
-    expect(page).not.toMatch(/across \d+ invoices?/);
-    expect(page).toContain(`href="/invoices/${base.id}"`);
-    expect(page).toContain("Validated");
   });
 });
 
