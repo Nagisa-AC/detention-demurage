@@ -1,6 +1,6 @@
-import { realizedNet, reversalRoom } from "dd-core";
 import type { FindingDetail } from "../../../findings-data";
 import { formatAmount } from "../../../review-format";
+import { recoveredState } from "../../../recovered-state";
 
 /** Statuses where the finding's time limit no longer matters: the header names the status instead. */
 const SETTLED: Record<string, string> = { accepted: "Accepted", realized: "Realized", dropped: "Dropped" };
@@ -14,15 +14,13 @@ export function findingHeader(finding: FindingDetail, differs: boolean): { badge
   const view = finding.authorization;
   const status = view?.status ?? null;
   const settled = status === null ? null : (SETTLED[status] ?? null);
-  if (view !== null && (status === "realized" || view.ledger.length > 0)) {
-    const recovered = realizedNet(view.ledger);
-    const agreed = view.reply?.agreedAmount ?? null;
-    const currency = view.reply?.agreedCurrency ?? view.ledger[0]?.currency ?? finding.currency;
-    const partial = agreed !== null && reversalRoom(agreed, [recovered]) !== "0.00";
+  const money = recoveredState(view, finding.currency);
+  if (money !== null) {
     return {
-      badge: partial
-        ? `${formatAmount(recovered)} of ${formatAmount(agreed)} ${currency} recovered`
-        : `${formatAmount(recovered)} ${currency} recovered`,
+      badge:
+        money.partial && money.agreed !== null
+          ? `${formatAmount(money.recovered)} of ${formatAmount(money.agreed)} ${money.currency} recovered`
+          : `${formatAmount(money.recovered)} ${money.currency} recovered`,
       tone: "good",
       settled,
     };

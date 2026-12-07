@@ -19,10 +19,20 @@ const stateText: Record<StepState, string> = {
 /**
  * Numbered progress steps with a bar under each, drawn as on P02. A finished step shows a check,
  * the current one is navy, later ones are quiet. The steps stack on a narrow screen.
+ * `layout="list"` draws them one per line, as the case steps on I09.
  */
-export function Steps({ label, steps }: { label: string; steps: readonly Step[] }) {
+export function Steps({
+  label,
+  steps,
+  layout = "row",
+}: {
+  label: string;
+  steps: readonly Step[];
+  /** "row" is P02's bar of steps. "list" stacks them in a side panel with no bars, drawn as the case steps on I09. */
+  layout?: "row" | "list";
+}) {
   return (
-    <ol className={styles.steps} aria-label={label}>
+    <ol className={layout === "list" ? `${styles.steps} ${styles.stepsList}` : styles.steps} aria-label={label}>
       {steps.map((step, index) => (
         <li
           key={step.label}

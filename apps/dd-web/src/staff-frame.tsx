@@ -7,12 +7,13 @@ import type { ThemeName } from "./theme";
 import { ThemeToggle } from "./theme-toggle";
 import styles from "./staff-frame.module.css";
 
-export type StaffTab = "customers" | "review" | "cases";
+export type StaffTab = "customers" | "review" | "containers" | "cases";
 
 /** Only pages that exist. There is no Money page yet, so there is no Money link. */
 const TABS: readonly { id: StaffTab; href: string; label: string }[] = [
   { id: "customers", href: "/customers", label: "Customers" },
   { id: "review", href: "/review", label: "Review queue" },
+  { id: "containers", href: "/containers", label: "Containers" },
   { id: "cases", href: "/cases", label: "Cases" },
 ];
 

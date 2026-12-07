@@ -36,6 +36,11 @@ import {
   transitionFinding,
 } from "./finding-status";
 import { dismissedPieces, loadFindingDetail, readFindingsBoard, staffLines } from "./findings-data";
+import { findingHeader } from "./app/(signed-in)/customers/finding-header";
+import { recoveredCellText } from "./app/(signed-in)/customers/findings-table";
+import { caseTab, readCases } from "./cases-data";
+import { haveText, readContainers } from "./containers-data";
+import { allocateCustomer } from "./allocate";
 import { readSentCarrier } from "./dispute-sent";
 import { readSameRunExport } from "./report/export";
 import { readWaitingInvoices } from "./waiting-invoices";
@@ -1344,6 +1349,23 @@ describe("approve command", () => {
   // Workstream 2: money received on a finding
   // ---------------------------------------------------------------------------
 
+  describe("containers screen", () => {
+    it("lists an approved invoice's container on the Containers screen, linked to its trip", async () => {
+      const world = await approvedInvoice("containers-screen");
+      const rows = (await readContainers(sqlOf(app))).filter((row) => row.customerId === world.customerId);
+      // Approved and not linked yet: its line is in the matching queue.
+      expect(rows).toEqual([
+        expect.objectContaining({ container: "SLLU0000027", tripId: null, invoices: 1, status: "needs_look" }),
+      ]);
+      // The checks link it to one trip, as a suggestion nobody has confirmed.
+      await allocateCustomer(sqlOf(app), world.customerId);
+      const linked = (await readContainers(sqlOf(app))).filter((row) => row.customerId === world.customerId);
+      expect(linked).toEqual([expect.objectContaining({ container: "SLLU0000027", invoices: 1, status: "suggested" })]);
+      expect(linked[0]?.tripId).toEqual(expect.any(String));
+      expect(haveText(required(linked[0]))).toBe("1 invoice, linked automatically, not confirmed");
+    });
+  });
+
   describe("money received", () => {
     const initial = { message: "" };
     const OVER_AGREED = "A qualifying entry cannot exceed the agreed amount.";
@@ -1414,6 +1436,30 @@ describe("approve command", () => {
       const totals = await readRecovered(sqlOf(app), customerId);
       return recoveredText(totals.byCustomer.get(customerId) ?? []);
     }
+
+    it("shows the recovered state in the customer table's In dispute column, as the finding header does", async () => {
+      const { world, statusId, findingId } = await acceptedFinding("money-table", "300.00");
+      const cell = async () => {
+        const board = required(await readFindingsBoard(world.customerId));
+        const row = required(board.rows.find((item) => item.invoiceId === world.invoiceId));
+        const slice = row.day0.findingId === findingId ? row.day0 : row.day1;
+        expect(slice.findingId).toBe(findingId);
+        return slice.recovered === undefined || slice.recovered === null ? null : recoveredCellText(slice.recovered);
+      };
+      const header = async () => findingHeader(required(await loadFindingDetail(sqlOf(app), world.customerId, findingId)), false).badge;
+      // Accepted with no money yet: the column keeps the amount in dispute.
+      expect(await cell()).toBeNull();
+      expect(await money(world.customerId, statusId, { amount: "100" })).toEqual(initial);
+      expect(await cell()).toBe("100.00 of 300.00 recovered");
+      expect(await header()).toBe("100.00 of 300.00 USD recovered");
+      expect(await money(world.customerId, statusId, { amount: "200", kind: "credit_issued", proofRef: "Credit 9" })).toEqual(initial);
+      expect(await cell()).toBe("Recovered 300.00");
+      expect(await header()).toBe("300.00 USD recovered");
+      // The Cases screen reads the same status: realized is closed.
+      const cases = await readCases(sqlOf(app));
+      expect(cases.find((row) => row.id === statusId)).toMatchObject({ status: "realized", findingId, amount: "500.00", currency: "USD" });
+      expect(caseTab("realized")).toBe("closed");
+    });
 
     it("refuses more than the agreed amount, through the form and in the database as dd_app", async () => {
       const { world, statusId, findingId } = await acceptedFinding("money-cap", "300.00");

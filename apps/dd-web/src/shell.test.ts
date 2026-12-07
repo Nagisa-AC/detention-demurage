@@ -47,9 +47,12 @@ function useSession(name: string): void {
   setCookieReader(async () => token);
 }
 
+/** The Cases page reads its tab from the URL. */
+const casesPage = () => CasesPage({ searchParams: Promise.resolve({}) });
+
 describe("shell", () => {
   it("redirects each signed-in page when there is no session, and the body is not the shell", async () => {
-    const pages = [HomePage, CustomersPage, ReviewPage, CasesPage];
+    const pages = [HomePage, CustomersPage, ReviewPage, casesPage];
     for (const page of pages) {
       redirectCalls.urls.length = 0;
       await expect(page()).rejects.toMatchObject({ digest: expect.stringContaining("/sign-in") });
@@ -78,7 +81,7 @@ describe("shell", () => {
 
     const customers = renderToStaticMarkup(await CustomersPage());
     expect(customers).toContain('href="/customers" aria-current="page"');
-    const cases = renderToStaticMarkup(await CasesPage());
+    const cases = renderToStaticMarkup(await casesPage());
     expect(cases).toContain('href="/cases" aria-current="page"');
   });
 

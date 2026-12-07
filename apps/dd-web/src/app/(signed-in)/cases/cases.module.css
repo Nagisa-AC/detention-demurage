@@ -1,0 +1,49 @@
+/*
+ * Cases (I09) in the INTERNAL theme. Every color is a --tm-* variable from packages/ui/src/tokens.ts.
+ */
+
+.page { min-width: 0; }
+.notice { margin: 0 0 18px; }
+.mono { font-family: ui-monospace, monospace; font-size: 13px; }
+.sub { display: block; margin-top: 3px; color: var(--tm-mute); font-size: 12.5px; }
+.dash { color: var(--tm-dim); }
+.warn { color: var(--tm-warn-ink); }
+.note { margin: 12px 0 0; color: var(--tm-mute); font-size: 12.5px; }
+
+.grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 420px);
+  gap: 24px;
+  align-items: start;
+}
+
+.card {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--tm-line);
+  border-radius: 12px;
+  background: var(--tm-panel);
+  box-shadow: var(--tm-shadow-soft);
+}
+
+.card > div:last-child { border: 0; border-radius: 0; }
+
+.tabs { padding: 14px 16px; border-bottom: 1px solid var(--tm-line); overflow-x: auto; }
+
+.caseLink { display: block; color: var(--tm-ink); text-decoration: none; }
+.caseLink:hover .mono { text-decoration: underline; }
+.caseLink:focus-visible { outline: 2px solid var(--tm-focus); outline-offset: 2px; }
+
+.facts { margin: 0; }
+.fact { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--tm-line-2); font-size: 13.5px; }
+.fact:last-child { border-bottom: 0; }
+.fact dt { color: var(--tm-mute); }
+.fact dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+
+.side { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+
+.actions { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; margin-top: 14px; }
+
+@media (max-width: 1000px) {
+  .grid { grid-template-columns: minmax(0, 1fr); }
+}

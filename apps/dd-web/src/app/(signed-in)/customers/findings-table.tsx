@@ -6,6 +6,7 @@ import { useKeptForm } from "../kept-form";
 import { deadlineState, newYorkDate } from "dd-core/time-limits";
 import { amountsDiffer, groupOf, limitLines } from "../../../findings-view";
 import { RECOVERED_NOTE, recoveredText, type RecoveredAmount } from "../../../recovered-view";
+import type { RecoveredState } from "../../../recovered-state";
 import { formatAmount, minusAmount } from "../../../review-format";
 import type { FindingsBoard, FindingsTableRow } from "../../../findings-data";
 import { saveUnpaidAction, type UnpaidFormState } from "./unpaid-action";
@@ -296,7 +297,9 @@ function FindingRow({
         )}
       </td>
       <td className="r">
-        {view.recorded ? (
+        {view.recovered !== undefined && view.recovered !== null ? (
+          <span className="pill">{recoveredCellText(view.recovered)}</span>
+        ) : view.recorded ? (
           shown !== null ? (
             <span className={warn ? "pill warn" : "pill"}>{formatAmount(shown)}</span>
           ) : view.undetermined && view.amounts.length === 0 ? (
@@ -339,6 +342,12 @@ function RowMenu({ customerId, row }: { customerId: string; row: FindingsTableRo
       </div>
     </details>
   );
+}
+
+/** The lead finding's recovered state, worded as the finding header: "Recovered 250.00", or "100.00 of 250.00 recovered" when partial. */
+export function recoveredCellText(state: RecoveredState): string {
+  if (state.partial && state.agreed !== null) return `${formatAmount(state.recovered)} of ${formatAmount(state.agreed)} recovered`;
+  return `Recovered ${formatAmount(state.recovered)}`;
 }
 
 function TabButton({
