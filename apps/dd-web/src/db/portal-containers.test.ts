@@ -23,7 +23,7 @@ const A = "SLLU0000048";
 const B = "CBLU2201874";
 
 type Party = "sample_line" | "cobalt_line" | "northbay_line";
-type Spec = { party?: Party; containers?: [string, string] };
+type Spec = { party?: Party; containers?: [string, string] | undefined };
 type World = { customerId: string; configId: string; account: PortalAccount; invoices: string[]; settingsVersion: number };
 
 /**
@@ -510,7 +510,7 @@ billing_party_kinds:
 }
 
 /** A reviewed read: two lines of 500.00 and a printed total of 2,050.00. Incomplete when its page set is not saved. */
-function readyPayload(options: { complete: boolean; containers?: [string, string] }) {
+function readyPayload(options: { complete: boolean; containers?: [string, string] | undefined }) {
   const containers = options.containers ?? [A, A];
   const elements = ELEMENT_KEYS.map((key) =>
     key === "earliest_return_date"
@@ -573,7 +573,7 @@ function readyPayload(options: { complete: boolean; containers?: [string, string
   };
 }
 
-async function storeInvoice(db: Client, where: { customerId: string; documentId: string }, options: { complete: boolean; containers?: [string, string] }): Promise<string> {
+async function storeInvoice(db: Client, where: { customerId: string; documentId: string }, options: { complete: boolean; containers?: [string, string] | undefined }): Promise<string> {
   const stored = await db.query<{ id: string }>(`SELECT store_extraction($1::jsonb) AS id`, [
     JSON.stringify({ ...readyPayload(options), customer_id: where.customerId, document_id: where.documentId }),
   ]);
