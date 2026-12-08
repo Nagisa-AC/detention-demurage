@@ -35,6 +35,7 @@ const base: InvoiceRow = {
   chargedFrom: "2026-02-13",
   chargedTo: "2026-02-20",
   asideReason: null,
+  needsContract: false,
 };
 
 const unapproved = { approved: false, invoiceDate: null, fromName: null, fromGroup: null, container: null, billed: null, chargedFrom: null, chargedTo: null } as const;
@@ -220,6 +221,19 @@ describe("invoice pages", () => {
     expect(invoiceStatus({ status: "Validated", recovered: [] })).toEqual({ label: "Validated", tone: "warn" });
     expect(invoiceStatus({ status: "Carrier declined", recovered: [] }).tone).toBe("bad");
     expect(invoiceStatus({ status: "Closed", recovered: [] }).tone).toBe("neutral");
+  });
+
+  it("adds the contract note to Checked only, in the list and on the invoice page", () => {
+    const label = "Checked · free-time check needs your contract";
+    expect(invoiceStatus({ status: "Checked", recovered: [], needsContract: true })).toEqual({ label, tone: "neutral" });
+    expect(invoiceStatus({ status: "Checked", recovered: [], needsContract: false })).toEqual({ label: "Checked", tone: "neutral" });
+    expect(invoiceStatus({ status: "No issues found", recovered: [], needsContract: true }).label).toBe("No issues found");
+    expect(invoiceStatus({ status: "Being checked", recovered: [], needsContract: true }).label).toBe("Being checked");
+    const checked: InvoiceRow = { ...base, status: "Checked", needsContract: true };
+    expect(html(createElement(InvoiceListView, { rows: [checked], total: 1, filters: none }))).toContain(label);
+    const detail = html(createElement(InvoiceDetailView, { detail: { invoice: checked, findings: [] } }));
+    expect(detail.split(label).length - 1).toBe(2);
+    expect(html(createElement(InvoiceListView, { rows: [{ ...checked, needsContract: false }], total: 1, filters: none }))).not.toContain("contract");
   });
 
   it("shows progress through the dispute steps once there are findings, and the check steps before", () => {

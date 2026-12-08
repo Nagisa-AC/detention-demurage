@@ -31,6 +31,8 @@ export type InvoiceRow = {
   chargedTo: string | null;
   /** The reason staff recorded when the invoice is Not audited. */
   asideReason: string | null;
+  /** Checked, and No issues found but for a free-time check that has no contract to read. */
+  needsContract: boolean;
 };
 
 export type FindingRow = {
@@ -151,6 +153,7 @@ function toRow(invoice: PortalInvoiceSummary): InvoiceRow {
     chargedFrom: invoice.charged_from,
     chargedTo: invoice.charged_to,
     asideReason: invoice.aside_reason,
+    needsContract: invoice.needs_contract === true,
   };
 }
 
