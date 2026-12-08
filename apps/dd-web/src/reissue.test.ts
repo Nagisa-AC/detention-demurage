@@ -71,7 +71,7 @@ describe("reissue links", () => {
       [mine.rows[0]?.pid],
     );
     await owner.query(`TRUNCATE TABLE
-      "InvoiceReread", "InvoiceSetAside", "InvoiceUnpaid", "InvoiceReissue", "DocumentConflict", "ContainerEvent", "EvidenceTrip", "Evidence",
+      "ManualEntry", "InvoiceReread", "InvoiceSetAside", "InvoiceUnpaid", "InvoiceReissue", "DocumentConflict", "ContainerEvent", "EvidenceTrip", "Evidence",
       "ChargeAllocation", "ContainerTrip", "Shipment",
       "FindingDelivery", "FindingSubmission", "FindingAuthorization", "ReviewTime", "PageAcknowledgement", "ElementConflictPick", "HeaderFieldEvent",
       "ReportExport", "Finding", "FindingStatus", "ProcessingRun",

@@ -1055,3 +1055,20 @@ model InvoiceSetAside {
   @@index([customerId])
   @@map("InvoiceSetAside")
 }
+
+/// One document typed by hand from its page image (I08). Written only by start_manual_entry. Immutable.
+/// source_run_id is the finished read that made the file eligible; that read and its page results are kept.
+model ManualEntry {
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId    String   @map("customer_id") @db.Uuid
+  documentId    String   @unique @map("document_id") @db.Uuid
+  invoiceId     String   @unique @map("invoice_id") @db.Uuid
+  sourceRunId   String   @unique @map("source_run_id") @db.Uuid
+  extractionId  String   @unique @map("extraction_id") @db.Uuid
+  startedBySub  String   @map("started_by_sub")
+  startedByName String   @map("started_by_name")
+  startedAt     DateTime @default(now()) @map("started_at") @db.Timestamptz(6)
+
+  @@index([customerId])
+  @@map("ManualEntry")
+}

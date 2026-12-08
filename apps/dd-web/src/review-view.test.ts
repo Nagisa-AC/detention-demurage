@@ -280,6 +280,7 @@ describe("review queue", () => {
         customer: "Other Goods",
         receivedAt: "2026-11-03T00:00:00.000Z",
         invoiceId: null,
+        fileName: "scan.pdf",
         finishedAt: "2026-11-03T01:00:00.000Z",
         pageRecords: [
           { page: 1, status: "ok", ungrounded: [] },
@@ -288,7 +289,7 @@ describe("review queue", () => {
       },
     ]);
     expect(manual).toEqual([
-      { id: "doc-scan", customer: "Other Goods", receivedAt: "2026-11-03T00:00:00.000Z" },
+      { id: "doc-scan", customer: "Other Goods", receivedAt: "2026-11-03T00:00:00.000Z", fileName: "scan.pdf", enterable: false },
     ]);
 
     const refused = manualEntries([

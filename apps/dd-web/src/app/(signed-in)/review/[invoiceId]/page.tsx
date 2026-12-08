@@ -1,6 +1,7 @@
 import { notFound } from "next/navigation";
 import { ELEMENT_KEYS } from "dd-core";
 import { readSentCarrier } from "../../../../dispute-sent";
+import { readManualOrigin } from "../../../../manual-entry";
 import { readReissueChoice } from "../../../../reissue";
 import type { CurrentApproval } from "../../../../billing-party";
 import { readBillingChoice, readInvoice, readQueue, withReviewDb } from "../../../../review-data";
@@ -32,11 +33,12 @@ export default async function InvoiceReviewPage({ params }: { params: Promise<{ 
     const state = await readReviewState(sql, invoice.id, session.sub ?? "");
     const aside = await readAside(sql, invoice.id);
     const sentTo = await readSentCarrier(sql, invoice.customerId, invoice.id);
+    const manual = await readManualOrigin(sql, invoice.id);
     const reviewSeconds = await readInvoiceReviewTime(sql, invoice.id);
-    return { invoice, queue, billing, reissue, state, aside, sentTo, reviewSeconds };
+    return { invoice, queue, billing, reissue, state, aside, sentTo, manual, reviewSeconds };
   });
   if (loaded === null || loaded.state === null) notFound();
-  const { invoice, queue, billing, reissue, state, aside, sentTo, reviewSeconds } = loaded;
+  const { invoice, queue, billing, reissue, state, aside, sentTo, manual, reviewSeconds } = loaded;
   const model = screenModel(state);
   const conflicts = new Map(model.conflicts.map((conflict) => [conflict.key, conflict]));
   const elements: ScreenElement[] = ELEMENT_KEYS.flatMap((key) => {
@@ -48,7 +50,7 @@ export default async function InvoiceReviewPage({ params }: { params: Promise<{ 
       {
         key,
         label: reviewLabel(key),
-        pill: field.label,
+        pill: manual !== null && field.state === "suggested_absent" ? "Not entered" : field.label,
         tone: field.tone,
         needsDecision: field.open || conflictOpen,
         text: field.state === "confirmed_absent" ? null : field.value === "" ? null : field.value,
@@ -56,6 +58,7 @@ export default async function InvoiceReviewPage({ params }: { params: Promise<{ 
         storedState: field.state,
         canVerify: field.canVerify,
         conflictOpen,
+        ...(manual === null ? {} : { manual: true }),
       },
     ];
   });
@@ -105,6 +108,7 @@ export default async function InvoiceReviewPage({ params }: { params: Promise<{ 
         rereadNote={queue.rereadNotes[invoice.id] ?? null}
         aside={aside === null || (aside.status === null && aside.setAside === null) ? null : aside}
         sentTo={sentTo}
+        manual={manual}
         reviewSeconds={reviewSeconds}
       />
     </StaffFrame>

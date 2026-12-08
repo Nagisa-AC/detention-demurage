@@ -20,6 +20,7 @@ export default async function ReviewPage() {
     mismatches: [],
     rereadNotes: {},
     aside: [],
+    resume: {},
   };
   const invoices = (await listInvoices()) ?? [];
   const byId = new Map(invoices.map((invoice) => [invoice.id, invoice]));
@@ -35,12 +36,16 @@ export default async function ReviewPage() {
       openCount: invoice.openCount,
       received: formatSavedAt(invoice.createdAt),
       note: invoice.note,
+      ...(queue.resume[invoice.id] === undefined ? {} : { resumeHref: `/review/manual/${queue.resume[invoice.id]}` }),
     };
   });
   const manual: ManualRow[] = queue.manual.map((document) => ({
     id: document.id,
     customer: document.customer,
     received: formatSavedAt(document.receivedAt),
+    ...(document.enterable === true ? { href: `/review/manual/${document.id}` } : {}),
+    ...(document.pageCount === undefined ? {} : { pageCount: document.pageCount }),
+    ...(document.fileName === undefined ? {} : { fileName: document.fileName }),
     ...(document.label === undefined ? {} : { label: document.label }),
     ...(document.note === undefined ? {} : { note: document.note }),
     ...(document.conflicts === undefined ? {} : { conflicts: document.conflicts }),

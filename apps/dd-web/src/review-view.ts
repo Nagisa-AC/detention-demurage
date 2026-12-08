@@ -325,6 +325,12 @@ export type ManualDocument = {
   id: string;
   customer: string;
   receivedAt: string;
+  /** No-text-layer files only: the page count from the stored page records. */
+  pageCount?: number;
+  /** True when the page records qualify for manual entry (manual_entry_pages). The queue offers Enter. */
+  enterable?: boolean;
+  /** The uploaded file name, when one was recorded. */
+  fileName?: string;
   label?: string;
   note?: string;
   conflicts?: ManualConflict[];
@@ -351,10 +357,17 @@ export type FinishedRun = {
   finishedAt: string;
   pageRecords: unknown;
   conflicts?: ManualConflict[];
+  /** manual_entry_pages() of this run's page records. Null or absent when they don't qualify. */
+  manualPages?: readonly number[] | null;
+  /** The uploaded file name, when one was recorded. */
+  fileName?: string | null;
 };
 
-/** Latest finished run per document, when that run saved no invoice and a page has no text layer. */
-export function manualEntries(runs: readonly FinishedRun[]): ManualDocument[] {
+/**
+ * Latest finished run per document, when that run saved no invoice and a page has no text layer.
+ * Documents in `started` already have a manual invoice and leave the list.
+ */
+export function manualEntries(runs: readonly FinishedRun[], started: ReadonlySet<string> = new Set()): ManualDocument[] {
   const latest = new Map<string, FinishedRun>();
   for (const run of runs) {
     const current = latest.get(run.documentId);
@@ -362,9 +375,16 @@ export function manualEntries(runs: readonly FinishedRun[]): ManualDocument[] {
   }
   const documents: ManualDocument[] = [];
   for (const run of latest.values()) {
-    if (run.invoiceId !== null) continue;
+    if (run.invoiceId !== null || started.has(run.documentId)) continue;
     if (hasNoTextLayer(run.pageRecords)) {
-      documents.push({ id: run.documentId, customer: run.customer, receivedAt: run.receivedAt });
+      const pages = run.manualPages ?? null;
+      documents.push({
+        id: run.documentId,
+        customer: run.customer,
+        receivedAt: run.receivedAt,
+        ...(run.fileName === undefined || run.fileName === null ? {} : { fileName: run.fileName }),
+        ...(pages === null ? { enterable: false } : { pageCount: pages.length, enterable: true }),
+      });
       continue;
     }
     const reason = refusalReason(run.pageRecords);

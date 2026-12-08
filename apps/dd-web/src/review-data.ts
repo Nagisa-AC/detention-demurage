@@ -1,4 +1,5 @@
 import { Client } from "pg";
+import { FILE_NAME } from "./manual-entry";
 import {
   UNCONFIGURED_BILLING_PARTY,
   billingPartyListed,
@@ -119,6 +120,8 @@ export type AsideInvoice = {
 };
 
 export const REREAD_QUEUED_NOTE = "A re-read is queued.";
+export const MANUAL_OPEN_NOTE = "Typed from a scan. Entry not finished.";
+export const MANUAL_DONE_NOTE = "Typed from a scan.";
 export const REREAD_FAILED_NOTE = "A re-read failed. If it still can't be read, set it aside.";
 
 export async function withReviewDb<T>(run: (sql: ReviewSql) => Promise<T>): Promise<T | null> {
@@ -146,6 +149,8 @@ export async function readQueue(
   mismatches: { customerId: string; invoiceId: string; message: string }[];
   rereadNotes: Record<string, string>;
   aside: AsideInvoice[];
+  /** Invoice id to document id, for manual invoices whose entry isn't finished. The queue offers Resume entry. */
+  resume: Record<string, string>;
 }> {
   const invoices = await sql.query<{
     id: string;
@@ -223,8 +228,11 @@ export async function readQueue(
     invoice_id: string | null;
     finished_at: string | Date;
     page_records: unknown;
+    manual_pages: number[] | null;
+    file_name: string | null;
   }>(
-    `SELECT d.id AS document_id, c.display_name, d.received_at, r.invoice_id, r.finished_at, r.page_records
+    `SELECT d.id AS document_id, c.display_name, d.received_at, r.invoice_id, r.finished_at, r.page_records,
+            manual_entry_pages(r.page_records) AS manual_pages, ${FILE_NAME} AS file_name
      FROM "ProcessingRun" r
      JOIN "Document" d ON d.id = r.document_id
      JOIN "Customer" c ON c.id = d.customer_id
@@ -248,19 +256,30 @@ export async function readQueue(
       invoiceId: row.invoice_id,
       finishedAt: instant(row.finished_at),
       pageRecords: row.page_records,
+      manualPages: row.manual_pages === null ? null : row.manual_pages.map(Number),
+      fileName: row.file_name,
       ...(found === undefined ? {} : { conflicts: found }),
     };
   });
+  // Files whose manual entry has started. They leave Needs manual entry; their invoice waits for review.
+  const manualRows = await sql.query<{ document_id: string; invoice_id: string; incomplete: boolean }>(
+    `SELECT document_id, invoice_id, manual_entry_incomplete(invoice_id) AS incomplete FROM "ManualEntry"`,
+  );
+  const started = new Set(manualRows.rows.map((row) => row.document_id));
+  const manualNotes = new Map(
+    manualRows.rows.map((row) => [row.invoice_id, row.incomplete ? MANUAL_OPEN_NOTE : MANUAL_DONE_NOTE]),
+  );
   const queued = reviewQueue(sources, finished).map((invoice) => ({
     ...invoice,
-    note: rereadState.get(invoice.id) ?? invoice.note,
+    note: rereadState.get(invoice.id) ?? manualNotes.get(invoice.id) ?? invoice.note,
   }));
   return {
     invoices: queued,
-    manual: manualEntries(finished),
+    manual: manualEntries(finished, started),
     mismatches: await readFindingMismatches(sql),
     rereadNotes: { ...rereadNotes(finished), ...Object.fromEntries(rereadState) },
     aside,
+    resume: Object.fromEntries(manualRows.rows.filter((row) => row.incomplete).map((row) => [row.invoice_id, row.document_id])),
   };
 }
 
@@ -329,6 +348,8 @@ export async function recordBillingParty(
     reviewerSub: string;
     at: string;
     backfill: boolean;
+    /** From the manual entry page: manual_entry_guard runs first, in this transaction. */
+    manual?: boolean;
   },
 ): Promise<{ ok: true } | { ok: false; message: string }> {
   const partyId = input.partyId.trim();
@@ -343,6 +364,9 @@ export async function recordBillingParty(
     const customerId = owner.rows[0]?.customer_id;
     if (customerId !== undefined) {
       await sql.query(`SELECT 1 FROM "Customer" WHERE id = $1::uuid FOR UPDATE`, [customerId]);
+      if (input.manual === true) {
+        await sql.query(`SELECT manual_entry_guard($1::uuid, $2::uuid)`, [customerId, input.invoiceId]);
+      }
     }
     const locked = await lockInvoice(sql, input.invoiceId);
     if (locked === null || locked.customer_id !== customerId) {

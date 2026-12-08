@@ -43,6 +43,8 @@ export type ScreenElement = {
   canVerify: boolean;
   /** Pages disagree and nobody picked yet. */
   conflictOpen: boolean;
+  /** The invoice was typed from a scan. An undecided element reads "Not entered", never a suggestion. */
+  manual?: boolean;
 };
 
 export function ReviewScreen({
@@ -70,6 +72,7 @@ export function ReviewScreen({
   rereadNote,
   aside,
   sentTo = null,
+  manual = null,
   reviewSeconds = null,
 }: {
   invoiceId: string;
@@ -100,6 +103,8 @@ export function ReviewScreen({
   aside?: AsideView | null;
   /** Where the invoice's latest dispute was sent. Null when no finding on it was sent. */
   sentTo?: SentCarrier | null;
+  /** Set when staff typed this invoice from a scan: who started the entry. */
+  manual?: { by: string } | null;
   /** Seconds logged on this invoice by everyone. Null hides the timer (before the review-time migration). */
   reviewSeconds?: number | null;
 }) {
@@ -193,6 +198,7 @@ export function ReviewScreen({
             {billingParty} · {pageCount} {pageCount === 1 ? "page" : "pages"}
             {invoiceDate === null ? "" : ` · invoice date ${invoiceDate}`}
             {total === null ? "" : ` · ${total} ${currency}`}
+            {manual === null ? "" : ` · Typed from a scan by ${manual.by}`}
           </>
         }
         actions={
@@ -274,7 +280,7 @@ export function ReviewScreen({
                     <span className={styles.rowName}>{element.label}</span>
                     {element.text === null || element.text === "" ? (
                       element.storedState === "suggested_absent" || element.storedState === "confirmed_absent" ? (
-                        <span className={styles.rowSub}>Not on the page</span>
+                        <span className={styles.rowSub}>{absentText(element)}</span>
                       ) : null
                     ) : (
                       <span className={styles.rowSub}>{element.text}</span>
@@ -461,4 +467,10 @@ function ReissueForm({
       </form>
     </ListPanel>
   );
+}
+
+/** On a scan typed by staff, an undecided element was never read, and a confirmed one is not printed anywhere on it. */
+function absentText(element: ScreenElement): string {
+  if (element.manual !== true) return "Not on the page";
+  return element.storedState === "suggested_absent" ? "Not entered" : "Not printed anywhere on this scan";
 }
