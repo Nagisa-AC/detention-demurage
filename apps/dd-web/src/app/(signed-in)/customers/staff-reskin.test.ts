@@ -110,9 +110,9 @@ describe("staff navigation", () => {
     expect(staffLinks("customers", 3)).toEqual([
       { href: "/customers", "aria-current": "page", current: true, label: "Customers" },
       { href: "/review", label: "Review queue", count: 3 },
-      { href: "/cases", label: "Cases" },
+      { href: "/containers", label: "Containers" },
     ]);
-    expect(staffLinks("cases", null).map((link) => link.label)).toEqual(["Customers", "Review queue", "Cases"]);
-    expect(staffLinks("cases", null)[1]).not.toHaveProperty("count");
+    expect(staffLinks("containers", null).map((link) => link.label)).toEqual(["Customers", "Review queue", "Containers"]);
+    expect(staffLinks("containers", null)[1]).not.toHaveProperty("count");
   });
 });

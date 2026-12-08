@@ -11,6 +11,7 @@ import {
   type ElementKey,
 } from "dd-core";
 import { readAuthorization, type AuthorizationView } from "./finding-status";
+import { recoveredState, type RecoveredState } from "./recovered-state";
 import { initials } from "./initials";
 import { loadLiveLinks } from "./reissue";
 import { loadLiveUnpaid } from "./unpaid";
@@ -45,6 +46,10 @@ export type ConventionSlice = {
   /** True when R1 reported a required element and no recoverable amount. */
   undetermined: boolean;
   limits?: FindingLimitView[];
+  /** What the lead finding recovered, as on its finding page header. Absent or null while nothing was recovered. */
+  recovered?: RecoveredState | null;
+  /** The lead finding's rule, to label its recovery note when the slice holds several findings. */
+  leadRule?: string | null;
 };
 
 /** A carrier id with the display name staff typed in settings, or null when none is stored. */
@@ -83,6 +88,7 @@ export type FindingsBoard = {
   day0Defense?: MoneyTotal | null;
   day1Defense?: MoneyTotal | null;
   approved: number;
+  /** Invoices not approved yet, without replaced originals and set-aside invoices: the waiting list's "Waiting for review" rows. */
   waiting: number;
   outOfDate?: boolean;
   rows: FindingsTableRow[];
@@ -173,6 +179,7 @@ export async function readFindingsBoard(customerId: string): Promise<FindingsBoa
     const findings = run === null || run.failed ? [] : await loadFindings(sql, run.id);
     const links = await loadLiveLinks(sql, customerId);
     const unpaid = new Set((await loadLiveUnpaid(sql, customerId)).map((mark) => mark.invoiceId));
+    const recovered = await loadRecoveredStates(sql, customerId, findings);
     const numbers = new Map(invoices.map((invoice) => [invoice.id, invoice.number]));
     const replaces = new Map(links.map((link) => [link.reissueInvoiceId, numbers.get(link.originalInvoiceId) ?? null]));
     const replacedBy = new Map(links.map((link) => [link.originalInvoiceId, numbers.get(link.reissueInvoiceId) ?? null]));
@@ -184,7 +191,7 @@ export async function readFindingsBoard(customerId: string): Promise<FindingsBoa
       day0Defense: run?.day0Defense ?? null,
       day1Defense: run?.day1Defense ?? null,
       approved: approved.length,
-      waiting: invoices.length - approved.length,
+      waiting: invoices.filter((invoice) => !invoice.approved && !invoice.replaced && !invoice.setAside).length,
       outOfDate: run !== null && !fresh,
       rows: approved.map((invoice) =>
         toRow(
@@ -197,6 +204,7 @@ export async function readFindingsBoard(customerId: string): Promise<FindingsBoa
           replacedBy.get(invoice.id) ?? null,
           unpaid.has(invoice.id),
           latest,
+          recovered,
         ),
       ),
     };
@@ -435,6 +443,10 @@ type InvoiceFacts = {
   currency: string;
   hash: string;
   approved: boolean;
+  /** Replaced by a re-read (H4). It no longer waits for review. */
+  replaced: boolean;
+  /** Set aside by staff (H4). It no longer waits for review. */
+  setAside: boolean;
   partyId: string | null;
   container: string | null;
   bl: string | null;
@@ -511,10 +523,11 @@ async function loadFindings(sql: ReviewSql, runId: string): Promise<StoredFindin
     defense_only: boolean | null;
     unknown_reason: string | null;
     party_kind: string | null;
+    finding_status_id: string | null;
   }>(
     `SELECT id, invoice_id, rule, rule_version, citations, line_ids, expected, actual,
             disputable_amount::text AS amount, currency, explain, convention, evidence,
-            time_limit, file_by::text AS file_by, defense_only, unknown_reason, party_kind
+            time_limit, file_by::text AS file_by, defense_only, unknown_reason, party_kind, finding_status_id
      FROM "Finding"
      WHERE processing_run_id = $1
      ORDER BY invoice_id, rule, id`,
@@ -533,10 +546,14 @@ async function loadInvoices(sql: ReviewSql, customerId: string): Promise<Invoice
     sha256: string;
     invoice_date: string | null;
     approved: boolean;
+    replaced: boolean | null;
+    set_aside: boolean | null;
     party_id: string | null;
   }>(
     `SELECT i.id, i.invoice_number, i.billing_party, i.currency, i.page_count, d.sha256, i.invoice_date::text AS invoice_date,
             invoice_is_approved(i.customer_id, i.id) AS approved,
+            invoice_replaced(i.id) AS replaced,
+            invoice_set_aside_id(i.id) IS NOT NULL AS set_aside,
             current_approval(i.customer_id, i.id)->>'party_id' AS party_id
      FROM "Invoice" i
      JOIN "Document" d ON d.id = i.document_id
@@ -577,6 +594,8 @@ async function loadInvoices(sql: ReviewSql, customerId: string): Promise<Invoice
       currency: header.currency,
       hash: header.sha256,
       approved,
+      replaced: header.replaced === true,
+      setAside: header.set_aside === true,
       partyId,
       container: elementText(stored, "container_number"),
       bl: elementText(stored, "bl_number"),
@@ -632,6 +651,7 @@ function toRow(
   replacedByNumber: string | null,
   unpaid: boolean,
   latest: CustomerConfig | null,
+  recovered: ReadonlyMap<string, RecoveredState> = new Map(),
 ): FindingsTableRow {
   const own = findings.filter((finding) => finding.invoiceId === invoice.id);
   const day0 = own.filter((finding) => finding.convention === "day0");
@@ -664,8 +684,8 @@ function toRow(
     replacesNumber,
     replacedByNumber,
     unpaid,
-    day0: sliceOf(day0, reviewOf(run, "day0", invoice), run?.day0Invoices?.get(invoice.id) ?? null),
-    day1: sliceOf(day1, reviewOf(run, "day1", invoice), run?.day1Invoices?.get(invoice.id) ?? null),
+    day0: sliceOf(day0, reviewOf(run, "day0", invoice), run?.day0Invoices?.get(invoice.id) ?? null, recovered),
+    day1: sliceOf(day1, reviewOf(run, "day1", invoice), run?.day1Invoices?.get(invoice.id) ?? null, recovered),
   };
 }
 
@@ -679,8 +699,10 @@ function sliceOf(
   findings: readonly StoredFindingView[],
   review: { needsInfo: boolean; notes: string[] },
   stored: StoredInvoiceAmount | null,
+  recovered: ReadonlyMap<string, RecoveredState> = new Map(),
 ): ConventionSlice {
   const lead = leadFinding(findings);
+  const statusId = lead?.findingStatusId ?? null;
   const undetermined = review.notes.some((note) => note.includes(AMOUNT_UNDETERMINED));
   return {
     checks: findings.length === 0 ? [] : checkCells(findings),
@@ -696,7 +718,36 @@ function sliceOf(
     notes: review.notes,
     undetermined,
     limits: findings.map(limitView),
+    recovered: statusId === null ? null : (recovered.get(statusId) ?? null),
+    leadRule: lead?.rule ?? null,
   };
+}
+
+/**
+ * The recovered state of each finding status that leads a row and has money recorded or is realized.
+ * Read through readAuthorization, the same read as the finding page header. Read only.
+ */
+async function loadRecoveredStates(
+  sql: ReviewSql,
+  customerId: string,
+  findings: readonly StoredFindingView[],
+): Promise<Map<string, RecoveredState>> {
+  const ids = [...new Set(findings.map((finding) => finding.findingStatusId).filter((id): id is string => typeof id === "string"))];
+  const states = new Map<string, RecoveredState>();
+  if (ids.length === 0) return states;
+  const moved = await sql.query<{ id: string }>(
+    `SELECT s.id FROM "FindingStatus" s
+     WHERE s.customer_id = $1::uuid AND s.id = ANY($2::uuid[])
+       AND (s.status = 'realized'
+            OR EXISTS (SELECT 1 FROM "LedgerEntry" l WHERE l.customer_id = s.customer_id AND l.finding_status_id = s.id))`,
+    [customerId, ids],
+  );
+  for (const row of moved.rows) {
+    const currency = findings.find((finding) => finding.findingStatusId === row.id)?.currency ?? "";
+    const state = recoveredState(await readAuthorization(sql, customerId, row.id), currency);
+    if (state !== null) states.set(row.id, state);
+  }
+  return states;
 }
 
 function reviewOf(
@@ -737,6 +788,7 @@ function toFinding(row: {
   defense_only?: boolean | null;
   unknown_reason?: string | null;
   party_kind?: string | null;
+  finding_status_id?: string | null;
 }): StoredFindingView {
   return {
     id: row.id,
@@ -757,6 +809,7 @@ function toFinding(row: {
     defenseOnly: row.defense_only === true,
     unknownReason: row.unknown_reason ?? null,
     partyKind: row.party_kind ?? null,
+    findingStatusId: row.finding_status_id ?? null,
   };
 }
 

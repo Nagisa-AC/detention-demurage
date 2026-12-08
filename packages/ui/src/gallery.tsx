@@ -16,6 +16,7 @@ import { Panel } from "./panel";
 import { Segmented } from "./segmented";
 import { StatTile, StatTiles } from "./stat-tile";
 import { StatusPill, type PillTone } from "./status-pill";
+import { Steps } from "./steps";
 import { TabLinks } from "./tab-links";
 import { Table, type Column } from "./table";
 import { Tabs } from "./tabs";
@@ -322,6 +323,20 @@ function Composites({ theme }: { theme: ThemeName }) {
             We could not read SL-88407.pdf.
           </Notice>
         </div>
+      </section>
+
+      <section className={styles.block}>
+        <Eyebrow>Steps as a list</Eyebrow>
+        <Steps
+          label="Case steps"
+          layout="list"
+          steps={[
+            { label: "Findings grouped", state: "done" },
+            { label: "Client approved this carrier", state: "done" },
+            { label: "Send to the carrier's dispute contact", state: "current" },
+            { label: "Refund or credit confirmed", state: "todo" },
+          ]}
+        />
       </section>
     </>
   );

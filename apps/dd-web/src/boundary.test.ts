@@ -38,7 +38,8 @@ describe("dd-web boundary", () => {
     const rel = (file: string) => path.relative(path.join(appSrc, "app"), file).split(path.sep).join("/");
     const pages = files.filter((file) => file.endsWith("page.tsx") && file.includes(`${path.sep}(signed-in)${path.sep}`));
     expect(pages.map(rel).sort()).toEqual([
-      "(signed-in)/cases/page.tsx",
+      "(signed-in)/containers/page.tsx",
+      "(signed-in)/customers/[customerId]/contracts/page.tsx",
       "(signed-in)/customers/[customerId]/findings/[findingId]/page.tsx",
       "(signed-in)/customers/[customerId]/page.tsx",
       "(signed-in)/customers/[customerId]/settings/page.tsx",

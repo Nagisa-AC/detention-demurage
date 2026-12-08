@@ -34,6 +34,8 @@ export type StoredFindingView = {
   defenseOnly?: boolean | null;
   unknownReason?: string | null;
   partyKind?: string | null;
+  /** The FindingStatus this finding is tied to, when one exists. */
+  findingStatusId?: string | null;
 };
 
 export type FindingLimitView = {

@@ -4,8 +4,9 @@ import { useState } from "react";
 import { CarrierLabel, Money, StatTile, StatTiles } from "ui";
 import { useKeptForm } from "../kept-form";
 import { deadlineState, newYorkDate } from "dd-core/time-limits";
-import { amountsDiffer, groupOf, limitLines } from "../../../findings-view";
+import { amountsDiffer, groupOf, limitLines, ruleLabel } from "../../../findings-view";
 import { RECOVERED_NOTE, recoveredText, type RecoveredAmount } from "../../../recovered-view";
+import type { RecoveredState } from "../../../recovered-state";
 import { formatAmount, minusAmount } from "../../../review-format";
 import type { FindingsBoard, FindingsTableRow } from "../../../findings-data";
 import { saveUnpaidAction, type UnpaidFormState } from "./unpaid-action";
@@ -296,7 +297,9 @@ function FindingRow({
         )}
       </td>
       <td className="r">
-        {view.recorded ? (
+        {view.recovered !== undefined && view.recovered !== null && view.amounts.length <= 1 ? (
+          <span className="pill">{recoveredCellText(view.recovered)}</span>
+        ) : view.recorded ? (
           shown !== null ? (
             <span className={warn ? "pill warn" : "pill"}>{formatAmount(shown)}</span>
           ) : view.undetermined && view.amounts.length === 0 ? (
@@ -315,6 +318,9 @@ function FindingRow({
             </span>
           ))
         )}
+        {view.recovered !== undefined && view.recovered !== null && view.amounts.length > 1 ? (
+          <div className="why recovered-note">{recoveredNoteText(row.number, view.leadRule ?? null, view.recovered)}</div>
+        ) : null}
       </td>
       <td className="r">{row.invoiceDate ?? "—"}</td>
       <td className={view.daysWarn ? "r days-warn" : "r"}>{row.days ?? "—"}</td>
@@ -339,6 +345,25 @@ function RowMenu({ customerId, row }: { customerId: string; row: FindingsTableRo
       </div>
     </details>
   );
+}
+
+/**
+ * With several findings on the invoice, the cell keeps the checks amount and this labelled note names
+ * what the lead finding recovered: "SYN-1004 free time: recovered 500.00". No invoice-level outstanding amount.
+ */
+export function recoveredNoteText(number: string, rule: string | null, state: RecoveredState): string {
+  const label = rule === null ? "lead finding" : ruleLabel(rule).toLowerCase();
+  const text =
+    state.partial && state.agreed !== null
+      ? `${formatAmount(state.recovered)} of ${formatAmount(state.agreed)} recovered`
+      : `recovered ${formatAmount(state.recovered)}`;
+  return `${number} ${label}: ${text}`;
+}
+
+/** The lead finding's recovered state, worded as the finding header: "Recovered 250.00", or "100.00 of 250.00 recovered" when partial. */
+export function recoveredCellText(state: RecoveredState): string {
+  if (state.partial && state.agreed !== null) return `${formatAmount(state.recovered)} of ${formatAmount(state.agreed)} recovered`;
+  return `Recovered ${formatAmount(state.recovered)}`;
 }
 
 function TabButton({

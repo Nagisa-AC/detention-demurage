@@ -258,6 +258,15 @@ describe("Table", () => {
     expect(cells[0]?.className).toBe(styles.emptyCell);
     expect(all(view, "thead th")).toHaveLength(3);
   });
+
+  it("stacks only when asked, and then leads each cell with its header", () => {
+    const plain = render(createElement(Table<Row>, { label: "Invoices", columns, rows, rowKey: (row) => row.id, empty: "None" }));
+    expect(one<HTMLTableElement>(plain, "table").className).toBe(styles.table);
+    expect(all<HTMLElement>(plain, "td[data-label]")).toHaveLength(0);
+    const stacked = render(createElement(Table<Row>, { label: "Invoices", columns, rows, rowKey: (row) => row.id, empty: "None", stack: true }));
+    expect(one<HTMLTableElement>(stacked, "table").className).toBe(`${styles.table} ${styles.tableStack}`);
+    expect(all<HTMLElement>(stacked, "tbody tr:first-child td").map((cell) => cell.dataset.label)).toEqual(["Invoice", "Carrier", "Billed"]);
+  });
 });
 
 describe("Header", () => {

@@ -635,6 +635,33 @@
   color: var(--tm-mute);
 }
 
+/* A stacked table: one block per row on a narrow screen, each cell led by its header. */
+@media (max-width: 760px) {
+  .tableStack > thead { display: none; }
+  .tableStack,
+  .tableStack > tbody,
+  .tableStack > tbody > tr,
+  .tableStack > tbody > tr > td { display: block; width: 100%; }
+  .tableStack > tbody > tr { border-bottom: 1px solid var(--tm-line-2); padding: 8px 0; }
+  .tableStack > tbody > tr:last-child { border-bottom: 0; }
+  .table.tableStack > tbody > tr > td,
+  .table.tableStack > tbody > tr > td.numeric {
+    padding: 4px 16px;
+    border-bottom: 0;
+    text-align: left;
+    white-space: normal;
+  }
+  .tableStack > tbody > tr > td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--tm-mute);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+}
+
 @media (hover: hover) {
   .table > tbody > tr:hover > td:not(.emptyCell) {
     background: var(--tm-panel-2);
@@ -1031,6 +1058,28 @@ a.buttonLink.buttonPrimary:focus-visible {
   color: var(--tm-mute);
   font-size: 12.5px;
 }
+
+/* Steps as a list, drawn as the case steps on I09: one per line, no bar, later steps quiet. */
+.stepsList {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.stepsList .step { padding: 8px 0; }
+.stepsList .stepHead { align-items: flex-start; gap: 12px; font-size: 13.5px; }
+.stepsList .stepMark { width: 20px; height: 20px; font-size: 11px; }
+.stepsList .stepBar { display: none; }
+.stepsList .stepLabel { font-weight: 400; line-height: 20px; }
+.stepsList .stepDone .stepMark { background: var(--tm-good); color: var(--tm-good-ink); }
+.stepsList .stepCurrent .stepLabel { font-weight: 600; }
+.stepsList .step:not(.stepDone):not(.stepCurrent) .stepMark {
+  border: 1px solid var(--tm-line);
+  background: transparent;
+  color: var(--tm-mute);
+}
+.stepsList .step:not(.stepDone):not(.stepCurrent) .stepLabel { color: var(--tm-mute); }
+.stepsList .stepSub { margin: 2px 0 0 32px; }
 
 /* Sign-in layout, drawn as portal-signin and O02. */
 .split {

@@ -20,12 +20,14 @@ export type TableProps<Row> = Omit<TableHTMLAttributes<HTMLTableElement>, "child
   selected?: string;
   /** Shown in place of the rows when there are none. */
   empty: ReactNode;
+  /** Below 760px, each row becomes a block and each cell is led by its column header, so the page never scrolls sideways. */
+  stack?: boolean;
 };
 
-export function Table<Row>({ label, columns, rows, rowKey, selected, empty, className, ...rest }: TableProps<Row>) {
+export function Table<Row>({ label, columns, rows, rowKey, selected, empty, stack = false, className, ...rest }: TableProps<Row>) {
   return (
     <div className={styles.tableWrap}>
-      <table {...rest} aria-label={label} className={[styles.table, className].filter(Boolean).join(" ")}>
+      <table {...rest} aria-label={label} className={[styles.table, stack ? styles.tableStack : undefined, className].filter(Boolean).join(" ")}>
         <thead>
           <tr>
             {columns.map((column) => (
@@ -48,7 +50,11 @@ export function Table<Row>({ label, columns, rows, rowKey, selected, empty, clas
               return (
                 <tr key={key} aria-current={key === selected ? "true" : undefined}>
                   {columns.map((column) => (
-                    <td key={column.key} className={column.kind === "numeric" ? styles.numeric : undefined}>
+                    <td
+                      key={column.key}
+                      className={column.kind === "numeric" ? styles.numeric : undefined}
+                      data-label={stack && column.header !== "" ? column.header : undefined}
+                    >
                       {column.kind === "code" ? <CodeText>{column.cell(row)}</CodeText> : column.cell(row)}
                     </td>
                   ))}
