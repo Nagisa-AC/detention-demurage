@@ -48,4 +48,7 @@
 
 @media (max-width: 760px) {
   .page { padding-left: 16px; padding-right: 16px; }
+  /* In the open header menu, Firm lines up with the nav links above it. */
+  .headerLink { display: block; padding: 8px 0; font-size: 13.5px; }
+  .frame :global(.theme) button { height: 34px; padding: 0 14px; }
 }

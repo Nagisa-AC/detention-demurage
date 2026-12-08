@@ -54,6 +54,7 @@ export function StaffFrame({
     <div className={["tm-staff", styles.frame, className].filter(Boolean).join(" ")}>
       <style>{staffThemeCss}</style>
       <Header
+        menu
         links={staffLinks(active, waiting)}
         userName={`${session.name} · MFA on`}
         signOutAction={signOut}

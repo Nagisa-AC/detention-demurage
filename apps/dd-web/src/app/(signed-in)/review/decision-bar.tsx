@@ -111,6 +111,7 @@ export function DecisionBar({
           {approved ? null : (
             <Button
               variant="primary"
+              className={styles.approve}
               disabled={!canApprove}
               onClick={() => {
                 if (!canApprove) return;

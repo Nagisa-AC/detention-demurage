@@ -1,4 +1,5 @@
 import type { HTMLAttributes, ReactNode } from "react";
+import { HeaderMenu } from "./header-menu";
 import type { LinkComponent, LinkComponentProps } from "./link";
 import { Logo } from "./logo";
 import styles from "./styles";
@@ -22,14 +23,15 @@ export type HeaderProps = Omit<HTMLAttributes<HTMLElement>, "children"> & {
   extra?: ReactNode;
   /** Renders each nav link instead of a plain <a>, for example next/link. */
   linkComponent?: LinkComponent;
+  /** Below 760px, fold the nav and the user area behind a Menu button so the bar stays one line. */
+  menu?: boolean;
 };
 
 /** The navy bar: logo, nav links with the current page marked, and the user area. */
-export function Header({ label, links, userName, signOutAction, extra, linkComponent, className, ...rest }: HeaderProps) {
+export function Header({ label, links, userName, signOutAction, extra, linkComponent, menu = false, className, ...rest }: HeaderProps) {
   const Link = linkComponent ?? "a";
-  return (
-    <header {...rest} className={[styles.header, className].filter(Boolean).join(" ")}>
-      {label === undefined ? <Logo variant="on-dark" /> : <Logo variant="on-dark" label={label} />}
+  const items = (
+    <>
       <nav className={styles.headerNav} aria-label="Main">
         {links.map(({ label: text, current = false, count, badge, className: linkClass, ...link }) => (
           <Link
@@ -53,6 +55,12 @@ export function Header({ label, links, userName, signOutAction, extra, linkCompo
           </button>
         </form>
       </div>
+    </>
+  );
+  return (
+    <header {...rest} className={[styles.header, menu ? styles.headerFolds : undefined, className].filter(Boolean).join(" ")}>
+      {label === undefined ? <Logo variant="on-dark" /> : <Logo variant="on-dark" label={label} />}
+      {menu ? <HeaderMenu>{items}</HeaderMenu> : items}
     </header>
   );
 }

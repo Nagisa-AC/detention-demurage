@@ -418,6 +418,33 @@ describe("review queue", () => {
       expect(rows[0]?.label).toBe(label);
     }
   });
+
+  it("stacks queue rows on a phone: invoice and status lead unlabelled, then customer, pages, total, received, and the button", () => {
+    const html = renderToStaticMarkup(
+      createElement(QueueView, {
+        waiting: [
+          {
+            id: "invoice-1",
+            customer: "Harbor Home Goods",
+            invoiceNumber: "SYN-1002",
+            billingParty: "Sample Line Logistics",
+            pageCount: 2,
+            total: "1,600.00 USD",
+            openCount: 1,
+            received: "Nov 1, 2026",
+            note: null,
+          },
+        ],
+        manual: [],
+        approved: [],
+      }),
+    );
+    const row = /<tbody><tr>(.*?)<\/tr><\/tbody>/.exec(html)?.[1] ?? "";
+    const cells = [...row.matchAll(/<td([^>]*)>/g)].map((match) => /data-label="([^"]*)"/.exec(match[1] ?? "")?.[1] ?? null);
+    expect(cells).toEqual([null, "Customer", "Pages", "Total", null, "Received", null]);
+    // The status cell (fifth) leads the row with the invoice; the layout is CSS order, so the DOM order is unchanged.
+    expect([...row.matchAll(/<td([^>]*)>/g)].map((match) => /stackLead/.test(match[1] ?? ""))).toEqual([true, false, false, false, true, false, false]);
+  });
 });
 
 describe("text highlights", () => {
