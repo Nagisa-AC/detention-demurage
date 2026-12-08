@@ -36,13 +36,9 @@ export function OverviewView({ model }: { model: OverviewModel }) {
         {currencies.map((currency) => (
           <MoneyBars key={currency} title={currencies.length > 1 ? currency : undefined} bars={barsFor(overview, currency)} />
         ))}
+        {unallocatedLine(overview) === null ? null : <p className="money-note">{unallocatedLine(overview)}</p>}
         {acceptedLine(overview) === null ? null : <p className="money-note">{acceptedLine(overview)}</p>}
-        {overview.checking === 0 ? null : (
-          <p className="money-note">
-            {invoices(overview.checking)} {overview.checking === 1 ? "is" : "are"} still being checked. {overview.checking === 1 ? "Its" : "Their"} findings
-            aren&apos;t in these totals yet.
-          </p>
-        )}
+        {overview.checking === 0 ? null : <p className="money-note">{checkingLine(overview.checking)}</p>}
       </section>
       <ListPanel title="By biller type" className="biller-types">
         {overview.billerTypes.length === 0 ? (
@@ -63,9 +59,9 @@ export function headline(overview: PortalOverview): string {
   const saved = overview.realized.filter((money) => !isZero(money.amount));
   const savedText = saved.length === 0 ? "$0" : saved.map((money) => short(money.amount, money.currency)).join(" and ");
   const known = overview.dispute.filter((stage) => stage.invoices > 0);
-  const unknown = overview.dispute.some((stage) => left(stage) > 0);
+  const unknown = overview.dispute.some((stage) => left(stage) > 0) || overview.unallocated.dispute > 0;
   let disputeText: string;
-  if (overview.dispute.length === 0) {
+  if (overview.dispute.length === 0 && overview.unallocated.dispute === 0) {
     disputeText = "$0 still under dispute.";
   } else if (known.length === 0) {
     disputeText = "The amount under dispute is being confirmed.";
@@ -84,7 +80,7 @@ function barsFor(overview: PortalOverview, currency: string): MoneyBar[] {
   const largest = shown.reduce<Decimal>((max, value) => (value === null ? max : Decimal.max(max, new Decimal(value))), new Decimal(0));
   return [
     stageBar("Validated by a reviewer", validated, currency, "ink", largest, "after review"),
-    { label: "Approved by you", amount: null, note: "— Coming soon", share: null, tone: "ink" },
+    { label: "Approved by you", amount: null, note: "— Coming soon", share: null, tone: "ink", track: false },
     stageBar("Under dispute", dispute, currency, "warn", largest, "after they were sent"),
     {
       label: "Realized",
@@ -119,12 +115,29 @@ export function leftOutCaption(stage: Pick<StageTotal, "invoices" | "changed" | 
   return `${lead}${parts.join(" ")} The amount is being confirmed.`;
 }
 
+/**
+ * Invoices left out of a total whose findings don't share one currency, so no currency's total carries
+ * them. Said apart from every currency, so no currency reads as complete. Null when there are none.
+ */
+export function unallocatedLine(overview: PortalOverview): string | null {
+  const parts: string[] = [];
+  if (overview.unallocated.dispute > 0) parts.push(`${invoices(overview.unallocated.dispute)} under dispute`);
+  if (overview.unallocated.validated > 0) parts.push(`${invoices(overview.unallocated.validated)} validated`);
+  if (parts.length === 0) return null;
+  return `Not included above: ${parts.join(" and ")}. The currency and amount are being confirmed.`;
+}
+
+/** Only current unsent findings wait on the checks; sent disputes and recoveries stay in the totals. */
+export function checkingLine(count: number): string {
+  return `${invoices(count)} ${count === 1 ? "is" : "are"} still being checked. ${count === 1 ? "Its" : "Their"} current unsent findings aren't in these totals yet.`;
+}
+
 /** Agreed amounts can overlap, so a money amount shows only when the server could make it exact. */
 export function acceptedLine(overview: PortalOverview): string | null {
   const { accepted } = overview;
   if (accepted.findings === 0) return null;
   if (accepted.outstanding !== null && accepted.outstanding.length > 0) {
-    return `${accepted.outstanding.map((money) => formatMoney(money.amount, money.currency)).join(" and ")} agreed by carriers, awaiting payment.`;
+    return `${accepted.outstanding.map((money) => formatMoney(money.amount, money.currency)).join(" and ")} agreed by carriers, awaiting recovery.`;
   }
   return `${accepted.findings} ${accepted.findings === 1 ? "finding" : "findings"} accepted, awaiting recovery.`;
 }
@@ -164,9 +177,11 @@ function BillerTypes({ table, many }: { table: BillerTypeTable; many: boolean })
   return <Table className="biller-rows" label={`By biller type, ${table.currency}`} columns={columns} rows={rows} rowKey={(row) => row.key} empty="" />;
 }
 
+/** Red is for an actual validated amount. Nothing validated shows a neutral dash, never a red $0.00. */
 function ValidatedCell({ stage, currency }: { stage: StageTotal; currency: string }) {
   const out = left(stage);
   if (stage.invoices === 0 && out > 0) return <span className="muted">Being confirmed</span>;
+  if (isZero(stage.amount) && out === 0) return <span className="muted" aria-label="None">—</span>;
   return (
     <>
       <span className="found">{formatMoney(stage.amount, currency)}</span>

@@ -18,7 +18,8 @@
 -- * A set-aside invoice (invoice_set_aside_id) shows Not audited with the recorded reason, and has no
 --   finding or amount in any total. Closes the TODO(H4) in 20261212140000_portal_money_statuses.
 -- * portal_money_totals: qualifying ledger entries less reversals of those exact entries, per currency,
---   over every finding status of the customer's non-replaced invoices, so it matches the ledger.
+--   over every finding status of the customer's invoices that are neither replaced nor set aside.
+-- * portal_invoice_rows (legacy list, same columns and grant) shows Not audited for a set-aside invoice.
 -- * Issued reports (portal_report_rows) and audit records do not change.
 
 DO $$
@@ -438,7 +439,9 @@ $fn$;
 -- findings only when they come from one run and convention, or all have that equivalent.
 --
 -- total_due and lines are the reviewed printed total and current line amounts that counted() reads.
--- They are returned only for an invoice with a finding in a stage, and the portal server keeps them.
+-- They are returned only while the invoice is approved at its current review revision, is not set
+-- aside, and has a finding in a stage whose run recorded that same revision. Otherwise they are null
+-- and the portal discloses the invoice as left out. The portal server keeps them.
 -- billed is the valid reviewed printed total of an approved invoice that is not set aside.
 CREATE FUNCTION portal_overview(p_sub text)
 RETURNS TABLE (
@@ -543,12 +546,12 @@ BEGIN
              AND e.state = 'present' AND e.value ~ '^[0-9]{1,10}\.[0-9]{2}$'
          ) END,
          i.review_revision::text,
-         CASE WHEN g.items IS NOT NULL THEN (
+         CASE WHEN inputs.ok THEN (
            SELECT jsonb_build_object('state', e.state, 'text', e.text, 'value', e.value, 'page', e.page)
            FROM "ElementValue" e
            WHERE e.customer_id = v_customer AND e.invoice_id = i.id AND e.element_key = 'total_due'
          ) END,
-         CASE WHEN g.items IS NOT NULL THEN (
+         CASE WHEN inputs.ok THEN (
            SELECT COALESCE(jsonb_agg(jsonb_build_object('id', l.line_id, 'amount', money_text(l.amount)) ORDER BY l.line_id), '[]'::jsonb)
            FROM "ChargeLine" l
            WHERE l.customer_id = v_customer AND l.invoice_id = i.id AND l.retired = false
@@ -560,6 +563,20 @@ BEGIN
   CROSS JOIN LATERAL (SELECT invoice_is_approved(v_customer, i.id) IS TRUE AS ok) approved
   CROSS JOIN LATERAL (SELECT invoice_set_aside_id(i.id) AS id) aside
   LEFT JOIN grouped g ON g.invoice_id = i.id
+  -- The printed total and line amounts leave the database only while the invoice is approved at its
+  -- current revision, is not set aside, and a finding in a stage was found on that same revision.
+  -- After a correction clears the approval, only the findings themselves (as sent) come back.
+  CROSS JOIN LATERAL (
+    SELECT (
+      approved.ok
+      AND aside.id IS NULL
+      AND g.items IS NOT NULL
+      AND EXISTS (
+        SELECT 1 FROM jsonb_array_elements(g.items) AS it
+        WHERE it->>'run_revision' = i.review_revision::text
+      )
+    ) IS TRUE AS ok
+  ) inputs
   WHERE i.customer_id = v_customer
     AND invoice_replaced(i.id) IS FALSE
   ORDER BY i.id;
@@ -568,7 +585,8 @@ $fn$;
 
 -- Account totals, per currency: money recovered only, from qualifying ledger entries less the reversals
 -- of those exact entries. Every finding status of the customer's invoices counts, except a replaced
--- original's, so the total matches the ledger. Freshness does not gate it.
+-- original's or a set-aside invoice's (H4 refuses to set aside an invoice with money history, and this
+-- holds even if one were), so the total matches the ledger. Freshness does not gate it.
 CREATE OR REPLACE FUNCTION portal_money_totals(p_sub text)
 RETURNS TABLE (currency text, recovered numeric)
 LANGUAGE plpgsql
@@ -587,8 +605,38 @@ BEGIN
   CROSS JOIN LATERAL portal_status_recovered(v_customer, s.id) r
   WHERE s.customer_id = v_customer
     AND invoice_replaced(s.invoice_id) IS FALSE
+    AND invoice_set_aside_id(s.invoice_id) IS NULL
   GROUP BY r.currency
   ORDER BY r.currency;
+END
+$fn$;
+
+-- ---------------------------------------------------------------------------
+-- The legacy list keeps its columns, owner and grant. Its status is the stage, except Not audited.
+-- ---------------------------------------------------------------------------
+
+CREATE OR REPLACE FUNCTION portal_invoice_rows()
+RETURNS TABLE (invoice_number text, invoice_date date, currency text, status text, disputable numeric)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $fn$
+#variable_conflict use_column
+DECLARE
+  v_customer uuid := app_customer_id();
+BEGIN
+  IF v_customer IS NULL THEN
+    RETURN;
+  END IF;
+  RETURN QUERY
+  SELECT v.invoice_number,
+         i.invoice_date,
+         v.currency,
+         CASE WHEN v.status = 'Not audited' THEN v.status ELSE v.stage END,
+         NULL::numeric
+  FROM portal_invoice_view(v_customer) v
+  JOIN "Invoice" i ON i.id = v.invoice_id AND i.customer_id = v_customer
+  ORDER BY v.invoice_number, v.invoice_id;
 END
 $fn$;
 
@@ -598,6 +646,7 @@ $fn$;
 
 ALTER FUNCTION portal_overview(text) OWNER TO dd_portal_reader;
 ALTER FUNCTION portal_invoices(text, uuid) OWNER TO dd_portal_reader;
+ALTER FUNCTION portal_invoice_rows() OWNER TO dd_portal_reader;
 
 REVOKE CREATE ON SCHEMA public FROM dd_portal_reader;
 

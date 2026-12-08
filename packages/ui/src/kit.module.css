@@ -1487,6 +1487,8 @@ a.buttonLink.buttonPrimary:focus-visible {
   background: var(--tm-line-2);
 }
 
+.moneyBarSpacer { margin: 0; }
+
 .moneyBarFill {
   display: block;
   height: 100%;
@@ -1528,6 +1530,7 @@ a.buttonLink.buttonPrimary:focus-visible {
 @media (max-width: 760px) {
   .moneyBarRow { grid-template-columns: 1fr auto; }
   .moneyBarTrack { grid-column: 1 / -1; grid-row: 2; }
+  .moneyBarSpacer { display: none; }
   .moneyBarCaption { grid-column: 1 / -1; }
 }
 

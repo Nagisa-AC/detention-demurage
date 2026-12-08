@@ -11,9 +11,12 @@ import {
 /**
  * The Overview totals, built on the portal server from portal_overview's reviewed inputs.
  * Every total is money-v1's counted() per invoice, then a sum of whole invoices in one currency.
- * Findings on one invoice are combined only when they come from one rules run and convention, or all have
- * an equivalent finding in the latest published run. Anything else leaves that invoice out of that one
- * total and is counted, so a partial total is never shown as complete. Nothing here uses floating point.
+ * Every finding's own run must have recorded the invoice's current review revision; otherwise the invoice
+ * changed after that finding (Changed), or that can't be shown (Pending). Only then are findings on one
+ * invoice combined, and only when they come from one rules run and convention, or all have an equivalent
+ * finding in the latest published run, which also saw that revision. Anything else leaves that invoice out
+ * of that one total, in the currency its findings were authorized in, and is counted, so a partial total
+ * is never shown as complete. Nothing here uses floating point.
  */
 
 /** One row of portal_overview, as pg returns it. */
@@ -57,6 +60,9 @@ export type AcceptedNote = {
   outstanding: OverviewMoney[] | null;
 };
 
+/** Invoices left out of a stage whose findings do not share one known currency, so no currency total can carry them. */
+export type Unallocated = { validated: number; dispute: number };
+
 export type PortalOverview = {
   /** The earliest received date, for "since". Null with no invoices. */
   since: string | null;
@@ -64,6 +70,7 @@ export type PortalOverview = {
   checking: number;
   validated: StageTotal[];
   dispute: StageTotal[];
+  unallocated: Unallocated;
   realized: OverviewMoney[];
   accepted: AcceptedNote;
   billerTypes: BillerTypeTable[];
@@ -97,8 +104,14 @@ type Invoice = {
   items: Item[];
 };
 
-/** The outcome of one stage on one invoice. */
-type InvoiceStage = { kind: "counted"; amount: Decimal } | { kind: "changed" } | { kind: "pending" };
+/**
+ * The outcome of one stage on one invoice. currency is the one its findings were authorized in, which can
+ * differ from the invoice's current currency after a correction; null when they don't share one.
+ */
+type InvoiceStage =
+  | { kind: "counted"; currency: string; amount: Decimal }
+  | { kind: "changed"; currency: string | null }
+  | { kind: "pending"; currency: string | null };
 
 const RULES: readonly string[] = ["R1", "R2", "R3", "R4", "R5", "manual"];
 const MONEY = /^-?\d+\.\d{2}$/;
@@ -119,6 +132,7 @@ export function buildOverview(rows: readonly OverviewInvoiceRow[], realized: rea
     checking: rows.filter((row) => row.stage !== "Checked" && row.status !== "Not audited").length,
     validated: totalsOf(invoices, validated),
     dispute: totalsOf(invoices, dispute),
+    unallocated: { validated: unallocatedOf(validated), dispute: unallocatedOf(dispute) },
     realized: realized
       .filter((item) => MONEY.test(item.amount))
       .map((item): [string, string] => [item.currency, item.amount])
@@ -130,59 +144,76 @@ export function buildOverview(rows: readonly OverviewInvoiceRow[], realized: rea
 }
 
 /**
- * counted() over one stage's findings on one invoice, or why it can't be. The printed lines and total
- * are the invoice's current reviewed rows, so the findings' run must have seen this same revision.
+ * counted() over one stage's findings on one invoice, or why it can't be. The printed lines and total are
+ * the invoice's current reviewed rows, so every finding's own run must have seen this same revision. That
+ * is checked first, finding by finding: a newer published run with an equivalent finding never stands in
+ * for the revision the finding was originally found on.
  */
-function stageOf(invoice: Invoice, all: readonly Item[]): InvoiceStage {
-  const items = all.flatMap((item) => (item.amount !== null && item.currency === invoice.currency ? [{ ...item, amount: item.amount }] : []));
-  if (items.length !== all.length) return { kind: "pending" };
-  const first = items[0];
-  if (first === undefined) return { kind: "pending" };
-  let revision: string | null;
-  if (items.every((item) => item.runId !== null && item.convention !== null && item.runId === first.runId && item.convention === first.convention)) {
-    revision = first.runRevision;
-  } else if (items.every((item) => item.publishedEquivalent)) {
-    revision = first.publishedRevision;
-  } else {
-    return { kind: "pending" };
-  }
-  if (revision === null) return { kind: "pending" };
-  if (revision !== invoice.revision) return { kind: "changed" };
-  if (invoice.totalDue === null || invoice.lines === null) return { kind: "pending" };
+function stageOf(invoice: Invoice, items: readonly Item[]): InvoiceStage {
+  const currency = sharedCurrency(items);
+  if (items.length === 0) return { kind: "pending", currency };
+  if (items.some((item) => item.runRevision !== null && item.runRevision !== invoice.revision)) return { kind: "changed", currency };
+  if (items.some((item) => item.runRevision === null)) return { kind: "pending", currency };
+  if (currency === null || currency !== invoice.currency) return { kind: "pending", currency };
+  const priced = items.flatMap((item) => (item.amount === null ? [] : [{ ...item, amount: item.amount }]));
+  if (priced.length !== items.length) return { kind: "pending", currency };
+  const first = priced[0];
+  if (first === undefined) return { kind: "pending", currency };
+  const oneRun = priced.every(
+    (item) => item.runId !== null && item.convention !== null && item.runId === first.runId && item.convention === first.convention,
+  );
+  const equivalent = priced.every((item) => item.publishedEquivalent && item.publishedRevision === invoice.revision);
+  if (!oneRun && !equivalent) return { kind: "pending", currency };
+  if (invoice.totalDue === null || invoice.lines === null) return { kind: "pending", currency };
   const input: CountedInvoice = { currency: invoice.currency, lines: invoice.lines, elements: { total_due: invoice.totalDue } };
-  const findings: CountedFinding[] = items.map((item) => ({
+  const findings: CountedFinding[] = priced.map((item) => ({
     rule: item.rule,
     line_ids: item.lineIds,
     disputable_amount: item.amount,
     evidence: item.evidenceFields.map((field) => ({ field })),
   }));
-  return { kind: "counted", amount: counted(input, findings) };
+  return { kind: "counted", currency, amount: counted(input, findings) };
+}
+
+/** The one currency every finding was authorized in, or null. */
+function sharedCurrency(items: readonly Item[]): string | null {
+  const first = items[0]?.currency ?? null;
+  if (first === null) return null;
+  return items.every((item) => item.currency === first) ? first : null;
+}
+
+function unallocatedOf(stages: ReadonlyMap<string, InvoiceStage>): number {
+  let count = 0;
+  for (const stage of stages.values()) if (stage.kind !== "counted" && stage.currency === null) count += 1;
+  return count;
 }
 
 function totalsOf(invoices: readonly Invoice[], stages: ReadonlyMap<string, InvoiceStage>): StageTotal[] {
   const byCurrency = new Map<string, Tally>();
   for (const invoice of invoices) {
     const stage = stages.get(invoice.id);
-    if (stage === undefined) continue;
-    const tally = byCurrency.get(invoice.currency) ?? emptyTally();
+    if (stage === undefined || stage.currency === null) continue;
+    const tally = byCurrency.get(stage.currency) ?? emptyTally();
     add(tally, stage);
-    byCurrency.set(invoice.currency, tally);
+    byCurrency.set(stage.currency, tally);
   }
   return [...byCurrency.entries()].sort(byCurrencyKey).map(([currency, tally]) => toStage(currency, tally));
 }
 
-/** Rows add the very same per-invoice results the Validated bar adds, so they sum to it exactly. */
+/**
+ * Rows add the very same per-invoice results the Validated bar adds, in the same currency, so they sum to
+ * it exactly. Billed is in the invoice's own currency.
+ */
 function billerTypesOf(invoices: readonly Invoice[], validated: ReadonlyMap<string, InvoiceStage>): BillerTypeTable[] {
   const tables = new Map<string, Map<BillerType, { billed: Decimal; tally: Tally }>>();
   for (const invoice of invoices) {
-    const stage = validated.get(invoice.id);
-    if (invoice.billed === null && stage === undefined) continue;
-    const table = tables.get(invoice.currency) ?? new Map<BillerType, { billed: Decimal; tally: Tally }>();
-    const row = table.get(invoice.type) ?? { billed: new Decimal(0), tally: emptyTally() };
-    if (invoice.billed !== null) row.billed = row.billed.plus(invoice.billed);
-    if (stage !== undefined) add(row.tally, stage);
-    table.set(invoice.type, row);
-    tables.set(invoice.currency, table);
+    const found = validated.get(invoice.id);
+    const stage = found === undefined || found.currency === null ? undefined : { ...found, currency: found.currency };
+    if (invoice.billed !== null) {
+      const row = rowOf(tables, invoice.currency, invoice.type);
+      row.billed = row.billed.plus(invoice.billed);
+    }
+    if (stage !== undefined) add(rowOf(tables, stage.currency, invoice.type).tally, stage);
   }
   return [...tables.entries()].sort(byCurrencyKey).map(([currency, table]) => {
     const rows = BILLER_TYPES.flatMap((type) => {
@@ -200,6 +231,14 @@ function billerTypesOf(invoices: readonly Invoice[], validated: ReadonlyMap<stri
     }
     return { currency, rows, total: { billed: billed.toFixed(2), validated: toStage(currency, total) } };
   });
+}
+
+function rowOf(tables: Map<string, Map<BillerType, { billed: Decimal; tally: Tally }>>, currency: string, type: BillerType): { billed: Decimal; tally: Tally } {
+  const table = tables.get(currency) ?? new Map<BillerType, { billed: Decimal; tally: Tally }>();
+  tables.set(currency, table);
+  const row = table.get(type) ?? { billed: new Decimal(0), tally: emptyTally() };
+  table.set(type, row);
+  return row;
 }
 
 const BILLER_TYPES: readonly BillerType[] = ["carrier", "terminal", "drayage", "chassis", "unclassified"];

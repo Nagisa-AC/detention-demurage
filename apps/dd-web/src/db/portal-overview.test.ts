@@ -402,7 +402,7 @@ describe("portal overview totals", () => {
     expect(overview.dispute).toEqual([]);
     expect(overview.realized).toEqual([]);
     expect(overview.accepted).toEqual({ findings: 1, outstanding: [{ currency: "USD", amount: "90.00" }] });
-    expect(render(w, overview)).toContain("$90.00 agreed by carriers, awaiting payment.");
+    expect(render(w, overview)).toContain("$90.00 agreed by carriers, awaiting recovery.");
 
     // Partly recovered: what is owed is kept apart from what came back.
     await ledger(w, one, "refund_confirmed", "30.00");
@@ -490,6 +490,114 @@ describe("portal overview totals", () => {
   });
 
   // -------------------------------------------------------------------------
+  // Review round 1
+  // -------------------------------------------------------------------------
+
+  it("leaves out an invoice whose sent findings come from different revisions, even with published equivalents", async () => {
+    const w = await world("revisions");
+    const a = await status(w, inv(w, 0), "ln_1");
+    const b = await status(w, inv(w, 0), "ln_2");
+    await validate(w, a);
+    await validate(w, b);
+    const first = await run(w, [{ invoiceId: inv(w, 0), statusId: a, amount: "100.00" }]);
+    await approve(w, a, first);
+    await send(w, a);
+    const sentAt = await revision(inv(w, 0));
+    // A correction and a new approval move the invoice to a later revision.
+    await correctParty(w, inv(w, 0), "cobalt_line");
+    await approveInvoice(w, inv(w, 0), "cobalt_line");
+    expect(await revision(inv(w, 0))).not.toBe(sentAt);
+    const later = await run(w, [
+      { invoiceId: inv(w, 0), statusId: a, amount: "100.00" },
+      { invoiceId: inv(w, 0), statusId: b, amount: "50.00", lines: ["ln_2"] },
+    ]);
+    await approve(w, b, later);
+    await send(w, b);
+    // The latest published run holds an equivalent of each sent finding, at the current revision.
+    await run(w, [
+      { invoiceId: inv(w, 0), statusId: a, amount: "100.00" },
+      { invoiceId: inv(w, 0), statusId: b, amount: "50.00", lines: ["ln_2"] },
+    ]);
+    const rows = await overviewRows(w);
+    const items = (rows[0]?.findings ?? []) as { bucket: string; published_equivalent: boolean; run_revision: string }[];
+    expect(items.filter((item) => item.bucket === "dispute").map((item) => item.published_equivalent)).toEqual([true, true]);
+    expect(new Set(items.map((item) => item.run_revision)).size).toBe(2);
+    const overview = await overviewOf(w);
+    expect(overview.dispute).toEqual([{ currency: "USD", amount: "0.00", invoices: 0, changed: 1, pending: 0 }]);
+    expect(JSON.stringify(overview.dispute)).not.toContain("150.00");
+  });
+
+  it("combines compatible findings from different runs at the same unchanged revision", async () => {
+    const w = await world("equivalent");
+    const a = await status(w, inv(w, 0), "ln_1");
+    const b = await status(w, inv(w, 0), "ln_2");
+    await validate(w, a);
+    await validate(w, b);
+    const first = await run(w, [{ invoiceId: inv(w, 0), statusId: a, amount: "100.00" }]);
+    await approve(w, a, first);
+    await send(w, a);
+    const second = await run(w, [
+      { invoiceId: inv(w, 0), statusId: a, amount: "100.00" },
+      { invoiceId: inv(w, 0), statusId: b, amount: "50.00", lines: ["ln_2"] },
+    ]);
+    await approve(w, b, second);
+    await send(w, b);
+    expect((await overviewOf(w)).dispute).toEqual([stage("USD", "150.00", 1)]);
+  });
+
+  it("returns no unapproved financial inputs to dd_portal after a correction, and keeps the sent dispute", async () => {
+    const w = await world("boundary");
+    await sentFinding(w, inv(w, 0), "ln_1", "150.00");
+    const before = required((await overviewRows(w))[0]);
+    expect(before.lines).not.toBeNull();
+    expect(before.total_due).not.toBeNull();
+    await correctParty(w, inv(w, 0), "cobalt_line");
+    const after = required((await overviewRows(w))[0]);
+    expect(after.lines).toBeNull();
+    expect(after.total_due).toBeNull();
+    expect(after.billed).toBeNull();
+    expect(after.findings).toEqual([expect.objectContaining({ bucket: "dispute", amount: "150.00", currency: "USD" })]);
+    expect(JSON.stringify(after)).not.toContain("2050");
+  });
+
+  it("keeps a sent dispute's own currency after the invoice currency is corrected", async () => {
+    const w = await world("currency-fix");
+    await sentFinding(w, inv(w, 0), "ln_1", "150.00");
+    await app.query(`SELECT apply_line_edits($1::uuid, $2::jsonb)`, [
+      w.customerId,
+      JSON.stringify({
+        actor: ADA.name,
+        reviewer_sub: ADA.sub,
+        expected: [{ invoice_id: inv(w, 0), review_revision: Number(await revision(inv(w, 0))) }],
+        header: [{ invoice_id: inv(w, 0), field: "currency", action: "correct", value: "EUR", page: 1 }],
+      }),
+    ]);
+    const overview = await overviewOf(w);
+    expect(overview.dispute).toEqual([{ currency: "USD", amount: "0.00", invoices: 0, changed: 1, pending: 0 }]);
+    expect(overview.unallocated).toEqual({ validated: 0, dispute: 0 });
+    const page = render(w, overview);
+    expect(page).toContain("The amount under dispute is being confirmed.");
+    expect(page).not.toContain("EUR");
+  });
+
+  it("shows Not audited in the legacy invoice list for a set-aside invoice", async () => {
+    const w = await world("legacy-aside");
+    const documentId = await newDocument(w);
+    const aside = await storeInvoice(app, { customerId: w.customerId, documentId }, "USD", { complete: false });
+    await app.query(`SELECT set_invoice_aside($1, $2, $3, $4, $5)`, [w.customerId, aside, "Pages 2 and 3 are unreadable.", ADA.sub, ADA.name]);
+    const number = await owner.query<{ value: string }>(`SELECT invoice_number AS value FROM "Invoice" WHERE id = $1`, [aside]);
+    await portal.query("BEGIN");
+    try {
+      await portal.query("SELECT set_config('app.customer_id', $1, true)", [w.customerId]);
+      const rows = await portal.query<{ invoice_number: string; status: string }>(`SELECT invoice_number, status FROM portal_invoice_rows()`);
+      expect(rows.rows).toContainEqual({ invoice_number: required(number.rows[0]?.value), status: "Not audited" });
+      expect(rows.rows.filter((row) => row.status !== "Not audited").length).toBe(1);
+    } finally {
+      await portal.query("ROLLBACK");
+    }
+  });
+
+  // -------------------------------------------------------------------------
   // Helpers
   // -------------------------------------------------------------------------
 
@@ -561,6 +669,20 @@ describe("portal overview totals", () => {
       [runId, token, JSON.stringify(readyPayload("USD", true))],
     );
     return required(stored.rows[0]?.id);
+  }
+
+  async function correctParty(w: World, invoiceId: string, partyId: Party): Promise<void> {
+    expect(
+      await recordBillingParty(sqlOf(app), {
+        invoiceId,
+        expectedRevision: Number(await revision(invoiceId)),
+        partyId,
+        actor: ADA.name,
+        reviewerSub: ADA.sub,
+        at: new Date().toISOString(),
+        backfill: false,
+      }),
+    ).toEqual({ ok: true });
   }
 
   function subOf(w: World): string {

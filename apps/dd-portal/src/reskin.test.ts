@@ -5,8 +5,10 @@ import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { themeCss, themes } from "ui";
 import { describe, expect, it } from "vitest";
+import type { PortalOverview } from "portal";
 import type { FindingRow, InvoiceRow } from "./model";
 import { reportHref } from "./reports";
+import { OverviewView } from "./overview-view";
 import { NAV, navLinks } from "./shell";
 import { InvoiceDetailView, invoicesHref, InvoiceListView, invoiceStatus, progress, ReportListView } from "./views";
 
@@ -294,6 +296,42 @@ describe("invoice pages", () => {
     const refused = html(createElement(InvoiceDetailView, { detail: { invoice: { ...base, status: "Not pursued" }, findings: [] } }));
     expect(refused).toContain("do-not-pursue list");
     expect(refused).not.toContain("found nothing to dispute");
+  });
+
+  it("draws Overview placeholders, notes and zero amounts neutrally", () => {
+    const zero = { currency: "USD", amount: "0.00", invoices: 0, changed: 0, pending: 0 };
+    const overview: PortalOverview = {
+      since: "2026-02-25",
+      checking: 1,
+      validated: [{ currency: "USD", amount: "120.00", invoices: 1, changed: 0, pending: 0 }],
+      dispute: [],
+      unallocated: { validated: 0, dispute: 1 },
+      realized: [],
+      accepted: { findings: 1, outstanding: [{ currency: "USD", amount: "40.00" }] },
+      billerTypes: [
+        {
+          currency: "USD",
+          rows: [
+            { type: "carrier", billed: "2050.00", validated: { ...zero, amount: "120.00", invoices: 1 } },
+            { type: "drayage", billed: "900.00", validated: zero },
+          ],
+          total: { billed: "2950.00", validated: { ...zero, amount: "120.00", invoices: 1 } },
+        },
+      ],
+    };
+    const page = html(createElement(OverviewView, { model: { displayName: "Harbor", overview } }));
+    // Approved by you is a label and Coming soon, with no bar track.
+    expect(page).toMatch(/Approved by you<\/dt><dd class="moneyBarSpacer" aria-hidden="true"><\/dd><dd class="moneyBarNote">— Coming soon</);
+    expect(page).toContain("1 invoice is still being checked. Its current unsent findings aren&#x27;t in these totals yet.");
+    expect(page).toContain("$40.00 agreed by carriers, awaiting recovery.");
+    expect(page).not.toContain("awaiting payment");
+    // A dispute whose currency isn't known is said apart, and the headline doesn't call it $0.
+    expect(page).toContain("Not included above: 1 invoice under dispute. The currency and amount are being confirmed.");
+    expect(page).toContain("The amount under dispute is being confirmed.");
+    expect(page).not.toContain("$0 still under dispute");
+    // Zero validated is a neutral dash, never a red $0.00.
+    expect(page).not.toContain("$0.00");
+    expect(page).toMatch(/Contract checks only<\/span><\/td><td[^>]*>\$900\.00<\/td><td[^>]*><span class="muted" aria-label="None">—<\/span>/);
   });
 });
 

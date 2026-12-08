@@ -12,6 +12,8 @@ export type MoneyBar = {
   /** The bar's length, 0 to 100, against the largest amount beside it. Null draws the empty track only. */
   share: number | null;
   tone: MoneyBarTone;
+  /** False leaves out the track, for a row that has no amount yet, such as a placeholder. Default true. */
+  track?: boolean;
   /** A short line under the row, such as what a total leaves out. */
   caption?: ReactNode;
 };
@@ -35,11 +37,15 @@ export function MoneyBars({ title, bars }: { title?: ReactNode; bars: readonly M
         {bars.map((bar, index) => (
           <div key={index} className={styles.moneyBarRow}>
             <dt className={styles.moneyBarLabel}>{bar.label}</dt>
-            <dd className={styles.moneyBarTrack} aria-hidden="true">
-              {bar.share === null || bar.amount === null ? null : (
-                <span className={`${styles.moneyBarFill} ${fillClass[bar.tone]}`} style={{ width: `${clamp(bar.share)}%` }} />
-              )}
-            </dd>
+            {bar.track === false ? (
+              <dd className={styles.moneyBarSpacer} aria-hidden="true" />
+            ) : (
+              <dd className={styles.moneyBarTrack} aria-hidden="true">
+                {bar.share === null || bar.amount === null ? null : (
+                  <span className={`${styles.moneyBarFill} ${fillClass[bar.tone]}`} style={{ width: `${clamp(bar.share)}%` }} />
+                )}
+              </dd>
+            )}
             <dd className={bar.amount === null ? styles.moneyBarNote : `${styles.moneyBarAmount} ${fillClass[bar.tone]}`}>
               {bar.amount ?? bar.note ?? "—"}
             </dd>
