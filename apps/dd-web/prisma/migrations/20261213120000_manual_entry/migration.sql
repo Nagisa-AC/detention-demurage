@@ -186,8 +186,9 @@ CREATE TRIGGER manual_entry_invoice_guard
 -- ---------------------------------------------------------------------------
 
 -- Creates the invoice shell for one document and saves its typed header. p_run and p_stamp are the
--- read the entry page showed. p_header is {"page": n, "invoice_number": "...", "billing_party": "...",
--- "billed_party": "...", "currency": "..."}. Any refusal, including a refused header value, leaves nothing.
+-- read the entry page showed. p_header is {"invoice_number": {"value": "...", "page": n}, "billing_party": ...,
+-- "billed_party": ..., "currency": ...}: each value with the page it was typed from. Any refusal, including a
+-- refused header value, leaves nothing.
 CREATE FUNCTION start_manual_entry(
   p_customer uuid,
   p_document uuid,
@@ -220,7 +221,7 @@ BEGIN
   END IF;
   IF EXISTS (
     SELECT 1 FROM jsonb_object_keys(p_header) AS k
-    WHERE k NOT IN ('page', 'invoice_number', 'billing_party', 'billed_party', 'currency')
+    WHERE k NOT IN ('invoice_number', 'billing_party', 'billed_party', 'currency')
   ) THEN
     RAISE EXCEPTION 'That header field is not known.';
   END IF;
@@ -271,11 +272,6 @@ BEGIN
   v_pages := manual_entry_pages(v_run.page_records);
   IF v_pages IS NULL THEN
     RAISE EXCEPTION 'This file is not waiting for manual entry.';
-  END IF;
-
-  v_page := jsonb_integer(p_header->'page');
-  IF v_page IS NULL OR NOT (v_page = ANY (v_pages)) THEN
-    RAISE EXCEPTION 'That page is not in this file.';
   END IF;
 
   -- Every element starts undecided. Applicability follows the import movement the worker reads with:
@@ -341,11 +337,21 @@ BEGIN
 
   -- The typed header goes through the review writer, with its page and the reviewer.
   FOREACH v_field IN ARRAY ARRAY['invoice_number', 'billing_party', 'billed_party', 'currency'] LOOP
-    IF jsonb_typeof(p_header->v_field) IS DISTINCT FROM 'string' OR btrim(p_header->>v_field) = '' THEN
+    IF jsonb_typeof(p_header->v_field) IS DISTINCT FROM 'object'
+       OR jsonb_typeof(p_header->v_field->'value') IS DISTINCT FROM 'string'
+       OR btrim(p_header->v_field->>'value') = '' THEN
       RAISE EXCEPTION 'Enter the invoice number, carrier, billed party and currency first.';
     END IF;
+    IF EXISTS (SELECT 1 FROM jsonb_object_keys(p_header->v_field) AS k WHERE k NOT IN ('value', 'page')) THEN
+      RAISE EXCEPTION 'That header field is not known.';
+    END IF;
+    -- The page each value was typed from. It has to be a page of this file.
+    v_page := jsonb_integer(p_header->v_field->'page');
+    IF v_page IS NULL OR NOT (v_page = ANY (v_pages)) THEN
+      RAISE EXCEPTION 'That page is not in this file.';
+    END IF;
     v_header := v_header || jsonb_build_array(jsonb_build_object(
-      'invoice_id', v_invoice, 'field', v_field, 'action', 'correct', 'value', p_header->>v_field, 'page', v_page));
+      'invoice_id', v_invoice, 'field', v_field, 'action', 'correct', 'value', p_header->v_field->>'value', 'page', v_page));
   END LOOP;
   PERFORM manual_entry_guard(p_customer, v_invoice);
   PERFORM apply_line_edits(p_customer, jsonb_build_object(

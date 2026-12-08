@@ -140,12 +140,19 @@ export async function readManualFile(sql: ReviewSql, documentId: string): Promis
   };
 }
 
+/**
+ * Entry can't start without all four header values. Nothing is ever filled in for a value a person
+ * can't read, so such a file stays under Needs manual entry.
+ */
+export const HEADER_UNREADABLE =
+  "Enter the invoice number, carrier, billed party and currency first. If one of them can't be read on any page, this file can't be entered by hand yet. Leave it under Needs manual entry.";
+
 export type StartInput = {
   documentId: string;
   runId: string;
   stamp: string;
-  page: number;
-  header: Record<HeaderField, string>;
+  /** Each header value with the page it was typed from. */
+  header: Record<HeaderField, { value: string; page: number }>;
   reviewer: Reviewer;
 };
 
@@ -155,11 +162,12 @@ export async function startManualEntry(
   input: StartInput,
 ): Promise<{ ok: true; invoiceId: string } | { ok: false; message: string }> {
   if (!isUuid(input.documentId) || !isUuid(input.runId)) return { ok: false, message: "That file was not found." };
-  if (!Number.isInteger(input.page) || input.page < 1) return { ok: false, message: "That page is not in this file." };
   for (const field of HEADER_FIELDS) {
-    if (typeof input.header[field] !== "string" || input.header[field].trim() === "") {
-      return { ok: false, message: "Enter the invoice number, carrier, billed party and currency first." };
+    const typed = input.header[field];
+    if (typed === undefined || typeof typed.value !== "string" || typed.value.trim() === "") {
+      return { ok: false, message: HEADER_UNREADABLE };
     }
+    if (!Number.isInteger(typed.page) || typed.page < 1) return { ok: false, message: "That page is not in this file." };
   }
   try {
     const owner = await sql.query<{ customer_id: string }>(`SELECT customer_id FROM "Document" WHERE id = $1::uuid`, [
@@ -175,11 +183,10 @@ export async function startManualEntry(
         input.runId,
         input.stamp,
         JSON.stringify({
-          page: input.page,
-          invoice_number: input.header.invoice_number.trim(),
-          billing_party: input.header.billing_party.trim(),
-          billed_party: input.header.billed_party.trim(),
-          currency: input.header.currency.trim().toUpperCase(),
+          invoice_number: { value: input.header.invoice_number.value.trim(), page: input.header.invoice_number.page },
+          billing_party: { value: input.header.billing_party.value.trim(), page: input.header.billing_party.page },
+          billed_party: { value: input.header.billed_party.value.trim(), page: input.header.billed_party.page },
+          currency: { value: input.header.currency.value.trim().toUpperCase(), page: input.header.currency.page },
         }),
         input.reviewer.sub,
         input.reviewer.name,

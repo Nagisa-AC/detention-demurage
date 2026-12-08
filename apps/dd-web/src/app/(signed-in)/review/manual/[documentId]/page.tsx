@@ -19,10 +19,19 @@ type Loaded =
  * Manual entry for one stored file (I08). Before entry starts it offers the header form. After that it
  * always opens the same manual invoice, after a refresh or a new sign-in. It never creates a second one.
  */
-export default async function ManualEntryPage({ params }: { params: Promise<{ documentId: string }> }) {
+export default async function ManualEntryPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ documentId: string }>;
+  searchParams: Promise<{ page?: string | string[] }>;
+}) {
   const session = await requireSession({ path: "/review/manual" });
   const frame = await shellFrame();
   const { documentId } = await params;
+  // The page to open on, after the header form moves to the entry form. Anything else opens page 1.
+  const asked = (await searchParams).page;
+  const initialPage = typeof asked === "string" && /^[1-9][0-9]{0,3}$/.test(asked) ? Number(asked) : 1;
   const loaded = await withReviewDb(async (sql): Promise<Loaded | null> => {
     const file = await readManualFile(sql, documentId);
     if (file === null) return null;
@@ -55,8 +64,8 @@ export default async function ManualEntryPage({ params }: { params: Promise<{ do
   if (loaded === null) notFound();
   return (
     <StaffFrame session={session} theme={frame.theme} waiting={frame.waiting}>
-      {loaded.kind === "start" ? <ManualStart source={loaded.source} /> : null}
-      {loaded.kind === "entry" ? <ManualEntryForm key={loaded.invoice.reviewRevision} invoice={loaded.invoice} carrier={loaded.carrier} /> : null}
+      {loaded.kind === "start" ? <ManualStart source={loaded.source} initialPage={initialPage} /> : null}
+      {loaded.kind === "entry" ? <ManualEntryForm invoice={loaded.invoice} carrier={loaded.carrier} initialPage={initialPage} /> : null}
       {loaded.kind === "closed" ? (
         <Notice tone="info" title={loaded.fileName ?? "Scanned file"}>
           This file is not waiting for manual entry. It may still be being read, or it already has an invoice.{" "}

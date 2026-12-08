@@ -26,7 +26,27 @@ export type StartSource = {
 
 export type CarrierChoice = { options: { id: string; label: string }[]; chosenPartyId: string | null };
 
-type Header = { invoice_number: string; billing_party: string; billed_party: string; currency: string };
+type HeaderField = "invoice_number" | "billing_party" | "billed_party" | "currency";
+
+/** A typed value and the page it was typed from: the page shown, fully drawn, when it was typed. */
+export type Draft = { value: string; page: number };
+
+/** Waiting for the page image. Nothing can be typed until it is drawn, so no value gets a page nobody saw. */
+function loadingNote(page: number): string {
+  return `Wait for page ${page} to finish loading. A value is saved with the page shown when it was typed.`;
+}
+
+function draftHint(draft: Draft | undefined): string | undefined {
+  return draft === undefined ? undefined : `Typed from page ${draft.page}. Not saved yet.`;
+}
+
+function withHint(hint: string | undefined): { hint?: string } {
+  return hint === undefined ? {} : { hint };
+}
+
+function clampPage(page: number, pageCount: number): number {
+  return Math.min(Math.max(1, page), Math.max(1, pageCount));
+}
 
 /** The I08 frame: crumb, title, the page image on the left and the entry panel on the right. */
 function Frame({
@@ -36,6 +56,7 @@ function Frame({
   pdfUrl,
   page,
   onPage,
+  onShown,
   pill,
   notice,
   children,
@@ -46,6 +67,7 @@ function Frame({
   pdfUrl: string;
   page: number;
   onPage: (page: number) => void;
+  onShown: (page: number | null) => void;
   pill: string | null;
   notice?: React.ReactNode;
   children: React.ReactNode;
@@ -63,7 +85,7 @@ function Frame({
       {notice}
       <div className={`${reviewStyles.grid} ${styles.grid}`}>
         <div className={reviewStyles.pdfCol} aria-label="Scanned pages">
-          <PdfPane url={pdfUrl} pageCount={pageCount} page={page} query="" onPage={onPage} caption={HINT} />
+          <PdfPane url={pdfUrl} pageCount={pageCount} page={page} query="" onPage={onPage} onShown={onShown} caption={HINT} />
         </div>
         <div className={reviewStyles.stack}>{children}</div>
       </div>
@@ -71,16 +93,30 @@ function Frame({
   );
 }
 
-/** Before entry starts: the four header values, typed from the page shown. They create the invoice. */
-export function ManualStart({ source }: { source: StartSource }) {
+const START_FIELDS: { field: HeaderField; label: string; placeholder?: string; maxLength?: number }[] = [
+  { field: "invoice_number", label: "Invoice number" },
+  { field: "billing_party", label: "Carrier, as printed" },
+  { field: "billed_party", label: "Billed party" },
+  { field: "currency", label: "Currency", placeholder: "USD", maxLength: 3 },
+];
+
+/**
+ * Before entry starts: the four header values. Each keeps the page it was typed from, so they can come
+ * from different pages. Saving creates the invoice and opens the entry form on the next page.
+ */
+export function ManualStart({ source, initialPage = 1 }: { source: StartSource; initialPage?: number }) {
   const router = useRouter();
-  const [page, setPage] = useState(1);
-  const [header, setHeader] = useState<Header>({ invoice_number: "", billing_party: "", billed_party: "", currency: "" });
+  const [page, setPage] = useState(clampPage(initialPage, source.pageCount));
+  const [shown, setShown] = useState<number | null>(null);
+  const [header, setHeader] = useState<Partial<Record<HeaderField, Draft>>>({});
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
-  const ready = Object.values(header).every((value) => value.trim() !== "");
-  const set = (field: keyof Header) => (event: React.ChangeEvent<HTMLInputElement>) =>
-    setHeader((current) => ({ ...current, [field]: event.target.value }));
+  const ready = START_FIELDS.every(({ field }) => (header[field]?.value.trim() ?? "") !== "");
+  const set = (field: HeaderField) => (event: React.ChangeEvent<HTMLInputElement>) => {
+    if (shown === null) return;
+    const value = event.target.value;
+    setHeader((current) => ({ ...current, [field]: { value, page: shown } }));
+  };
   return (
     <Frame
       customer={source.customer}
@@ -89,6 +125,7 @@ export function ManualStart({ source }: { source: StartSource }) {
       pdfUrl={`/api/review/${source.customerId}/documents/${source.documentId}/pdf`}
       page={page}
       onPage={(next) => next >= 1 && next <= source.pageCount && setPage(next)}
+      onShown={setShown}
       pill="Not started"
     >
       <Panel title="Enter the invoice" side={`page ${page}`}>
@@ -97,20 +134,41 @@ export function ManualStart({ source }: { source: StartSource }) {
           onSubmit={(event) => {
             event.preventDefault();
             if (busy || !ready) return;
+            const typed = header as Record<HeaderField, Draft>;
             setBusy(true);
-            startManual(source.documentId, source.runId, source.stamp, page, header)
+            startManual(source.documentId, source.runId, source.stamp, typed)
               .then((result) => {
                 setMessage(result.message);
-                if (result.message === "") router.refresh();
+                if (result.message === "") {
+                  const next = clampPage(page + 1, source.pageCount);
+                  router.replace(`/review/manual/${source.documentId}?page=${next}`);
+                }
               })
               .finally(() => setBusy(false));
           }}
         >
-          <p className={styles.lead}>Start with the header as printed on page {page}. Saving creates the invoice for review.</p>
-          <Field kind="text" label="Invoice number" name="invoice_number" value={header.invoice_number} onChange={set("invoice_number")} autoComplete="off" />
-          <Field kind="text" label="Carrier, as printed" name="billing_party" value={header.billing_party} onChange={set("billing_party")} autoComplete="off" />
-          <Field kind="text" label="Billed party" name="billed_party" value={header.billed_party} onChange={set("billed_party")} autoComplete="off" />
-          <Field kind="text" label="Currency" name="currency" value={header.currency} onChange={set("currency")} placeholder="USD" maxLength={3} autoComplete="off" />
+          <p className={styles.lead}>
+            {shown === null ? loadingNote(page) : "Type each header value as printed, from the page it is on. Saving creates the invoice for review."}
+          </p>
+          {START_FIELDS.map(({ field, label, placeholder, maxLength }) => (
+            <Field
+              key={field}
+              kind="text"
+              label={label}
+              name={field}
+              value={header[field]?.value ?? ""}
+              onChange={set(field)}
+              disabled={busy || shown === null}
+              autoComplete="off"
+              {...(placeholder === undefined ? {} : { placeholder })}
+              {...(maxLength === undefined ? {} : { maxLength })}
+              {...withHint(draftHint(header[field]))}
+            />
+          ))}
+          <p className={styles.note}>
+            If one of these can&apos;t be read on any page, this file can&apos;t be entered by hand yet. Nothing is filled in for it,
+            and the file stays under Needs manual entry.
+          </p>
           {message === "" ? null : <p className={styles.error} role="alert">{message}</p>}
           <div className={styles.actions}>
             <Button type="submit" variant="primary" disabled={busy || !ready} className={styles.push}>
@@ -123,53 +181,74 @@ export function ManualStart({ source }: { source: StartSource }) {
   );
 }
 
-/** After entry starts: every applicable element, the carrier and the charge lines. */
-export function ManualEntryForm({ invoice, carrier }: { invoice: ManualInvoice; carrier: CarrierChoice }) {
+type Run = (pending: Promise<{ message: string }>, done?: { clear?: readonly string[]; after?: () => void }) => void;
+
+/**
+ * After entry starts: every applicable element, the carrier and the charge lines. Each typed value keeps
+ * the page it was typed from until it is saved. A save clears only the values it saved.
+ */
+export function ManualEntryForm({ invoice, carrier, initialPage = 1 }: { invoice: ManualInvoice; carrier: CarrierChoice; initialPage?: number }) {
   const router = useRouter();
-  const [page, setPage] = useState(1);
+  const [page, setPage] = useState(clampPage(initialPage, invoice.pageCount));
+  const [shown, setShown] = useState<number | null>(null);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
-  const [typed, setTyped] = useState<Record<string, string>>({});
+  const [typed, setTyped] = useState<Record<string, Draft>>({});
   const [focused, setFocused] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [asideReason, setAsideReason] = useState("");
   const locked = invoice.locked !== null;
   const done = invoice.entered === invoice.applicable && invoice.lines.length > 0;
+  const editable = !locked && !busy && shown !== null;
   const showPage = (next: number) => {
     if (next >= 1 && next <= invoice.pageCount) setPage(next);
   };
-  const run = (pending: Promise<{ message: string }>, after?: () => void) => {
+  const run: Run = (pending, finished) => {
     setBusy(true);
     pending
       .then((result) => {
         setMessage(result.message);
         if (result.message === "") {
-          setTyped({});
+          const cleared = new Set(finished?.clear ?? []);
+          if (cleared.size > 0) setTyped((current) => Object.fromEntries(Object.entries(current).filter(([key]) => !cleared.has(key))));
           setConfirming(false);
-          after?.();
+          finished?.after?.();
           router.refresh();
         }
       })
       .finally(() => setBusy(false));
   };
-  const valueOf = (key: string, stored: string) => typed[key] ?? stored;
+  const type = (key: string, value: string) => {
+    if (shown === null) return;
+    setTyped((current) => ({ ...current, [key]: { value, page: shown } }));
+  };
+  const valueOf = (key: string, stored: string) => typed[key]?.value ?? stored;
   const elements = invoice.elements.filter((element) => element.state !== "not_applicable");
   const focusedElement = elements.find((element) => element.key === focused) ?? null;
 
-  const commands = (): unknown[] => {
+  const commands = (): { keys: string[]; commands: unknown[] } => {
+    const keys: string[] = [];
     const out: unknown[] = [];
     for (const field of ["invoice_number", "billed_party"] as const) {
-      const value = typed[`header.${field}`];
-      if (value !== undefined && value.trim() !== "" && value.trim() !== invoice.header[field].value) {
-        out.push({ kind: "header", field, action: "correct", value: value.trim(), page });
+      const draft = typed[`header.${field}`];
+      if (draft !== undefined && draft.value.trim() !== "" && draft.value.trim() !== invoice.header[field].value) {
+        keys.push(`header.${field}`);
+        out.push({ kind: "header", field, action: "correct", value: draft.value.trim(), page: draft.page });
       }
     }
     for (const element of elements) {
-      const value = typed[element.key];
-      if (value === undefined || value.trim() === "" || value.trim() === (element.text ?? "")) continue;
-      out.push({ kind: "element", key: element.key, action: element.state === "present" ? "correct" : "mark_present", text: value.trim(), page });
+      const draft = typed[element.key];
+      if (draft === undefined || draft.value.trim() === "" || draft.value.trim() === (element.text ?? "")) continue;
+      keys.push(element.key);
+      out.push({
+        kind: "element",
+        key: element.key,
+        action: element.state === "present" ? "correct" : "mark_present",
+        text: draft.value.trim(),
+        page: draft.page,
+      });
     }
-    return out;
+    return { keys, commands: out };
   };
   const pending = commands();
 
@@ -181,6 +260,7 @@ export function ManualEntryForm({ invoice, carrier }: { invoice: ManualInvoice; 
       pdfUrl={`/api/review/${invoice.customerId}/documents/${invoice.documentId}/pdf`}
       page={page}
       onPage={showPage}
+      onShown={setShown}
       pill={`${invoice.entered} of ${invoice.applicable} entered`}
       notice={<EntryNotice invoice={invoice} done={done} />}
     >
@@ -190,22 +270,28 @@ export function ManualEntryForm({ invoice, carrier }: { invoice: ManualInvoice; 
           onSubmit={(event) => {
             event.preventDefault();
             if (busy || locked) return;
-            if (pending.length === 0) {
+            if (pending.commands.length === 0) {
               showPage(page + 1);
               return;
             }
-            run(saveManual(invoice.documentId, invoice.invoiceId, invoice.reviewRevision, pending), () => showPage(page + 1));
+            const next = page + 1;
+            run(saveManual(invoice.documentId, invoice.invoiceId, invoice.reviewRevision, pending.commands), {
+              clear: pending.keys,
+              after: () => showPage(next),
+            });
           }}
         >
+          {!locked && shown === null ? <p className={styles.lead}>{loadingNote(page)}</p> : null}
           <Field
             kind="text"
             label="Invoice number"
             name="invoice_number"
             value={valueOf("header.invoice_number", invoice.header.invoice_number.value)}
-            onChange={(event) => setTyped((current) => ({ ...current, "header.invoice_number": event.target.value }))}
+            onChange={(event) => type("header.invoice_number", event.target.value)}
             onFocus={() => setFocused(null)}
-            disabled={locked}
+            disabled={!editable}
             autoComplete="off"
+            {...withHint(draftHint(typed["header.invoice_number"]))}
           />
           <Field
             kind="select"
@@ -227,13 +313,13 @@ export function ManualEntryForm({ invoice, carrier }: { invoice: ManualInvoice; 
               name={element.key}
               value={valueOf(element.key, element.text ?? "")}
               placeholder="As printed, or mark missing"
-              {...(hintOf(element) === undefined ? {} : { hint: hintOf(element) as string })}
-              onChange={(event) => setTyped((current) => ({ ...current, [element.key]: event.target.value }))}
+              {...withHint(draftHint(typed[element.key]) ?? hintOf(element))}
+              onChange={(event) => type(element.key, event.target.value)}
               onFocus={() => {
                 setFocused(element.key);
                 setConfirming(false);
               }}
-              disabled={locked}
+              disabled={!editable}
               autoComplete="off"
             />
           ))}
@@ -255,6 +341,7 @@ export function ManualEntryForm({ invoice, carrier }: { invoice: ManualInvoice; 
                       saveManual(invoice.documentId, invoice.invoiceId, invoice.reviewRevision, [
                         { kind: "element", key: focusedElement.key, action: "confirm_absent" },
                       ]),
+                      { clear: [focusedElement.key] },
                     )
                   }
                 >
@@ -274,12 +361,12 @@ export function ManualEntryForm({ invoice, carrier }: { invoice: ManualInvoice; 
               Mark missing
             </Button>
             <Button type="submit" variant="primary" disabled={locked || busy} className={styles.push}>
-              {pending.length === 0 && page < invoice.pageCount ? "Next page" : "Save and next"}
+              {pending.commands.length === 0 && page < invoice.pageCount ? "Next page" : "Save and next"}
             </Button>
           </div>
         </form>
       </Panel>
-      <LinesPanel invoice={invoice} page={page} locked={locked} busy={busy} run={run} />
+      <LinesPanel invoice={invoice} shown={shown} page={page} locked={locked} busy={busy} run={run} />
       {invoice.incomplete && !locked ? (
         <Panel title="Can't finish this invoice?">
           <form
@@ -293,7 +380,7 @@ export function ManualEntryForm({ invoice, carrier }: { invoice: ManualInvoice; 
               If a value can&apos;t be read, leave it Not entered. Set the invoice aside with a reason. It is not audited and is not
               counted as $0. The reason appears in the customer&apos;s report.
             </p>
-            <Field kind="text" label="Reason for setting aside" name="reason" value={asideReason} maxLength={500} onChange={(event) => setAsideReason(event.target.value)} />
+            <Field kind="text" label="Reason for setting aside" name="reason" value={asideReason} maxLength={500} disabled={busy} onChange={(event) => setAsideReason(event.target.value)} />
             <div className={styles.actions}>
               <Button type="submit" variant="secondary" disabled={busy || asideReason.trim() === ""}>
                 Set aside
@@ -353,20 +440,28 @@ const LINE_INPUTS = [
 
 function LinesPanel({
   invoice,
+  shown,
   page,
   locked,
   busy,
   run,
 }: {
   invoice: ManualInvoice;
+  shown: number | null;
   page: number;
   locked: boolean;
   busy: boolean;
-  run: (pending: Promise<{ message: string }>, after?: () => void) => void;
+  run: Run;
 }) {
-  const empty = { container: "", charge: "", charged_from: "", charged_to: "", days: "", rate: "", amount: "" };
-  const [line, setLine] = useState<Record<string, string>>(empty);
-  const ready = Object.values(line).every((value) => value.trim() !== "");
+  // Each field keeps the page it was typed from, like the elements above.
+  const [line, setLine] = useState<Record<string, Draft>>({});
+  const fields = ["charge", ...LINE_INPUTS.map((input) => input.field)];
+  const ready = fields.every((field) => (line[field]?.value.trim() ?? "") !== "");
+  const editable = !busy && shown !== null;
+  const type = (field: string, value: string) => {
+    if (shown === null) return;
+    setLine((current) => ({ ...current, [field]: { value, page: shown } }));
+  };
   return (
     <Panel title="Charge lines" side={`${invoice.lines.length} entered`}>
       {invoice.lines.length === 0 ? (
@@ -387,22 +482,29 @@ function LinesPanel({
           onSubmit={(event) => {
             event.preventDefault();
             if (busy || !ready) return;
-            const fields: Record<string, { value: string; page: number }> = {};
-            for (const [field, value] of Object.entries(line)) fields[field] = { value: value.trim(), page };
-            run(saveManual(invoice.documentId, invoice.invoiceId, invoice.reviewRevision, [{ kind: "add_line", fields }]), () => setLine(empty));
+            const sent: Record<string, { value: string; page: number }> = {};
+            for (const field of fields) {
+              const draft = line[field] as Draft;
+              sent[field] = { value: draft.value.trim(), page: draft.page };
+            }
+            run(saveManual(invoice.documentId, invoice.invoiceId, invoice.reviewRevision, [{ kind: "add_line", fields: sent }]), {
+              after: () => setLine({}),
+            });
           }}
         >
           <Field
             kind="select"
             label="Charge"
             name="charge"
-            value={line.charge}
+            value={line.charge?.value ?? ""}
             options={[
               { value: "", label: "Choose" },
               { value: "demurrage", label: "Demurrage" },
               { value: "detention", label: "Detention" },
             ]}
-            onChange={(event) => setLine((current) => ({ ...current, charge: event.target.value }))}
+            disabled={!editable}
+            onChange={(event) => type("charge", event.target.value)}
+            {...withHint(draftHint(line.charge))}
           />
           {LINE_INPUTS.map((input) => (
             <Field
@@ -410,13 +512,15 @@ function LinesPanel({
               kind="text"
               label={input.label}
               name={`line_${input.field}`}
-              value={line[input.field] ?? ""}
+              value={line[input.field]?.value ?? ""}
               autoComplete="off"
-              onChange={(event) => setLine((current) => ({ ...current, [input.field]: event.target.value }))}
+              disabled={!editable}
+              onChange={(event) => type(input.field, event.target.value)}
+              {...withHint(draftHint(line[input.field]))}
             />
           ))}
           <div className={styles.actions}>
-            <span className={styles.note}>Saved as typed from page {page}.</span>
+            <span className={styles.note}>{shown === null ? loadingNote(page) : "Each value is saved with the page it was typed from."}</span>
             <Button type="submit" variant="secondary" disabled={busy || !ready} className={styles.push}>
               Add charge line
             </Button>

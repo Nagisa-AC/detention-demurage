@@ -149,6 +149,8 @@ export async function readQueue(
   mismatches: { customerId: string; invoiceId: string; message: string }[];
   rereadNotes: Record<string, string>;
   aside: AsideInvoice[];
+  /** Invoice id to document id, for manual invoices whose entry isn't finished. The queue offers Resume entry. */
+  resume: Record<string, string>;
 }> {
   const invoices = await sql.query<{
     id: string;
@@ -277,6 +279,7 @@ export async function readQueue(
     mismatches: await readFindingMismatches(sql),
     rereadNotes: { ...rereadNotes(finished), ...Object.fromEntries(rereadState) },
     aside,
+    resume: Object.fromEntries(manualRows.rows.filter((row) => row.incomplete).map((row) => [row.invoice_id, row.document_id])),
   };
 }
 

@@ -17,6 +17,7 @@ export function PdfPane({
   onPage,
   review,
   caption,
+  onShown,
 }: {
   url: string;
   pageCount: number;
@@ -27,6 +28,8 @@ export function PdfPane({
   /** The reviewer's own page acknowledgements. Viewing a page records nothing. */
   review?: { reviewed: readonly number[]; total: number; busy: boolean; onMark: (page: number) => void };
   caption?: string;
+  /** Called with the page once it has finished drawing, and with null while it loads or after it failed. */
+  onShown?: (page: number | null) => void;
 }) {
   const frameRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -38,6 +41,9 @@ export function PdfPane({
   // The page that last finished drawing. Mark page N reviewed waits for it. Drawing records nothing.
   const [rendered, setRendered] = useState<{ url: string; page: number } | null>(null);
   const ready = rendered !== null && rendered.url === url && rendered.page === page && !failed;
+  useEffect(() => {
+    onShown?.(ready ? page : null);
+  }, [onShown, ready, page]);
 
   useEffect(() => {
     const frame = frameRef.current;

@@ -20,8 +20,7 @@ export async function startManual(
   documentId: string,
   runId: string,
   stamp: string,
-  page: number,
-  header: { invoice_number: string; billing_party: string; billed_party: string; currency: string },
+  header: Record<"invoice_number" | "billing_party" | "billed_party" | "currency", { value: string; page: number }>,
 ): Promise<ManualActionState> {
   const reviewer = await reviewerFor("/review/manual/start");
   if (reviewer === null) return { message: SIGN_IN_AGAIN };
@@ -31,12 +30,11 @@ export async function startManual(
         documentId,
         runId,
         stamp,
-        page,
         header: {
-          invoice_number: String(header.invoice_number ?? ""),
-          billing_party: String(header.billing_party ?? ""),
-          billed_party: String(header.billed_party ?? ""),
-          currency: String(header.currency ?? ""),
+          invoice_number: typedValue(header?.invoice_number),
+          billing_party: typedValue(header?.billing_party),
+          billed_party: typedValue(header?.billed_party),
+          currency: typedValue(header?.currency),
         },
         reviewer,
       }),
@@ -127,4 +125,10 @@ async function reviewerFor(path: string): Promise<Reviewer | null> {
     if (error instanceof ReviewerRequired) return null;
     throw error;
   }
+}
+
+/** A header value from the browser, with the page it was typed from. The database checks the page. */
+function typedValue(input: unknown): { value: string; page: number } {
+  const item = (typeof input === "object" && input !== null ? input : {}) as { value?: unknown; page?: unknown };
+  return { value: typeof item.value === "string" ? item.value : "", page: typeof item.page === "number" ? item.page : 0 };
 }

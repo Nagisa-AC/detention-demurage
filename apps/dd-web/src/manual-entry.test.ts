@@ -13,6 +13,7 @@ import {
   readManualInvoice,
   saveManualValues,
   startManualEntry,
+  HEADER_UNREADABLE,
   type ManualSource,
 } from "./manual-entry";
 import type { ReviewCommand } from "./review-actions";
@@ -24,7 +25,13 @@ const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const repoRoot = path.resolve(webRoot, "../..");
 const ADA = { name: "Ada", sub: "sub-ada" };
 const BEN = { name: "Ben", sub: "sub-ben" };
-const HEADER = { invoice_number: "SYN-1003", billing_party: "Sample Line Logistics", billed_party: "Harbor Home Goods", currency: "USD" };
+// Each header value carries the page it was typed from. The billed party is on page 2 here.
+const HEADER = {
+  invoice_number: { value: "SYN-1003", page: 1 },
+  billing_party: { value: "Sample Line Logistics", page: 1 },
+  billed_party: { value: "Harbor Home Goods", page: 2 },
+  currency: { value: "USD", page: 1 },
+};
 const NO_TEXT = [
   { page: 1, status: "no_text_layer", reason: "The page has no text layer.", ungrounded: [] },
   { page: 2, status: "no_text_layer", reason: "The page has no text layer.", ungrounded: [] },
@@ -99,7 +106,7 @@ describe("manual entry for scanned invoices", () => {
       const world = await customer("record");
       const doc = await document(world);
       const run = await noTextRun(world, doc);
-      const invoiceId = await start(world, doc, 1);
+      const invoiceId = await start(world, doc);
       const invoice = await owner.query<{
         extraction_record: Record<string, unknown> & { page_set: Record<string, unknown> };
         header_origin: unknown;
@@ -153,7 +160,7 @@ describe("manual entry for scanned invoices", () => {
         [invoiceId],
       );
       expect(headerEvents.rows).toEqual([
-        { field: "billed_party", new_page: 1, reviewer_sub: ADA.sub },
+        { field: "billed_party", new_page: 2, reviewer_sub: ADA.sub },
         { field: "billing_party", new_page: 1, reviewer_sub: ADA.sub },
         { field: "currency", new_page: 1, reviewer_sub: ADA.sub },
         { field: "invoice_number", new_page: 1, reviewer_sub: ADA.sub },
@@ -211,13 +218,29 @@ describe("manual entry for scanned invoices", () => {
       const doc = await document(world);
       await noTextRun(world, doc);
       const source = await sourceOf(doc);
-      const refused = await startManualEntry(sqlOf(app), { ...startInput(source), header: { ...HEADER, currency: "US" } });
+      const refused = await startManualEntry(sqlOf(app), { ...startInput(source), header: { ...HEADER, currency: { value: "US", page: 1 } } });
       expect(refused).toEqual({ ok: false, message: "A currency is three letters." });
       expect(await invoiceCount(doc)).toBe(0);
       const entries = await owner.query(`SELECT 1 FROM "ManualEntry" WHERE document_id = $1`, [doc]);
       expect(entries.rows).toHaveLength(0);
-      const page = await startManualEntry(sqlOf(app), { ...startInput(source), page: 3 });
+      const page = await startManualEntry(sqlOf(app), { ...startInput(source), header: { ...HEADER, billed_party: { value: "Harbor Home Goods", page: 3 } } });
       expect(page).toEqual({ ok: false, message: "That page is not in this file." });
+      expect(await invoiceCount(doc)).toBe(0);
+      // A header value nobody could read is never filled in. Entry can't start, and nothing is saved.
+      const blank = await startManualEntry(sqlOf(app), { ...startInput(source), header: { ...HEADER, billed_party: { value: " ", page: 1 } } });
+      expect(blank).toEqual({ ok: false, message: HEADER_UNREADABLE });
+      // A header without per-value pages is refused by the database too.
+      await expect(
+        app.query(`SELECT start_manual_entry($1::uuid, $2::uuid, $3::uuid, $4, $5::jsonb, $6, $7)`, [
+          world.customerId,
+          doc,
+          source.runId,
+          source.stamp,
+          JSON.stringify({ invoice_number: "SYN-1003", billing_party: "Sample Line Logistics", billed_party: "Harbor Home Goods", currency: "USD" }),
+          ADA.sub,
+          ADA.name,
+        ]),
+      ).rejects.toThrow("Enter the invoice number, carrier, billed party and currency first.");
       expect(await invoiceCount(doc)).toBe(0);
       // The file is still waiting and can be started properly.
       expect((await startManualEntry(sqlOf(app), startInput(source))).ok).toBe(true);
@@ -537,7 +560,7 @@ describe("manual entry for scanned invoices", () => {
           theirDoc,
           source.runId,
           source.stamp,
-          JSON.stringify({ page: 1, ...HEADER }),
+          JSON.stringify(HEADER),
           ADA.sub,
           ADA.name,
         ]),
@@ -612,13 +635,13 @@ describe("manual entry for scanned invoices", () => {
   }
 
   function startInput(source: ManualSource) {
-    return { documentId: source.documentId, runId: source.runId, stamp: source.stamp, page: 1, header: HEADER, reviewer: ADA };
+    return { documentId: source.documentId, runId: source.runId, stamp: source.stamp, header: HEADER, reviewer: ADA };
   }
 
-  async function start(world: World, documentId: string, page = 1): Promise<string> {
+  async function start(world: World, documentId: string): Promise<string> {
     const existing = await owner.query(`SELECT 1 FROM "ProcessingRun" WHERE document_id = $1`, [documentId]);
     if (existing.rows.length === 0) await noTextRun(world, documentId);
-    const started = await startManualEntry(sqlOf(app), { ...startInput(await sourceOf(documentId)), page });
+    const started = await startManualEntry(sqlOf(app), startInput(await sourceOf(documentId)));
     if (!started.ok) throw new Error(started.message);
     return started.invoiceId;
   }

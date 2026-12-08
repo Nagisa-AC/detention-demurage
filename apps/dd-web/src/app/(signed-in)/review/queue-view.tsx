@@ -16,6 +16,8 @@ export type QueueRow = {
   openCount: number;
   received: string;
   note: string | null;
+  /** Manual invoices whose entry isn't finished: the entry page. Review stays available from the invoice link. */
+  resumeHref?: string;
 };
 
 export type ManualRow = {
@@ -213,11 +215,16 @@ function WaitingTable({ rows }: { rows: QueueRow[] }) {
       key: "open",
       header: "",
       kind: "numeric",
-      cell: (row) => (
-        <ButtonLink variant="secondary" href={`/review/${row.id}`} aria-label={`Review ${row.invoiceNumber}`}>
-          Review
-        </ButtonLink>
-      ),
+      cell: (row) =>
+        row.resumeHref === undefined ? (
+          <ButtonLink variant="secondary" href={`/review/${row.id}`} aria-label={`Review ${row.invoiceNumber}`}>
+            Review
+          </ButtonLink>
+        ) : (
+          <ButtonLink variant="secondary" href={row.resumeHref} aria-label={`Resume entry of ${row.invoiceNumber}`}>
+            Resume entry
+          </ButtonLink>
+        ),
     },
   ];
   return <Table label="Waiting for review" columns={columns} rows={rows} rowKey={(row) => row.id} empty="No invoices are waiting for review." />;
