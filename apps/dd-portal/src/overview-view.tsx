@@ -79,9 +79,9 @@ function barsFor(overview: PortalOverview, currency: string): MoneyBar[] {
   const shown = [validated?.invoices ? validated.amount : null, dispute?.invoices ? dispute.amount : null, realized?.amount ?? null];
   const largest = shown.reduce<Decimal>((max, value) => (value === null ? max : Decimal.max(max, new Decimal(value))), new Decimal(0));
   return [
-    stageBar("Validated by a reviewer", validated, currency, "ink", largest, "after review"),
+    stageBar("Validated by a reviewer", validated, currency, "ink", largest, "after review", overview.unallocated.validated),
     { label: "Approved by you", amount: null, note: "— Coming soon", share: null, tone: "ink", track: false },
-    stageBar("Under dispute", dispute, currency, "warn", largest, "after they were sent"),
+    stageBar("Under dispute", dispute, currency, "warn", largest, "after they were sent", overview.unallocated.dispute),
     {
       label: "Realized",
       amount: short(realized?.amount ?? "0.00", currency),
@@ -98,7 +98,10 @@ function stageBar(
   tone: MoneyBar["tone"],
   largest: Decimal,
   changedWhen: string,
+  unallocated: number,
 ): MoneyBar {
+  // Invoices whose currency isn't known yet could belong here, so an empty total is not shown as zero.
+  if (stage === undefined && unallocated > 0) return { label, amount: null, note: "Amount being confirmed", share: null, tone };
   if (stage === undefined) return { label, amount: short("0.00", currency), share: 0, tone };
   const caption = leftOutCaption(stage, changedWhen);
   if (stage.invoices === 0) return { label, amount: null, note: "Amount being confirmed", share: null, tone, caption };

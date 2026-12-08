@@ -298,6 +298,24 @@ describe("invoice pages", () => {
     expect(refused).not.toContain("found nothing to dispute");
   });
 
+  it("never draws a zero Validated bar while validated invoices wait for a currency", () => {
+    const overview: PortalOverview = {
+      since: null,
+      checking: 0,
+      validated: [],
+      dispute: [],
+      unallocated: { validated: 2, dispute: 0 },
+      realized: [{ currency: "USD", amount: "30.00" }],
+      accepted: { findings: 0, outstanding: [] },
+      billerTypes: [],
+    };
+    const page = html(createElement(OverviewView, { model: { displayName: "Harbor", overview } }));
+    expect(page).toMatch(/Validated by a reviewer<\/dt><dd class="moneyBarTrack" aria-hidden="true"><\/dd><dd class="moneyBarNote">Amount being confirmed</);
+    expect(page).toContain("Not included above: 2 invoices validated. The currency and amount are being confirmed.");
+    // Nothing waits on Under dispute, so it is a plain $0.
+    expect(page).toMatch(/Under dispute<\/dt><dd[^>]*><span[^>]*><\/span><\/dd><dd[^>]*>\$0</);
+  });
+
   it("draws Overview placeholders, notes and zero amounts neutrally", () => {
     const zero = { currency: "USD", amount: "0.00", invoices: 0, changed: 0, pending: 0 };
     const overview: PortalOverview = {
@@ -329,6 +347,8 @@ describe("invoice pages", () => {
     expect(page).toContain("Not included above: 1 invoice under dispute. The currency and amount are being confirmed.");
     expect(page).toContain("The amount under dispute is being confirmed.");
     expect(page).not.toContain("$0 still under dispute");
+    // The bar agrees with the headline: no $0 under dispute.
+    expect(page).toMatch(/Under dispute<\/dt><dd class="moneyBarTrack" aria-hidden="true"><\/dd><dd class="moneyBarNote">Amount being confirmed</);
     // Zero validated is a neutral dash, never a red $0.00.
     expect(page).not.toContain("$0.00");
     expect(page).toMatch(/Contract checks only<\/span><\/td><td[^>]*>\$900\.00<\/td><td[^>]*><span class="muted" aria-label="None">—<\/span>/);
