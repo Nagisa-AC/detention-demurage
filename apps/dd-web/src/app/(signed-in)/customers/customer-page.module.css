@@ -152,6 +152,7 @@
 .page :global(.tag) { display: none; }
 .page :global(.days-warn) { color: var(--tm-warn-ink); font-weight: 500; }
 .page :global(.none) { color: var(--tm-dim-readable); }
+.page :global(.recovered-note) { margin-top: 4px; color: var(--tm-good-ink); font-size: 12.5px; text-align: right; overflow-wrap: anywhere; }
 
 /* The row menu: open the invoice, and the unpaid mark */
 

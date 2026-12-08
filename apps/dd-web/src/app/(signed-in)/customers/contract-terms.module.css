@@ -1,0 +1,63 @@
+/* Contract terms (I18) in the INTERNAL theme. Every color is a --tm-* variable from packages/ui/src/tokens.ts. */
+
+.title a { color: inherit; text-decoration: none; }
+.title a:hover { text-decoration: underline; }
+.title a:focus-visible { outline: 2px solid var(--tm-focus); outline-offset: 2px; }
+
+.saveNote { margin: -8px 0 18px; color: var(--tm-mute); font-size: 12.5px; text-align: right; }
+.picker { margin: 0 0 18px; max-width: 100%; overflow-x: auto; }
+/* Version labels carry their dates, so they wrap instead of scrolling out of view at 390px. */
+.versions { margin: 0 0 18px; max-width: 100%; }
+.versions > nav { flex-wrap: wrap; }
+.versions > nav > a[href] { white-space: normal; }
+
+.grid {
+  display: grid;
+  grid-template-columns: minmax(0, 0.78fr) minmax(0, 1fr);
+  gap: 24px;
+  align-items: stretch;
+}
+
+.paper,
+.terms {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--tm-line);
+  border-radius: 12px;
+  background: var(--tm-panel);
+  box-shadow: var(--tm-shadow-soft);
+}
+
+.paper { padding: 34px 34px 28px; font-size: 14px; line-height: 2; }
+.paperHead { margin: 0; letter-spacing: 0.02em; overflow-wrap: anywhere; }
+.paperNote { margin: 4px 0 18px; color: var(--tm-mute); line-height: 1.6; }
+.paperLines span { display: block; height: 27px; border-bottom: 1px solid var(--tm-line-2); }
+
+.termsHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  padding: 18px 20px;
+  border-bottom: 1px solid var(--tm-line-2);
+}
+.termsHead h2 { margin: 0; font: 600 15px/1.3 var(--tm-font-sans), Inter, sans-serif; }
+.termsHead span { color: var(--tm-mute); font-size: 13px; }
+
+.terms > div { border: 0; border-radius: 0; }
+
+.value { font-weight: 500; }
+.unit { color: var(--tm-mute); font-size: 13px; }
+
+.unconfirmed { margin: 0; padding: 12px 20px; border-bottom: 1px solid var(--tm-line-2); color: var(--tm-warn-ink); font-size: 13px; line-height: 1.5; }
+
+.termsFoot { margin: 0; padding: 14px 20px 18px; color: var(--tm-mute); font-size: 13px; line-height: 1.6; }
+
+@media (max-width: 1000px) {
+  .grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 760px) {
+  .saveNote { text-align: left; margin-top: 0; }
+  .paper { padding: 22px 18px; }
+}

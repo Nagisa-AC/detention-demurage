@@ -77,6 +77,21 @@ describe("Steps", () => {
   });
 });
 
+describe("Steps as a list", () => {
+  it("stacks the same steps with the list class, and the row layout stays the default", () => {
+    const steps = [
+      { label: "Findings grouped", state: "done" as const },
+      { label: "Send", state: "current" as const },
+      { label: "Refund confirmed", state: "todo" as const },
+    ];
+    const list = markup(createElement(Steps, { label: "Case steps", layout: "list", steps }));
+    expect(list).toContain('<ol class="steps stepsList" aria-label="Case steps">');
+    expect(list).toMatch(/stepCurrent" aria-current="step">.*Send/);
+    expect(list).toContain(", not started");
+    expect(markup(createElement(Steps, { label: "Row", steps }))).toContain('<ol class="steps" aria-label="Row">');
+  });
+});
+
 describe("SplitScreen", () => {
   it("puts the logo and headline on the navy side and the children in main", () => {
     const html = markup(createElement(SplitScreen, { headline: "Checked line by line.", foot: "© Tidemark", children: "Form here" }));

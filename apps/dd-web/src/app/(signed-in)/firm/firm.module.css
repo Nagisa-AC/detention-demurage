@@ -1,0 +1,17 @@
+/* Firm profile in the INTERNAL theme. Every color is a --tm-* variable from packages/ui/src/tokens.ts. */
+
+.grid {
+  display: grid;
+  grid-template-columns: minmax(0, 560px) minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+
+.form { display: flex; flex-direction: column; gap: 16px; }
+.actions { display: flex; justify-content: flex-end; }
+.note { margin: 0; color: var(--tm-mute); font-size: 13.5px; line-height: 1.55; }
+.note + .note { margin-top: 10px; }
+
+@media (max-width: 900px) {
+  .grid { grid-template-columns: minmax(0, 1fr); }
+}

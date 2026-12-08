@@ -1,0 +1,21 @@
+/* Container matching (I15) in the INTERNAL theme. Every color is a --tm-* variable from packages/ui/src/tokens.ts. */
+
+.notice { margin: 0 0 18px; }
+
+.card {
+  min-width: 0;
+  overflow: hidden;
+  border-radius: 12px;
+  box-shadow: var(--tm-shadow-soft);
+}
+
+.card a:not([class]) { color: var(--tm-ink); text-decoration: none; }
+.card a:not([class]):hover { text-decoration: underline; }
+.card a:not([class]):focus-visible { outline: 2px solid var(--tm-focus); outline-offset: 2px; }
+
+.card td:last-child { text-align: right; }
+.action { white-space: nowrap; }
+
+@media (max-width: 760px) {
+  .card td:last-child { text-align: left; padding-top: 8px; }
+}

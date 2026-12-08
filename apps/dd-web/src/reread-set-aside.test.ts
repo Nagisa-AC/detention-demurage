@@ -19,6 +19,7 @@ import { readQueue, recordBillingParty, type ReviewSql } from "./review-data";
 import { runCustomerChecks } from "./rules-run";
 import { readAside, setInvoiceAside, undoInvoiceAside } from "./set-aside";
 import { readWaitingInvoices } from "./waiting-invoices";
+import { readFindingsBoard } from "./findings-data";
 import { insertSettingsVersion } from "./settings";
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -57,6 +58,18 @@ describe("re-read and set aside", () => {
     await app.connect();
     pool = new Pool({ connectionString: appDatabaseUrl(ownerUrl), max: 4 });
   }, 180_000);
+
+  /** The customer page's Invoices tile "waiting" count, read as the page reads it. */
+  async function boardWaiting(customerId: string): Promise<number | undefined> {
+    const saved = process.env.DATABASE_URL;
+    process.env.DATABASE_URL = appDatabaseUrl(ownerUrl);
+    try {
+      return (await readFindingsBoard(customerId))?.waiting;
+    } finally {
+      if (saved === undefined) delete process.env.DATABASE_URL;
+      else process.env.DATABASE_URL = saved;
+    }
+  }
 
   afterAll(async () => {
     await pool?.end();
@@ -192,6 +205,9 @@ describe("re-read and set aside", () => {
       const waiting = (await readWaitingInvoices(sqlOf(app), world.customerId, (iso) => iso)).map((item) => item.key);
       expect(waiting).toContain(`invoice-${replacement}`);
       expect(waiting).not.toContain(`invoice-${original}`);
+      // The Invoices tile counts what the waiting list shows: the replacement, not the replaced original.
+      expect(await boardWaiting(world.customerId)).toBe(waiting.filter((key) => key.startsWith("invoice-")).length);
+      expect(await boardWaiting(world.customerId)).toBe(1);
 
       // Approve the replacement and run the checks. The original never enters the rules input,
       // so the two copies of one document cannot produce a duplicate-billing finding.
@@ -544,6 +560,8 @@ describe("re-read and set aside", () => {
       expect(await readExportView(sqlOf(app), world.customerId)).toMatchObject({ phase: "ready", reason: null });
       // The customer page's waiting list matches the gate: a set-aside invoice no longer waits.
       expect((await readWaitingInvoices(sqlOf(app), world.customerId, (iso) => iso)).map((item) => item.key)).not.toContain(`invoice-${unreadable}`);
+      // The Invoices tile agrees: one approved, none waiting.
+      expect(await boardWaiting(world.customerId)).toBe(0);
 
       // A replacement awaiting approval blocks, the same as any unapproved invoice.
       const ordinary = await complete(world, await document(world), "arithmetic");
