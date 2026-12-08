@@ -1,11 +1,13 @@
 import {
   isInvoiceId,
+  loadPortalOverview,
   withPortalMoney,
   withPortalQuery,
   type PortalAccount,
   type PortalInvoiceFinding,
   type PortalInvoiceSummary,
   type PortalMoney,
+  type PortalOverview,
 } from "portal";
 
 /** Who billed the invoice, as the filter tabs on P05 group them. */
@@ -27,6 +29,8 @@ export type InvoiceRow = {
   billed: string | null;
   chargedFrom: string | null;
   chargedTo: string | null;
+  /** The reason staff recorded when the invoice is Not audited. */
+  asideReason: string | null;
 };
 
 export type FindingRow = {
@@ -44,12 +48,10 @@ export type FindingRow = {
 
 export type InvoiceDetail = { invoice: InvoiceRow; findings: FindingRow[] };
 
-export type HomeModel = {
+/** The Overview: totals only. The inputs behind them stay inside loadPortalOverview on the server. */
+export type OverviewModel = {
   displayName: string | null;
-  received: number;
-  checking: number;
-  recoveredLabel: string;
-  recent: InvoiceRow[];
+  overview: PortalOverview;
 };
 
 /** The labels a finding can carry, in the order a dispute moves. */
@@ -84,22 +86,10 @@ export function matchesStatus(row: InvoiceRow, filter: StatusFilter): boolean {
   return row.status === "Received" || row.status === "Being checked";
 }
 
-export async function loadHome(account: PortalAccount): Promise<HomeModel> {
-  const { invoices, totals } = await withPortalMoney(account, async (reads) => ({
-    invoices: await reads.invoices(),
-    totals: await reads.totals(),
-  }));
+export async function loadOverview(account: PortalAccount): Promise<OverviewModel> {
+  const overview = await loadPortalOverview(account);
   const profile = await withPortalQuery(account.customer, (views) => views.profile());
-  const rows = invoices.map(toRow);
-  // Only ledger-confirmed recovery is totalled. Findings can overlap, so their amounts are never added up here.
-  const shown = totals.filter((total) => /[1-9]/.test(total.recovered));
-  return {
-    displayName: profile?.display_name ?? null,
-    received: rows.length,
-    checking: rows.filter((row) => row.status === "Being checked").length,
-    recoveredLabel: shown.length === 0 ? formatMoney("0.00", "USD") : shown.map((total) => formatMoney(total.recovered, total.currency)).join(" · "),
-    recent: rows.slice(0, 6),
-  };
+  return { displayName: profile?.display_name ?? null, overview };
 }
 
 export async function loadInvoiceList(
@@ -160,6 +150,7 @@ function toRow(invoice: PortalInvoiceSummary): InvoiceRow {
     billed: invoice.billed,
     chargedFrom: invoice.charged_from,
     chargedTo: invoice.charged_to,
+    asideReason: invoice.aside_reason,
   };
 }
 

@@ -63,6 +63,9 @@ importers:
 
   apps/dd-portal:
     dependencies:
+      decimal.js:
+        specifier: 10.6.0
+        version: 10.6.0
       next:
         specifier: ^16.4.6
         version: 16.4.6(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -257,6 +260,12 @@ importers:
       '@aws-sdk/s3-presigned-post':
         specifier: ^3.1169.0
         version: 3.1169.0
+      dd-core:
+        specifier: workspace:*
+        version: link:../dd-core
+      decimal.js:
+        specifier: 10.6.0
+        version: 10.6.0
       jose:
         specifier: ^6.2.17
         version: 6.2.17

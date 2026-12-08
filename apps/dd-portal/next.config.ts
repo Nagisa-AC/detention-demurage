@@ -37,7 +37,14 @@ const securityHeaders = [
 
 const nextConfig: NextConfig = {
   agentRules: false,
-  transpilePackages: ["portal", "ui"],
+  transpilePackages: ["portal", "ui", "dd-core"],
+  // dd-core (money-v1's counted(), run on the server for the Overview) imports its TypeScript sources with
+  // .js specifiers. Webpack honors this alias; dev and build already run with --webpack.
+  experimental: {
+    extensionAlias: {
+      ".js": [".ts", ".tsx", ".js", ".jsx"],
+    },
+  },
   serverExternalPackages: ["pg", "pdfjs-dist"],
   // The report viewer's pdfjs worker, served by /api/pdf-worker.
   outputFileTracingIncludes: {

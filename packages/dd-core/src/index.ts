@@ -131,6 +131,7 @@ export { duplicates } from "./rules/duplicates.js";
 export type { DuplicateInvoice, DuplicateLine, DuplicateResult, ReissueLink } from "./rules/duplicates.js";
 
 export { capStoredFinding, classifyPrintedTotal, counted, present, runRules } from "./rules/runRules.js";
+export type { CountedFinding, CountedInvoice } from "./rules/counted.js";
 export type {
   ReportElement,
   ReportFinding,

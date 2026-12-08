@@ -11,8 +11,9 @@ import { appDatabaseUrl, testDatabaseUrl } from "./guard";
 import { allowDdAppLogin } from "./test-role";
 import { seedApproval } from "./test-approval";
 import { lookupPortalCustomer, resolvePortalCustomer, withPortalQuery } from "portal";
-import { loadHome, loadInvoice } from "../../../dd-portal/src/model";
-import { HomeView, InvoiceDetailView, MissingInvoice, ReportListView } from "../../../dd-portal/src/views";
+import { loadInvoice, loadOverview } from "../../../dd-portal/src/model";
+import { OverviewView } from "../../../dd-portal/src/overview-view";
+import { InvoiceDetailView, MissingInvoice, ReportListView } from "../../../dd-portal/src/views";
 import { downloadReport, loadReport, loadReports } from "../../../dd-portal/src/reports";
 import { MONEY_POLICY, RUN_CHECKS_FOR_MONEY } from "dd-core";
 import { publishState, recordPublication } from "../publish";
@@ -284,16 +285,14 @@ describe("portal database", () => {
       lookup: (sub) => lookupPortalCustomer(sub),
     });
     expect(account).not.toBeNull();
-    const home = await loadHome(account!);
-    const homeHtml = renderToStaticMarkup(createElement(HomeView, { model: home }));
-    expect(homeHtml).toContain("Welcome back");
-    expect(homeHtml).toContain("A-CHECKED");
-    expect(homeHtml).toContain("A-RECEIVED");
-    expect(homeHtml).not.toContain("B-CHECKED");
-    expect(homeHtml).not.toContain("B-ATTENTION");
-    expect(homeHtml).not.toContain("C-FAILED");
-    // Only ledger-confirmed recovery is totalled on the Overview. No finding amounts are summed.
-    expect(home.recoveredLabel).toBe("$0.00");
+    const home = await loadOverview(account!);
+    const homeHtml = renderToStaticMarkup(createElement(OverviewView, { model: home }));
+    expect(homeHtml).toContain("in confirmed savings.");
+    // Only this customer's findings reach the totals. Each total is money-v1's counted() per invoice;
+    // these test invoices store no printed total, so the Validated total is being confirmed, never summed.
+    expect(home.overview.realized).toEqual([]);
+    expect(home.overview.validated.map((stage) => [stage.currency, stage.invoices])).toEqual([["USD", 0]]);
+    expect(homeHtml).toContain("Amount being confirmed");
     expect(homeHtml).not.toContain("$8.00");
 
     const other = await loadInvoice(account!, "B-CHECKED");

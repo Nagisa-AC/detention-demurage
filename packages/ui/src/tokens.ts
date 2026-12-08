@@ -414,6 +414,10 @@ export const darkPairs: readonly ContrastPair[] = [
   { name: "Dark: decorative dash on panel", fg: d.dim, bg: d.panel, kind: "decorative", note: "An empty-cell dash and a status dot beside its label." },  { name: "Dark: drop zone edge on page", fg: d.teal, bg: d.bg2, kind: "boundary", note: "The dashed upload area." },
   { name: "Dark: drop zone title", fg: d.ink, bg: d.good, kind: "text", note: "" },
   { name: "Dark: drop zone hint", fg: d.goodInk, bg: d.good, kind: "text", note: "" },
+  { name: "Dark: warn amount on panel", fg: d.warnInk, bg: d.panel, kind: "text", note: "The Under dispute amount on P01." },
+  { name: "Dark: ink bar on track", fg: d.ink, bg: d.line2, kind: "boundary", note: "A money bar on P01." },
+  { name: "Dark: warn bar on track", fg: d.warnInk, bg: d.line2, kind: "boundary", note: "" },
+  { name: "Dark: good bar on track", fg: d.goodInk, bg: d.line2, kind: "boundary", note: "" },
 ];
 
 /** Light portal pairs the reskin adds beyond `pairs`, held to the same ratios. */
@@ -426,6 +430,10 @@ export const portalPairs: readonly ContrastPair[] = [
   { name: "Control border on cream, portal", fg: portal.controlBorder, bg: portal.bg2, kind: "boundary", note: "The title-row search box." },  { name: "Drop zone edge on cream", fg: portal.teal, bg: portal.bg2, kind: "boundary", note: "The dashed upload area on P12." },
   { name: "Drop zone title", fg: portal.ink, bg: portal.good, kind: "text", note: "" },
   { name: "Drop zone hint", fg: portal.goodInk, bg: portal.good, kind: "text", note: "" },
+  { name: "Portal warn amount on white", fg: portal.warnInk, bg: portal.panel, kind: "text", note: "The Under dispute amount on P01." },
+  { name: "Portal ink bar on track", fg: portal.ink, bg: portal.line2, kind: "boundary", note: "A money bar on P01. Drawn as navy." },
+  { name: "Portal warn bar on track", fg: portal.warnInk, bg: portal.line2, kind: "boundary", note: "Drawn as #A86A12." },
+  { name: "Portal good bar on track", fg: portal.goodInk, bg: portal.line2, kind: "boundary", note: "Drawn as #2F7F74." },
 ];
 
 /**
