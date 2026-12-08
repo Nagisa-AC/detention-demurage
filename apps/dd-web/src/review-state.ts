@@ -64,6 +64,8 @@ export type ReviewState = {
   invoiceId: string;
   reviewRevision: string;
   extractionPolicy: string | null;
+  /** extraction_record.source: "manual_entry" when staff typed the invoice from a scan. Null for a model read. */
+  extractionSource?: string | null;
   extractionId: string | null;
   pages: number[];
   acknowledged: number[];
@@ -337,6 +339,7 @@ export async function readReviewState(sql: ReviewSql, invoiceId: string, reviewe
     invoiceId: row.id,
     reviewRevision: row.review_revision,
     extractionPolicy: input.extractionPolicy,
+    extractionSource: record !== null && typeof record.source === "string" ? record.source : null,
     extractionId,
     pages,
     acknowledged: acknowledgements.rows

@@ -123,12 +123,19 @@ export function screenModel(state: ReviewState): ScreenModel {
   // A one-page read can only have been read from that page.
   const onlyPage = state.pages.length === 1 ? (state.pages[0] ?? null) : null;
 
+  // A manual invoice's origin header is an empty shell ('' and currency XXX), never a read. It is never shown.
+  const manual = state.extractionSource === "manual_entry";
+
   const headers: ScreenHeader[] = HEADER_FIELDS.map((field) => {
     const view = state.headers[field];
     const blocker = fieldBlockers.get(`header_field:${field}`);
-    const origin = view.origin;
-    const readAs =
-      view.status === "corrected" && origin !== null && origin.value !== null && (origin.value !== view.value || origin.page !== view.page)
+    const origin = manual ? null : view.origin;
+    // On a manual invoice the line says which page staff typed the value from instead.
+    const readAs = manual
+      ? view.page === null || view.value === ""
+        ? null
+        : `Typed from page ${view.page}`
+      : view.status === "corrected" && origin !== null && origin.value !== null && (origin.value !== view.value || origin.page !== view.page)
         ? `Read as ${origin.value}${origin.page === null ? "" : ` on page ${origin.page}`}`
         : null;
     // The first read's page, while the value is still the one that was read.

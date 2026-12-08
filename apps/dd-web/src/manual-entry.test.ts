@@ -17,6 +17,8 @@ import {
   type ManualSource,
 } from "./manual-entry";
 import type { ReviewCommand } from "./review-actions";
+import { screenModel } from "./review-screen-model";
+import { readReviewState } from "./review-state";
 import { readQueue, recordBillingParty, type ReviewSql } from "./review-data";
 import { readAside, setInvoiceAside } from "./set-aside";
 import { insertSettingsVersion } from "./settings";
@@ -168,6 +170,31 @@ describe("manual entry for scanned invoices", () => {
       // No page starts acknowledged.
       const acks = await owner.query(`SELECT 1 FROM "PageAcknowledgement" WHERE invoice_id = $1`, [invoiceId]);
       expect(acks.rows).toHaveLength(0);
+    });
+
+    it("never shows the empty shell header as a read on the review screen", async () => {
+      const world = await customer("shell");
+      const doc = await document(world);
+      const invoiceId = await start(world, doc);
+      const state = await readReviewState(sqlOf(app), invoiceId, ADA.sub);
+      if (state === null) throw new Error("No review state");
+      expect(state.extractionSource).toBe("manual_entry");
+      const headers = screenModel(state).headers;
+      // No "Read as" line: the origin is a placeholder ('' and XXX), not something read from the scan.
+      // Each value says which page it was typed from instead.
+      expect(Object.fromEntries(headers.map((header) => [header.field, header.readAs]))).toEqual({
+        invoice_number: "Typed from page 1",
+        billing_party: "Typed from page 1",
+        billed_party: "Typed from page 2",
+        currency: "Typed from page 1",
+      });
+      for (const header of headers) {
+        expect(JSON.stringify(header)).not.toContain("XXX");
+        expect(JSON.stringify(header)).not.toContain("Read as");
+      }
+      // The same state without the manual source is what leaked before: the shell shown as "Read as".
+      const leaked = screenModel({ ...state, extractionSource: null }).headers.find((header) => header.field === "currency");
+      expect(leaked?.readAs).toBe("Read as XXX");
     });
 
     it("creates exactly one invoice when two people start at once", async () => {
