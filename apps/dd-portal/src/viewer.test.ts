@@ -176,6 +176,7 @@ describe("back links", () => {
             chargedFrom: null,
             chargedTo: null,
             asideReason: null,
+            needsContract: false,
           },
           findings: [],
         },

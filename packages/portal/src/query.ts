@@ -137,6 +137,11 @@ export type PortalInvoiceSummary = {
   charged_to: string | null;
   /** The reason staff recorded while the invoice is set aside (status Not audited). Null otherwise. */
   aside_reason: string | null;
+  /**
+   * True only when the status is Checked and the invoice would be No issues found but for R3 notes saying no
+   * contract covers its free time (portal_invoices_needing_contract). The status itself never changes.
+   */
+  needs_contract: boolean;
 };
 
 /** One finding from portal_invoice_findings. amount is null when amount_note says why. */
@@ -168,6 +173,9 @@ const INVOICE_COLUMNS = `invoice_id::text AS invoice_id, invoice_number, receive
   recovered, approved IS TRUE AS approved, invoice_date::text AS invoice_date, from_name, from_kind, container,
   billed::text AS billed, charged_from::text AS charged_from, charged_to::text AS charged_to, aside_reason`;
 
+const NEEDS_CONTRACT = `i.invoice_id IN (SELECT n.invoice_id FROM portal_invoices_needing_contract($1) n) AS needs_contract`;
+const NEEDS_CONTRACT_ONE = `i.invoice_id IN (SELECT n.invoice_id FROM portal_invoices_needing_contract($1, $2::uuid) n) AS needs_contract`;
+
 const INVOICE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** True for a string shaped like an invoice id. Anything else is never sent to the database. */
@@ -181,10 +189,10 @@ export async function withPortalMoney<T>(account: PortalAccount, run: (reads: Po
   return inPortalTransaction(account.customer, async (client) => {
     const reads: PortalMoneyReads = {
       invoices: async () =>
-        (await client.query<PortalInvoiceSummary>(`SELECT ${INVOICE_COLUMNS} FROM portal_invoices($1)`, [sub])).rows,
+        (await client.query<PortalInvoiceSummary>(`SELECT ${INVOICE_COLUMNS}, ${NEEDS_CONTRACT} FROM portal_invoices($1) i`, [sub])).rows,
       invoice: async (invoiceId) => {
         if (!isInvoiceId(invoiceId)) return null;
-        const result = await client.query<PortalInvoiceSummary>(`SELECT ${INVOICE_COLUMNS} FROM portal_invoices($1, $2::uuid)`, [
+        const result = await client.query<PortalInvoiceSummary>(`SELECT ${INVOICE_COLUMNS}, ${NEEDS_CONTRACT_ONE} FROM portal_invoices($1, $2::uuid) i`, [
           sub,
           invoiceId,
         ]);
