@@ -147,7 +147,7 @@ export function buildOverview(rows: readonly OverviewInvoiceRow[], realized: rea
  * amounts the Overview adds, and never a part of one.
  */
 export type InvoiceMoney = {
-  invoice: { id: string; currency: string; type: BillerType; billed: string | null; items: readonly Item[] };
+  invoice: { id: string; currency: string; type: BillerType; billed: string | null; revision: string; items: readonly Item[] };
   validated?: InvoiceStage;
   dispute?: InvoiceStage;
 };

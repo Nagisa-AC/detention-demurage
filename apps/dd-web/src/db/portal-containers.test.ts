@@ -180,6 +180,40 @@ describe("portal containers", () => {
     expect(findings).toEqual([{ status: "Recovered", line_ids: null }]);
   });
 
+  it("keeps accepted and recovered money off the new container after a correction and reapproval", async () => {
+    const w = await world("reapproved", [{}]);
+    const paid = await sentFinding(w, inv(w, 0), "ln_1", "90.00");
+    await accept(w, paid, "90.00");
+    await ledger(w, paid, "refund_confirmed", "90.00");
+    const agreed = await sentFinding(w, inv(w, 0), "ln_2", "50.00");
+    await accept(w, agreed, "50.00");
+    const before = required(await loadPortalContainer(w.account, A));
+    expect(before.recovered).toEqual([{ currency: "USD", amount: "90.00" }]);
+    expect(before.accepted).toEqual({ findings: 1, outstanding: [{ currency: "USD", amount: "50.00" }] });
+    expect(before.historyLeftOut).toBe(0);
+    // Staff corrects both lines to B, and the invoice is approved again at the new revision.
+    await app.query(`SELECT apply_line_edits($1::uuid, $2::jsonb)`, [
+      w.customerId,
+      JSON.stringify({
+        actor: ADA.name,
+        reviewer_sub: ADA.sub,
+        expected: [{ invoice_id: inv(w, 0), review_revision: Number(await revision(inv(w, 0))) }],
+        updates: ["ln_1", "ln_2"].map((line) => ({ invoice_id: inv(w, 0), line_id: line, verification: "correct", container: B, container_page: 1 })),
+      }),
+    ]);
+    await approveInvoice(w, inv(w, 0), "sample_line");
+    expect(await loadPortalContainer(w.account, A)).toBeNull();
+    const after = required(await loadPortalContainer(w.account, B));
+    expect(after.invoices.map((invoice) => invoice.shared)).toEqual([false]);
+    // The past money was found on A's lines; it is not moved to B, and B says so.
+    expect(after.recovered).toEqual([]);
+    expect(after.accepted).toEqual({ findings: 0, outstanding: [] });
+    expect(after.historyLeftOut).toBe(1);
+    // The findings stay on the invoice, as found on an earlier version.
+    expect(after.findings.flatMap((group) => group.earlier.map((finding) => finding.status)).sort()).toEqual(["Accepted", "Recovered"]);
+    expect((await loadPortalContainers(w.account)).rows.map((row) => row.container)).toEqual([B]);
+  });
+
   it("reads one snapshot, so a review correction that commits meanwhile can't mix revisions", async () => {
     const w = await world("snapshot", [{}]);
     await portal.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");

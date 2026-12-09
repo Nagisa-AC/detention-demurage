@@ -391,12 +391,21 @@ function RecordNotes({ record }: { record: ContainerRecord }) {
         : `${count(record.accepted.findings, "finding", "findings")} accepted, awaiting recovery.`,
     );
   }
-  if (notes.length === 0) return null;
+  const history =
+    record.historyLeftOut > 0
+      ? `${count(record.historyLeftOut, "invoice was", "invoices were")} corrected after some accepted or recovered amounts, so those amounts can't be placed on this container. They are not in these totals and stay on the invoice's page.`
+      : null;
+  if (notes.length === 0 && history === null) return null;
   return (
     <div className="list-notes">
       {notes.map((note) => (
         <p key={note}>{note}</p>
       ))}
+      {history === null ? null : (
+        <p>
+          {history} <a href="/invoices">Invoices</a>
+        </p>
+      )}
     </div>
   );
 }
@@ -441,6 +450,9 @@ function FindingGroup({ group }: { group: InvoiceFindings }) {
       {group.onLines.map((finding, index) => (
         <FindingLine key={`l${index}`} finding={finding} where="On this container's charges" />
       ))}
+      {group.acrossContainers.map((finding, index) => (
+        <FindingLine key={`a${index}`} finding={finding} where="On charges for this and other containers" hideAmount />
+      ))}
       {group.invoiceWide.map((finding, index) => (
         <FindingLine key={`w${index}`} finding={finding} where="On the whole invoice" />
       ))}
@@ -451,9 +463,12 @@ function FindingGroup({ group }: { group: InvoiceFindings }) {
   );
 }
 
-function FindingLine({ finding, where }: { finding: FindingView; where: string }) {
+function FindingLine({ finding, where, hideAmount = false }: { finding: FindingView; where: string; hideAmount?: boolean }) {
   const recovered = finding.status === "Recovered" || finding.status === "Partially recovered";
-  const amount = recovered
+  // A finding across containers has one amount for all of them, so it is shown on the invoice page only.
+  const amount = hideAmount
+    ? null
+    : recovered
     ? moneyText(finding.recovered)
     : finding.amount === null || finding.currency === null
       ? null
@@ -463,7 +478,7 @@ function FindingLine({ finding, where }: { finding: FindingView; where: string }
       title={finding.title}
       sub={[finding.reason, `Rule ${finding.rule} v${finding.ruleVersion}`].filter(Boolean).join(" · ")}
       amount={amount}
-      amountNote={amount === null ? (finding.amountNote === "being_reviewed" ? "Being reviewed" : "Amount being confirmed") : null}
+      amountNote={hideAmount ? "Amount on the invoice page" : amount === null ? (finding.amountNote === "being_reviewed" ? "Being reviewed" : "Amount being confirmed") : null}
     >
       <div className="finding-status">
         <StatusDot tone={statusTone(finding.status)}>{finding.status}</StatusDot>

@@ -140,8 +140,10 @@ export type InvoiceFindings = {
   invoiceId: string;
   invoiceNumber: string;
   shared: boolean;
-  /** Findings on this container's lines, at the current revision. */
+  /** Findings whose lines, at the current revision, are all on this container. */
   onLines: FindingView[];
+  /** Findings that cite this container's lines and another container's too. Shown without an amount. */
+  acrossContainers: FindingView[];
   /** Findings on the whole invoice. */
   invoiceWide: FindingView[];
   /** Findings from an earlier revision of the invoice, which can't be tied to a current line. */
@@ -164,6 +166,11 @@ export type ContainerRecord = {
   unallocated: Unallocated;
   recovered: OverviewMoney[];
   accepted: AcceptedNote;
+  /**
+   * Whole invoices with accepted or recovered money that is left out of recovered and accepted above,
+   * because the invoice was corrected after that finding's run, so its original container can't be shown.
+   */
+  historyLeftOut: number;
   shared: number;
   charges: ChargeView[];
   findings: InvoiceFindings[];
@@ -243,14 +250,17 @@ function place(inputs: ContainerInputs): { placed: Map<string, Placed>; byContai
 }
 
 export function buildContainerList(inputs: ContainerInputs): ContainerList {
-  const { placed, byContainer } = place(inputs);
+  const { byContainer } = place(inputs);
   const rows = [...byContainer.entries()].map(([container, list]) => rowOf(container, list));
   rows.sort((left, right) => left.container.localeCompare(right.container));
+  const onContainer = new Set([...byContainer.values()].flatMap((list) => list.map((entry) => entry.money.invoice.id)));
   const findingInvoices = new Set(inputs.findings.filter((row) => isHistory(row.status)).map((row) => row.invoice_id));
   return {
     rows,
     notAudited: inputs.invoices.filter((row) => row.status === "Not audited").length,
-    unplaced: [...findingInvoices].filter((id) => !placed.has(id)).length,
+    // On a container = at least one active line with a valid number. Approved invoices whose numbers
+    // are all invalid are on none, so their history is unplaced too.
+    unplaced: [...findingInvoices].filter((id) => !onContainer.has(id)).length,
   };
 }
 
@@ -260,7 +270,8 @@ export function buildContainerRecord(inputs: ContainerInputs, requested: string)
   const list = place(inputs).byContainer.get(container);
   if (list === undefined) return null;
   const whole = list.filter((entry) => entry.whole === container);
-  const totals = moneyTotals(whole.map((entry) => entry.money));
+  const history = whole.map((entry) => historyOf(entry, container));
+  const totals = moneyTotals(history.map((item) => item.money));
   const billed = billedOf(whole);
   return {
     container,
@@ -284,8 +295,9 @@ export function buildContainerRecord(inputs: ContainerInputs, requested: string)
     validated: totals.validated,
     dispute: totals.dispute,
     unallocated: totals.unallocated,
-    recovered: recoveredOf(whole),
+    recovered: recoveredOf(history.flatMap((item) => item.recovered)),
     accepted: totals.accepted,
+    historyLeftOut: history.filter((item) => item.leftOut).length,
     shared: list.length - whole.length,
     charges: list
       .flatMap((entry) =>
@@ -306,7 +318,9 @@ export function buildContainerRecord(inputs: ContainerInputs, requested: string)
           })),
       )
       .sort((left, right) => left.chargedFrom.localeCompare(right.chargedFrom) || left.invoiceNumber.localeCompare(right.invoiceNumber)),
-    findings: list.map((entry) => findingsOf(entry, container)).filter((item) => item.onLines.length + item.invoiceWide.length + item.earlier.length > 0),
+    findings: list
+      .map((entry) => findingsOf(entry, container))
+      .filter((item) => item.onLines.length + item.acrossContainers.length + item.invoiceWide.length + item.earlier.length > 0),
     invoiceDates: list
       .flatMap((entry) =>
         Object.keys(DATE_LABELS).flatMap((fact) => {
@@ -393,12 +407,17 @@ function statusOf(list: readonly Placed[], container: string): ContainerStatus {
   for (const row of relevantFindings(list, container)) counts.set(row.status, (counts.get(row.status) ?? 0) + 1);
   const checking = list.filter((entry) => entry.stage !== "Checked" || entry.status === "Being checked" || entry.status === "Received").length;
   const notPursued = list.filter((entry) => entry.status === "Not pursued").length;
+  // An ordinary Checked invoice still counts, so a settled one never hides an incomplete check beside it.
+  const checked = list.filter((entry) => entry.stage === "Checked" && entry.status === "Checked").length;
   const outcomes: { label: string; count: number }[] = [];
   const ordered = ["Under dispute", "Validated", "Approved"].map((label) => ({ label, count: counts.get(label) ?? 0 }));
   outcomes.push(...ordered);
   if (checking > 0) outcomes.push({ label: "Being checked", count: checking });
   for (const label of FINDING_ORDER.slice(3)) outcomes.push({ label, count: counts.get(label) ?? 0 });
+  const anyOther = outcomes.some((item) => item.count > 0);
   if (notPursued > 0) outcomes.push({ label: "Not pursued", count: notPursued });
+  // With no other outcome the fallback below says Checked; with one, Checked is a secondary count.
+  if (anyOther && checked > 0) outcomes.push({ label: "Checked", count: checked });
   const present = outcomes.filter((item) => item.count > 0);
   let primary: string;
   const lead = present[0];
@@ -425,12 +444,21 @@ function lineStatuses(entry: Placed, lineId: string): string[] {
 function findingsOf(entry: Placed, container: string): InvoiceFindings {
   const mine = new Set(entry.lines.filter((line) => line.key === container).map((line) => line.line_id));
   const shared = entry.whole !== container;
-  const result: InvoiceFindings = { invoiceId: entry.money.invoice.id, invoiceNumber: entry.number, shared, onLines: [], invoiceWide: [], earlier: [] };
+  const result: InvoiceFindings = {
+    invoiceId: entry.money.invoice.id,
+    invoiceNumber: entry.number,
+    shared,
+    onLines: [],
+    acrossContainers: [],
+    invoiceWide: [],
+    earlier: [],
+  };
   for (const row of entry.findings) {
     const ids = lineIdsOf(row);
     if (row.invoice_wide) result.invoiceWide.push(findingView(row));
     else if (ids === null) result.earlier.push(findingView(row));
-    else if (ids.some((id) => mine.has(id))) result.onLines.push(findingView(row));
+    else if (ids.length > 0 && ids.every((id) => mine.has(id))) result.onLines.push(findingView(row));
+    else if (ids.some((id) => mine.has(id))) result.acrossContainers.push(findingView(row));
   }
   return result;
 }
@@ -464,15 +492,35 @@ function billedOf(whole: readonly Placed[]): { amounts: OverviewMoney[]; leftOut
   return { amounts: moneyOf(sums), leftOut };
 }
 
-/** Ledger recovery (qualifying entries less exact reversals) of whole invoices' findings, per currency. */
-function recoveredOf(whole: readonly Placed[]): OverviewMoney[] {
+/** Ledger recovery (qualifying entries less exact reversals) of the given findings, per currency. */
+function recoveredOf(rows: readonly ContainerFindingRow[]): OverviewMoney[] {
   const sums = new Map<string, Decimal>();
-  for (const entry of whole) {
-    for (const row of entry.findings) {
-      for (const money of moneyList(row.recovered)) sums.set(money.currency, (sums.get(money.currency) ?? new Decimal(0)).plus(money.amount));
-    }
+  for (const row of rows) {
+    for (const money of moneyList(row.recovered)) sums.set(money.currency, (sums.get(money.currency) ?? new Decimal(0)).plus(money.amount));
   }
   return moneyOf(sums).filter((money) => new Decimal(money.amount).greaterThan(0));
+}
+
+/**
+ * A whole invoice's money for this container, with past accepted and recovered money kept only where its
+ * original container is known: the finding's own run saw the invoice's current revision, and every line it
+ * cites is an active line on this container now. Anything else (say, the lines were corrected from another
+ * container and the invoice approved again) stays on the invoice's own page and is disclosed by count here.
+ * Validated and Under dispute are unchanged: invoiceMoneyOf already leaves out a changed invoice.
+ */
+function historyOf(entry: Placed, container: string): { money: InvoiceMoney; recovered: ContainerFindingRow[]; leftOut: boolean } {
+  const mine = new Set(entry.lines.filter((line) => line.key === container).map((line) => line.line_id));
+  const known = (revision: string | null, ids: readonly string[] | null): boolean =>
+    revision === entry.money.invoice.revision && ids !== null && ids.every((id) => mine.has(id));
+  const items = entry.money.invoice.items.filter((item) => item.bucket !== "accepted" || known(item.runRevision, item.lineIds));
+  // portal_container_findings returns line_ids only at the finding's own revision, so null means unknown.
+  const recovered = entry.findings.filter((row) => moneyList(row.recovered).some((money) => new Decimal(money.amount).greaterThan(0)));
+  const kept = recovered.filter((row) => known(entry.money.invoice.revision, lineIdsOf(row)));
+  return {
+    money: { ...entry.money, invoice: { ...entry.money.invoice, items } },
+    recovered: kept,
+    leftOut: items.length !== entry.money.invoice.items.length || kept.length !== recovered.length,
+  };
 }
 
 function moneyOf(sums: ReadonlyMap<string, Decimal>): OverviewMoney[] {

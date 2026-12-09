@@ -21,6 +21,8 @@ type Finding = {
   bucket?: "validated" | "dispute" | "accepted";
   recovered?: { currency: string; amount: string }[];
   currency?: string;
+  /** Found on revision 2; the invoice is now approved at revision 3 (corrected and approved again). */
+  stale?: boolean;
 };
 type Spec = {
   id: string;
@@ -64,7 +66,8 @@ function inputs(specs: Spec[], extra: { notAudited?: number } = {}) {
       amount_note: null,
       currency: finding.currency ?? spec.currency ?? "USD",
       recovered: finding.recovered ?? [],
-      line_ids: finding.lines === undefined ? [spec.lines[0]?.id ?? "ln_1"] : finding.lines,
+      // As portal_container_findings: no line ids unless the finding's own run saw the current revision.
+      line_ids: finding.stale === true ? null : finding.lines === undefined ? [spec.lines[0]?.id ?? "ln_1"] : finding.lines,
       invoice_wide: finding.wide ?? false,
     })),
   );
@@ -102,7 +105,7 @@ function inputs(specs: Spec[], extra: { notAudited?: number } = {}) {
         finding_status_id: `${spec.id}-f${index}`,
         run_id: "run-1",
         convention: "day1",
-        run_revision: "3",
+        run_revision: finding.stale === true ? "2" : "3",
         published_equivalent: true,
         published_revision: "3",
         rule: finding.rule ?? "R3",
@@ -226,8 +229,9 @@ describe("container status", () => {
   it("never shows a container as recovered while another dispute or a check is still open", () => {
     const list = buildContainerList(
       inputs([
-        { id: "1", lines: [{ id: "ln_1", container: A }], findings: [{ status: "Recovered", recovered: [{ currency: "USD", amount: "90.00" }] }] },
-        { id: "2", lines: [{ id: "ln_1", container: A }], findings: [{ status: "Under dispute", bucket: "dispute" }] },
+        // portal_invoices gives an invoice with shown findings its furthest finding status, never Checked.
+        { id: "1", status: "Recovered", lines: [{ id: "ln_1", container: A }], findings: [{ status: "Recovered", recovered: [{ currency: "USD", amount: "90.00" }] }] },
+        { id: "2", status: "Under dispute", lines: [{ id: "ln_1", container: A }], findings: [{ status: "Under dispute", bucket: "dispute" }] },
         { id: "3", stage: "Being checked", status: "Being checked", lines: [{ id: "ln_1", container: A }] },
       ]),
     );
@@ -333,5 +337,108 @@ describe("container list notes", () => {
     expect(page).toContain("Some past disputes or recoveries can&#x27;t be placed on a container right now (1 invoice)");
     expect(page).toContain("2 invoices are not audited and on no container");
     expect(page).not.toContain("$90.00");
+  });
+});
+
+describe("review round 1 regressions", () => {
+  // Invoice 1 was on A when its finding was accepted or recovered. Staff corrected its line to B and it was
+  // approved again, so the finding's run saw revision 2 and the invoice is now at revision 3, whole on B.
+  it("keeps recovered money found before a correction and reapproval off the new container", () => {
+    const specs: Spec[] = [
+      { id: "1", lines: [{ id: "ln_1", container: B }], findings: [{ status: "Recovered", stale: true, recovered: [{ currency: "USD", amount: "90.00" }] }] },
+    ];
+    const found = record(specs, B);
+    expect(found.recovered).toEqual([]);
+    expect(found.historyLeftOut).toBe(1);
+    expect(buildContainerRecord(inputs(specs), A)).toBeNull();
+    const page = html(createElement(ContainerRecordView, { record: found }));
+    expect(page).toContain("1 invoice was corrected after some accepted or recovered amounts");
+    expect(page).toContain('href="/invoices"');
+    // The finding itself stays visible, as found on an earlier version, without moving its money to B.
+    expect(page).toContain("Found on an earlier version of this invoice");
+  });
+
+  it("keeps accepted money found before a correction and reapproval off the new container", () => {
+    const specs: Spec[] = [
+      {
+        id: "1",
+        lines: [{ id: "ln_1", container: B }],
+        findings: [{ status: "Partially recovered", bucket: "accepted", stale: true, recovered: [{ currency: "USD", amount: "40.00" }] }],
+      },
+    ];
+    const found = record(specs, B);
+    expect(found.accepted).toEqual({ findings: 0, outstanding: [] });
+    expect(found.recovered).toEqual([]);
+    expect(found.historyLeftOut).toBe(1);
+    const page = html(createElement(ContainerRecordView, { record: found }));
+    expect(page).not.toContain("accepted, awaiting recovery");
+    expect(page).not.toContain("$60.00");
+  });
+
+  it("still counts accepted and recovered money found at the current revision", () => {
+    const specs: Spec[] = [
+      {
+        id: "1",
+        lines: [{ id: "ln_1", container: B }],
+        findings: [
+          { status: "Partially recovered", bucket: "accepted", recovered: [{ currency: "USD", amount: "40.00" }] },
+          { status: "Recovered", stale: true, recovered: [{ currency: "USD", amount: "90.00" }] },
+        ],
+      },
+    ];
+    const found = record(specs, B);
+    expect(found.recovered).toEqual([{ currency: "USD", amount: "40.00" }]);
+    expect(found.accepted).toEqual({ findings: 1, outstanding: [{ currency: "USD", amount: "60.00" }] });
+    expect(found.historyLeftOut).toBe(1);
+  });
+
+  it("never shows a finding across two containers as this container's amount on either record", () => {
+    const specs: Spec[] = [
+      {
+        id: "1",
+        lines: [
+          { id: "ln_1", container: A },
+          { id: "ln_2", container: B },
+        ],
+        findings: [
+          { status: "Validated", amount: "321.00", lines: ["ln_1", "ln_2"] },
+          { status: "Validated", amount: "45.00", lines: ["ln_1"] },
+        ],
+      },
+    ];
+    const onA = record(specs, A).findings[0];
+    expect(onA?.onLines.map((finding) => finding.amount)).toEqual(["45.00"]);
+    expect(onA?.acrossContainers.map((finding) => finding.amount)).toEqual(["321.00"]);
+    const onB = record(specs, B).findings[0];
+    expect(onB?.onLines).toEqual([]);
+    expect(onB?.acrossContainers.map((finding) => finding.amount)).toEqual(["321.00"]);
+    for (const container of [A, B]) {
+      const page = html(createElement(ContainerRecordView, { record: record(specs, container) }));
+      expect(page).not.toContain("$321.00");
+      expect(page).toContain("On charges for this and other containers");
+      expect(page).toContain("Amount on the invoice page");
+    }
+  });
+
+  it("counts history on an approved invoice whose container numbers are all invalid as unplaced", () => {
+    const list = buildContainerList(
+      inputs([
+        { id: "1", lines: [{ id: "ln_1", container: A }] },
+        { id: "2", lines: [{ id: "ln_1", container: "NOT-A-BOX" }], findings: [{ status: "Recovered", recovered: [{ currency: "USD", amount: "90.00" }] }] },
+      ]),
+    );
+    expect(list.rows.map((row) => row.container)).toEqual([A]);
+    expect(list.unplaced).toBe(1);
+  });
+
+  it("keeps an ordinary Checked invoice in the secondary outcomes beside a Recovered one", () => {
+    const list = buildContainerList(
+      inputs([
+        { id: "1", status: "Recovered", lines: [{ id: "ln_1", container: A }], findings: [{ status: "Recovered", recovered: [{ currency: "USD", amount: "90.00" }] }] },
+        { id: "2", status: "Checked", lines: [{ id: "ln_1", container: A }] },
+      ]),
+    );
+    expect(list.rows[0]?.status.primary).toBe("Recovered");
+    expect(list.rows[0]?.status.others).toEqual([{ label: "Checked", count: 1 }]);
   });
 });
