@@ -120,7 +120,7 @@ describe("sign-in container strip", () => {
 
 describe("navigation", () => {
   it("links only to pages that exist", () => {
-    expect(NAV.map((item) => item.label)).toEqual(["Overview", "Invoices", "Reports", "Upload"]);
+    expect(NAV.map((item) => item.label)).toEqual(["Overview", "Containers", "Invoices", "Reports", "Upload"]);
     for (const item of NAV) {
       const page = path.join(src, "app/(app)", item.href, "page.tsx");
       expect(existsSync(page), item.href).toBe(true);
@@ -133,6 +133,7 @@ describe("navigation", () => {
     expect(current("/invoices")).toEqual(["Invoices"]);
     expect(current("/invoices/SL-88213")).toEqual(["Invoices"]);
     expect(current("/reports")).toEqual(["Reports"]);
+    expect(current("/containers/SLLU0000048")).toEqual(["Containers"]);
     expect(current("/invoicesx")).toEqual([]);
     expect(current("/passkey")).toEqual([]);
   });

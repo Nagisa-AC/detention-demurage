@@ -238,6 +238,7 @@ export function ReportDetailView({ report }: { report: ReportRow }) {
 const LISTS = {
   invoices: { href: "/invoices", back: "All invoices", crumb: "Invoices" },
   reports: { href: "/reports", back: "All reports", crumb: "Reports" },
+  containers: { href: "/containers", back: "All containers", crumb: "Containers" },
 } as const;
 
 /** "← All invoices" at the top left above the title, and the breadcrumb ("Invoices / SYN-1005"). */
@@ -484,7 +485,7 @@ function emptySub(invoice: InvoiceRow): string {
   }
 }
 
-function formatShortDate(value: string): string {
+export function formatShortDate(value: string): string {
   const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value);
   if (match === null) return value;
   return `${MONTHS[Number(match[2]) - 1] ?? match[2]} ${Number(match[3])}`;

@@ -1,5 +1,16 @@
 import { Client } from "pg";
 import { isPortalCustomer, resolvePortalCustomer, type PortalAccount, type PortalCustomer } from "./customer";
+import {
+  buildContainerList,
+  buildContainerRecord,
+  type ContainerFactRow,
+  type ContainerFindingRow,
+  type ContainerInputs,
+  type ContainerInvoiceRow,
+  type ContainerLineRow,
+  type ContainerList,
+  type ContainerRecord,
+} from "./containers";
 import { buildOverview, type OverviewInvoiceRow, type OverviewMoney, type PortalOverview } from "./overview";
 import { verifyPortalIdToken } from "./verify";
 
@@ -220,6 +231,9 @@ export async function withPortalMoney<T>(account: PortalAccount, run: (reads: Po
   });
 }
 
+const OVERVIEW_COLUMNS = `invoice_id::text AS invoice_id, currency, received_on::text AS received_on, status, stage, biller_kind,
+  billed::text AS billed, review_revision, total_due, lines, findings`;
+
 /**
  * The Overview for the signed-in account. Every input is read in one REPEATABLE READ, read-only
  * transaction, so a review edit that commits meanwhile cannot mix revisions. The calculation runs here,
@@ -233,9 +247,7 @@ export async function loadPortalOverview(account: PortalAccount): Promise<Portal
     async (client) => {
       const rows = (
         await client.query<OverviewInvoiceRow>(
-          `SELECT invoice_id::text AS invoice_id, currency, received_on::text AS received_on, status, stage, biller_kind,
-                  billed::text AS billed, review_revision, total_due, lines, findings
-           FROM portal_overview($1)`,
+          `SELECT ${OVERVIEW_COLUMNS} FROM portal_overview($1)`,
           [sub],
         )
       ).rows;
@@ -244,6 +256,57 @@ export async function loadPortalOverview(account: PortalAccount): Promise<Portal
       ).rows;
       return buildOverview(rows, realized);
     },
+    "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
+  );
+}
+
+/**
+ * Containers for the signed-in account: P03's list, or P04's one container (null when it is not on any
+ * of this customer's approved invoices). Every input is read in one REPEATABLE READ, read-only
+ * transaction, as for the Overview. The calculation runs here; only its results leave this module.
+ */
+export async function loadPortalContainers(account: PortalAccount): Promise<ContainerList> {
+  return buildContainerList(await readContainerInputs(account));
+}
+
+export async function loadPortalContainer(account: PortalAccount, container: string): Promise<ContainerRecord | null> {
+  if (container.length > 20) return null;
+  return buildContainerRecord(await readContainerInputs(account), container);
+}
+
+async function readContainerInputs(account: PortalAccount): Promise<ContainerInputs> {
+  const sub = account.sub;
+  if (typeof sub !== "string" || sub.trim() === "" || sub.length > 256) throw new Error("The portal session has no sub.");
+  return inPortalTransaction(
+    account.customer,
+    async (client) => ({
+      lines: (
+        await client.query<ContainerLineRow>(
+          `SELECT invoice_id::text AS invoice_id, line_id, container, charge, charged_from::text AS charged_from,
+                  charged_to::text AS charged_to, amount::text AS amount, currency
+           FROM portal_container_lines($1)`,
+          [sub],
+        )
+      ).rows,
+      facts: (
+        await client.query<ContainerFactRow>(`SELECT invoice_id::text AS invoice_id, fact, value FROM portal_container_facts($1)`, [sub])
+      ).rows,
+      findings: (
+        await client.query<ContainerFindingRow>(
+          `SELECT invoice_id::text AS invoice_id, finding_status_id::text AS finding_status_id, title, rule, rule_version, reason,
+                  status, amount::text AS amount, amount_note, currency, recovered, line_ids, invoice_wide IS TRUE AS invoice_wide
+           FROM portal_container_findings($1)`,
+          [sub],
+        )
+      ).rows,
+      invoices: (
+        await client.query<ContainerInvoiceRow>(
+          `SELECT invoice_id::text AS invoice_id, invoice_number, status, approved IS TRUE AS approved, from_name FROM portal_invoices($1)`,
+          [sub],
+        )
+      ).rows,
+      overview: (await client.query<OverviewInvoiceRow>(`SELECT ${OVERVIEW_COLUMNS} FROM portal_overview($1)`, [sub])).rows,
+    }),
     "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
   );
 }
