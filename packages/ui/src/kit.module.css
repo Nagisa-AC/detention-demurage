@@ -1622,3 +1622,150 @@ a.buttonLink.buttonPrimary:focus-visible {
   .settingsRow { flex-wrap: wrap; padding: 14px 16px; }
   .settingsLabel { flex-basis: 100%; }
 }
+
+/* Added for the staff mobile polish. */
+
+/*
+ * Header with `menu`: from 761px the menu wrapper and its panel are transparent to layout, so the
+ * nav and the user area sit in the bar as before and the Menu button is hidden. At 760px and below
+ * the bar is one line (logo and Menu), and the panel opens under it as a full-width list.
+ */
+.headerMenu,
+.headerMenuPanel {
+  display: contents;
+}
+
+.headerMenuButton {
+  display: none;
+}
+
+@media (max-width: 760px) {
+  .header.headerFolds {
+    flex-wrap: wrap;
+    padding: 8px 16px;
+  }
+
+  .headerFolds .headerMenu {
+    display: block;
+    margin-left: auto;
+  }
+
+  .headerMenuButton {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    height: 36px;
+    margin: 0;
+    padding: 0 12px;
+    border: 1px solid var(--tm-header-link);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--tm-accent-ink);
+    font: 500 13.5px/1 var(--tm-font-sans), Inter, sans-serif;
+    cursor: pointer;
+  }
+
+  .headerMenuButton[aria-expanded="true"] {
+    background: var(--tm-navy-2);
+  }
+
+  .headerMenuButton:focus-visible {
+    outline: 2px solid var(--tm-focus-on-accent);
+    outline-offset: 2px;
+  }
+
+  /* Three bars drawn from one element: the bar itself and its two shadows. */
+  .headerMenuIcon {
+    width: 14px;
+    height: 2px;
+    margin: 0;
+    border-radius: 1px;
+    background: currentColor;
+    box-shadow: 0 -5px 0 currentColor, 0 5px 0 currentColor;
+  }
+
+  .headerMenu[data-open="false"] > .headerMenuPanel {
+    display: none;
+  }
+
+  /* The open panel spans the bar under the logo and the button. */
+  .headerMenu[data-open="true"] {
+    display: contents;
+  }
+
+  .headerMenu[data-open="true"] > .headerMenuButton {
+    margin-left: auto;
+  }
+
+  .headerMenu[data-open="true"] > .headerMenuPanel {
+    display: flex;
+    flex-direction: column;
+    flex-basis: 100%;
+    gap: 8px;
+    padding: 8px 0 10px;
+    border-top: 1px solid var(--tm-navy-2);
+  }
+
+  .headerMenuPanel > .headerNav {
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .headerMenuPanel > .headerNav > a.headerLink {
+    padding: 11px 12px;
+    border-radius: 8px;
+  }
+
+  .headerMenuPanel > .headerUser {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 12px;
+    margin: 0;
+    padding: 10px 12px 0;
+    border-top: 1px solid var(--tm-navy-2);
+  }
+
+  .headerMenuPanel .headerSignOut {
+    padding: 8px 0;
+  }
+}
+
+/*
+ * A table with `stack="beside"`: below 760px each row is a column of cells. The first cell and any
+ * stackLead cells come first, unlabelled. Every other cell shows its header to the left of its value.
+ * A cell with no header (an action) spans the row.
+ */
+@media (max-width: 760px) {
+  .tableBeside > tbody > tr {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 12px 0;
+  }
+
+  .table.tableBeside > tbody > tr > td {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+    overflow-wrap: anywhere;
+  }
+
+  .table.tableBeside > tbody > tr > td.stackLead {
+    order: -1;
+    display: block;
+    padding-bottom: 6px;
+  }
+
+  .tableBeside > tbody > tr > td[data-label]::before {
+    flex: none;
+    width: 104px;
+    font-size: 12.5px;
+    font-weight: 400;
+    letter-spacing: normal;
+    text-transform: none;
+  }
+
+  .table.tableBeside > tbody > tr > td:not([data-label]):not(.stackLead):not(.emptyCell) {
+    padding-top: 8px;
+  }
+}

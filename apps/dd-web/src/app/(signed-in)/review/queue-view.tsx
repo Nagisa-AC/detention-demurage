@@ -201,6 +201,7 @@ function WaitingTable({ rows }: { rows: QueueRow[] }) {
     {
       key: "decision",
       header: "Needs a decision",
+      stackLead: true,
       cell: (row) =>
         row.openCount === 0 ? (
           <StatusPill tone="good">Ready</StatusPill>
@@ -227,7 +228,7 @@ function WaitingTable({ rows }: { rows: QueueRow[] }) {
         ),
     },
   ];
-  return <Table label="Waiting for review" columns={columns} rows={rows} rowKey={(row) => row.id} empty="No invoices are waiting for review." />;
+  return <Table stack="beside" label="Waiting for review" columns={columns} rows={rows} rowKey={(row) => row.id} empty="No invoices are waiting for review." />;
 }
 
 function AsideTable({ rows }: { rows: AsideRow[] }) {
@@ -252,7 +253,7 @@ function AsideTable({ rows }: { rows: AsideRow[] }) {
     { key: "pages", header: "Pages", kind: "numeric", cell: (row) => row.pageCount },
     { key: "received", header: "Received", cell: (row) => row.received },
   ];
-  return <Table label="Set aside or replaced" columns={columns} rows={rows} rowKey={(row) => row.id} empty="No invoices are set aside or replaced." />;
+  return <Table stack="beside" label="Set aside or replaced" columns={columns} rows={rows} rowKey={(row) => row.id} empty="No invoices are set aside or replaced." />;
 }
 
 function ManualTable({ rows }: { rows: ManualRow[] }) {
@@ -278,7 +279,7 @@ function ManualTable({ rows }: { rows: ManualRow[] }) {
     { key: "customer", header: "Customer", cell: (row) => row.customer },
     { key: "pages", header: "Pages", kind: "numeric", cell: (row) => row.pageCount ?? dash },
     { key: "total", header: "Total", kind: "numeric", cell: () => dash },
-    { key: "decision", header: "Needs a decision", cell: () => <StatusPill tone="neutral">Needs manual entry</StatusPill> },
+    { key: "decision", header: "Needs a decision", stackLead: true, cell: () => <StatusPill tone="neutral">Needs manual entry</StatusPill> },
     { key: "received", header: "Received", cell: (row) => row.received },
     {
       key: "open",
@@ -292,7 +293,7 @@ function ManualTable({ rows }: { rows: ManualRow[] }) {
         ),
     },
   ];
-  return <Table label="Needs manual entry" columns={columns} rows={rows} rowKey={(row) => row.id} empty="Nothing needs manual entry." />;
+  return <Table stack="beside" label="Needs manual entry" columns={columns} rows={rows} rowKey={(row) => row.id} empty="Nothing needs manual entry." />;
 }
 
 function ApprovedTable({ rows }: { rows: ApprovedRow[] }) {
@@ -307,7 +308,7 @@ function ApprovedTable({ rows }: { rows: ApprovedRow[] }) {
     { key: "customer", header: "Customer", cell: (row) => row.customer },
     { key: "pages", header: "Pages", kind: "numeric", cell: (row) => row.pageCount },
     { key: "total", header: "Total", kind: "numeric", cell: (row) => row.total ?? dash },
-    { key: "status", header: "Status", cell: () => <StatusPill tone="good">Approved today</StatusPill> },
+    { key: "status", header: "Status", stackLead: true, cell: () => <StatusPill tone="good">Approved today</StatusPill> },
     { key: "received", header: "Received", cell: (row) => row.received },
     {
       key: "open",
@@ -320,7 +321,7 @@ function ApprovedTable({ rows }: { rows: ApprovedRow[] }) {
       ),
     },
   ];
-  return <Table label="Approved today" columns={columns} rows={rows} rowKey={(row) => row.id} empty="Nothing was approved today." />;
+  return <Table stack="beside" label="Approved today" columns={columns} rows={rows} rowKey={(row) => row.id} empty="Nothing was approved today." />;
 }
 
 function matches(needle: string, customer: string, rowCustomer: string, primary: string, secondary: string): boolean {

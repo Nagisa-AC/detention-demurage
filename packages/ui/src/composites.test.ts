@@ -267,6 +267,18 @@ describe("Table", () => {
     expect(one<HTMLTableElement>(stacked, "table").className).toBe(`${styles.table} ${styles.tableStack}`);
     expect(all<HTMLElement>(stacked, "tbody tr:first-child td").map((cell) => cell.dataset.label)).toEqual(["Invoice", "Carrier", "Billed"]);
   });
+
+  it("stacks beside: the first cell and stackLead cells lead the row unlabelled, the rest keep their header", () => {
+    const withLead: Column<Row>[] = [...columns, { key: "status", header: "Status", stackLead: true, cell: () => "Open" }, { key: "open", header: "", cell: () => "Review" }];
+    const view = render(createElement(Table<Row>, { label: "Invoices", columns: withLead, rows, rowKey: (row) => row.id, empty: "None", stack: "beside" }));
+    expect(one<HTMLTableElement>(view, "table").className).toBe(`${styles.table} ${styles.tableStack} ${styles.tableBeside}`);
+    const cells = all<HTMLElement>(view, "tbody tr:first-child td");
+    expect(cells.map((cell) => cell.dataset.label ?? null)).toEqual([null, "Carrier", "Billed", null, null]);
+    expect(cells.map((cell) => cell.classList.contains(styles.stackLead ?? "-"))).toEqual([true, false, false, true, false]);
+    expect(cells[2]?.className).toBe(styles.numeric);
+    // The DOM order is unchanged, so the wide layout and screen readers see the same table.
+    expect(all<HTMLElement>(view, "thead th").map((th) => th.textContent)).toEqual(["Invoice", "Carrier", "Billed", "Status", ""]);
+  });
 });
 
 describe("Header", () => {
@@ -298,6 +310,60 @@ describe("Header", () => {
     const signOut = one<HTMLButtonElement>(form, "button");
     expect(signOut.type).toBe("submit");
     expect(signOut.textContent).toBe("Sign out");
+  });
+});
+
+describe("Header menu", () => {
+  const props = {
+    links: [{ href: "/customers", label: "Customers", current: true }],
+    userName: "Dana",
+    signOutAction: "/sign-out",
+  };
+
+  it("adds nothing without `menu`", () => {
+    const view = render(createElement(Header, props));
+    expect(view.querySelector("button[aria-expanded]")).toBeNull();
+    expect(one<HTMLElement>(view, "header").className).toBe(styles.header);
+  });
+
+  it("folds the nav and the user area behind a Menu button that reports and toggles its state", () => {
+    const view = render(createElement(Header, { ...props, menu: true }));
+    expect(one<HTMLElement>(view, "header").className).toBe(`${styles.header} ${styles.headerFolds}`);
+    const button = one<HTMLButtonElement>(view, "button[aria-expanded]");
+    expect(button.type).toBe("button");
+    expect(button.textContent).toBe("Menu");
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    const panel = one<HTMLElement>(view, `[id="${button.getAttribute("aria-controls") ?? ""}"]`);
+    expect(panel.querySelector("nav a")?.getAttribute("href")).toBe("/customers");
+    expect(panel.querySelector("form")?.getAttribute("action")).toBe("/sign-out");
+    act(() => button.click());
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    expect(panel.parentElement?.dataset.open).toBe("true");
+    act(() => button.click());
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("closes on Escape and returns focus to the button", () => {
+    const view = render(createElement(Header, { ...props, menu: true }));
+    const button = one<HTMLButtonElement>(view, "button[aria-expanded]");
+    act(() => button.click());
+    const link = one<HTMLAnchorElement>(view, "nav a");
+    link.focus();
+    act(() => {
+      link.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(button);
+  });
+
+  it("closes on a press outside it", () => {
+    const view = render(createElement(Header, { ...props, menu: true }));
+    const button = one<HTMLButtonElement>(view, "button[aria-expanded]");
+    act(() => button.click());
+    act(() => {
+      document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    });
+    expect(button.getAttribute("aria-expanded")).toBe("false");
   });
 });
 

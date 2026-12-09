@@ -90,6 +90,7 @@ export function CustomersView({ rows, recovered }: { rows: CustomerListRow[]; re
       </div>
       <div className={styles.tableCard}>
         <Table
+          stack="beside"
           label="Customers"
           columns={COLUMNS}
           rows={shown}
