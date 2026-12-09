@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { ELEMENT_KEYS } from "dd-core";
+import { CONTRACT_MISSING, ELEMENT_KEYS } from "dd-core";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolvePortalCustomer, withPortalMoney, withPortalQuery, type PortalAccount, type PortalMoneyReads } from "portal";
@@ -20,7 +20,15 @@ const ADA = { name: "Ada", sub: "sub-ada" };
 
 type World = { customerId: string; configId: string; account: PortalAccount; invoices: string[] };
 type Seed = { invoiceId: string; statusId: string; amount: string; rule?: string; currency?: string; timeLimit?: string; convention?: "day0" | "day1" };
-type RunOptions = { publish?: boolean; policy?: boolean; doNotPursue?: string[]; failed?: boolean };
+type Note = { invoiceId: string; rule: string; missing?: string };
+type RunOptions = {
+  publish?: boolean;
+  policy?: boolean;
+  doNotPursue?: string[];
+  failed?: boolean;
+  needsInfo?: Note[];
+  notEvaluable?: Note[];
+};
 
 /**
  * Every state here is made through the staff app's own functions (validate, approve, send, reply, drop,
@@ -274,6 +282,70 @@ describe("portal money statuses", () => {
     expect((await read(w)).invoices.find((row) => row.invoice_id === clean)?.status).toBe("Being checked");
   });
 
+  it("says a Checked invoice needs a contract only when R3's missing contract is all that keeps it from No issues found", async () => {
+    const w = await world("contract", ["USD", "USD", "USD", "USD", "USD", "USD"]);
+    const [noContract, uncovered, alsoR1, notEvaluable, spans, clean] = w.invoices;
+    await run(w, [], {
+      needsInfo: [
+        { invoiceId: required(noContract), rule: "R3", missing: CONTRACT_MISSING.noContract },
+        { invoiceId: required(uncovered), rule: "R3", missing: CONTRACT_MISSING.uncovered },
+        { invoiceId: required(alsoR1), rule: "R3", missing: CONTRACT_MISSING.noContract },
+        { invoiceId: required(alsoR1), rule: "R1", missing: "Total amount due" },
+        { invoiceId: required(spans), rule: "R3", missing: CONTRACT_MISSING.span },
+      ],
+      notEvaluable: [{ invoiceId: required(notEvaluable), rule: "R2" }],
+    });
+    const rows = new Map((await read(w)).invoices.map((row) => [row.invoice_id, row]));
+    const shown = (id: string | undefined) => {
+      const row = required(rows.get(required(id)));
+      return [row.status, row.needs_contract];
+    };
+    expect(shown(noContract)).toEqual(["Checked", true]);
+    expect(shown(uncovered)).toEqual(["Checked", true]);
+    // Anything else that kept it from No issues found: no note.
+    expect(shown(alsoR1)).toEqual(["Checked", false]);
+    expect(shown(notEvaluable)).toEqual(["Checked", false]);
+    expect(shown(spans)).toEqual(["Checked", false]);
+    // No issues found does not change.
+    expect(shown(clean)).toEqual(["No issues found", false]);
+
+    // The detail read says the same.
+    const one = await withPortalMoney(w.account, (reads) => reads.invoice(required(noContract)));
+    expect([one?.status, one?.needs_contract]).toEqual(["Checked", true]);
+    const other = await withPortalMoney(w.account, (reads) => reads.invoice(required(alsoR1)));
+    expect([other?.status, other?.needs_contract]).toEqual(["Checked", false]);
+  });
+
+  it("drops the contract note once the invoice is not Checked, or has a finding", async () => {
+    const w = await world("contract-later", ["USD", "USD"]);
+    const [plain, found] = w.invoices;
+    const statusId = await status(w, found, "ln_1");
+    const notes = {
+      needsInfo: [
+        { invoiceId: required(plain), rule: "R3", missing: CONTRACT_MISSING.noContract },
+        { invoiceId: required(found), rule: "R3", missing: CONTRACT_MISSING.noContract },
+      ],
+    };
+    await run(w, [{ invoiceId: required(found), statusId, amount: "10.00" }], notes);
+    let rows = new Map((await read(w)).invoices.map((row) => [row.invoice_id, row]));
+    expect(rows.get(required(plain))?.needs_contract).toBe(true);
+    // A finding status on the invoice: never the note, whatever its status says.
+    expect(rows.get(required(found))?.needs_contract).toBe(false);
+
+    // A newer run that is not published: Being checked, no note.
+    await run(w, [{ invoiceId: required(found), statusId, amount: "10.00" }], { ...notes, publish: false });
+    rows = new Map((await read(w)).invoices.map((row) => [row.invoice_id, row]));
+    expect([rows.get(required(plain))?.status, rows.get(required(plain))?.needs_contract]).toEqual(["Being checked", false]);
+
+    // Another customer's sub, and a call with no customer on the transaction, are refused.
+    const stranger = await world("contract-stranger");
+    await portal.query("BEGIN");
+    await portal.query("SELECT set_config('app.customer_id', $1, true)", [stranger.customerId]);
+    await expectDenied(portal.query(`SELECT * FROM portal_invoices_needing_contract($1)`, [subOf(w)]));
+    await portal.query("ROLLBACK");
+    await expectDenied(portal.query(`SELECT * FROM portal_invoices_needing_contract($1)`, [subOf(w)]));
+  });
+
   it("counts recovery once per finding status, across authorizations, sends, and Finding rows, and keeps currencies apart", async () => {
     const w = await world("totals", ["USD", "EUR"]);
     const usd = inv(w, 0);
@@ -512,6 +584,7 @@ describe("portal money statuses", () => {
           "portal_invoice_stage",
           "portal_invoice_view",
           "portal_invoices",
+          "portal_invoices_needing_contract",
           "portal_money_totals",
           "portal_published_run",
           "portal_reader_customer",
@@ -523,8 +596,15 @@ describe("portal money statuses", () => {
         ],
       ],
     );
-    expect(functions.rows).toHaveLength(17);
-    const exposed = ["portal_finding_rows", "portal_invoice_findings", "portal_invoice_rows", "portal_invoices", "portal_money_totals"];
+    expect(functions.rows).toHaveLength(18);
+    const exposed = [
+      "portal_finding_rows",
+      "portal_invoice_findings",
+      "portal_invoice_rows",
+      "portal_invoices",
+      "portal_invoices_needing_contract",
+      "portal_money_totals",
+    ];
     for (const row of functions.rows) {
       expect(row.owner, row.name).toBe("dd_portal_reader");
       expect(row.config, row.name).toEqual(["search_path=pg_catalog, public"]);
@@ -635,8 +715,8 @@ describe("portal money statuses", () => {
           invoice_ids: approved.rows.map((row) => row.id),
           invoice_revisions: Object.fromEntries(approved.rows.map((row) => [row.id, row.review_revision])),
           invoices: { day0: items, day1: items },
-          needs_info: { day0: [], day1: [] },
-          not_evaluable: { day0: [], day1: [] },
+          needs_info: { day0: notesOf(options.needsInfo), day1: notesOf(options.needsInfo) },
+          not_evaluable: { day0: notesOf(options.notEvaluable), day1: notesOf(options.notEvaluable) },
         }),
       ],
     );
@@ -795,6 +875,16 @@ describe("portal money statuses", () => {
     return required(row.rows[0]?.value);
   }
 });
+
+/** Rule notes as the rules run stores them: the rule, the printed number, the invoice id, and why. */
+function notesOf(notes: Note[] | undefined): unknown[] {
+  return (notes ?? []).map((note) => ({
+    rule: note.rule,
+    ...(note.missing === undefined ? {} : { missing: note.missing }),
+    invoice_id: "SYN-1006",
+    invoice_db_id: note.invoiceId,
+  }));
+}
 
 async function expectDenied(pending: Promise<unknown>): Promise<void> {
   try {

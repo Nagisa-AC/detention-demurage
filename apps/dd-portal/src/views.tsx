@@ -374,12 +374,16 @@ export function statusTone(label: string): DotTone {
   return TONES[label] ?? "neutral";
 }
 
-/** The status column: the label, and what came back once money was recovered. */
-export function invoiceStatus(row: Pick<InvoiceRow, "status" | "recovered">): { label: string; tone: DotTone } {
+/** Shown after Checked when the only thing short of No issues found is a free-time check with no contract. */
+export const NEEDS_CONTRACT_NOTE = "free-time check needs your contract";
+
+/** The status column: the label, and what came back once money was recovered or a contract is needed. */
+export function invoiceStatus(row: Pick<InvoiceRow, "status" | "recovered"> & Partial<Pick<InvoiceRow, "needsContract">>): { label: string; tone: DotTone } {
   const tone = statusTone(row.status);
   if ((row.status === "Recovered" || row.status === "Partially recovered") && anyAboveZero(row.recovered)) {
     return { label: `${row.status} · ${formatMoneyList(row.recovered)}`, tone };
   }
+  if (row.status === "Checked" && row.needsContract === true) return { label: `Checked · ${NEEDS_CONTRACT_NOTE}`, tone };
   return { label: row.status, tone };
 }
 
