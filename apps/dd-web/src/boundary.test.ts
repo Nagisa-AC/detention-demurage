@@ -40,6 +40,7 @@ describe("dd-web boundary", () => {
     expect(pages.map(rel).sort()).toEqual([
       "(signed-in)/containers/page.tsx",
       "(signed-in)/customers/[customerId]/contracts/page.tsx",
+      "(signed-in)/customers/[customerId]/dispute-contacts/page.tsx",
       "(signed-in)/customers/[customerId]/findings/[findingId]/page.tsx",
       "(signed-in)/customers/[customerId]/page.tsx",
       "(signed-in)/customers/[customerId]/settings/page.tsx",
@@ -82,6 +83,7 @@ describe("dd-web boundary", () => {
       "(signed-in)/account.ts",
       "(signed-in)/customers/check-config-id.ts",
       "(signed-in)/customers/create-customer.ts",
+      "(signed-in)/customers/dispute-contacts-actions.ts",
       "(signed-in)/customers/export-report.ts",
       "(signed-in)/customers/finding-status-actions.ts",
       "(signed-in)/customers/publish-results.ts",
