@@ -1,5 +1,6 @@
 import {
   ReviewError,
+  assessLine,
   blKey,
   blText,
   containerKey,
@@ -7,6 +8,7 @@ import {
   isConfirmedAbsent,
   planAllocations,
   type CustomerConfig,
+  type LineAssessment,
   type PendingLine,
   type ReviewedElement,
   type ShipmentRow,
@@ -46,7 +48,9 @@ type LineRow = {
 
 /**
  * Link every approved, still-unlinked charge line for one customer.
- * A second call adds nothing for a line that already has an allocation.
+ * A second call adds nothing for a line that already has an allocation in effect.
+ * A line with a staff decision in effect (a trip or no trip) is left alone. Confirmed links count as
+ * trip dates, so they can shape later suggestions for other lines on the same container.
  * Lines on invoices that are not approved are left alone.
  */
 export async function allocateCustomer(
@@ -94,6 +98,7 @@ export async function matchingQueue(sql: ReviewSql, customerId: string): Promise
   for (const line of loaded.lines) {
     if (!loaded.approvedIds.has(line.invoice_id)) continue;
     if (allocated.has(line.id)) continue;
+    if (loaded.decided.has(line.id)) continue;
     rows.push({ chargeLineId: line.id, invoiceId: line.invoice_id });
   }
   return rows;
@@ -102,21 +107,14 @@ export async function matchingQueue(sql: ReviewSql, customerId: string): Promise
 async function allocateLocked(sql: ReviewSql, customerId: string, onlyInvoiceId?: string): Promise<AllocateCounts> {
   const locked = await sql.query<{ id: string }>(`SELECT id FROM "Customer" WHERE id = $1::uuid FOR UPDATE`, [customerId]);
   if (locked.rows[0] === undefined) return { suggested: 0, queued: 0 };
+  // Decisions that stopped holding are ended (and their links stale) before anything is read.
+  await sql.query(`SELECT expire_charge_line_links($1::uuid, NULL)`, [customerId]);
 
   const config = await latestConfig(sql, customerId);
   if (config !== null) await syncBillers(sql, customerId, config);
 
   const loaded = await loadCustomer(sql, customerId);
-  const allocated = new Set(loaded.spans.map((span) => span.lineId));
-  const pending: PendingLine[] = [];
-  for (const line of loaded.lines) {
-    if (!loaded.approvedIds.has(line.invoice_id)) continue;
-    if (onlyInvoiceId !== undefined && line.invoice_id !== onlyInvoiceId) continue;
-    if (allocated.has(line.id)) continue;
-    const reviewed = loaded.reviewed.get(line.invoice_id);
-    if (reviewed === undefined) continue;
-    pending.push(pendingLine(line, reviewed));
-  }
+  const pending = pendingLines(loaded).filter((line) => onlyInvoiceId === undefined || line.invoiceId === onlyInvoiceId);
 
   const plan = planAllocations(loaded.shipments, loaded.trips, loaded.spans, pending);
   const shipmentIds = new Map<string, string>();
@@ -200,9 +198,11 @@ type Loaded = {
   shipments: ShipmentRow[];
   trips: { id: string; shipmentId: string; containerKey: string }[];
   spans: { lineId: string; tripId: string; from: string; to: string }[];
+  /** Lines with a staff decision in effect (a trip or no trip). The checks leave them alone. */
+  decided: Set<string>;
 };
 
-async function loadCustomer(sql: ReviewSql, customerId: string): Promise<Loaded> {
+async function loadCustomer(sql: ReviewSql, customerId: string, asUndecided: ReadonlySet<string> = new Set()): Promise<Loaded> {
   const invoices = await sql.query<InvoiceHeader>(
     `SELECT i.id, i.invoice_number, i.billing_party, i.billed_party, i.currency,
             i.page_count, i.biller_id, d.sha256, invoice_is_approved(i.customer_id, i.id) AS approved,
@@ -261,9 +261,13 @@ async function loadCustomer(sql: ReviewSql, customerId: string): Promise<Loaded>
   );
   const spans = await sql.query<{ charge_line_id: string; trip_id: string; charged_from: string | Date; charged_to: string | Date }>(
     `SELECT a.charge_line_id, a.trip_id, l.charged_from::text AS charged_from, l.charged_to::text AS charged_to
-     FROM "ChargeAllocation" a
+     FROM "LiveChargeAllocation" a
      JOIN "ChargeLine" l ON l.id = a.charge_line_id AND l.customer_id = a.customer_id
-     WHERE a.customer_id = $1::uuid AND a.stale = false AND l.retired = false`,
+     WHERE a.customer_id = $1::uuid AND l.retired = false`,
+    [customerId],
+  );
+  const decided = await sql.query<{ charge_line_id: string }>(
+    `SELECT charge_line_id FROM "ChargeLineLinkLive" WHERE customer_id = $1::uuid`,
     [customerId],
   );
 
@@ -281,9 +285,11 @@ async function loadCustomer(sql: ReviewSql, customerId: string): Promise<Loaded>
     elementsByInvoice.set(row.invoice_id, list);
   }
 
-  const allocatedIds = new Set(spans.rows.map((row) => row.charge_line_id));
+  const liveSpans = spans.rows.filter((row) => !asUndecided.has(row.charge_line_id));
+  const allocatedIds = new Set(liveSpans.map((row) => row.charge_line_id));
+  const decidedIds = new Set(decided.rows.map((row) => row.charge_line_id).filter((id) => !asUndecided.has(id)));
   const openInvoices = new Set(
-    lines.rows.filter((line) => !allocatedIds.has(line.id)).map((line) => line.invoice_id),
+    lines.rows.filter((line) => !allocatedIds.has(line.id) && !decidedIds.has(line.id)).map((line) => line.invoice_id),
   );
   const approvedIds = new Set<string>();
   const parties = new Map<string, string>();
@@ -315,13 +321,49 @@ async function loadCustomer(sql: ReviewSql, customerId: string): Promise<Loaded>
       shipmentId: row.shipment_id,
       containerKey: row.container,
     })),
-    spans: spans.rows.map((row) => ({
+    spans: liveSpans.map((row) => ({
       lineId: row.charge_line_id,
       tripId: row.trip_id,
       from: calendarDay(row.charged_from),
       to: calendarDay(row.charged_to),
     })),
+    decided: decidedIds,
   };
+}
+
+/** Approved, unlinked lines with no staff decision in effect: what the checks would try to place. */
+function pendingLines(loaded: Loaded): PendingLine[] {
+  const allocated = new Set(loaded.spans.map((span) => span.lineId));
+  const pending: PendingLine[] = [];
+  for (const line of loaded.lines) {
+    if (!loaded.approvedIds.has(line.invoice_id)) continue;
+    if (allocated.has(line.id) || loaded.decided.has(line.id)) continue;
+    const reviewed = loaded.reviewed.get(line.invoice_id);
+    if (reviewed === undefined) continue;
+    pending.push(pendingLine(line, reviewed));
+  }
+  return pending;
+}
+
+/**
+ * The current matching assessment for unlinked lines, from the same inputs and planner the checks use.
+ * Call it inside the transaction that holds the customer lock when the result is saved with a decision.
+ */
+export async function assessLines(
+  sql: ReviewSql,
+  customerId: string,
+  lineIds: readonly string[],
+  options: { asUndecided?: readonly string[] } = {},
+): Promise<Map<string, LineAssessment>> {
+  // A line staff decided is assessed as the checks would see it without that decision.
+  const loaded = await loadCustomer(sql, customerId, new Set(options.asUndecided ?? []));
+  const pending = pendingLines(loaded);
+  const out = new Map<string, LineAssessment>();
+  for (const id of lineIds) {
+    const assessment = assessLine(loaded.shipments, loaded.trips, loaded.spans, pending, id);
+    if (assessment !== null) out.set(id, assessment);
+  }
+  return out;
 }
 
 function readReviewed(

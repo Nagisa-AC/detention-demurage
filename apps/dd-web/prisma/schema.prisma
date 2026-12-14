@@ -1056,6 +1056,44 @@ model InvoiceSetAside {
   @@map("InvoiceSetAside")
 }
 
+/// A staff matching decision for one charge line: a trip, or no trip. Written only by link_charge_line
+/// and undo_charge_line_link; expiry is stamped by triggers. Never deleted. Ending fills the end columns once.
+/// Read "ChargeLineLinkLive" (a view) for the decisions in effect now.
+model ChargeLineLink {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId      String    @map("customer_id") @db.Uuid
+  chargeLineId    String    @map("charge_line_id") @db.Uuid
+  invoiceId       String    @map("invoice_id") @db.Uuid
+  /// trip or no_trip.
+  kind            String
+  tripId          String?   @map("trip_id") @db.Uuid
+  allocationId    String?   @map("allocation_id") @db.Uuid
+  containerKey    String    @map("container_key")
+  lineRevision    BigInt    @map("line_revision")
+  invoiceRevision BigInt    @map("invoice_revision")
+  reason          String
+  assessment      Json      @db.JsonB
+  decidedBySub    String    @map("decided_by_sub")
+  decidedByName   String    @map("decided_by_name")
+  decidedAt       DateTime  @default(now()) @map("decided_at") @db.Timestamptz(6)
+  decidedEventId  String    @map("decided_event_id") @db.Uuid
+  supersedesId    String?   @map("supersedes_id") @db.Uuid
+  /// undone, moved or expired.
+  endedKind       String?   @map("ended_kind")
+  endedAt         DateTime? @map("ended_at") @db.Timestamptz(6)
+  endedBySub      String?   @map("ended_by_sub")
+  endedByName     String?   @map("ended_by_name")
+  endedReason     String?   @map("ended_reason")
+  endedEventId    String?   @map("ended_event_id") @db.Uuid
+
+  @@unique([id, customerId])
+  @@index([customerId])
+  @@index([chargeLineId])
+  @@index([invoiceId])
+  @@index([tripId])
+  @@map("ChargeLineLink")
+}
+
 /// One document typed by hand from its page image (I08). Written only by start_manual_entry. Immutable.
 /// source_run_id is the finished read that made the file eligible; that read and its page results are kept.
 model ManualEntry {

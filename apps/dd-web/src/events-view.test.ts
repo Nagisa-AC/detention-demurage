@@ -20,6 +20,7 @@ const page: TripPage = {
       amount: "800.00",
       currency: "USD",
       match: "suggested",
+      resolveHref: null,
     },
     {
       id: "line-2",
@@ -31,6 +32,7 @@ const page: TripPage = {
       amount: "100.00",
       currency: "USD",
       match: "confirmed",
+      resolveHref: "/containers/resolve?customer=customer-1&container=MSCU1234567",
     },
   ],
   live: [
@@ -114,7 +116,8 @@ describe("trip screens", () => {
     expect(list).toContain("Not on the invoice");
     const detail = renderToStaticMarkup(createElement(TripDetail, { page }));
     expect(detail).toContain("Suggested");
-    expect(detail).toContain("Confirmed");
+    // A confirmed link is one staff made by hand. It links to its matching page, where it can be undone.
+    expect(detail).toContain('<a href="/containers/resolve?customer=customer-1&amp;container=MSCU1234567">Linked by hand</a>');
     expect(detail).toContain("Dates differ: review");
     expect(detail).toContain('<a href="https://terminal.example/notice" rel="noopener noreferrer" target="_blank">Link</a>');
     expect(detail).toContain('<a href="/api/evidence/customer-1/evidence-2">PDF</a>');

@@ -18,6 +18,7 @@ describe("design gallery", () => {
     const importers = sourceFiles(src).filter((file) => /from ["']ui["'/]/.test(readFileSync(file, "utf8")));
     expect(importers.map((file) => path.relative(src, file)).sort()).toEqual([
       "app/(signed-in)/containers/containers-view.tsx",
+      "app/(signed-in)/containers/resolve/resolve-view.tsx",
       "app/(signed-in)/customers/[customerId]/findings/[findingId]/page.tsx",
       "app/(signed-in)/customers/add-customer-form.tsx",
       "app/(signed-in)/customers/contract-terms-view.tsx",

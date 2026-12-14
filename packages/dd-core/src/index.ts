@@ -144,10 +144,11 @@ export type {
 
 export { findingsCsv, reportJson } from "./findings.js";
 
-export { blKey, blText, containerKey, planAllocations } from "./trips.js";
+export { assessLine, blKey, blText, containerKey, planAllocations } from "./trips.js";
 export type {
   AllocatedSpan,
   AllocationPlan,
+  LineAssessment,
   PendingLine,
   PlannedAllocation,
   PlannedShipment,

@@ -84,6 +84,8 @@ export type TripLine = {
   amount: string;
   currency: string;
   match: "suggested" | "confirmed";
+  /** For a line linked by hand: its matching page, where the decision can be undone or moved. */
+  resolveHref: string | null;
 };
 
 export type TripEventView = {

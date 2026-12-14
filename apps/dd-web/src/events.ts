@@ -1,4 +1,5 @@
 import { Client } from "pg";
+import { resolveHref } from "./trip-links-view";
 import {
   DATED_ONCE,
   EVENT_LABELS,
@@ -123,7 +124,7 @@ export async function readCustomerTrips(sql: Sql, customerId: string): Promise<T
     `SELECT t.id, t.container, s.bl_number, count(a.id)::int AS line_count
      FROM "ContainerTrip" t
      JOIN "Shipment" s ON s.id = t.shipment_id AND s.customer_id = t.customer_id
-     LEFT JOIN "ChargeAllocation" a ON a.trip_id = t.id AND a.customer_id = t.customer_id AND a.stale = false
+     LEFT JOIN "LiveChargeAllocation" a ON a.trip_id = t.id AND a.customer_id = t.customer_id
      WHERE t.customer_id = $1
      GROUP BY t.id, t.container, s.bl_number
      ORDER BY t.container, t.id`,
@@ -132,11 +133,11 @@ export async function readCustomerTrips(sql: Sql, customerId: string): Promise<T
   const billers = await sql.query<{ trip_id: string; label: string }>(
     `SELECT DISTINCT a.trip_id,
             CASE WHEN i.biller_id IS NULL OR b.party_id IS NULL THEN 'not chosen' ELSE b.party_id END AS label
-     FROM "ChargeAllocation" a
+     FROM "LiveChargeAllocation" a
      JOIN "ChargeLine" cl ON cl.id = a.charge_line_id AND cl.customer_id = a.customer_id AND cl.retired = false
      JOIN "Invoice" i ON i.id = cl.invoice_id AND i.customer_id = cl.customer_id
      LEFT JOIN "Biller" b ON b.id = i.biller_id AND b.customer_id = i.customer_id
-     WHERE a.customer_id = $1 AND a.stale = false`,
+     WHERE a.customer_id = $1`,
     [customerId],
   );
   const byTrip = new Map<string, string[]>();
@@ -177,14 +178,15 @@ export async function readTripPage(sql: Sql, customerId: string, tripId: string)
     amount: string;
     currency: string;
     match: string;
+    container: string;
   }>(
-    `SELECT cl.id, i.invoice_number, cl.charge,
+    `SELECT cl.id, i.invoice_number, cl.charge, cl.container,
             cl.charged_from::text AS charged_from, cl.charged_to::text AS charged_to,
             cl.days, cl.amount::text AS amount, cl.currency, a.match
-     FROM "ChargeAllocation" a
+     FROM "LiveChargeAllocation" a
      JOIN "ChargeLine" cl ON cl.id = a.charge_line_id AND cl.customer_id = a.customer_id AND cl.retired = false
      JOIN "Invoice" i ON i.id = cl.invoice_id AND i.customer_id = cl.customer_id
-     WHERE a.trip_id = $1 AND a.customer_id = $2 AND a.stale = false
+     WHERE a.trip_id = $1 AND a.customer_id = $2
      ORDER BY i.invoice_number, cl.line_id`,
     [tripId, customerId],
   );
@@ -196,7 +198,7 @@ export async function readTripPage(sql: Sql, customerId: string, tripId: string)
             (
               SELECT i.id FROM "Invoice" i
               JOIN "ChargeLine" cl ON cl.invoice_id = i.id AND cl.customer_id = i.customer_id
-              JOIN "ChargeAllocation" a ON a.charge_line_id = cl.id AND a.customer_id = cl.customer_id AND a.stale = false AND cl.retired = false
+              JOIN "LiveChargeAllocation" a ON a.charge_line_id = cl.id AND a.customer_id = cl.customer_id AND cl.retired = false
               WHERE i.document_id = e.document_id AND i.customer_id = e.customer_id AND a.trip_id = e.trip_id
               ORDER BY i.invoice_number
               LIMIT 1
@@ -233,11 +235,11 @@ export async function readTripPage(sql: Sql, customerId: string, tripId: string)
   );
   const documents = await sql.query<{ id: string; invoice_number: string; page_count: number }>(
     `SELECT DISTINCT d.id, i.invoice_number, i.page_count
-     FROM "ChargeAllocation" a
+     FROM "LiveChargeAllocation" a
      JOIN "ChargeLine" cl ON cl.id = a.charge_line_id AND cl.customer_id = a.customer_id AND cl.retired = false
      JOIN "Invoice" i ON i.id = cl.invoice_id AND i.customer_id = cl.customer_id
      JOIN "Document" d ON d.id = i.document_id AND d.customer_id = i.customer_id
-     WHERE a.trip_id = $1 AND a.customer_id = $2 AND a.stale = false
+     WHERE a.trip_id = $1 AND a.customer_id = $2
      ORDER BY i.invoice_number`,
     [tripId, customerId],
   );
@@ -262,6 +264,7 @@ export async function readTripPage(sql: Sql, customerId: string, tripId: string)
       amount: line.amount,
       currency: line.currency,
       match: line.match === "confirmed" ? "confirmed" : "suggested",
+      resolveHref: line.match === "confirmed" ? resolveHref(customerId, line.container) : null,
     })),
     live: viewed.filter((event) => events.rows.find((row) => row.id === event.id)?.superseded !== true),
     history: viewed.filter((event) => events.rows.find((row) => row.id === event.id)?.superseded === true),
@@ -294,6 +297,9 @@ export async function recordEvent(sql: Sql, input: RecordEventInput): Promise<Re
   const value = parsed.value;
   try {
     await sql.query("BEGIN");
+    // The customer first, as the allocator and staff matching lock it, so a trip link cannot be moved,
+    // undone or replaced while this event's invoice page is checked against the trip.
+    await sql.query(`SELECT id FROM "Customer" WHERE id = $1::uuid FOR UPDATE`, [value.customerId]);
     const trip = await sql.query<{ id: string }>(
       `SELECT id FROM "ContainerTrip" WHERE id = $1 AND customer_id = $2 FOR UPDATE`,
       [value.tripId, value.customerId],
@@ -336,8 +342,8 @@ export async function recordEvent(sql: Sql, input: RecordEventInput): Promise<Re
       const pages = await sql.query<{ page_count: number }>(
         `SELECT i.page_count
          FROM "Invoice" i
-         JOIN "ChargeLine" cl ON cl.invoice_id = i.id AND cl.customer_id = i.customer_id
-         JOIN "ChargeAllocation" a ON a.charge_line_id = cl.id AND a.customer_id = cl.customer_id
+         JOIN "ChargeLine" cl ON cl.invoice_id = i.id AND cl.customer_id = i.customer_id AND cl.retired = false
+         JOIN "LiveChargeAllocation" a ON a.charge_line_id = cl.id AND a.customer_id = cl.customer_id
          WHERE i.document_id = $1 AND i.customer_id = $2 AND a.trip_id = $3`,
         [value.documentId, value.customerId, value.tripId],
       );

@@ -1,0 +1,83 @@
+/* Containers → Resolve in the INTERNAL theme. Every color is a --tm-* variable from packages/ui/src/tokens.ts. */
+
+.lead { margin: 0 0 8px; max-width: 72ch; color: var(--tm-mute); }
+.back { margin: 0 0 18px; }
+.notice { margin: 0 0 14px; }
+.section { margin: 0 0 28px; }
+.heading { margin: 0 0 12px; font-size: 16px; font-weight: 600; color: var(--tm-ink); }
+.subheading { margin: 0 0 6px; padding: 0; font-size: 14px; font-weight: 600; color: var(--tm-ink); }
+.muted { margin: 0 0 8px; color: var(--tm-mute); font-size: 13px; }
+.sentence { margin: 0 0 6px; color: var(--tm-ink); font-size: 14px; line-height: 1.45; }
+
+.card {
+  margin: 0 0 16px;
+  padding: 18px 20px;
+  border-radius: 12px;
+  background: var(--tm-panel);
+  border: 1px solid var(--tm-line);
+  box-shadow: var(--tm-shadow-soft);
+  min-width: 0;
+}
+.cardHead { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 12px; }
+.cardTitle { margin: 0; font-size: 15px; font-weight: 600; color: var(--tm-ink); }
+
+.grid { display: grid; grid-template-columns: minmax(240px, 1fr) minmax(0, 1.4fr); gap: 20px; }
+.grid a { color: var(--tm-ink); text-decoration: underline; text-underline-offset: 2px; }
+.grid a:focus-visible, .card a:focus-visible { outline: 2px solid var(--tm-focus); outline-offset: 2px; }
+.current { margin: 0 0 12px; }
+.currentText { margin: 0 0 8px; color: var(--tm-ink); font-size: 14px; }
+.assessment { margin: 0 0 8px; }
+
+.form { margin: 16px 0 0; padding: 14px 0 0; border-top: 1px solid var(--tm-line); }
+.fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
+.actions { margin: 10px 0 0; }
+
+.tripChoice { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 600; }
+.radio { flex: none; }
+.date { white-space: nowrap; }
+.tripLines { display: block; min-width: 0; }
+.span { display: block; margin: 0 0 2px; }
+
+.radio {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--tm-accent);
+}
+.radio:focus-visible { outline: 2px solid var(--tm-focus); outline-offset: 2px; }
+.noTrip { display: inline-flex; align-items: center; gap: 8px; margin: 4px 0 12px; font-size: 14px; color: var(--tm-ink); cursor: pointer; }
+
+.ok { margin: 10px 0 0; color: var(--tm-good-ink); font-size: 14px; }
+.bad { color: var(--tm-bad-ink); font-size: 13px; }
+p.bad { margin: 10px 0 0; font-size: 14px; }
+
+.history { list-style: none; margin: 0; padding: 0; }
+.historyItem {
+  margin: 0 0 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--tm-panel);
+  border: 1px solid var(--tm-line);
+}
+.historyItem:target { outline: 2px solid var(--tm-focus); outline-offset: 2px; }
+.historyHead { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 6px; color: var(--tm-ink); }
+.details summary { cursor: pointer; color: var(--tm-mute); font-size: 13px; margin: 4px 0; }
+.details summary:focus-visible { outline: 2px solid var(--tm-focus); outline-offset: 2px; }
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (max-width: 760px) {
+  .card { padding: 14px; }
+  .grid { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .cardHead { flex-wrap: wrap; }
+}

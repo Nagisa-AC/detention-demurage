@@ -19,3 +19,6 @@
 @media (max-width: 760px) {
   .card td:last-child { text-align: left; padding-top: 8px; }
 }
+
+.section { margin: 0 0 24px; }
+.heading { margin: 0 0 10px; font-size: 16px; font-weight: 600; color: var(--tm-ink); }
