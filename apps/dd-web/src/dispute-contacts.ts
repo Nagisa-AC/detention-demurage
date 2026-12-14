@@ -38,7 +38,10 @@ export type CarrierContacts = {
 
 export type ContactsView = { customerId: string; customerName: string; carriers: CarrierContacts[] };
 
-export type ContactResult = { ok: true; id: string } | { ok: false; message: string };
+/** The form field a refusal belongs to, when it is about one field. */
+export type ContactField = "destination" | "scopeNote" | "sourceRef" | "reason";
+
+export type ContactResult = { ok: true; id: string } | { ok: false; message: string; field?: ContactField };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // The same pattern the table's check uses, so a value that passes here is never refused there.
@@ -141,22 +144,22 @@ export async function addDisputeContact(sql: ReviewSql, input: ContactInput): Pr
   const email = (input.email ?? "").trim();
   const portalUrl = (input.portalUrl ?? "").trim();
   if (input.channel === "email") {
-    if (!EMAIL.test(email) || email.length > 254) return { ok: false, message: "Enter one email address." };
+    if (!EMAIL.test(email) || email.length > 254) return { ok: false, message: "Enter one email address.", field: "destination" };
   } else if (input.channel === "carrier_portal") {
-    if (!PORTAL.test(portalUrl) || portalUrl.length > 2000) return { ok: false, message: "Enter a portal address that starts with https://." };
+    if (!PORTAL.test(portalUrl) || portalUrl.length > 2000) return { ok: false, message: "Enter a portal address that starts with https://.", field: "destination" };
   } else {
     return { ok: false, message: "Choose email or carrier portal." };
   }
   const scopeNote = (input.scopeNote ?? "").trim();
   if (input.scope === "limited") {
-    if (scopeNote.length < 3) return { ok: false, message: "Say where this contact applies." };
-    if (scopeNote.length > 500) return { ok: false, message: "Keep where this contact applies to 500 characters." };
+    if (scopeNote.length < 3) return { ok: false, message: "Say where this contact applies.", field: "scopeNote" };
+    if (scopeNote.length > 500) return { ok: false, message: "Keep where this contact applies to 500 characters.", field: "scopeNote" };
   } else if (input.scope !== "all_invoices") {
     return { ok: false, message: "Say where this contact applies." };
   }
   const sourceRef = input.sourceRef.trim();
-  if (sourceRef.length < 3) return { ok: false, message: "Say where this contact came from." };
-  if (sourceRef.length > 2000) return { ok: false, message: "Keep where this contact came from to 2,000 characters." };
+  if (sourceRef.length < 3) return { ok: false, message: "Say where this contact came from.", field: "sourceRef" };
+  if (sourceRef.length > 2000) return { ok: false, message: "Keep where this contact came from to 2,000 characters.", field: "sourceRef" };
   return write(() =>
     sql.query<{ id: string }>(
       `SELECT record_carrier_dispute_contact($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9, $10, $11) AS id`,
@@ -184,8 +187,8 @@ export async function retireDisputeContact(
 ): Promise<ContactResult> {
   if (!UUID.test(input.customerId) || !UUID.test(input.contactId)) return { ok: false, message: CHANGED };
   const reason = input.reason.trim();
-  if (reason.length < 3) return { ok: false, message: "Enter a reason for retiring this contact." };
-  if (reason.length > 500) return { ok: false, message: "Keep the reason to 500 characters." };
+  if (reason.length < 3) return { ok: false, message: "Enter a reason for retiring this contact.", field: "reason" };
+  if (reason.length > 500) return { ok: false, message: "Keep the reason to 500 characters.", field: "reason" };
   return write(() =>
     sql.query<{ id: string }>(`SELECT retire_carrier_dispute_contact($1::uuid, $2::uuid, $3, $4, $5) AS id`, [
       input.customerId,

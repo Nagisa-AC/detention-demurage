@@ -1,7 +1,7 @@
 import { CarrierLabel, Notice, PageTitle, StatusPill, Table, carrierText, type Column } from "ui";
 import type { CarrierContacts, ContactHistoryRow, ContactRow, ContactsView } from "../../../dispute-contacts";
 import { formatSavedAt } from "../../../settings";
-import { ContactForm, RetireForm } from "./dispute-contacts-forms";
+import { ContactForm, ContactRowActions } from "./dispute-contacts-forms";
 import styles from "./dispute-contacts.module.css";
 
 /** Carrier invoices are the only ones Tidemark writes a dispute email for, so only carriers are listed. */
@@ -75,30 +75,18 @@ function Carrier({ customerId, carrier, name }: { customerId: string; carrier: C
       ) : (
         <ul className={styles.rows}>
           {carrier.current.map((row) => (
-            <li key={row.id} className={styles.row}>
-              <div className={styles.rowMain}>
-                <p className={styles.dest}>{destination(row)}</p>
-                <p className={styles.meta}>
-                  {row.channel === "email" ? "Email" : "Carrier portal"} · {scopeText(row)}
-                </p>
-                <p className={styles.meta}>
-                  Source: <span className={styles.wrap}>{row.sourceRef}</span>
-                </p>
-                <p className={styles.meta}>
-                  Recorded by {row.verifiedBy} · {formatSavedAt(row.verifiedAt)}
-                </p>
-              </div>
-              <div className={styles.rowActions}>
-                <details className={styles.more}>
-                  <summary>Replace</summary>
-                  <ContactForm customerId={customerId} billerId={carrier.billerId} replaces={row} />
-                </details>
-                <details className={styles.more}>
-                  <summary>Retire</summary>
-                  <RetireForm customerId={customerId} contactId={row.id} />
-                </details>
-              </div>
-            </li>
+            <ContactRowActions key={row.id} customerId={customerId} billerId={carrier.billerId} row={row}>
+              <p className={styles.dest}>{destination(row)}</p>
+              <p className={styles.meta}>
+                {row.channel === "email" ? "Email" : "Carrier portal"} · {scopeText(row)}
+              </p>
+              <p className={styles.meta}>
+                Source: <span className={styles.wrap}>{row.sourceRef}</span>
+              </p>
+              <p className={styles.meta}>
+                Recorded by {row.verifiedBy} · {formatSavedAt(row.verifiedAt)}
+              </p>
+            </ContactRowActions>
           ))}
         </ul>
       )}

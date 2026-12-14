@@ -69,9 +69,13 @@ describe("Dispute contacts", () => {
     expect(html).toContain("Replaced");
     // One contact covers all invoices, so there is no conflict warning.
     expect(html).not.toContain("Tidemark will not choose between them");
-    expect(html.match(/<summary>Replace<\/summary>/g)).toHaveLength(2);
-    expect(html.match(/<summary>Retire<\/summary>/g)).toHaveLength(2);
-    expect(html).toMatch(/<input type="hidden" name="replaces" value="c1"/);
+    // Replace and Retire are real buttons, one pair per current contact, in the row's right-hand group.
+    expect(html.match(/<button(?=[^>]*type="button")(?=[^>]*aria-expanded="false")[^>]*>Replace<\/button>/g)).toHaveLength(2);
+    expect(html.match(/<button(?=[^>]*type="button")(?=[^>]*aria-expanded="false")[^>]*>Retire<\/button>/g)).toHaveLength(2);
+    expect(html).toMatch(/<div class="rowActions"><button[^>]*>Replace<\/button><button[^>]*>Retire<\/button><\/div>/);
+    expect(html).not.toContain("<summary>Replace</summary>");
+    // The carrier's display name leads, with the id as secondary text.
+    expect(html).toMatch(/<span class="carrierName">Sample Line Logistics<\/span><span class="carrierSub">sample_line<\/span>/);
     // The staff name is never a form field: it comes from the session.
     expect(html).not.toMatch(/name="(staff|sub|actor|verifiedBy)"/);
   });
@@ -90,6 +94,23 @@ describe("Dispute contacts", () => {
     expect(html).toContain("NVOCC");
     expect(html).toContain("No contact yet. A draft for this carrier shows the recipient as not known.");
     expect(html.match(/<details class="add" open="">/g)).toHaveLength(1);
+    // With no display name, the id is shown.
+    expect(html).toMatch(/<span class="carrierId">other_line<\/span>/);
+  });
+
+  it("labels the add form for the default method and hides the limited-scope field", () => {
+    const html = render({
+      customerId: "cust",
+      customerName: "Harbor Home Goods",
+      carriers: [{ billerId: "b1", partyId: "sample_line", kind: "ocean_carrier", current: [], history: [] }],
+    });
+    expect(html).toContain(">Submission method</label>");
+    expect(html).not.toContain("Sent by");
+    expect(html).toContain(">Email address</label>");
+    expect(html).not.toContain(">Portal link</label>");
+    expect(html).not.toContain("Email address or portal link");
+    expect(html).not.toContain("Where it applies");
+    expect(html).not.toContain('name="scopeNote"');
   });
 
   it("says so when the customer has no carriers", () => {

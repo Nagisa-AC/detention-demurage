@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { ELEMENT_KEYS } from "dd-core";
+import { ELEMENT_KEYS, parseMoney } from "dd-core";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { addDisputeContact, readDisputeContacts, retireDisputeContact } from "../dispute-contacts";
@@ -597,15 +597,105 @@ describe("dispute drafts (D1a)", () => {
       expect(mixed.outcome).toBe("created");
     });
 
-    it("refuses placeholders and another customer's invoice", async () => {
+    it("reads the printed total only from the canonical stored value, whatever the invoice printed", async () => {
+      // The review layer stores parseMoney(text).toFixed(2) as the value; SQL reads that and never the text.
+      for (const [index, printed] of ["$2,050.00", "USD 2,050.00", "2050", "2,050", "2050.00 USD"].entries()) {
+        const parsed = parseMoney(printed);
+        if ("status" in parsed) throw new Error(`fixture does not parse: ${printed}`);
+        const w = await world(`printed_${index}`);
+        const statusId = await status(w, inv(w, 0), "ln_1");
+        await validate(w, statusId);
+        await setElement(inv(w, 0), "total_due", printed, parsed.amount.toFixed(2));
+        await run(w, [{ invoiceId: inv(w, 0), statusId, amount: "100.00" }], { disputable: "2100.00" });
+        const current = await basis(w, inv(w, 0));
+        const sha = required(current.sha256);
+        // The printed total is 2,050.00 in every format: 2,060.00 is above it, 100.00 is not.
+        const above = await payloadFor(w, inv(w, 0), current, { original: "2060.00", requested: "100.00" });
+        await expect(store(w, inv(w, 0), sha, above), printed).rejects.toThrow(/above what the checks found/);
+        const ok = await store(w, inv(w, 0), sha, await payloadFor(w, inv(w, 0), current, { original: "100.00", requested: "100.00" }));
+        expect(ok.outcome, printed).toBe("created");
+      }
+
+      // A present total with no canonical value: the text is not parsed, even when it looks like a number.
+      const w = await world("printed_no_value");
+      const statusId = await status(w, inv(w, 0), "ln_1");
+      await validate(w, statusId);
+      await setElement(inv(w, 0), "total_due", "2050.00", null);
+      await run(w, [{ invoiceId: inv(w, 0), statusId, amount: "100.00" }], { disputable: "100.00" });
+      const current = await basis(w, inv(w, 0));
+      const payload = await payloadFor(w, inv(w, 0), current, { original: "100.00", requested: "100.00" });
+      await expect(store(w, inv(w, 0), required(current.sha256), payload)).rejects.toThrow(/cannot be established/);
+      const none = await store(w, inv(w, 0), required(current.sha256), {
+        ...payload,
+        requested_amount: null,
+        amount_state: "not_established",
+        amount_reason: "printed_total_not_valid",
+      });
+      expect(none.outcome).toBe("created");
+    });
+
+    it("never accepts a requested amount above the R3, R4 and R5 findings, with R1 on the same invoice", async () => {
+      const w = await world("mixed_r1_r3");
+      const r1 = await status(w, inv(w, 0), "ln_1|ln_2", "R1");
+      const r3 = await status(w, inv(w, 0), "ln_1", "R3");
+      await validate(w, r1);
+      await validate(w, r3);
+      await run(w, [
+        { invoiceId: inv(w, 0), statusId: r1, amount: "1000.00", rule: "R1" },
+        { invoiceId: inv(w, 0), statusId: r3, amount: "100.00" },
+      ], { disputable: "1000.00" });
+      const current = await basis(w, inv(w, 0));
+      const sha = required(current.sha256);
+      // 900.00 is under the run figure (1,000.00) and the printed total (2,050.00), but only R3 carries dollars.
+      for (const requested of ["900.00", "1000.00", "100.01"]) {
+        const payload = await payloadFor(w, inv(w, 0), current, { original: "1000.00", requested });
+        await expect(store(w, inv(w, 0), sha, payload), requested).rejects.toThrow(/above the findings that carry an amount/);
+      }
+      expect(await countVersions(inv(w, 0))).toBe(0);
+      const ok = await store(w, inv(w, 0), sha, await payloadFor(w, inv(w, 0), current, { original: "1000.00", requested: "100.00" }));
+      expect(ok.outcome).toBe("created");
+      const kept = await owner.query<{ requested_amount: string; original_total: string }>(
+        `SELECT requested_amount::text, original_total::text FROM "DisputeDraftVersion" WHERE id = $1`,
+        [ok.version_id],
+      );
+      expect(kept.rows[0]).toEqual({ requested_amount: "100.00", original_total: "1000.00" });
+    });
+
+    it("refuses unresolved placeholders and a subject line break, and keeps reviewed text with brackets", async () => {
+      const w = await world("placeholders");
+      const statusId = await status(w, inv(w, 0), "ln_1");
+      await validate(w, statusId);
+      await run(w, [{ invoiceId: inv(w, 0), statusId, amount: "100.00" }]);
+      const current = await basis(w, inv(w, 0));
+      const payload = await payloadFor(w, inv(w, 0), current, { original: "100.00", requested: "100.00" });
+      const sha = required(current.sha256);
+      for (const body of ["Invoice {{invoice_number}} is disputed.", "Total }} due", "Amount ${total}", "Dear <%= carrier %>", "Lines: [object Object]"]) {
+        await expect(store(w, inv(w, 0), sha, { ...payload, body }), body).rejects.toThrow(/text_check/);
+      }
+      await expect(store(w, inv(w, 0), sha, { ...payload, subject: "Invoice {{number}}" })).rejects.toThrow(/text_check/);
+      await expect(store(w, inv(w, 0), sha, { ...payload, subject: "Invoice SL-1\nBcc: x@example.test" })).rejects.toThrow(/text_check/);
+      await expect(store(w, inv(w, 0), sha, { ...payload, subject: "Invoice SL-1\rBcc: x@example.test" })).rejects.toThrow(/text_check/);
+      await expect(store(w, inv(w, 0), sha, { ...payload, subject: "Invoice SL-1\r\nBcc: x@example.test" })).rejects.toThrow(/text_check/);
+      // Reviewed identifiers and ordinary wording may hold brackets, braces and angle brackets.
+      const kept = await store(w, inv(w, 0), sha, {
+        ...payload,
+        subject: "Invoice SL-1 [B/L EXLN1] <ref 12>: request for review",
+        body: "Container [SLLU0000048], booking {BK-77}, reference <INV 12/26>.\r\nWe ask for a review of the charges [see lines 1 and 2].",
+      });
+      expect(kept.outcome).toBe("created");
+      const text = await app.query<{ t: boolean; f: boolean }>(
+        `SELECT dispute_text_unresolved('Hello {{name}}') AS t, dispute_text_unresolved('Hello [name] {x} <y>') AS f`,
+      );
+      expect(text.rows[0]).toEqual({ t: true, f: false });
+    });
+
+    it("refuses another customer's invoice", async () => {
       const w = await world("text");
       const statusId = await status(w, inv(w, 0), "ln_1");
       await validate(w, statusId);
       await run(w, [{ invoiceId: inv(w, 0), statusId, amount: "100.00" }]);
       const current = await basis(w, inv(w, 0));
       const payload = await payloadFor(w, inv(w, 0), current, { original: "100.00", requested: "100.00" });
-      await expect(store(w, inv(w, 0), required(current.sha256), { ...payload, body: "Hello [invoice number]" })).rejects.toThrow(/text_check/);
-      await expect(store(w, inv(w, 0), required(current.sha256), { ...payload, subject: "Invoice {{number}}" })).rejects.toThrow(/text_check/);
       const other = await world("text_other");
       await expect(
         app.query(`SELECT store_dispute_draft_version($1, $2, $3, $4::jsonb, 'reconcile', 'test')`, [
@@ -615,7 +705,7 @@ describe("dispute drafts (D1a)", () => {
           JSON.stringify(payload),
         ]),
       ).rejects.toThrow(/invoice was not found/);
-      const status2 = await app.query<{ s: Status }>(`SELECT dispute_draft_status($1, $2) AS s`, [other.customerId, inv(w, 0)]);
+      const status2 = await app.query<{ s: Status }>(`SELECT dispute_draft_status($1, $2, $3) AS s`, [other.customerId, inv(w, 0), TEMPLATE]);
       expect(status2.rows[0]?.s.state).toBe("none");
       expect(status2.rows[0]?.s.reason).toBe("invoice_not_found");
     });
@@ -708,6 +798,28 @@ describe("dispute drafts (D1a)", () => {
       ).resolves.toBeTruthy();
     });
 
+    it("treats a version from another template as stale at once, with no regeneration", async () => {
+      const w = await world("template");
+      const draft = await storedDraft(w);
+      expect(await draftStatus(w, inv(w, 0))).toMatchObject({ state: "available", version_id: draft.versionId });
+      // The app is deployed with a corrected template: the same stored version is no longer current.
+      expect(await draftStatus(w, inv(w, 0), "dispute-email-v2")).toMatchObject({
+        state: "stale", reason: "template_changed", version_id: draft.versionId,
+      });
+      expect(await countVersions(inv(w, 0))).toBe(1);
+      // Regenerating with the new template writes version 2, which is then the current one for that template only.
+      const current = await basis(w, inv(w, 0));
+      const payload = { ...(await payloadFor(w, inv(w, 0), current, { original: "100.00", requested: "100.00" })), template_version: "dispute-email-v2" };
+      const next = await store(w, inv(w, 0), required(current.sha256), payload);
+      expect(next).toMatchObject({ outcome: "created", version_number: 2 });
+      expect(await draftStatus(w, inv(w, 0), "dispute-email-v2")).toMatchObject({ state: "available", version_id: next.version_id });
+      expect(await draftStatus(w, inv(w, 0))).toMatchObject({ state: "stale", reason: "template_changed" });
+      // A status cannot be read without naming the template, and the old two-argument form is gone.
+      await expect(draftStatus(w, inv(w, 0), null)).rejects.toThrow(/needs the template version/);
+      await expect(draftStatus(w, inv(w, 0), "Not A Version")).rejects.toThrow(/needs the template version/);
+      await expect(app.query(`SELECT dispute_draft_status($1, $2)`, [w.customerId, inv(w, 0)])).rejects.toThrow(/does not exist/);
+    });
+
     it("does not change when the staff preview reads it", async () => {
       const w = await world("reads");
       await storedDraft(w);
@@ -733,7 +845,9 @@ describe("dispute drafts (D1a)", () => {
       // No contact: unknown, the body can still be stored.
       let contact = await contactOf(w);
       expect(contact.channel).toBe("unknown");
-      expect(contact.notes).toEqual(["invoice_contact_not_one_email", "no_contact"]);
+      // The fixture's reviewed dispute contact is text with no address in it.
+      expect(contact.invoice_contact).toBe("no_email");
+      expect(contact.notes).toEqual(["invoice_contact_no_email", "no_contact"]);
       const first = await storeCurrent(w);
       expect(first.outcome).toBe("created");
 
@@ -840,6 +954,103 @@ describe("dispute drafts (D1a)", () => {
       expect(foreign).toEqual({ ok: false, message: "That carrier was not found for this customer." });
     });
 
+    it("selects nothing when the invoice names several addresses or one it cannot read whole", async () => {
+      const w = await world("ambiguous");
+      const biller = await billerOf(w, "sample_line");
+      const statusId = await status(w, inv(w, 0), "ln_1");
+      await validate(w, statusId);
+      await run(w, [{ invoiceId: inv(w, 0), statusId, amount: "100.00" }]);
+      const added = await addDisputeContact(sqlOf(app), {
+        customerId: w.customerId, billerId: biller, replaces: null, channel: "email", email: "disputes@example-line.test",
+        portalUrl: null, scope: "all_invoices", scopeNote: null, sourceRef: "Carrier website", staff: ADA,
+      });
+      expect(added.ok).toBe(true);
+      // With no address on the invoice, the one directory contact is used.
+      expect(await contactOf(w)).toMatchObject({ channel: "email", source: "directory", invoice_contact: "no_email" });
+
+      // Two addresses on the invoice: the directory must not decide. Everything stays a candidate.
+      await setElement(inv(w, 0), "dispute_contact", "Disputes: ar@example-line.test or Billing@Example-Line.test.");
+      let contact = await contactOf(w);
+      expect(contact).toMatchObject({
+        channel: "unknown", recipient_email: null, source: "none", contact_id: null,
+        invoice_contact: "ambiguous", needs_confirmation: true,
+        invoice_emails: ["ar@example-line.test", "billing@example-line.test"],
+      });
+      expect(contact.notes).toContain("invoice_contact_ambiguous");
+      expect(contact.candidates).toHaveLength(1);
+      // The body can still be stored, with no recipient.
+      const stored = await storeCurrent(w);
+      const row = await owner.query<{ channel: string; recipient_email: string | null }>(
+        `SELECT channel, recipient_email FROM "DisputeDraftVersion" WHERE id = $1`,
+        [stored.version_id],
+      );
+      expect(row.rows[0]).toEqual({ channel: "unknown", recipient_email: null });
+
+      // The same address twice is one address.
+      await setElement(inv(w, 0), "dispute_contact", "AR@example-line.test, ar@example-line.test");
+      expect(await contactOf(w)).toMatchObject({ channel: "email", recipient_email: "ar@example-line.test", source: "invoice", invoice_contact: "one_email" });
+
+      // A malformed address is never cut down to a shorter one, and never replaced by the directory.
+      for (const text of ["ar@billing@example-line.test", "é-ops@example-line.test", "Email:ar@example-line.test", "ops@example-line.test/disputes", "ar@example-line", "ar..x@example-line.test"]) {
+        await setElement(inv(w, 0), "dispute_contact", text);
+        contact = await contactOf(w);
+        expect(contact, text).toMatchObject({ channel: "unknown", source: "none", invoice_contact: "unsupported", needs_confirmation: true, invoice_emails: [] });
+      }
+      // One good address beside a malformed one is still not selected.
+      await setElement(inv(w, 0), "dispute_contact", "ar@example-line.test, ops@@example-line.test");
+      expect(await contactOf(w)).toMatchObject({ channel: "unknown", invoice_contact: "unsupported", invoice_emails: ["ar@example-line.test"] });
+    });
+
+    it("reads whole addresses only", async () => {
+      const cases: [string, string[], boolean][] = [
+        ["", [], false],
+        ["Call 555-0100", [], false],
+        ["ar@example-line.test", ["ar@example-line.test"], false],
+        ["Questions: <AR.Disputes+dd@Example-Line.co.uk>.", ["ar.disputes+dd@example-line.co.uk"], false],
+        ["mailto:ar@example-line.test", ["ar@example-line.test"], false],
+        ["a@x.test; b@x.test", ["a@x.test", "b@x.test"], false],
+        ["a@b@x.test", [], true],
+        ["user@-x.test", [], true],
+        ["user@x.t", [], true],
+        [".user@x.test", [], true],
+        ["user@x..test", [], true],
+        ["\u00e9-ops@x.test", [], true],
+      ];
+      for (const [text, emails, unsupported] of cases) {
+        const row = await app.query<{ r: { emails: string[]; unsupported: boolean } }>(`SELECT dispute_invoice_emails($1) AS r`, [text]);
+        expect(row.rows[0]?.r, text).toEqual({ emails, unsupported });
+      }
+    });
+
+    it("keeps contacts for ocean carriers and NVOCCs only, in the database", async () => {
+      const contactFor = (customerId: string, billerId: string) => ({
+        customerId, billerId, replaces: null, channel: "email" as const, email: "disputes@example-line.test",
+        portalUrl: null, scope: "all_invoices" as const, scopeNote: null, sourceRef: "Carrier website", staff: ADA,
+      });
+      const terminal = await world("contact_terminal", ["USD"], "terminal");
+      const terminalBiller = await billerOf(terminal, "sample_line");
+      expect(await addDisputeContact(sqlOf(app), contactFor(terminal.customerId, terminalBiller))).toEqual({
+        ok: false,
+        message: "Dispute contacts are kept for ocean carriers and NVOCCs only.",
+      });
+      // The function itself refuses, not only the app code in front of it.
+      await expect(
+        app.query(`SELECT record_carrier_dispute_contact($1, $2, NULL, 'email', 'x@example.test', NULL, 'all_invoices', NULL, 'Carrier website', 'sub-ada', 'Ada')`, [
+          terminal.customerId,
+          terminalBiller,
+        ]),
+      ).rejects.toThrow(/ocean carriers and NVOCCs only/);
+      const none = await owner.query<{ n: number }>(`SELECT count(*)::int AS n FROM "CarrierDisputeContact" WHERE customer_id = $1`, [terminal.customerId]);
+      expect(none.rows[0]?.n).toBe(0);
+      const nvocc = await world("contact_nvocc", ["USD"], "nvocc");
+      expect((await addDisputeContact(sqlOf(app), contactFor(nvocc.customerId, await billerOf(nvocc, "sample_line")))).ok).toBe(true);
+      // A trucker is refused too.
+      await asReplica(async () => {
+        await owner.query(`UPDATE "Biller" SET kind = 'trucker' WHERE id = $1`, [terminalBiller]);
+      });
+      expect((await addDisputeContact(sqlOf(app), contactFor(terminal.customerId, terminalBiller))).ok).toBe(false);
+    });
+
     it("checks contact input", async () => {
       const w = await world("contact_input");
       const biller = await billerOf(w, "sample_line");
@@ -847,16 +1058,18 @@ describe("dispute drafts (D1a)", () => {
         customerId: w.customerId, billerId: biller, replaces: null, channel: "email" as const, email: "disputes@example-line.test",
         portalUrl: null, scope: "all_invoices" as const, scopeNote: null, sourceRef: "Carrier website", staff: ADA,
       };
-      expect(await addDisputeContact(sqlOf(app), { ...base, email: "not an email" })).toEqual({ ok: false, message: "Enter one email address." });
+      expect(await addDisputeContact(sqlOf(app), { ...base, email: "not an email" })).toEqual({ ok: false, message: "Enter one email address.", field: "destination" });
       expect(await addDisputeContact(sqlOf(app), { ...base, channel: "carrier_portal", email: null, portalUrl: "http://plain.example.test" })).toEqual({
         ok: false,
         message: "Enter a portal address that starts with https://.",
+        field: "destination",
       });
       expect(await addDisputeContact(sqlOf(app), { ...base, scope: "limited" })).toEqual({
         ok: false,
         message: "Say where this contact applies.",
+        field: "scopeNote",
       });
-      expect(await addDisputeContact(sqlOf(app), { ...base, sourceRef: " " })).toEqual({ ok: false, message: "Say where this contact came from." });
+      expect(await addDisputeContact(sqlOf(app), { ...base, sourceRef: " " })).toEqual({ ok: false, message: "Say where this contact came from.", field: "sourceRef" });
       expect((await addDisputeContact(sqlOf(app), base)).ok).toBe(true);
     });
   });
@@ -1034,8 +1247,8 @@ describe("dispute drafts (D1a)", () => {
     return required(row.rows[0]?.b);
   }
 
-  async function draftStatus(w: World, invoiceId: string): Promise<Status> {
-    const row = await app.query<{ s: Status }>(`SELECT dispute_draft_status($1, $2) AS s`, [w.customerId, invoiceId]);
+  async function draftStatus(w: World, invoiceId: string, template: string | null = TEMPLATE): Promise<Status> {
+    const row = await app.query<{ s: Status }>(`SELECT dispute_draft_status($1, $2, $3) AS s`, [w.customerId, invoiceId, template]);
     return required(row.rows[0]?.s);
   }
 
@@ -1174,12 +1387,12 @@ describe("dispute drafts (D1a)", () => {
     return required(ids);
   }
 
-  async function setElement(invoiceId: string, key: string, text: string): Promise<void> {
+  async function setElement(invoiceId: string, key: string, text: string, value: string | null = text): Promise<void> {
     await asReplica(async () => {
       await owner.query(
-        `UPDATE "ElementValue" SET text = $3, value = $3, field_version = field_version + 1, verification_status = 'verified'
+        `UPDATE "ElementValue" SET text = $3, value = $4, field_version = field_version + 1, verification_status = 'verified'
          WHERE invoice_id = $1 AND element_key = $2`,
-        [invoiceId, key, text],
+        [invoiceId, key, text, value],
       );
     });
   }

@@ -1,11 +1,12 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { addDisputeContact, retireDisputeContact } from "../../../dispute-contacts";
+import { addDisputeContact, retireDisputeContact, type ContactField } from "../../../dispute-contacts";
 import { withReviewDb } from "../../../review-data";
 import { ReviewerRequired, SIGN_IN_AGAIN, requireSession, reviewerOf, type Reviewer } from "../../../session";
 
-export type ContactFormState = { message: string };
+/** field names the form field a refusal belongs to. Without it the message is about the whole form. */
+export type ContactFormState = { message: string; field?: ContactField };
 
 const NOT_CONFIGURED = "The database is not configured.";
 const NOT_SAVED = "The contact could not be saved.";
@@ -35,7 +36,7 @@ export async function saveDisputeContact(_previous: ContactFormState, formData: 
       }),
     );
     if (saved === null) return { message: NOT_CONFIGURED };
-    if (!saved.ok) return { message: saved.message };
+    if (!saved.ok) return saved.field === undefined ? { message: saved.message } : { message: saved.message, field: saved.field };
   } catch {
     return { message: NOT_SAVED };
   }
@@ -52,7 +53,7 @@ export async function retireContact(_previous: ContactFormState, formData: FormD
       retireDisputeContact(sql, { customerId, contactId: text(formData, "contactId"), reason: text(formData, "reason"), staff }),
     );
     if (saved === null) return { message: NOT_CONFIGURED };
-    if (!saved.ok) return { message: saved.message };
+    if (!saved.ok) return saved.field === undefined ? { message: saved.message } : { message: saved.message, field: saved.field };
   } catch {
     return { message: NOT_SAVED };
   }
