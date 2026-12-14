@@ -32,12 +32,11 @@
 .fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 .actions { margin: 10px 0 0; }
 
-.tableWrap { overflow-x: auto; margin: 0 0 10px; }
-.trips { width: 100%; border-collapse: collapse; font-size: 13px; color: var(--tm-ink); }
-.trips th { text-align: left; font-weight: 600; color: var(--tm-mute); padding: 6px 8px; border-bottom: 1px solid var(--tm-line); }
-.trips td { padding: 8px; border-bottom: 1px solid var(--tm-line); vertical-align: top; }
-.trips label { cursor: pointer; }
-.span { display: block; }
+.tripChoice { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 600; }
+.radio { flex: none; }
+.date { white-space: nowrap; }
+.tripLines { display: block; min-width: 0; }
+.span { display: block; margin: 0 0 2px; }
 
 .radio {
   width: 18px;

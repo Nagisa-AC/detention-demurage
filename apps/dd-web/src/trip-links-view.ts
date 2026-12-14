@@ -133,6 +133,49 @@ export function formatDay(iso: string): string {
   return new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", year: "numeric" }).format(date);
 }
 
+/** A charge date (YYYY-MM-DD) as "Jan 1, 2026". Date-only, so no time zone shift. */
+export function formatChargeDate(date: string): string {
+  const parsed = new Date(`${date.slice(0, 10)}T00:00:00Z`);
+  if (Number.isNaN(parsed.getTime())) return date;
+  return new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short", day: "numeric", year: "numeric" }).format(parsed);
+}
+
+/** "Jan 1 to Jan 10, 2026", or both years when they differ. */
+export function formatChargeRange(from: string, to: string): string {
+  if (from.slice(0, 4) !== to.slice(0, 4)) return `${formatChargeDate(from)} to ${formatChargeDate(to)}`;
+  const parsed = new Date(`${from.slice(0, 10)}T00:00:00Z`);
+  if (Number.isNaN(parsed.getTime())) return `${from} to ${to}`;
+  const short = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short", day: "numeric" }).format(parsed);
+  return `${short} to ${formatChargeDate(to)}`;
+}
+
+export type TripToNumber = { id: string; first: string | null; created: string };
+
+/**
+ * Trip numbers for one container: by earliest linked charge date, then when the trip was made, then id.
+ * The Containers list and the Resolve page both use this, so "Trip 2" is the same trip on both.
+ */
+export function numberTrips<T extends TripToNumber>(trips: readonly T[]): Map<string, number> {
+  const ordered = [...trips].sort(
+    (left, right) =>
+      (left.first ?? "9999").localeCompare(right.first ?? "9999") ||
+      left.created.localeCompare(right.created) ||
+      left.id.localeCompare(right.id),
+  );
+  return new Map(ordered.map((trip, index) => [trip.id, index + 1]));
+}
+
+/** "Trip 1, B/L X, from Jan 1, 2026", or "Trip 2, no B/L" for a trip with no line linked now. */
+export function tripLabel(number: number, blNumber: string | null, first: string | null): string {
+  return `Trip ${number}${blNumber === null ? ", no B/L" : `, B/L ${blNumber}`}${first === null ? "" : `, from ${formatChargeDate(first)}`}`;
+}
+
+/** A charge line as staff see it on the review screen: its position on the invoice and its page. */
+export function lineText(invoiceNumber: string, position: number | null, page: number | null): string {
+  const where = position === null ? "a removed line" : `line ${position}`;
+  return `${invoiceNumber} · ${where}${page === null ? "" : `, page ${page}`}`;
+}
+
 function byLabel(left: string, right: string): number {
   return left.localeCompare(right, "en", { numeric: true });
 }

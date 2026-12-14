@@ -28,15 +28,15 @@ function render(node: Parameters<typeof renderToStaticMarkup>[0]): string {
 describe("Containers (I15)", () => {
   const rows: ContainerRow[] = [
     {
-      key: "queue-1", customerId: "c2", customerName: "Acme Imports", container: "CBLU2210044", tripId: null, invoices: 2, status: "needs_look",
+      key: "queue-1", customerId: "c2", customerName: "Acme Imports", container: "CBLU2210044", tripId: null, tripLabel: null, tripNumber: 0, invoices: 2, status: "needs_look",
       byHand: 0, expired: 0, tripNowExists: false, resolveHref: "/containers/resolve?customer=c2&container=CBLU2210044",
     },
     {
-      key: "trip-1", customerId: "c1", customerName: "Harbor Home Goods", container: "SLLU0000048", tripId: "t1", invoices: 3, status: "matched",
+      key: "trip-1", customerId: "c1", customerName: "Harbor Home Goods", container: "SLLU0000048", tripId: "t1", tripLabel: "Trip 1, no B/L, from Jan 1, 2026", tripNumber: 1, invoices: 3, status: "matched",
       byHand: 1, expired: 0, tripNowExists: false, resolveHref: null,
     },
     {
-      key: "trip-2", customerId: "c1", customerName: "Harbor Home Goods", container: "SLLU0004502", tripId: "t2", invoices: 1, status: "suggested",
+      key: "trip-2", customerId: "c1", customerName: "Harbor Home Goods", container: "SLLU0004502", tripId: "t2", tripLabel: "Trip 2, B/L MEDU1, from Mar 2, 2026", tripNumber: 2, invoices: 1, status: "suggested",
       byHand: 0, expired: 0, tripNowExists: false, resolveHref: null,
     },
   ];
@@ -50,13 +50,14 @@ describe("Containers (I15)", () => {
     expect(html).toContain("2 invoices, not linked to a trip");
     expect(html).toContain('<span class="pill pillWarn">Needs a look</span>');
     expect(html).toContain('<span class="pill pillGood">Matched</span>');
-    expect(html).toContain("1 invoice, linked automatically, not confirmed");
+    // Each trip row names its trip, so two trips for one container are told apart.
+    expect(html).toContain("Trip 2, B/L MEDU1, from Mar 2, 2026: 1 invoice, linked automatically, not confirmed");
     expect(html).toMatch(/href="\/customers\/c1\/trips\/t1"[^>]*>Open</);
     expect(html).toMatch(/href="\/customers\/c1\/trips\/t2"[^>]*>Review</);
     // Resolve opens staff matching. It used to be a disabled button with "Linking by hand is not built yet."
     expect(html).toMatch(/href="\/containers\/resolve\?customer=c2&amp;container=CBLU2210044"[^>]*>Resolve</);
     expect(html).not.toContain("Linking by hand is not built yet.");
-    expect(html).toContain("3 invoices, 1 line linked by hand");
+    expect(html).toContain("Trip 1, no B/L, from Jan 1, 2026: 3 invoices, 1 line linked by hand");
     expect(html).not.toContain("Decided no trip, but a trip now exists");
     expect(html).toContain('class="table tableStack"');
   });
@@ -69,7 +70,7 @@ describe("Containers (I15)", () => {
 
   it("lists no-trip decisions to reopen, and a separate section when a trip now exists for one", () => {
     const noTrip: ContainerRow = {
-      key: "none-1", customerId: "c2", customerName: "Acme Imports", container: "CBLU2210044", tripId: null, invoices: 1, status: "no_trip",
+      key: "none-1", customerId: "c2", customerName: "Acme Imports", container: "CBLU2210044", tripId: null, tripLabel: null, tripNumber: 0, invoices: 1, status: "no_trip",
       byHand: 0, expired: 0, tripNowExists: true, resolveHref: "/containers/resolve?customer=c2&container=CBLU2210044",
     };
     const expired: ContainerRow = { ...required(rows[0]), key: "queue-2", expired: 1, invoices: 1 };
@@ -91,7 +92,7 @@ function required<T>(value: T | undefined): T {
 describe("Containers → Resolve", () => {
   const trip = { id: "t1", label: "Trip 1, no B/L, from 2026-01-01", blNumber: null, port: "Newark", createdAt: "2026-12-01T00:00:00.000Z", lines: [{ invoiceNumber: "SYN-1", from: "2026-01-01", to: "2026-01-10", byHand: false }] };
   const line = {
-    id: "l1", lineId: "ln_1", invoiceId: "i1", invoiceNumber: "SYN-3", page: 2, container: "SLLU0000027", containerValid: true,
+    id: "l1", label: "SYN-3 · line 1, page 2", invoiceId: "i1", invoiceNumber: "SYN-3", page: 2, container: "SLLU0000027", containerValid: true,
     charge: "demurrage", from: "2026-01-08", to: "2026-03-05", days: 2, amount: "20.00", currency: "USD", invoiceRevision: "3", lineRevision: "1",
     open: null, expired: { linkId: "k0", note: "Earlier decision expired: line was edited on Dec 14, 2026." },
     assessment: ["The invoice has no B/L. Its charge dates overlap 2 trips (Trip 1, Trip 2) for this container, so the checks can't pick one."],
@@ -105,17 +106,22 @@ describe("Containers → Resolve", () => {
           customerId: "c1", customerName: "Harbor Home Goods", container: "SLLU0000027",
           lines: [
             line,
-            { ...line, id: "l2", lineId: "ln_2", expired: null, assessment: null,
+            { ...line, id: "l2", label: "SYN-3 · line 2, page 2", expired: null, assessment: null,
               open: { id: "k1", kind: "no_trip" as const, tripId: null, text: "Belongs to no trip", reason: "Storage charge.", by: "Ada", at: "Dec 14, 2026, 1:00 PM ET", tripNowExists: true } },
           ],
           history: [
-            { id: "k1", line: "SYN-3 · line ln_2", text: "Belongs to no trip", reason: "Storage charge.", by: "Ada", at: "Dec 14, 2026, 1:00 PM ET", ended: null, live: true, assessment: ["Saved then."] },
-            { id: "k0", line: "SYN-3 · line ln_1", text: "Linked to Trip 1", reason: "Same booking.", by: "Bea", at: "Dec 13, 2026, 9:00 AM ET", ended: "Expired Dec 14, 2026, 10:00 AM ET: line was edited.", live: false, assessment: [] },
+            { id: "k1", line: "SYN-3 · line 2, page 2", text: "Belongs to no trip", reason: "Storage charge.", by: "Ada", at: "Dec 14, 2026, 1:00 PM ET", ended: null, live: true, assessment: ["Saved then."] },
+            { id: "k0", line: "SYN-3 · line 1, page 2", text: "Linked to Trip 1", reason: "Same booking.", by: "Bea", at: "Dec 13, 2026, 9:00 AM ET", ended: "Expired Dec 14, 2026, 10:00 AM ET: line was edited.", live: false, assessment: [] },
           ],
         },
       }),
     );
     expect(html).toContain("Match SLLU0000027 by hand");
+    // Lines are named by their place on the invoice, never by the internal line id.
+    expect(html).toContain("SYN-3 · line 1, page 2");
+    expect(html).not.toContain("ln_");
+    // The trip choices use the kit table that stacks labels beside values on phones.
+    expect(html).toContain("tableBeside");
     expect(html).toContain('<a href="/review/i1">SYN-3</a>');
     expect(html).toContain("Current assessment");
     expect(html).toContain("overlap 2 trips");

@@ -1361,7 +1361,7 @@ describe("approve command", () => {
       const linked = (await readContainers(sqlOf(app))).filter((row) => row.customerId === world.customerId);
       expect(linked).toEqual([expect.objectContaining({ container: "SLLU0000027", invoices: 1, status: "suggested" })]);
       expect(linked[0]?.tripId).toEqual(expect.any(String));
-      expect(haveText(required(linked[0]))).toBe("1 invoice, linked automatically, not confirmed");
+      expect(haveText(required(linked[0]))).toBe("Trip 1, B/L seen, from Feb 1, 2026: 1 invoice, linked automatically, not confirmed");
     });
   });
 

@@ -10,6 +10,9 @@ import {
   expiredNote,
   explainAssessment,
   formatDay,
+  lineText,
+  numberTrips,
+  tripLabel as tripText,
   type EndedKind,
   type LinkKind,
 } from "./trip-links-view";
@@ -49,7 +52,8 @@ export type OpenDecision = {
 
 export type ResolveLine = {
   id: string;
-  lineId: string;
+  /** "SYN-1001 · line 2, page 1": the line's position on the invoice, in the review screen's order. */
+  label: string;
   invoiceId: string;
   invoiceNumber: string;
   page: number | null;
@@ -100,6 +104,7 @@ export type ResolvePage = {
 type LineRow = {
   id: string;
   line_id: string;
+  position: number | null;
   invoice_id: string;
   invoice_number: string;
   invoice_revision: string;
@@ -124,7 +129,10 @@ export async function readResolvePage(sql: ReviewSql, customerId: string, contai
   if (customerName === undefined) return null;
 
   const lines = await sql.query<LineRow>(
-    `SELECT cl.id, cl.line_id, cl.invoice_id, i.invoice_number, i.review_revision::text AS invoice_revision,
+    `SELECT cl.id, cl.line_id, CASE WHEN cl.retired THEN NULL ELSE (
+              SELECT count(*) FROM "ChargeLine" o
+              WHERE o.customer_id = cl.customer_id AND o.invoice_id = cl.invoice_id AND o.retired = false AND o.line_id <= cl.line_id
+            ) END::int AS position, cl.invoice_id, i.invoice_number, i.review_revision::text AS invoice_revision,
             cl.since_revision::text AS line_revision, cl.container, container_number_key(cl.container) AS container_key,
             cl.container_page, cl.charge, cl.charged_from::text AS charged_from, cl.charged_to::text AS charged_to,
             cl.days, cl.amount::text AS amount, cl.currency,
@@ -160,7 +168,7 @@ export async function readResolvePage(sql: ReviewSql, customerId: string, contai
     const bl = invoiceBl.get(row.invoice_id) ?? null;
     return {
       id: row.id,
-      lineId: row.line_id,
+      label: lineText(row.invoice_number, row.position, row.container_page),
       invoiceId: row.invoice_id,
       invoiceNumber: row.invoice_number,
       page: row.container_page,
@@ -203,11 +211,10 @@ export async function readResolvePage(sql: ReviewSql, customerId: string, contai
     };
   });
 
-  const lineLabel = new Map(lines.rows.map((row) => [row.id, `${row.invoice_number} · line ${row.line_id}`]));
   const history = links.map(
     (link): HistoryItem => ({
       id: link.id,
-      line: lineLabel.get(link.charge_line_id) ?? `${link.invoice_number} · line ${link.line_id}`,
+      line: lineText(link.invoice_number, link.position, link.container_page),
       text: decisionText(link.kind, link.trip_id === null ? null : tripLabel(link.trip_id)),
       reason: link.reason,
       by: link.decided_by_name,
@@ -228,7 +235,8 @@ type LinkRow = {
   id: string;
   charge_line_id: string;
   invoice_number: string;
-  line_id: string;
+  position: number | null;
+  container_page: number | null;
   kind: LinkKind;
   trip_id: string | null;
   reason: string;
@@ -244,7 +252,10 @@ type LinkRow = {
 /** Every decision for this customer's lines printed with this container number, newest first. */
 async function readLinks(sql: ReviewSql, customerId: string, container: string): Promise<LinkRow[]> {
   const rows = await sql.query<LinkRow & { decided_at: Date | string; ended_at: Date | string | null }>(
-    `SELECT k.id, k.charge_line_id, i.invoice_number, cl.line_id, k.kind, k.trip_id, k.reason, k.assessment,
+    `SELECT k.id, k.charge_line_id, i.invoice_number, CASE WHEN cl.retired THEN NULL ELSE (
+              SELECT count(*) FROM "ChargeLine" o
+              WHERE o.customer_id = cl.customer_id AND o.invoice_id = cl.invoice_id AND o.retired = false AND o.line_id <= cl.line_id
+            ) END::int AS position, cl.container_page, k.kind, k.trip_id, k.reason, k.assessment,
             k.decided_by_name, k.decided_at, k.ended_kind, k.ended_at, k.ended_by_name, k.ended_reason
      FROM "ChargeLineLink" k
      JOIN "ChargeLine" cl ON cl.id = k.charge_line_id AND cl.customer_id = k.customer_id
@@ -276,26 +287,18 @@ async function readCandidates(sql: ReviewSql, customerId: string, key: string): 
     [customerId, key],
   );
   // Numbered by their earliest linked charge date, then by when they were made, so the labels are stable.
-  const ordered = trips.rows
-    .map((trip) => ({ trip, own: lines.rows.filter((line) => line.trip_id === trip.id), created: iso(trip.created_at) }))
-    .sort(
-      (left, right) =>
-        (left.own[0]?.charged_from ?? "9999").localeCompare(right.own[0]?.charged_from ?? "9999") ||
-        left.created.localeCompare(right.created) ||
-        left.trip.id.localeCompare(right.trip.id),
-    );
-  return ordered.map(({ trip, own, created }, index) => {
-    const first = own[0]?.charged_from ?? null;
-    const label = `Trip ${index + 1}${trip.bl_number === null ? ", no B/L" : `, B/L ${trip.bl_number}`}${first === null ? "" : `, from ${first}`}`;
-    return {
+  const withLines = trips.rows.map((trip) => ({ trip, own: lines.rows.filter((line) => line.trip_id === trip.id), created: iso(trip.created_at) }));
+  const numbers = numberTrips(withLines.map(({ trip, own, created }) => ({ id: trip.id, first: own[0]?.charged_from ?? null, created })));
+  return withLines
+    .sort((left, right) => (numbers.get(left.trip.id) ?? 0) - (numbers.get(right.trip.id) ?? 0))
+    .map(({ trip, own, created }) => ({
       id: trip.id,
-      label,
+      label: tripText(numbers.get(trip.id) ?? 0, trip.bl_number, own[0]?.charged_from ?? null),
       blNumber: trip.bl_number,
       port: trip.port,
       createdAt: created,
       lines: own.map((line) => ({ invoiceNumber: line.invoice_number, from: line.charged_from, to: line.charged_to, byHand: line.match === "confirmed" })),
-    };
-  });
+    }));
 }
 
 function labeller(trips: readonly CandidateTrip[]): (id: string) => string {

@@ -1,8 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import { Button, ButtonLink, FactList, Field, Notice, PageTitle, StatusPill } from "ui";
+import { Button, ButtonLink, FactList, Field, Notice, PageTitle, StatusPill, Table } from "ui";
 import { formatAmount } from "../../../../review-format";
+import { formatChargeRange } from "../../../../trip-links-view";
 import type { HistoryItem, ResolveLine, ResolvePage } from "../../../../trip-links";
 import { saveDecision, undoDecision, type ResolveState } from "./actions";
 import styles from "./resolve.module.css";
@@ -79,7 +80,7 @@ function LineCard({ page, line }: { page: ResolvePage; line: ResolveLine }) {
     <article className={styles.card} aria-labelledby={`line-${line.id}`}>
       <header className={styles.cardHead}>
         <h3 id={`line-${line.id}`} className={styles.cardTitle}>
-          {line.invoiceNumber} · line {line.lineId}
+          {line.label}
         </h3>
         {line.open === null ? (
           <StatusPill tone="warn">Needs a look</StatusPill>
@@ -91,7 +92,7 @@ function LineCard({ page, line }: { page: ResolvePage; line: ResolveLine }) {
       </header>
       <div className={styles.grid}>
         <FactList
-          label={`Line ${line.lineId} on ${line.invoiceNumber}`}
+          label={line.label}
           facts={[
             { label: "Invoice", value: <a href={`/review/${line.invoiceId}`}>{line.invoiceNumber}</a> },
             { label: "Page", value: line.page === null ? "Not recorded" : String(line.page) },
@@ -171,67 +172,64 @@ function LineCard({ page, line }: { page: ResolvePage; line: ResolveLine }) {
           {line.candidates.length === 0 ? (
             <p className={styles.muted}>No trip for this customer has this container number.</p>
           ) : (
-            <div className={styles.tableWrap}>
-              <table className={styles.trips}>
-                <caption className={styles.srOnly}>Trips for {line.container}</caption>
-                <thead>
-                  <tr>
-                    <th scope="col">
-                      <span className={styles.srOnly}>Choose</span>
-                    </th>
-                    <th scope="col">Trip</th>
-                    <th scope="col">Port</th>
-                    <th scope="col">Lines on it now</th>
-                    <th scope="col">Notes</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {line.candidates.map((trip) => {
-                    const id = `${name}-${trip.id}`;
-                    const disabled = !line.containerValid || isCurrent(trip.id);
-                    return (
-                      <tr key={trip.id}>
-                        <td>
-                          <input
-                            type="radio"
-                            id={id}
-                            name={name}
-                            value={trip.id}
-                            className={styles.radio}
-                            checked={choice === trip.id}
-                            disabled={disabled}
-                            onChange={() => setChoice(trip.id)}
-                          />
-                        </td>
-                        <td>
-                          <label htmlFor={id}>{trip.label}</label>
-                        </td>
-                        <td>{trip.port ?? "Not on the invoice"}</td>
-                        <td>
-                          {trip.lines.length === 0
-                            ? "None"
-                            : trip.lines.map((item) => (
-                                <span key={`${item.invoiceNumber}-${item.from}`} className={styles.span}>
-                                  {item.invoiceNumber}: {item.from} to {item.to}
-                                  {item.byHand ? " (by hand)" : ""}
-                                </span>
-                              ))}
-                        </td>
-                        <td>
-                          {[
-                            isCurrent(trip.id) ? "Current decision" : null,
-                            line.sameBl.includes(trip.id) ? "Same B/L" : null,
-                            line.overlapping.includes(trip.id) ? "Dates overlap" : null,
-                          ]
-                            .filter((note) => note !== null)
-                            .join(" · ") || "—"}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+            <Table
+              label={`Trips for ${line.container}`}
+              stack="beside"
+              rows={line.candidates}
+              rowKey={(trip) => trip.id}
+              empty="No trip for this customer has this container number."
+              columns={[
+                {
+                  key: "trip",
+                  header: "Trip",
+                  cell: (trip) => (
+                    <label htmlFor={`${name}-${trip.id}`} className={styles.tripChoice}>
+                      <input
+                        type="radio"
+                        id={`${name}-${trip.id}`}
+                        name={name}
+                        value={trip.id}
+                        className={styles.radio}
+                        checked={choice === trip.id}
+                        disabled={!line.containerValid || isCurrent(trip.id)}
+                        onChange={() => setChoice(trip.id)}
+                      />
+                      {trip.label}
+                    </label>
+                  ),
+                },
+                { key: "port", header: "Port", cell: (trip) => trip.port ?? "Not on the invoice" },
+                {
+                  key: "lines",
+                  header: "Lines on it now",
+                  cell: (trip) =>
+                    trip.lines.length === 0 ? (
+                      "None"
+                    ) : (
+                      <span className={styles.tripLines}>
+                        {trip.lines.map((item) => (
+                          <span key={`${item.invoiceNumber}-${item.from}`} className={styles.span}>
+                            {item.invoiceNumber}
+                            {item.byHand ? " (by hand)" : ""}: <span className={styles.date}>{formatChargeRange(item.from, item.to)}</span>
+                          </span>
+                        ))}
+                      </span>
+                    ),
+                },
+                {
+                  key: "notes",
+                  header: "Notes",
+                  cell: (trip) =>
+                    [
+                      isCurrent(trip.id) ? "Current decision" : null,
+                      line.sameBl.includes(trip.id) ? "Same B/L" : null,
+                      line.overlapping.includes(trip.id) ? "Dates overlap" : null,
+                    ]
+                      .filter((note) => note !== null)
+                      .join(" · ") || "—",
+                },
+              ]}
+            />
           )}
           <label className={styles.noTrip}>
             <input

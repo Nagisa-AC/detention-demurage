@@ -86,7 +86,7 @@ describe("staff matching: link charge lines to trips by hand", () => {
     expect(line.open).toBeNull();
     expect(line.candidates).toHaveLength(2);
     expect(line.overlapping).toHaveLength(2);
-    expect(line.assessment?.join(" ")).toMatch(/no B\/L\. Its charge dates overlap 2 trips \(Trip 1, no B\/L, from 2026-01-01, Trip 2, no B\/L, from 2026-03-01\)/);
+    expect(line.assessment?.join(" ")).toMatch(/no B\/L\. Its charge dates overlap 2 trips \(Trip 1, no B\/L, from Jan 1, 2026, Trip 2, no B\/L, from Mar 1, 2026\)/);
     expect(line).toMatchObject({ page: 1, from: "2026-01-08", to: "2026-03-05", containerValid: true });
   });
 
@@ -366,7 +366,7 @@ describe("staff matching: link charge lines to trips by hand", () => {
     expect((await money(world)).lines).not.toEqual(before.lines);
   });
 
-  it("ends a decision on a B/L change, a removed line, a set-aside or a replacement, and never reactivates it", async () => {
+  it("ends a decision on a B/L change, a removed line or a set-aside, and never reactivates it", async () => {
     const world = await customer("lapse");
     const bl = await approvedInvoice(world, { bl: null, lines: [{ from: "2026-01-01", to: "2026-01-02" }, { line_id: "ln_2", from: "2026-02-01", to: "2026-02-02" }] });
     const [first, second] = await linesOf(bl);
@@ -413,6 +413,65 @@ describe("staff matching: link charge lines to trips by hand", () => {
     );
     expect(await openOrNull(aside.lineId)).toBeNull();
     expect((await containerRows(world)).some((row) => row.status === "no_trip")).toBe(false);
+  });
+
+  it("ends a trip link when its invoice is replaced, clears the link everywhere, and never brings it back", async () => {
+    const { world, queued, trips } = await ambiguous("replaced");
+    const before = await money(world);
+    expect(await link(world, queued, { kind: "trip", tripId: trips[0] })).toEqual({ ok: true });
+    const decision = await openDecision(queued.lineId);
+
+    // Store a replacement the way complete_reread leaves it. Only the re-read guards are bypassed; the
+    // deferred expiry triggers on "Invoice" and "InvoiceReread" stay on and fire at commit.
+    const guards: [string, string][] = [
+      ['"Invoice"', "invoice_origin_on_insert"],
+      ['"Invoice"', "manual_entry_invoice_guard"],
+      ['"ProcessingRun"', "manual_entry_run_guard"],
+      ['"ProcessingRun"', "reread_run_guard"],
+      ['"InvoiceReread"', "reread_settled_check"],
+    ];
+    await owner.query("BEGIN");
+    for (const [table, trigger] of guards) await owner.query(`ALTER TABLE ${table} DISABLE TRIGGER ${trigger}`);
+    const documentId = required((await owner.query<{ document_id: string }>(`SELECT document_id FROM "Invoice" WHERE id = $1`, [queued.invoiceId])).rows[0]).document_id;
+    const copy = await owner.query<{ id: string }>(
+      `INSERT INTO "Invoice" (customer_id, document_id, invoice_number, billing_party, billed_party, currency, page_count, header_origin, fragments_origin)
+       VALUES ($1, $2, 'SYN-REPLACED', 'x', 'y', 'USD', 1, '{}'::jsonb, '[]'::jsonb) RETURNING id`,
+      [world.customerId, documentId],
+    );
+    const run = await owner.query<{ id: string }>(
+      `INSERT INTO "ProcessingRun" (customer_id, document_id, kind, finished_at) VALUES ($1, $2, 'extract', now()) RETURNING id`,
+      [world.customerId, documentId],
+    );
+    await owner.query(
+      `INSERT INTO "InvoiceReread" (customer_id, invoice_id, document_id, run_id, queued_by, outcome, replacement_invoice_id, finished_at)
+       VALUES ($1, $2, $3, $4, 'test', 'replaced', $5, now())`,
+      [world.customerId, queued.invoiceId, documentId, required(run.rows[0]).id, required(copy.rows[0]).id],
+    );
+    await owner.query("COMMIT");
+    // Turned back on after commit: a table with pending trigger events cannot be altered inside the transaction.
+    for (const [table, trigger] of guards) await owner.query(`ALTER TABLE ${table} ENABLE TRIGGER ${trigger}`);
+    expect((await owner.query(`SELECT invoice_replaced($1) AS r`, [queued.invoiceId])).rows[0]).toEqual({ r: true });
+
+    // The decision expired with the replacement as its reason, and its confirmed allocation is stale.
+    expect(await openOrNull(queued.lineId)).toBeNull();
+    expect(await linkRow(decision.id)).toMatchObject({ ended_kind: "expired", ended_reason: "invoice_replaced", ended_by_name: null });
+    expect(await allocationsOf(queued.lineId)).toEqual([{ match: "confirmed", stale: true }]);
+    const expiredEvent = await owner.query(`SELECT action FROM "AuditEvent" WHERE id = (SELECT ended_event_id FROM "ChargeLineLink" WHERE id = $1)`, [decision.id]);
+    expect(expiredEvent.rows[0]).toEqual({ action: "charge_line_link_expired" });
+
+    // Every reader drops the link: no allocation in effect, the trip no longer counts the line, the trip page leaves it out.
+    const live = await owner.query(`SELECT count(*)::int AS n FROM "LiveChargeAllocation" WHERE charge_line_id = $1`, [queued.lineId]);
+    expect(live.rows[0]).toEqual({ n: 0 });
+    expect((await containerRows(world)).find((row) => row.tripId === trips[0])).toMatchObject({ byHand: 0 });
+    const tripPage = required(await readTripPage(sqlOf(app), world.customerId, required(trips[0])));
+    expect(tripPage.lines.some((item) => item.id === queued.lineId)).toBe(false);
+
+    // The allocator leaves the replaced invoice alone, and the decision never comes back.
+    await allocateCustomer(sqlOf(app), world.customerId);
+    expect(await openOrNull(queued.lineId)).toBeNull();
+    expect(await allocationsOf(queued.lineId)).toEqual([{ match: "confirmed", stale: true }]);
+    // No money moved on the original's lines.
+    expect((await money(world)).lines).toEqual(before.lines);
   });
 
   it("uses one rule for what is in effect: readers drop a lapsed decision at once, and the next sweep ends it", async () => {
