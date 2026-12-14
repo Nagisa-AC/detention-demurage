@@ -6,9 +6,10 @@ import styles from "./styles";
 /**
  * The Header's narrow-screen menu. Below 760px the nav and the user area fold behind a Menu button
  * (aria-expanded, aria-controls). Escape closes it and puts focus back on the button. Wider screens
- * never see the button, and the folded items lay out in the header as before.
+ * never see the button, and the folded items lay out in the header as before. `label` replaces the
+ * button's text "Menu", for example with the current page.
  */
-export function HeaderMenu({ children }: { children: ReactNode }) {
+export function HeaderMenu({ label, children }: { label?: ReactNode; children: ReactNode }) {
   const id = useId();
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
@@ -44,9 +45,17 @@ export function HeaderMenu({ children }: { children: ReactNode }) {
         onClick={() => setOpen((was) => !was)}
       >
         <span className={styles.headerMenuIcon} aria-hidden="true" />
-        Menu
+        {label ?? "Menu"}
       </button>
-      <div ref={panel} id={id} className={styles.headerMenuPanel}>
+      <div
+        ref={panel}
+        id={id}
+        className={styles.headerMenuPanel}
+        // A link in the open menu closes it, so a client-side page change doesn't leave it open.
+        onClick={(event) => {
+          if (open && event.target instanceof Element && event.target.closest("a") !== null) setOpen(false);
+        }}
+      >
         {children}
       </div>
     </div>

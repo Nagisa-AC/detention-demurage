@@ -327,8 +327,8 @@ describe("invoice pages", () => {
     const page = html(createElement(OverviewView, { model: { displayName: "Harbor", overview } }));
     expect(page).toMatch(/Validated by a reviewer<\/dt><dd class="moneyBarTrack" aria-hidden="true"><\/dd><dd class="moneyBarNote">Amount being confirmed</);
     expect(page).toContain("Not included above: 2 invoices validated. The currency and amount are being confirmed.");
-    // Nothing waits on Under dispute, so it is a plain $0.
-    expect(page).toMatch(/Under dispute<\/dt><dd[^>]*><span[^>]*><\/span><\/dd><dd[^>]*>\$0</);
+    // Nothing waits on Under dispute, so it has no bar and says so in words, never an empty $0 bar.
+    expect(page).toMatch(/Under dispute<\/dt><dd class="moneyBarSpacer" aria-hidden="true"><\/dd><dd class="moneyBarNote">— None yet</);
   });
 
   it("draws Overview placeholders, notes and zero amounts neutrally", () => {
