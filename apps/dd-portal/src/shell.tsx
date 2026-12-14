@@ -19,6 +19,9 @@ export const NAV = [
 /** P15 puts Account in the user menu at the top right, not in the main nav. */
 export const ACCOUNT_HREF = "/account";
 
+/** On a phone, Upload stays in the bar beside the menu, one tap away. */
+export const UPLOAD_HREF = "/upload";
+
 export function navLinks(path: string): HeaderLink[] {
   return NAV.map((item) => ({
     href: item.href,
@@ -37,10 +40,19 @@ export function Shell({
   theme: ThemeName;
 }) {
   const path = usePathname();
+  const links = navLinks(path);
+  const current = path === ACCOUNT_HREF ? "Account" : links.find((link) => link.current)?.label;
   return (
     <Header
-      links={navLinks(path)}
+      links={links}
       linkComponent={Link}
+      menu
+      menuLabel={current === undefined ? undefined : <MenuLabel current={current} />}
+      pinned={
+        <Link href={UPLOAD_HREF} className="header-upload" aria-current={path === UPLOAD_HREF ? "page" : undefined}>
+          Upload
+        </Link>
+      }
       userName={company}
       signOutAction={signOut}
       extra={
@@ -53,5 +65,15 @@ export function Shell({
         </>
       }
     />
+  );
+}
+
+/** On a phone the menu button names the page you're on; a screen reader also hears that it is the menu. */
+function MenuLabel({ current }: { current: string }) {
+  return (
+    <>
+      <span className="sr-only">Menu, current page: </span>
+      {current}
+    </>
   );
 }

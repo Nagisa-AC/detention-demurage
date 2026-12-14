@@ -286,3 +286,49 @@ html[data-theme="dark"] .strip { border-color: var(--tm-header-link); background
 .dots { display: inline-flex; flex-direction: column; gap: 4px; }
 @media (max-width: 900px) { .record-grid { grid-template-columns: 1fr; } }
 @media (max-width: 760px) { .party-key { margin-left: 0; } }
+
+/*
+ * Phone polish (390px). Everything here is inside max-width: 760px, so wider screens are unchanged.
+ * Controls reach a 44px tap target. Inline text links get a taller hit area from padding that a matching
+ * negative margin takes back, so the text doesn't move.
+ */
+.header-upload { display: none; }
+@media (max-width: 760px) {
+  /* The bar: logo, Upload, and the menu button, which names the current page. */
+  .header-upload {
+    display: inline-flex; align-items: center; height: 44px; padding: 0 16px;
+    border: 1px solid var(--tm-header-link); border-radius: 999px;
+    color: var(--tm-accent-ink); font: 500 13.5px/1 var(--tm-font-sans), Inter, sans-serif; text-decoration: none;
+  }
+  .header-upload[aria-current="page"] { background: var(--tm-navy-2); }
+  .header-upload:focus-visible { outline: 2px solid var(--tm-focus-on-accent); outline-offset: 2px; }
+  .signed-in > header { padding-top: 6px; padding-bottom: 6px; }
+  .signed-in > header button[aria-expanded] { height: 44px; padding: 0 14px; }
+  .signed-in > header nav a,
+  .signed-in > header form button,
+  .header-account { display: inline-flex; align-items: center; min-height: 44px; }
+  .header-account { margin-left: -12px; padding: 0 12px; }
+  .theme button { height: 44px; padding: 0 16px; }
+
+  /* Controls in the page. */
+  .wrap button { min-height: 44px; }
+  .downloads a { height: 44px; }
+  .search-form input { height: 44px; }
+  .filters { width: 100%; }
+  .filters > * { width: 100%; }
+  /* Each filter group is a 2-column grid of 44px cells, so no group wraps into a ragged row. */
+  .filters > nav { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .filters > nav > a { display: flex; align-items: center; justify-content: center; min-height: 44px; margin-top: -1px; border-top: 1px solid var(--tm-line); text-align: center; white-space: normal; }
+  .filters > nav > a:nth-child(2n) { border-right: 0; }
+  .filters > nav > a:last-child:nth-child(odd) { grid-column: 1 / -1; border-right: 0; }
+  .wrap nav[aria-label="Container record"] a { min-height: 44px; }
+  .account [role="radiogroup"] label > span { display: flex; align-items: center; min-height: 44px; padding: 0 16px; }
+  .back-link, .crumbs a, .code-link, .list-notes a { display: inline-block; padding: 14px 0; margin: -14px 0; }
+
+  /* Stacked rows with the label beside the value: a cell's lines stay one under another. */
+  table.beside-rows > tbody > tr > td[data-label] { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 2px 12px; text-align: left; }
+  table.beside-rows > tbody > tr > td[data-label] > * { grid-column: 2; }
+
+  /* Stacked container rows leave out a biller column or total with nothing in it. */
+  table.container-rows > tbody > tr > td:has(> .nil:only-child) { display: none; }
+}

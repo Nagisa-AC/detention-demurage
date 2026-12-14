@@ -1808,3 +1808,30 @@ a.buttonLink.buttonPrimary:focus-visible {
     padding-top: 8px;
   }
 }
+
+/* Added for the portal mobile polish. */
+
+/*
+ * Header `pinned`: an item kept in the bar beside the Menu button below 760px, such as Upload. From 761px
+ * it is not shown; the same link is in the nav.
+ */
+.headerPinned {
+  display: none;
+}
+
+@media (max-width: 760px) {
+  .header.headerFolds:has(> .headerPinned) {
+    column-gap: 8px;
+  }
+
+  .headerFolds > .headerPinned {
+    display: flex;
+    align-items: center;
+    margin-left: auto;
+  }
+
+  .headerFolds > .headerPinned ~ .headerMenu,
+  .headerFolds > .headerPinned ~ .headerMenu[data-open="true"] > .headerMenuButton {
+    margin-left: 0;
+  }
+}

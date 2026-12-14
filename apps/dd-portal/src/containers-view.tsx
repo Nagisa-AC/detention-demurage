@@ -116,6 +116,7 @@ export function ContainerListView({
     {
       key: "status",
       header: "Status",
+      stackLead: true,
       cell: (row) => (
         <>
           <StatusDot tone={primaryTone(row.status.primary)}>{row.status.primary}</StatusDot>
@@ -162,7 +163,7 @@ export function ContainerListView({
           </div>
         }
       >
-        <Table stack className="container-rows" label="Containers" columns={columns} rows={shown} rowKey={(row) => row.container} empty="No containers match." />
+        <Table stack="beside" className="container-rows beside-rows" label="Containers" columns={columns} rows={shown} rowKey={(row) => row.container} empty="No containers match." />
       </TableCard>
       <ListNotes list={list} shared={shared} />
     </div>
@@ -250,7 +251,7 @@ export function ContainerRecordView({ record }: { record: ContainerRecord }) {
         </ListPanel>
         <div className="stack">
           <ListPanel title="Every charge">
-            <Table stack className="charge-rows" label="Every charge" columns={chargeColumns} rows={record.charges} rowKey={(row) => row.key} empty="No charges." />
+            <Table stack="beside" className="charge-rows beside-rows" label="Every charge" columns={chargeColumns} rows={record.charges} rowKey={(row) => row.key} empty="No charges." />
           </ListPanel>
           <ListPanel
             title="Findings"
@@ -272,7 +273,8 @@ export function ContainerRecordView({ record }: { record: ContainerRecord }) {
           </ListPanel>
           <ListPanel id="invoices" title="Invoices on this container">
             <Table
-              stack
+              stack="beside"
+              className="beside-rows"
               label="Invoices on this container"
               columns={invoiceColumns}
               rows={record.invoices}
@@ -365,6 +367,7 @@ const invoiceColumns: readonly Column<ContainerRecord["invoices"][number]>[] = [
   {
     key: "status",
     header: "Status",
+    stackLead: true,
     cell: (row) => (
       <>
         <StatusDot tone={statusTone(row.status)}>{row.status}</StatusDot>
@@ -489,7 +492,8 @@ function FindingLine({ finding, where, hideAmount = false }: { finding: FindingV
 }
 
 function BilledText({ cell, contractOnly }: { cell: BilledCell; contractOnly: boolean }) {
-  if (!hasCell(cell)) return <span className="muted">—</span>;
+  // "nil": on a phone the stacked list leaves out a biller column with nothing in it (globals.css).
+  if (!hasCell(cell)) return <span className="muted nil">—</span>;
   return (
     <>
       <div>{cell.amounts.length === 0 ? "Not included" : moneyText(cell.amounts)}</div>
@@ -503,7 +507,7 @@ function BilledText({ cell, contractOnly }: { cell: BilledCell; contractOnly: bo
 function StageText({ totals, unallocated }: { totals: readonly StageTotal[]; unallocated: number }) {
   const known = totals.filter((item) => item.invoices > 0);
   const waiting = totals.reduce((sum, item) => sum + item.changed + item.pending, 0) + unallocated;
-  if (known.length === 0 && waiting === 0) return <span className="muted">—</span>;
+  if (known.length === 0 && waiting === 0) return <span className="muted nil">—</span>;
   if (known.length === 0) return <span className="confirming">Amount being confirmed</span>;
   return (
     <>

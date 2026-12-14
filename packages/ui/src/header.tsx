@@ -25,10 +25,14 @@ export type HeaderProps = Omit<HTMLAttributes<HTMLElement>, "children"> & {
   linkComponent?: LinkComponent;
   /** Below 760px, fold the nav and the user area behind a Menu button so the bar stays one line. */
   menu?: boolean;
+  /** With `menu`: the Menu button's text instead of "Menu", such as the current page. */
+  menuLabel?: ReactNode;
+  /** With `menu`: kept in the bar beside the Menu button below 760px, such as an upload link. Not shown from 761px. */
+  pinned?: ReactNode;
 };
 
 /** The navy bar: logo, nav links with the current page marked, and the user area. */
-export function Header({ label, links, userName, signOutAction, extra, linkComponent, menu = false, className, ...rest }: HeaderProps) {
+export function Header({ label, links, userName, signOutAction, extra, linkComponent, menu = false, menuLabel, pinned, className, ...rest }: HeaderProps) {
   const Link = linkComponent ?? "a";
   const items = (
     <>
@@ -60,7 +64,8 @@ export function Header({ label, links, userName, signOutAction, extra, linkCompo
   return (
     <header {...rest} className={[styles.header, menu ? styles.headerFolds : undefined, className].filter(Boolean).join(" ")}>
       {label === undefined ? <Logo variant="on-dark" /> : <Logo variant="on-dark" label={label} />}
-      {menu ? <HeaderMenu>{items}</HeaderMenu> : items}
+      {menu && pinned !== undefined ? <div className={styles.headerPinned}>{pinned}</div> : null}
+      {menu ? <HeaderMenu label={menuLabel}>{items}</HeaderMenu> : items}
     </header>
   );
 }

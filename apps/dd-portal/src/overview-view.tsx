@@ -82,12 +82,9 @@ function barsFor(overview: PortalOverview, currency: string): MoneyBar[] {
     stageBar("Validated by a reviewer", validated, currency, "ink", largest, "after review", overview.unallocated.validated),
     { label: "Approved by you", amount: null, note: "— Coming soon", share: null, tone: "ink", track: false },
     stageBar("Under dispute", dispute, currency, "warn", largest, "after they were sent", overview.unallocated.dispute),
-    {
-      label: "Realized",
-      amount: short(realized?.amount ?? "0.00", currency),
-      share: shareOf(realized?.amount ?? "0.00", largest),
-      tone: "good",
-    },
+    realized === undefined || isZero(realized.amount)
+      ? noneYet("Realized", "good")
+      : { label: "Realized", amount: short(realized.amount, currency), share: shareOf(realized.amount, largest), tone: "good" },
   ];
 }
 
@@ -102,10 +99,16 @@ function stageBar(
 ): MoneyBar {
   // Invoices whose currency isn't known yet could belong here, so an empty total is not shown as zero.
   if (stage === undefined && unallocated > 0) return { label, amount: null, note: "Amount being confirmed", share: null, tone };
-  if (stage === undefined) return { label, amount: short("0.00", currency), share: 0, tone };
+  if (stage === undefined) return noneYet(label, tone);
   const caption = leftOutCaption(stage, changedWhen);
   if (stage.invoices === 0) return { label, amount: null, note: "Amount being confirmed", share: null, tone, caption };
+  if (isZero(stage.amount) && caption === undefined) return noneYet(label, tone);
   return { label, amount: short(stage.amount, currency), share: shareOf(stage.amount, largest), tone, caption };
+}
+
+/** A stage with nothing in it: a plain note and no bar, as "Approved by you" is drawn, never an empty $0 bar. */
+function noneYet(label: string, tone: MoneyBar["tone"]): MoneyBar {
+  return { label, amount: null, note: "— None yet", share: null, tone, track: false };
 }
 
 /** What a total leaves out, said plainly. Null when it leaves nothing out. */
