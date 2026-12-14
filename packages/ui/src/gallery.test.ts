@@ -81,7 +81,7 @@ describe("isolation from host styles", () => {
     ["data table cells", /\.table > thead > tr > th,\s*\.table > tbody > tr > td/],
     ["tab button", /\.tab/],
     ["page tabs nav", /\.tabLinks/],
-    ["page tab link", /\.tabLinks > a\.tabLink/],
+    ["page tab link and soon tab", /\.tabLinks > a\.tabLink,\s*\.tabLinks > span\.tabLinkSoon/],
     ["segment radio", /\.segmentInput/],
   ])("sets every inherited property on the kit %s", (_name, selector) => {
     const body = block(selector);

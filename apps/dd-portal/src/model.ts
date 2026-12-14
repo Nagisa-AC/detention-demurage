@@ -1,8 +1,14 @@
 import {
+  containerOf,
   isInvoiceId,
+  loadPortalContainer,
+  loadPortalContainers,
   loadPortalOverview,
   withPortalMoney,
   withPortalQuery,
+  type ContainerList,
+  type ContainerRecord,
+  type ContainerRow,
   type PortalAccount,
   type PortalInvoiceFinding,
   type PortalInvoiceSummary,
@@ -209,4 +215,22 @@ export function formatMoneyList(list: readonly PortalMoney[]): string {
 /** True when any entry is above zero, read from the string. */
 export function anyAboveZero(list: readonly PortalMoney[]): boolean {
   return list.some((item) => !item.amount.startsWith("-") && /[1-9]/.test(item.amount));
+}
+
+/** P03. Built on the portal server; only the results reach the page. */
+export async function loadContainerList(account: PortalAccount, search: string): Promise<{ list: ContainerList; rows: ContainerRow[] }> {
+  const list = await loadPortalContainers(account);
+  const needle = search.trim().toLowerCase();
+  const rows = needle === "" ? list.rows : list.rows.filter((row) => row.search.some((text) => text.toLowerCase().includes(needle)));
+  return { list, rows };
+}
+
+/** P04. Null when the number does not parse or is on none of this customer's approved invoices. */
+export async function loadContainer(account: PortalAccount, param: string): Promise<ContainerRecord | null> {
+  const container = containerOf(param);
+  return container === null ? null : loadPortalContainer(account, container);
+}
+
+export function containerHref(container: string): string {
+  return `/containers/${encodeURIComponent(container)}`;
 }

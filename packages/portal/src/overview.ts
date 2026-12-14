@@ -78,7 +78,7 @@ export type PortalOverview = {
 
 type Bucket = "validated" | "dispute" | "accepted";
 
-type Item = {
+export type Item = {
   bucket: Bucket;
   runId: string | null;
   convention: string | null;
@@ -108,7 +108,7 @@ type Invoice = {
  * The outcome of one stage on one invoice. currency is the one its findings were authorized in, which can
  * differ from the invoice's current currency after a correction; null when they don't share one.
  */
-type InvoiceStage =
+export type InvoiceStage =
   | { kind: "counted"; currency: string; amount: Decimal }
   | { kind: "changed"; currency: string | null }
   | { kind: "pending"; currency: string | null };
@@ -117,29 +117,70 @@ const RULES: readonly string[] = ["R1", "R2", "R3", "R4", "R5", "manual"];
 const MONEY = /^-?\d+\.\d{2}$/;
 
 export function buildOverview(rows: readonly OverviewInvoiceRow[], realized: readonly OverviewMoney[]): PortalOverview {
-  const invoices = rows.map(toInvoice);
+  const money = rows.map(invoiceMoneyOf);
+  const totals = moneyTotals(money);
   const validated = new Map<string, InvoiceStage>();
-  const dispute = new Map<string, InvoiceStage>();
-  for (const invoice of invoices) {
-    const forValidated = invoice.items.filter((item) => item.bucket === "validated");
-    const forDispute = invoice.items.filter((item) => item.bucket === "dispute");
-    if (forValidated.length > 0) validated.set(invoice.id, stageOf(invoice, forValidated));
-    if (forDispute.length > 0) dispute.set(invoice.id, stageOf(invoice, forDispute));
-  }
+  for (const item of money) if (item.validated !== undefined) validated.set(item.invoice.id, item.validated);
   const received = rows.map((row) => row.received_on).filter((value): value is string => typeof value === "string" && value !== "");
   return {
     since: received.length === 0 ? null : [...received].sort()[0] ?? null,
     checking: rows.filter((row) => row.stage !== "Checked" && row.status !== "Not audited").length,
-    validated: totalsOf(invoices, validated),
-    dispute: totalsOf(invoices, dispute),
-    unallocated: { validated: unallocatedOf(validated), dispute: unallocatedOf(dispute) },
+    validated: totals.validated,
+    dispute: totals.dispute,
+    unallocated: totals.unallocated,
     realized: realized
       .filter((item) => MONEY.test(item.amount))
       .map((item): [string, string] => [item.currency, item.amount])
       .sort(byCurrencyKey)
       .map(([currency, amount]) => ({ currency, amount })),
+    accepted: totals.accepted,
+    billerTypes: billerTypesOf(
+      money.map((item) => item.invoice),
+      validated,
+    ),
+  };
+}
+
+/**
+ * One invoice's own results: its Validated and Under dispute stages, each counted() on that invoice alone
+ * under the checks below. Shared with the Containers pages, so they add exactly the same per-invoice
+ * amounts the Overview adds, and never a part of one.
+ */
+export type InvoiceMoney = {
+  invoice: { id: string; currency: string; type: BillerType; billed: string | null; revision: string; items: readonly Item[] };
+  validated?: InvoiceStage;
+  dispute?: InvoiceStage;
+};
+
+export function invoiceMoneyOf(row: OverviewInvoiceRow): InvoiceMoney {
+  const invoice = toInvoice(row);
+  const forValidated = invoice.items.filter((item) => item.bucket === "validated");
+  const forDispute = invoice.items.filter((item) => item.bucket === "dispute");
+  const money: InvoiceMoney = { invoice };
+  if (forValidated.length > 0) money.validated = stageOf(invoice, forValidated);
+  if (forDispute.length > 0) money.dispute = stageOf(invoice, forDispute);
+  return money;
+}
+
+/** Stage totals per currency, the unallocated counts and the accepted note, over whole invoices only. */
+export function moneyTotals(list: readonly InvoiceMoney[]): {
+  validated: StageTotal[];
+  dispute: StageTotal[];
+  unallocated: Unallocated;
+  accepted: AcceptedNote;
+} {
+  const validated = new Map<string, InvoiceStage>();
+  const dispute = new Map<string, InvoiceStage>();
+  for (const item of list) {
+    if (item.validated !== undefined) validated.set(item.invoice.id, item.validated);
+    if (item.dispute !== undefined) dispute.set(item.invoice.id, item.dispute);
+  }
+  const invoices = list.map((item) => item.invoice);
+  return {
+    validated: totalsOf(invoices, validated),
+    dispute: totalsOf(invoices, dispute),
+    unallocated: { validated: unallocatedOf(validated), dispute: unallocatedOf(dispute) },
     accepted: acceptedOf(invoices),
-    billerTypes: billerTypesOf(invoices, validated),
   };
 }
 
@@ -188,7 +229,7 @@ function unallocatedOf(stages: ReadonlyMap<string, InvoiceStage>): number {
   return count;
 }
 
-function totalsOf(invoices: readonly Invoice[], stages: ReadonlyMap<string, InvoiceStage>): StageTotal[] {
+function totalsOf(invoices: readonly Pick<Invoice, "id">[], stages: ReadonlyMap<string, InvoiceStage>): StageTotal[] {
   const byCurrency = new Map<string, Tally>();
   for (const invoice of invoices) {
     const stage = stages.get(invoice.id);
@@ -204,7 +245,7 @@ function totalsOf(invoices: readonly Invoice[], stages: ReadonlyMap<string, Invo
  * Rows add the very same per-invoice results the Validated bar adds, in the same currency, so they sum to
  * it exactly. Billed is in the invoice's own currency.
  */
-function billerTypesOf(invoices: readonly Invoice[], validated: ReadonlyMap<string, InvoiceStage>): BillerTypeTable[] {
+function billerTypesOf(invoices: readonly Pick<Invoice, "id" | "currency" | "type" | "billed">[], validated: ReadonlyMap<string, InvoiceStage>): BillerTypeTable[] {
   const tables = new Map<string, Map<BillerType, { billed: Decimal; tally: Tally }>>();
   for (const invoice of invoices) {
     const found = validated.get(invoice.id);
@@ -247,7 +288,7 @@ const BILLER_TYPES: readonly BillerType[] = ["carrier", "terminal", "drayage", "
  * Agreed amounts can overlap like any findings, so they are never added up across findings on one invoice.
  * What is still owed is exact only when each invoice has one such finding with a known agreed amount.
  */
-function acceptedOf(invoices: readonly Invoice[]): AcceptedNote {
+function acceptedOf(invoices: readonly { items: readonly Item[] }[]): AcceptedNote {
   let findings = 0;
   let exact = true;
   const owed = new Map<string, Decimal>();
@@ -295,7 +336,7 @@ function toStage(currency: string, tally: Tally): StageTotal {
 }
 
 /** USD first, then the rest by code. */
-function byCurrencyKey(left: [string, unknown], right: [string, unknown]): number {
+export function byCurrencyKey(left: [string, unknown], right: [string, unknown]): number {
   if (left[0] === right[0]) return 0;
   if (left[0] === "USD") return -1;
   if (right[0] === "USD") return 1;
