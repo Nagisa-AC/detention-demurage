@@ -10,7 +10,7 @@ import { readContainers, type ContainerRow } from "./containers-data";
 import { appDatabaseUrl, testDatabaseUrl } from "./db/guard";
 import { seedApproval } from "./db/test-approval";
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./db/test-role";
-import { readTripPage } from "./events";
+import { readTripPage, recordEvent, type RecordEventInput } from "./events";
 import { runReviewCommand } from "./review-actions";
 import type { ReviewSql } from "./review-data";
 import { linkLine, readResolvePage, undoLink, type LinkInput } from "./trip-links";
@@ -396,6 +396,10 @@ describe("staff matching: link charge lines to trips by hand", () => {
     });
     expect(removed).toEqual({ ok: true });
     expect(await lastEnded(again.lineId)).toMatchObject({ ended_kind: "expired", ended_reason: "line_removed" });
+    // History names the line as it was numbered when decided, and says what it is now.
+    const removedPage = required(await readResolvePage(sqlOf(app), world.customerId, KEY));
+    const removedItem = required(removedPage.history.find((entry) => entry.lineThen?.endsWith(" · line 2, page 1") === true));
+    expect(removedItem.lineNow).toMatch(/ · a removed line, page 1$/);
 
     // A set-aside (written as the owner, bypassing its own checks) and its undo: the decision stays ended.
     const aside = await lineOf(await approvedInvoice(world, { bl: null, lines: [{ from: "2026-05-01", to: "2026-05-02" }] }));
@@ -472,6 +476,139 @@ describe("staff matching: link charge lines to trips by hand", () => {
     expect(await allocationsOf(queued.lineId)).toEqual([{ match: "confirmed", stale: true }]);
     // No money moved on the original's lines.
     expect((await money(world)).lines).toEqual(before.lines);
+  });
+
+  it("accepts an invoice page as trip-event evidence only while a link to that trip is in effect, and keeps past events", async () => {
+    const { world, queued, trips } = await ambiguous("event-source");
+    const [first, second] = [required(trips[0]), required(trips[1])];
+    const documentId = await documentOf(queued.invoiceId);
+    // Only the queued invoice is on this document, so the check depends on its line alone.
+    const fromPage = (tripId: string): RecordEventInput => ({
+      customerId: world.customerId,
+      tripId,
+      eventType: "available",
+      occurredOn: "2026-01-09",
+      occurredTime: null,
+      sourceKind: "invoice_page",
+      documentId,
+      page: 1,
+      evidenceId: null,
+      linkEvidence: false,
+      valueType: "extracted",
+      note: "",
+      supersedesId: null,
+      actor: "Ada",
+    });
+    const NOT_ON_TRIP = { ok: false, message: "That invoice has no charges on this trip." };
+    expect(await recordEvent(sqlOf(app), fromPage(first))).toEqual(NOT_ON_TRIP);
+
+    // Linked by hand to the first trip: accepted there, not on the second.
+    expect(await link(world, queued, { kind: "trip", tripId: first })).toEqual({ ok: true });
+    const kept = await recordEvent(sqlOf(app), fromPage(first));
+    expect(kept).toMatchObject({ ok: true });
+    expect(await recordEvent(sqlOf(app), fromPage(second))).toEqual(NOT_ON_TRIP);
+
+    // Moved to the second trip: no longer evidence for the first.
+    const linked = await openDecision(queued.lineId);
+    const moved = await lineOf(queued.invoiceId, await lineKey(queued.lineId));
+    expect(await link(world, moved, { kind: "trip", tripId: second, openLinkId: linked.id, reason: "Wrong trip." })).toEqual({ ok: true });
+    expect(await recordEvent(sqlOf(app), fromPage(first))).toEqual(NOT_ON_TRIP);
+    expect(await recordEvent(sqlOf(app), fromPage(second))).toMatchObject({ ok: true });
+
+    // Undone: no longer evidence for either trip.
+    const onSecond = await openDecision(queued.lineId);
+    expect(await undo(world, queued, onSecond.id, "Not sure yet.")).toEqual({ ok: true });
+    expect(await recordEvent(sqlOf(app), fromPage(second))).toEqual(NOT_ON_TRIP);
+
+    // Expired (the invoice's B/L changed): no longer evidence.
+    const again = await lineOf(queued.invoiceId, await lineKey(queued.lineId));
+    expect(await link(world, again, { kind: "trip", tripId: first })).toEqual({ ok: true });
+    expect(await recordEvent(sqlOf(app), fromPage(first))).toMatchObject({ ok: true });
+    const edited = await runReviewCommand(sqlOf(app), {
+      invoiceId: queued.invoiceId,
+      reviewer: ADA,
+      expectedRevision: Number(await invoiceRevision(queued.invoiceId)),
+      command: { kind: "element", key: "bl_number", action: "mark_present", text: "MAEU91", page: 1 },
+    });
+    expect(edited).toEqual({ ok: true });
+    expect(await lastEnded(queued.lineId)).toMatchObject({ ended_kind: "expired", ended_reason: "invoice_edited" });
+    expect(await recordEvent(sqlOf(app), fromPage(first))).toEqual(NOT_ON_TRIP);
+
+    // Events recorded while the link was in effect stay on the trip, unchanged.
+    const page = required(await readTripPage(sqlOf(app), world.customerId, first));
+    expect(page.live.map((event) => event.id)).toContain(kept.ok ? kept.eventId : "");
+    const stored = await owner.query(`SELECT count(*)::int AS n FROM "ContainerEvent" WHERE customer_id = $1 AND source_kind = 'invoice_page'`, [world.customerId]);
+    expect(stored.rows[0]).toEqual({ n: 3 });
+  });
+
+  it("checks an event's invoice page after a move or undo in progress commits, under the customer lock", async () => {
+    const { world, queued, trips } = await ambiguous("event-race");
+    const first = required(trips[0]);
+    const documentId = await documentOf(queued.invoiceId);
+    expect(await link(world, queued, { kind: "trip", tripId: first })).toEqual({ ok: true });
+    const decision = await openDecision(queued.lineId);
+    const fresh = await lineOf(queued.invoiceId, await lineKey(queued.lineId));
+
+    // One connection undoes the link and holds its transaction open.
+    const undoer = await connectApp();
+    const recorder = await connectApp();
+    try {
+      await undoer.query("BEGIN");
+      await undoer.query(`SELECT undo_charge_line_link($1::uuid, $2::uuid, $3::bigint, $4::bigint, 'Not this trip.', $5, $6)`, [
+        world.customerId,
+        decision.id,
+        fresh.invoiceRevision,
+        fresh.lineRevision,
+        ADA.sub,
+        ADA.name,
+      ]);
+      // The event waits for the customer lock instead of reading the link that is being undone.
+      let settled = false;
+      const pending = recordEvent(sqlOf(recorder), {
+        customerId: world.customerId,
+        tripId: first,
+        eventType: "available",
+        occurredOn: "2026-01-09",
+        occurredTime: null,
+        sourceKind: "invoice_page",
+        documentId,
+        page: 1,
+        evidenceId: null,
+        linkEvidence: false,
+        valueType: "extracted",
+        note: "",
+        supersedesId: null,
+        actor: "Ada",
+      }).finally(() => {
+        settled = true;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      expect(settled).toBe(false);
+      await undoer.query("COMMIT");
+      expect(await pending).toEqual({ ok: false, message: "That invoice has no charges on this trip." });
+    } finally {
+      await undoer.end();
+      await recorder.end();
+    }
+  });
+
+  it("keeps History's labels as they were when decided, after trips are renumbered", async () => {
+    const { world, queued, trips } = await ambiguous("history-labels");
+    const second = required(trips[1]);
+    expect(await link(world, queued, { kind: "trip", tripId: second })).toEqual({ ok: true });
+    const decision = await openDecision(queued.lineId);
+    expect(decision.assessment).toMatchObject({ decided: { trip: "Trip 2, no B/L, from Mar 1, 2026", line: expect.stringMatching(/ · line 1, page 1$/) } });
+
+    // The linked line now starts that trip (Jan 8), and an earlier charge starts a new trip that numbers
+    // first: today the same trip reads "Trip 3, from Jan 8".
+    await approvedInvoice(world, { bl: null, lines: [{ from: "2025-11-01", to: "2025-11-05" }] });
+    await allocateCustomer(sqlOf(app), world.customerId);
+    const page = required(await readResolvePage(sqlOf(app), world.customerId, KEY));
+    const candidate = required(page.lines.find((line) => line.id === queued.lineId)).candidates.find((trip) => trip.id === second);
+    expect(candidate?.label).toBe("Trip 3, no B/L, from Jan 8, 2026");
+    const item = required(page.history.find((entry) => entry.id === decision.id));
+    expect(item.text).toBe("Linked to Trip 2, no B/L, from Mar 1, 2026");
+    expect(item.lineThen).toBe(item.lineNow);
   });
 
   it("uses one rule for what is in effect: readers drop a lapsed decision at once, and the next sweep ends it", async () => {
@@ -744,6 +881,11 @@ describe("staff matching: link charge lines to trips by hand", () => {
   async function undo(world: World, line: LineRef, linkId: string, reason: string) {
     const fresh = await lineOf(line.invoiceId, await lineKey(line.lineId));
     return undoLink(sqlOf(app), { customerId: world.customerId, linkId, invoiceRevision: fresh.invoiceRevision, lineRevision: fresh.lineRevision, reason }, ADA);
+  }
+
+  async function documentOf(invoiceId: string): Promise<string> {
+    const row = await owner.query<{ document_id: string }>(`SELECT document_id FROM "Invoice" WHERE id = $1`, [invoiceId]);
+    return required(row.rows[0]).document_id;
   }
 
   async function lineKey(chargeLineId: string): Promise<string> {

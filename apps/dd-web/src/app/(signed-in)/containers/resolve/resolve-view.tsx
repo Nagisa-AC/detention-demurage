@@ -327,7 +327,9 @@ function History({ items }: { items: readonly HistoryItem[] }) {
                 <StatusPill tone={item.live ? "good" : "neutral"}>{item.live ? "In effect" : "Ended"}</StatusPill>
               </div>
               <p className={styles.sentence}>
-                {item.line}. By {item.by}, {item.at}. Reason: {item.reason}
+                {item.lineThen === null ? `Line now: ${item.lineNow}` : `Line when decided: ${item.lineThen}`}
+                {item.lineThen !== null && item.lineThen !== item.lineNow ? ` (now ${item.lineNow})` : ""}. By {item.by}, {item.at}. Reason:{" "}
+                {item.reason}
               </p>
               {item.ended === null ? null : <p className={styles.sentence}>{item.ended}</p>}
               {item.assessment.length === 0 ? null : (

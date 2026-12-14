@@ -110,8 +110,8 @@ describe("Containers → Resolve", () => {
               open: { id: "k1", kind: "no_trip" as const, tripId: null, text: "Belongs to no trip", reason: "Storage charge.", by: "Ada", at: "Dec 14, 2026, 1:00 PM ET", tripNowExists: true } },
           ],
           history: [
-            { id: "k1", line: "SYN-3 · line 2, page 2", text: "Belongs to no trip", reason: "Storage charge.", by: "Ada", at: "Dec 14, 2026, 1:00 PM ET", ended: null, live: true, assessment: ["Saved then."] },
-            { id: "k0", line: "SYN-3 · line 1, page 2", text: "Linked to Trip 1", reason: "Same booking.", by: "Bea", at: "Dec 13, 2026, 9:00 AM ET", ended: "Expired Dec 14, 2026, 10:00 AM ET: line was edited.", live: false, assessment: [] },
+            { id: "k1", lineThen: "SYN-3 · line 2, page 2", lineNow: "SYN-3 · line 2, page 2", text: "Belongs to no trip", reason: "Storage charge.", by: "Ada", at: "Dec 14, 2026, 1:00 PM ET", ended: null, live: true, assessment: ["Saved then."] },
+            { id: "k0", lineThen: "SYN-3 · line 3, page 2", lineNow: "SYN-3 · line 1, page 2", text: "Linked to Trip 1", reason: "Same booking.", by: "Bea", at: "Dec 13, 2026, 9:00 AM ET", ended: "Expired Dec 14, 2026, 10:00 AM ET: line was edited.", live: false, assessment: [] },
           ],
         },
       }),
@@ -120,6 +120,9 @@ describe("Containers → Resolve", () => {
     // Lines are named by their place on the invoice, never by the internal line id.
     expect(html).toContain("SYN-3 · line 1, page 2");
     expect(html).not.toContain("ln_");
+    // History tells the line's number when decided from its number now.
+    expect(html).toContain("Line when decided: SYN-3 · line 3, page 2 (now SYN-3 · line 1, page 2)");
+    expect(html).toContain("Line when decided: SYN-3 · line 2, page 2. By Ada");
     // The trip choices use the kit table that stacks labels beside values on phones.
     expect(html).toContain("tableBeside");
     expect(html).toContain('<a href="/review/i1">SYN-3</a>');

@@ -297,6 +297,9 @@ export async function recordEvent(sql: Sql, input: RecordEventInput): Promise<Re
   const value = parsed.value;
   try {
     await sql.query("BEGIN");
+    // The customer first, as the allocator and staff matching lock it, so a trip link cannot be moved,
+    // undone or replaced while this event's invoice page is checked against the trip.
+    await sql.query(`SELECT id FROM "Customer" WHERE id = $1::uuid FOR UPDATE`, [value.customerId]);
     const trip = await sql.query<{ id: string }>(
       `SELECT id FROM "ContainerTrip" WHERE id = $1 AND customer_id = $2 FOR UPDATE`,
       [value.tripId, value.customerId],
@@ -339,8 +342,8 @@ export async function recordEvent(sql: Sql, input: RecordEventInput): Promise<Re
       const pages = await sql.query<{ page_count: number }>(
         `SELECT i.page_count
          FROM "Invoice" i
-         JOIN "ChargeLine" cl ON cl.invoice_id = i.id AND cl.customer_id = i.customer_id
-         JOIN "ChargeAllocation" a ON a.charge_line_id = cl.id AND a.customer_id = cl.customer_id
+         JOIN "ChargeLine" cl ON cl.invoice_id = i.id AND cl.customer_id = i.customer_id AND cl.retired = false
+         JOIN "LiveChargeAllocation" a ON a.charge_line_id = cl.id AND a.customer_id = cl.customer_id
          WHERE i.document_id = $1 AND i.customer_id = $2 AND a.trip_id = $3`,
         [value.documentId, value.customerId, value.tripId],
       );

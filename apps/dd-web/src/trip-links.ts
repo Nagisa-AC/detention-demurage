@@ -26,6 +26,12 @@ import {
  */
 
 export const LINK_REASON_MAX = 500;
+
+/** A line's position among its invoice's active lines, in the review screen's order. Null once removed. */
+const LINE_POSITION = `CASE WHEN cl.retired THEN NULL ELSE (
+              SELECT count(*) FROM "ChargeLine" o
+              WHERE o.customer_id = cl.customer_id AND o.invoice_id = cl.invoice_id AND o.retired = false AND o.line_id <= cl.line_id
+            ) END::int AS position`;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const STALE = "This line changed since you opened it. Reload and try again.";
 
@@ -82,7 +88,10 @@ export type ResolveLine = {
 
 export type HistoryItem = {
   id: string;
-  line: string;
+  /** The line as it was named when decided, from the saved snapshot. Null for a decision saved without one. */
+  lineThen: string | null;
+  /** The line as it is named now. Positions move when lines are added or removed. */
+  lineNow: string;
   text: string;
   reason: string;
   by: string;
@@ -129,10 +138,7 @@ export async function readResolvePage(sql: ReviewSql, customerId: string, contai
   if (customerName === undefined) return null;
 
   const lines = await sql.query<LineRow>(
-    `SELECT cl.id, cl.line_id, CASE WHEN cl.retired THEN NULL ELSE (
-              SELECT count(*) FROM "ChargeLine" o
-              WHERE o.customer_id = cl.customer_id AND o.invoice_id = cl.invoice_id AND o.retired = false AND o.line_id <= cl.line_id
-            ) END::int AS position, cl.invoice_id, i.invoice_number, i.review_revision::text AS invoice_revision,
+    `SELECT cl.id, cl.line_id, ${LINE_POSITION}, cl.invoice_id, i.invoice_number, i.review_revision::text AS invoice_revision,
             cl.since_revision::text AS line_revision, cl.container, container_number_key(cl.container) AS container_key,
             cl.container_page, cl.charge, cl.charged_from::text AS charged_from, cl.charged_to::text AS charged_to,
             cl.days, cl.amount::text AS amount, cl.currency,
@@ -214,8 +220,9 @@ export async function readResolvePage(sql: ReviewSql, customerId: string, contai
   const history = links.map(
     (link): HistoryItem => ({
       id: link.id,
-      line: lineText(link.invoice_number, link.position, link.container_page),
-      text: decisionText(link.kind, link.trip_id === null ? null : tripLabel(link.trip_id)),
+      lineThen: savedLabels(link.assessment).line,
+      lineNow: lineText(link.invoice_number, link.position, link.container_page),
+      text: decisionText(link.kind, link.trip_id === null ? null : historicalTrip(link.assessment, link.trip_id, tripLabel)),
       reason: link.reason,
       by: link.decided_by_name,
       at: formatSavedAt(link.decided_at),
@@ -252,10 +259,7 @@ type LinkRow = {
 /** Every decision for this customer's lines printed with this container number, newest first. */
 async function readLinks(sql: ReviewSql, customerId: string, container: string): Promise<LinkRow[]> {
   const rows = await sql.query<LinkRow & { decided_at: Date | string; ended_at: Date | string | null }>(
-    `SELECT k.id, k.charge_line_id, i.invoice_number, CASE WHEN cl.retired THEN NULL ELSE (
-              SELECT count(*) FROM "ChargeLine" o
-              WHERE o.customer_id = cl.customer_id AND o.invoice_id = cl.invoice_id AND o.retired = false AND o.line_id <= cl.line_id
-            ) END::int AS position, cl.container_page, k.kind, k.trip_id, k.reason, k.assessment,
+    `SELECT k.id, k.charge_line_id, i.invoice_number, ${LINE_POSITION}, cl.container_page, k.kind, k.trip_id, k.reason, k.assessment,
             k.decided_by_name, k.decided_at, k.ended_kind, k.ended_at, k.ended_by_name, k.ended_reason
      FROM "ChargeLineLink" k
      JOIN "ChargeLine" cl ON cl.id = k.charge_line_id AND cl.customer_id = k.customer_id
@@ -328,6 +332,30 @@ async function readInvoiceBl(sql: ReviewSql, customerId: string, ids: readonly s
   return out;
 }
 
+/** The labels saved with a decision: the line and the chosen trip as staff saw them then. */
+function savedLabels(value: unknown): { line: string | null; trip: string | null; trips: Map<string, string> } {
+  const out = { line: null as string | null, trip: null as string | null, trips: new Map<string, string>() };
+  if (typeof value !== "object" || value === null) return out;
+  const saved = value as { decided?: unknown; trips?: unknown };
+  if (typeof saved.decided === "object" && saved.decided !== null) {
+    const decided = saved.decided as { line?: unknown; trip?: unknown };
+    if (typeof decided.line === "string") out.line = decided.line;
+    if (typeof decided.trip === "string") out.trip = decided.trip;
+  }
+  if (Array.isArray(saved.trips)) {
+    for (const item of saved.trips) {
+      if (typeof item === "object" && item !== null && typeof item.id === "string" && typeof item.label === "string") out.trips.set(item.id, item.label);
+    }
+  }
+  return out;
+}
+
+/** The trip as labelled when the decision was made; today's label, marked as such, when none was saved. */
+function historicalTrip(assessment: unknown, tripId: string, current: (id: string) => string): string {
+  const saved = savedLabels(assessment);
+  return saved.trip ?? saved.trips.get(tripId) ?? `${current(tripId)} (as numbered now)`;
+}
+
 function savedAssessment(value: unknown): string[] {
   if (typeof value !== "object" || value === null) return [];
   const text = (value as { explanation?: unknown }).explanation;
@@ -385,7 +413,8 @@ export async function linkLine(sql: ReviewSql, input: LinkInput, reviewer: Revie
       asUndecided: input.openLinkId === null ? [] : [input.lineId],
     });
     const assessment = assessed.get(input.lineId);
-    const snapshot = await snapshotOf(sql, input.customerId, assessment);
+    const decided = await decidedLabels(sql, input.customerId, input.lineId, input.kind === "trip" ? input.tripId : null);
+    const snapshot = await snapshotOf(sql, input.customerId, assessment, decided);
     await sql.query(
       `SELECT link_charge_line($1::uuid, $2::uuid, $3::bigint, $4::bigint, $5::uuid, $6, $7::uuid, $8, $9::jsonb, $10, $11)`,
       [
@@ -447,9 +476,31 @@ export async function undoLink(sql: ReviewSql, input: UndoInput, reviewer: Revie
 }
 
 /** The assessment saved with a decision: the planner's facts and the sentences staff saw, as they stood. */
-async function snapshotOf(sql: ReviewSql, customerId: string, assessment: LineAssessment | undefined): Promise<Record<string, unknown>> {
+/** How the line and the chosen trip were named on the form, saved so History never renumbers them. */
+async function decidedLabels(sql: ReviewSql, customerId: string, lineId: string, tripId: string | null): Promise<{ line: string | null; trip: string | null }> {
+  const row = await sql.query<{ invoice_number: string; position: number | null; container_page: number | null; container_key: string | null }>(
+    `SELECT i.invoice_number, ${LINE_POSITION}, cl.container_page, container_number_key(cl.container) AS container_key
+     FROM "ChargeLine" cl JOIN "Invoice" i ON i.id = cl.invoice_id AND i.customer_id = cl.customer_id
+     WHERE cl.id = $1::uuid AND cl.customer_id = $2::uuid`,
+    [lineId, customerId],
+  );
+  const found = row.rows[0];
+  if (found === undefined) return { line: null, trip: null };
+  const trips = tripId === null || found.container_key === null ? [] : await readCandidates(sql, customerId, found.container_key);
+  return {
+    line: lineText(found.invoice_number, found.position, found.container_page),
+    trip: trips.find((trip) => trip.id === tripId)?.label ?? null,
+  };
+}
+
+async function snapshotOf(
+  sql: ReviewSql,
+  customerId: string,
+  assessment: LineAssessment | undefined,
+  decided: { line: string | null; trip: string | null },
+): Promise<Record<string, unknown>> {
   if (assessment === undefined) {
-    return { version: 1, assessed: false, explanation: ["The checks had nothing to place for this line when it was decided."] };
+    return { version: 1, assessed: false, decided, explanation: ["The checks had nothing to place for this line when it was decided."] };
   }
   const tripIds = [
     ...new Set([...assessment.sameContainerTripIds, ...assessment.blTripIds, ...assessment.overlappingTripIds, ...(assessment.tripId === null ? [] : [assessment.tripId])]),
@@ -462,6 +513,7 @@ async function snapshotOf(sql: ReviewSql, customerId: string, assessment: LineAs
     version: 1,
     assessed: true,
     ...assessment,
+    decided,
     trips: tripIds.map((id) => ({ id, label: tripLabel(id) })),
     invoices: assessment.overlappingInvoiceIds.map((id) => ({ id, number: invoiceNumbers.get(id) ?? null })),
     explanation: explainAssessment(assessment, { trip: tripLabel, invoice: (id) => invoiceNumbers.get(id) ?? "another invoice" }),
