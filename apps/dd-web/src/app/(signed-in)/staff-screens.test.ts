@@ -7,8 +7,10 @@ import type { ConventionSlice, FindingsBoard, FindingsTableRow } from "../../fin
 
 vi.mock("./firm/save-firm", () => ({ saveFirm: async () => ({ message: "" }) }));
 vi.mock("./customers/unpaid-action", () => ({ saveUnpaidAction: async () => ({ message: "" }) }));
+vi.mock("./containers/resolve/actions", () => ({ saveDecision: async () => ({ ok: true, message: "" }), undoDecision: async () => ({ ok: true, message: "" }) }));
 
 const { ContainersView } = await import("./containers/containers-view");
+const { ResolveView } = await import("./containers/resolve/resolve-view");
 const { FirmView } = await import("./firm/firm-view");
 const { ContractTermsView } = await import("./customers/contract-terms-view");
 const { FindingsTable, recoveredCellText, recoveredNoteText } = await import("./customers/findings-table");
@@ -25,9 +27,18 @@ function render(node: Parameters<typeof renderToStaticMarkup>[0]): string {
 
 describe("Containers (I15)", () => {
   const rows: ContainerRow[] = [
-    { key: "queue-1", customerId: "c2", customerName: "Acme Imports", container: "CBLU2210044", tripId: null, invoices: 2, status: "needs_look" },
-    { key: "trip-1", customerId: "c1", customerName: "Harbor Home Goods", container: "SLLU0000048", tripId: "t1", invoices: 3, status: "matched" },
-    { key: "trip-2", customerId: "c1", customerName: "Harbor Home Goods", container: "SLLU0004502", tripId: "t2", invoices: 1, status: "suggested" },
+    {
+      key: "queue-1", customerId: "c2", customerName: "Acme Imports", container: "CBLU2210044", tripId: null, invoices: 2, status: "needs_look",
+      byHand: 0, expired: 0, tripNowExists: false, resolveHref: "/containers/resolve?customer=c2&container=CBLU2210044",
+    },
+    {
+      key: "trip-1", customerId: "c1", customerName: "Harbor Home Goods", container: "SLLU0000048", tripId: "t1", invoices: 3, status: "matched",
+      byHand: 1, expired: 0, tripNowExists: false, resolveHref: null,
+    },
+    {
+      key: "trip-2", customerId: "c1", customerName: "Harbor Home Goods", container: "SLLU0004502", tripId: "t2", invoices: 1, status: "suggested",
+      byHand: 0, expired: 0, tripNowExists: false, resolveHref: null,
+    },
   ];
 
   it("renders with data: the drawn columns, statuses and actions", () => {
@@ -42,8 +53,11 @@ describe("Containers (I15)", () => {
     expect(html).toContain("1 invoice, linked automatically, not confirmed");
     expect(html).toMatch(/href="\/customers\/c1\/trips\/t1"[^>]*>Open</);
     expect(html).toMatch(/href="\/customers\/c1\/trips\/t2"[^>]*>Review</);
-    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Resolve<\/button>/);
-    expect(html).toContain("Linking by hand is not built yet.");
+    // Resolve opens staff matching. It used to be a disabled button with "Linking by hand is not built yet."
+    expect(html).toMatch(/href="\/containers\/resolve\?customer=c2&amp;container=CBLU2210044"[^>]*>Resolve</);
+    expect(html).not.toContain("Linking by hand is not built yet.");
+    expect(html).toContain("3 invoices, 1 line linked by hand");
+    expect(html).not.toContain("Decided no trip, but a trip now exists");
     expect(html).toContain('class="table tableStack"');
   });
 
@@ -51,6 +65,75 @@ describe("Containers (I15)", () => {
     const html = render(createElement(ContainersView, { rows: [] }));
     expect(html).toContain("No containers yet. They appear once an approved invoice names one.");
     expect(html).not.toContain("Linking by hand is not built yet.");
+  });
+
+  it("lists no-trip decisions to reopen, and a separate section when a trip now exists for one", () => {
+    const noTrip: ContainerRow = {
+      key: "none-1", customerId: "c2", customerName: "Acme Imports", container: "CBLU2210044", tripId: null, invoices: 1, status: "no_trip",
+      byHand: 0, expired: 0, tripNowExists: true, resolveHref: "/containers/resolve?customer=c2&container=CBLU2210044",
+    };
+    const expired: ContainerRow = { ...required(rows[0]), key: "queue-2", expired: 1, invoices: 1 };
+    const html = render(createElement(ContainersView, { rows: [noTrip, expired] }));
+    expect(html).toContain("Decided no trip, but a trip now exists");
+    expect(html).toContain("1 invoice, decided by hand: belongs to no trip");
+    expect(html).toContain("No trip (by hand)");
+    expect(html).toContain("1 invoice, not linked to a trip. Earlier decision expired");
+    // Listed in its own section and in the full list.
+    expect(html.split("decided by hand: belongs to no trip").length - 1).toBe(2);
+  });
+});
+
+function required<T>(value: T | undefined): T {
+  if (value === undefined) throw new Error("missing");
+  return value;
+}
+
+describe("Containers → Resolve", () => {
+  const trip = { id: "t1", label: "Trip 1, no B/L, from 2026-01-01", blNumber: null, port: "Newark", createdAt: "2026-12-01T00:00:00.000Z", lines: [{ invoiceNumber: "SYN-1", from: "2026-01-01", to: "2026-01-10", byHand: false }] };
+  const line = {
+    id: "l1", lineId: "ln_1", invoiceId: "i1", invoiceNumber: "SYN-3", page: 2, container: "SLLU0000027", containerValid: true,
+    charge: "demurrage", from: "2026-01-08", to: "2026-03-05", days: 2, amount: "20.00", currency: "USD", invoiceRevision: "3", lineRevision: "1",
+    open: null, expired: { linkId: "k0", note: "Earlier decision expired: line was edited on Dec 14, 2026." },
+    assessment: ["The invoice has no B/L. Its charge dates overlap 2 trips (Trip 1, Trip 2) for this container, so the checks can't pick one."],
+    candidates: [trip], overlapping: ["t1"], sameBl: [],
+  };
+
+  it("shows the line, why it is queued as a current assessment, the trips, no trip, a required reason, and History", () => {
+    const html = render(
+      createElement(ResolveView, {
+        page: {
+          customerId: "c1", customerName: "Harbor Home Goods", container: "SLLU0000027",
+          lines: [
+            line,
+            { ...line, id: "l2", lineId: "ln_2", expired: null, assessment: null,
+              open: { id: "k1", kind: "no_trip" as const, tripId: null, text: "Belongs to no trip", reason: "Storage charge.", by: "Ada", at: "Dec 14, 2026, 1:00 PM ET", tripNowExists: true } },
+          ],
+          history: [
+            { id: "k1", line: "SYN-3 · line ln_2", text: "Belongs to no trip", reason: "Storage charge.", by: "Ada", at: "Dec 14, 2026, 1:00 PM ET", ended: null, live: true, assessment: ["Saved then."] },
+            { id: "k0", line: "SYN-3 · line ln_1", text: "Linked to Trip 1", reason: "Same booking.", by: "Bea", at: "Dec 13, 2026, 9:00 AM ET", ended: "Expired Dec 14, 2026, 10:00 AM ET: line was edited.", live: false, assessment: [] },
+          ],
+        },
+      }),
+    );
+    expect(html).toContain("Match SLLU0000027 by hand");
+    expect(html).toContain('<a href="/review/i1">SYN-3</a>');
+    expect(html).toContain("Current assessment");
+    expect(html).toContain("overlap 2 trips");
+    expect(html).toContain("Earlier decision expired: line was edited on Dec 14, 2026.");
+    expect(html).toContain('href="#decision-k0"');
+    expect(html).toContain('id="decision-k0"');
+    expect(html).toContain("Trip 1, no B/L, from 2026-01-01");
+    expect(html).toContain("Dates overlap");
+    expect(html).toContain("Belongs to no trip");
+    expect(html).toMatch(/<input[^>]*required=""[^>]*>/);
+    expect(html).toContain("Save decision");
+    // The decided line: what was decided, the trip-now-exists warning, move and undo.
+    expect(html).toContain("A trip now exists");
+    expect(html).toContain("Replace decision");
+    expect(html).toContain("Undo decision");
+    expect(html).toContain("Assessment when decided");
+    // Nothing on this page speaks of money changing.
+    expect(html).toContain("A decision never changes amounts, findings or the customer&#x27;s totals.");
   });
 });
 

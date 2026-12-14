@@ -7,6 +7,7 @@ import { Client } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { confirmEvidence, pgEvidenceDb, type EvidenceObjects } from "./evidence";
 import { appDatabaseUrl, testDatabaseUrl } from "./db/guard";
+import { seedApproval } from "./db/test-approval";
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./db/test-role";
 import {
   datesDiffer,
@@ -50,7 +51,7 @@ describe("container events", () => {
   beforeEach(async () => {
     await owner.query(`TRUNCATE TABLE
       "InvoiceUnpaid", "InvoiceReissue", "ContainerEvent", "EvidenceTrip", "Evidence",
-      "ChargeAllocation", "ContainerTrip", "Shipment",
+      "ChargeLineLink", "ChargeAllocation", "ContainerTrip", "Shipment",
       "FindingAuthorization", "PageAcknowledgement", "ElementConflictPick", "HeaderFieldEvent",
       "ReportExport", "Finding", "FindingStatus", "ProcessingRun",
       "ChargeLineVersion", "ChargeLineOrigin", "ElementValueVersion", "ElementValueOrigin",
@@ -470,7 +471,7 @@ async function seed(input: { party?: string } = {}): Promise<{
   const billerId = await insertBiller(customerId, party);
   const documentId = await insertDocument(customerId, `doc-${customerId}`);
   const invoiceId = await insertInvoice(customerId, documentId, billerId, "SYN-1", 2);
-  const tripId = await insertTrip(customerId, invoiceId, "MSCU1234567", "BL1");
+  const tripId = await insertTrip(customerId, invoiceId, "MSCU1234566", "BL1");
   await insertLine(customerId, invoiceId, tripId, "ln_1", "suggested");
   await insertLine(customerId, invoiceId, tripId, "ln_2", "confirmed");
   return { customerId, tripId, documentId, invoiceId };
@@ -597,17 +598,38 @@ async function insertLine(
   const line = await owner.query<{ id: string }>(
     `INSERT INTO "ChargeLine" (
        customer_id, invoice_id, line_id, container, charge, charged_from, charged_to, days, rate, amount, currency
-     ) VALUES ($1, $2, $3, 'MSCU1234567', 'demurrage', DATE '2020-03-01', DATE '2020-03-08', 8, 100, 800, 'USD')
+     ) VALUES ($1, $2, $3, 'MSCU1234566', 'demurrage', DATE '2020-03-01', DATE '2020-03-08', 8, 100, 800, 'USD')
      RETURNING id`,
     [customerId, invoiceId, lineId],
   );
   const id = line.rows[0]?.id;
   if (id === undefined) throw new Error("no line");
   if (match === "confirmed") {
-    await app.query(
+    // A confirmed link exists only with a staff decision in effect on an approved invoice (link_charge_line),
+    // for a valid container number (the fixture used MSCU1234567, which fails the ISO 6346 check digit).
+    // This fixture's invoice is seeded without a review, so it is approved and the decision is written as the
+    // owner, the way link_charge_line would write them. dd_app can no longer insert a confirmed row itself.
+    const sha = await owner.query<{ sha256: string }>(
+      `SELECT d.sha256 FROM "Invoice" i JOIN "Document" d ON d.id = i.document_id WHERE i.id = $1`,
+      [invoiceId],
+    );
+    await seedApproval(owner, customerId, { document_hash: sha.rows[0]?.sha256, invoice_id: invoiceId, outcome: "approved", review_policy: "review-v1" });
+    const allocation = await owner.query<{ id: string }>(
       `INSERT INTO "ChargeAllocation" (customer_id, charge_line_id, trip_id, match, confirmed_by, confirmed_at)
-       VALUES ($1, $2, $3, 'confirmed', 'Ada', now())`,
+       VALUES ($1, $2, $3, 'confirmed', 'Ada', now()) RETURNING id`,
       [customerId, id, tripId],
+    );
+    const event = await owner.query<{ id: string }>(
+      `INSERT INTO "AuditEvent" (customer_id, actor, action, payload) VALUES ($1, 'Ada', 'charge_line_link', '{}'::jsonb) RETURNING id`,
+      [customerId],
+    );
+    await owner.query(
+      `INSERT INTO "ChargeLineLink" (customer_id, charge_line_id, invoice_id, kind, trip_id, allocation_id, container_key,
+         line_revision, invoice_revision, reason, assessment, decided_by_sub, decided_by_name, decided_event_id)
+       SELECT $1, l.id, l.invoice_id, 'trip', $3, $4, 'MSCU1234566', l.since_revision, i.review_revision,
+              'Seeded link.', '{}'::jsonb, 'sub-ada', 'Ada', $5
+       FROM "ChargeLine" l JOIN "Invoice" i ON i.id = l.invoice_id WHERE l.id = $2`,
+      [customerId, id, tripId, allocation.rows[0]?.id, event.rows[0]?.id],
     );
     return;
   }

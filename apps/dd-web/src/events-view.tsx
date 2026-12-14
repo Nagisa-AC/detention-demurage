@@ -76,7 +76,9 @@ export function TripDetail({
                   <td className="r">
                     {formatAmount(line.amount)} {line.currency}
                   </td>
-                  <td>{allocationLabel(line)}</td>
+                  <td>
+                    {line.resolveHref === null ? allocationLabel(line) : <a href={line.resolveHref}>{allocationLabel(line)}</a>}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -172,5 +174,5 @@ function EvidenceLink({ item }: { item: TripEvidenceView }) {
 }
 
 function allocationLabel(line: TripLine): string {
-  return line.match === "confirmed" ? "Confirmed" : "Suggested";
+  return line.match === "confirmed" ? "Linked by hand" : "Suggested";
 }
