@@ -331,3 +331,103 @@ function lineOverlaps(group: Group, span: AllocatedSpan): boolean {
 function groupsOverlap(left: Group, right: Group): boolean {
   return left.lines.some((line) => right.lines.some((other) => line.from <= other.to && other.from <= line.to));
 }
+
+/**
+ * What the checks would do with one unlinked line right now, and why. A current assessment, not a
+ * record of an earlier run: it runs planAllocations on today's trips, links and unlinked lines, and
+ * then lists what the line's group meets. It changes nothing and does not redesign matching.
+ */
+export type LineAssessment = {
+  /** queued: the checks leave it for staff. would_link: they would link it to an existing trip. would_create: they would start a new trip. */
+  outcome: "queued" | "would_link" | "would_create";
+  /** The existing trip for would_link. */
+  tripId: string | null;
+  /** Whether the planner would also start a new shipment (would_create only). */
+  newShipment: boolean;
+  /** The printed container number parses as a valid ISO 6346 number. */
+  containerValid: boolean;
+  /** The key the checks group the line by: the valid number, or the printed characters without spaces or hyphens. */
+  containerKey: string;
+  /** The invoice's B/L as the checks compare it, or null when it has none. */
+  blKey: string | null;
+  /** With a B/L: trips for this container on a shipment with the same B/L. */
+  blTripIds: string[];
+  /** With a B/L: shipments with the same B/L. */
+  blShipmentIds: string[];
+  /** With no B/L: trips for this container with a linked line whose dates overlap this line's group. */
+  overlappingTripIds: string[];
+  /** With no B/L: other unlinked invoices for this container whose dates overlap this line's group. */
+  overlappingInvoiceIds: string[];
+  /** Every trip for the same key, whatever the dates. */
+  sameContainerTripIds: string[];
+};
+
+export function assessLine(
+  shipments: readonly ShipmentRow[],
+  trips: readonly TripRow[],
+  spans: readonly AllocatedSpan[],
+  pending: readonly PendingLine[],
+  lineId: string,
+): LineAssessment | null {
+  const target = pending.find((line) => line.id === lineId);
+  if (target === undefined) return null;
+  const plan = planAllocations(shipments, trips, spans, pending);
+  const allocation = plan.allocations.find((item) => item.lineId === lineId);
+  const existing = new Set(trips.map((trip) => trip.id));
+  let outcome: LineAssessment["outcome"] = "queued";
+  let tripId: string | null = null;
+  let newShipment = false;
+  if (allocation !== undefined) {
+    if (existing.has(allocation.tripId)) {
+      outcome = "would_link";
+      tripId = allocation.tripId;
+    } else {
+      outcome = "would_create";
+      const planned = plan.trips.find((trip) => trip.id === allocation.tripId);
+      newShipment = planned !== undefined && plan.shipments.some((shipment) => shipment.id === planned.shipmentId);
+    }
+  }
+  const group = groupLines(pending).find((item) => item.lines.some((line) => line.id === lineId));
+  const groupLinesOf = group?.lines ?? [target];
+  const overlapsGroup = (from: string, to: string) => groupLinesOf.some((line) => line.from <= to && from <= line.to);
+  const shipmentBl = new Map(shipments.map((shipment) => [shipment.id, shipment.blKey]));
+  const sameKey = trips.filter((trip) => trip.containerKey === target.containerKey);
+  const blTripIds =
+    target.blKey === null ? [] : sameKey.filter((trip) => shipmentBl.get(trip.shipmentId) === target.blKey).map((trip) => trip.id);
+  const blShipmentIds = target.blKey === null ? [] : shipments.filter((shipment) => shipment.blKey === target.blKey).map((s) => s.id);
+  const overlappingTripIds =
+    target.blKey !== null
+      ? []
+      : sameKey
+          .filter((trip) => spans.some((span) => span.tripId === trip.id && overlapsGroup(span.from, span.to)))
+          .map((trip) => trip.id);
+  const overlappingInvoiceIds =
+    target.blKey !== null
+      ? []
+      : [
+          ...new Set(
+            pending
+              .filter(
+                (line) =>
+                  line.blKey === null &&
+                  line.invoiceId !== target.invoiceId &&
+                  line.containerKey === target.containerKey &&
+                  overlapsGroup(line.from, line.to),
+              )
+              .map((line) => line.invoiceId),
+          ),
+        ].sort();
+  return {
+    outcome,
+    tripId,
+    newShipment,
+    containerValid: !isUnreadable(parseContainer(target.containerKey)),
+    containerKey: target.containerKey,
+    blKey: target.blKey,
+    blTripIds: [...blTripIds].sort(),
+    blShipmentIds: [...blShipmentIds].sort(),
+    overlappingTripIds: [...overlappingTripIds].sort(),
+    overlappingInvoiceIds,
+    sameContainerTripIds: sameKey.map((trip) => trip.id).sort(),
+  };
+}

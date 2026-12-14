@@ -130,6 +130,10 @@ describe("review approval", () => {
       "record_element_state_unguarded",
       "apply_line_edits_unguarded",
       "acknowledge_invoice_page_unguarded",
+      // Staff matching: helpers of link_charge_line and undo_charge_line_link, and a trigger function.
+      "charge_line_link_prepare",
+      "charge_line_link_end",
+      "charge_line_link_expire_trigger",
     ];
     const functions = await owner.query<{
       name: string;

@@ -39,6 +39,7 @@ describe("dd-web boundary", () => {
     const pages = files.filter((file) => file.endsWith("page.tsx") && file.includes(`${path.sep}(signed-in)${path.sep}`));
     expect(pages.map(rel).sort()).toEqual([
       "(signed-in)/containers/page.tsx",
+      "(signed-in)/containers/resolve/page.tsx",
       "(signed-in)/customers/[customerId]/contracts/page.tsx",
       "(signed-in)/customers/[customerId]/findings/[findingId]/page.tsx",
       "(signed-in)/customers/[customerId]/page.tsx",
@@ -80,6 +81,7 @@ describe("dd-web boundary", () => {
     });
     expect(actions.map(rel).sort()).toEqual([
       "(signed-in)/account.ts",
+      "(signed-in)/containers/resolve/actions.ts",
       "(signed-in)/customers/check-config-id.ts",
       "(signed-in)/customers/create-customer.ts",
       "(signed-in)/customers/export-report.ts",

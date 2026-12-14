@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  assessLine,
   blKey,
   containerKey,
   planAllocations,
@@ -178,5 +179,104 @@ describe("planAllocations", () => {
     expect(plan.trips).toEqual([]);
     expect(plan.queue).toEqual([]);
     expect(plan.allocations).toEqual([{ lineId: "det", tripId: "trip-1" }]);
+  });
+});
+
+describe("assessLine", () => {
+  const key = containerKey(CONTAINER);
+
+  it("names both overlapping trips when two trips overlap a no-B/L line, and lists every trip for the container", () => {
+    const shipments: ShipmentRow[] = [
+      { id: "ship-1", blKey: null, sourceInvoiceId: "inv-a" },
+      { id: "ship-2", blKey: null, sourceInvoiceId: "inv-b" },
+      { id: "ship-3", blKey: null, sourceInvoiceId: "inv-z" },
+    ];
+    const trips: TripRow[] = [
+      { id: "trip-1", shipmentId: "ship-1", containerKey: key },
+      { id: "trip-2", shipmentId: "ship-2", containerKey: key },
+      { id: "trip-3", shipmentId: "ship-3", containerKey: key },
+    ];
+    const spans: AllocatedSpan[] = [
+      { lineId: "jan", tripId: "trip-1", from: "2026-01-01", to: "2026-01-10" },
+      { lineId: "mar", tripId: "trip-2", from: "2026-03-01", to: "2026-03-10" },
+      { lineId: "sep", tripId: "trip-3", from: "2026-09-01", to: "2026-09-10" },
+    ];
+    const pending = [line({ id: "span", invoiceId: "inv-c", from: "2026-01-08", to: "2026-03-05" })];
+    expect(assessLine(shipments, trips, spans, pending, "span")).toEqual({
+      outcome: "queued",
+      tripId: null,
+      newShipment: false,
+      containerValid: true,
+      containerKey: key,
+      blKey: null,
+      blTripIds: [],
+      blShipmentIds: [],
+      overlappingTripIds: ["trip-1", "trip-2"],
+      overlappingInvoiceIds: [],
+      sameContainerTripIds: ["trip-1", "trip-2", "trip-3"],
+    });
+  });
+
+  it("names the other unlinked invoices a no-B/L line is tied up with", () => {
+    const pending = [
+      line({ id: "jan", invoiceId: "inv-a", from: "2026-01-01", to: "2026-01-10" }),
+      line({ id: "mar", invoiceId: "inv-b", from: "2026-03-01", to: "2026-03-10" }),
+      line({ id: "span", invoiceId: "inv-c", from: "2026-01-08", to: "2026-03-05" }),
+    ];
+    const assessment = assessLine([], [], [], pending, "span");
+    expect(assessment?.outcome).toBe("queued");
+    expect(assessment?.overlappingInvoiceIds).toEqual(["inv-a", "inv-b"]);
+    // The others would each start a trip of their own.
+    expect(assessLine([], [], [], pending, "jan")?.outcome).toBe("would_create");
+  });
+
+  it("names the trips on the same B/L when there are two", () => {
+    const shipments: ShipmentRow[] = [
+      { id: "ship-1", blKey: blKey("MAEU1"), sourceInvoiceId: "inv-a" },
+      { id: "ship-2", blKey: blKey("MAEU1"), sourceInvoiceId: "inv-b" },
+    ];
+    const trips: TripRow[] = [
+      { id: "trip-1", shipmentId: "ship-1", containerKey: key },
+      { id: "trip-2", shipmentId: "ship-2", containerKey: key },
+    ];
+    const assessment = assessLine(shipments, trips, [], [withBl("x", "inv-c", "maeu1", "2026-01-01", "2026-01-02")], "x");
+    expect(assessment).toEqual(
+      expect.objectContaining({
+        outcome: "queued",
+        blKey: "MAEU1",
+        blTripIds: ["trip-1", "trip-2"],
+        blShipmentIds: ["ship-1", "ship-2"],
+        overlappingTripIds: [],
+      }),
+    );
+  });
+
+  it("names the shipments when one B/L is on two shipments and no trip carries the container yet", () => {
+    const shipments: ShipmentRow[] = [
+      { id: "ship-1", blKey: "MAEU1", sourceInvoiceId: "inv-a" },
+      { id: "ship-2", blKey: "MAEU1", sourceInvoiceId: "inv-b" },
+    ];
+    const assessment = assessLine(shipments, [], [], [withBl("x", "inv-c", "MAEU1", "2026-01-01", "2026-01-02")], "x");
+    expect(assessment).toEqual(expect.objectContaining({ outcome: "queued", blTripIds: [], blShipmentIds: ["ship-1", "ship-2"] }));
+  });
+
+  it("says the checks would link to the one existing trip, or start a trip and a shipment, when nothing is ambiguous", () => {
+    const shipments: ShipmentRow[] = [{ id: "ship-1", blKey: null, sourceInvoiceId: "inv-a" }];
+    const trips: TripRow[] = [{ id: "trip-1", shipmentId: "ship-1", containerKey: key }];
+    const spans: AllocatedSpan[] = [{ lineId: "kept", tripId: "trip-1", from: "2026-01-01", to: "2026-01-10" }];
+    const linked = assessLine(shipments, trips, spans, [line({ id: "n", invoiceId: "inv-b", from: "2026-01-05", to: "2026-01-06" })], "n");
+    expect(linked).toEqual(expect.objectContaining({ outcome: "would_link", tripId: "trip-1", newShipment: false }));
+    const fresh = assessLine([], [], [], [withBl("y", "inv-d", "MAEU9", "2026-01-01", "2026-01-02")], "y");
+    expect(fresh).toEqual(expect.objectContaining({ outcome: "would_create", tripId: null, newShipment: true }));
+  });
+
+  it("groups an invalid container number by its printed characters and says it is not valid", () => {
+    const printed = "SLLU 000002-8";
+    const assessment = assessLine([], [], [], [line({ id: "bad", invoiceId: "inv-a", from: "2026-01-01", to: "2026-01-02", containerKey: containerKey(printed) })], "bad");
+    expect(assessment).toEqual(expect.objectContaining({ containerValid: false, containerKey: "SLLU0000028", outcome: "would_create" }));
+  });
+
+  it("returns null for a line that is not pending", () => {
+    expect(assessLine([], [], [], [], "missing")).toBeNull();
   });
 });

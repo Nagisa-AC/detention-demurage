@@ -1,4 +1,4 @@
-import { Button, ButtonLink, Notice, PageTitle, StatusPill, Table, type Column } from "ui";
+import { ButtonLink, Notice, PageTitle, StatusPill, Table, type Column } from "ui";
 import { CONTAINER_STATUS, haveText, type ContainerRow } from "../../../containers-data";
 import styles from "./containers.module.css";
 
@@ -22,9 +22,9 @@ export function ContainersView({ rows }: { rows: readonly ContainerRow[] }) {
       header: "",
       cell: (row) =>
         row.tripId === null ? (
-          <Button variant="secondary" disabled aria-describedby="resolve-note" className={styles.action}>
-            Resolve
-          </Button>
+          <ButtonLink variant="secondary" href={row.resolveHref ?? "/containers"} className={styles.action}>
+            {row.status === "needs_look" ? "Resolve" : "Open"}
+          </ButtonLink>
         ) : (
           <ButtonLink variant="secondary" href={`/customers/${row.customerId}/trips/${row.tripId}`} className={styles.action}>
             {row.status === "matched" ? "Open" : "Review"}
@@ -32,13 +32,23 @@ export function ContainersView({ rows }: { rows: readonly ContainerRow[] }) {
         ),
     },
   ];
+  const tripNow = rows.filter((row) => row.status === "no_trip" && row.tripNowExists);
   return (
     <>
       <PageTitle eyebrow="Containers · Matching" title="Link every invoice to the right container" />
-      {rows.some((row) => row.tripId === null) ? (
-        <Notice tone="info" id="resolve-note" className={styles.notice} title="Linking by hand is not built yet.">
-          Lines that need a look stay here until the checks can link them to one trip.
-        </Notice>
+      {tripNow.length > 0 ? (
+        <section aria-labelledby="trip-now-heading" className={styles.section}>
+          <h2 id="trip-now-heading" className={styles.heading}>
+            Decided no trip, but a trip now exists
+          </h2>
+          <Notice tone="warn" className={styles.notice}>
+            Staff decided these lines belong to no trip. A trip for the same container was added since. Nothing changes
+            on its own: open each one and keep the decision or link the line.
+          </Notice>
+          <div className={styles.card}>
+            <Table label="Decided no trip, but a trip now exists" stack columns={columns} rows={tripNow} rowKey={(row) => row.key} empty="" />
+          </div>
+        </section>
       ) : null}
       <div className={styles.card}>
         <Table
