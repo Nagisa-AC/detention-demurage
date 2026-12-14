@@ -441,4 +441,31 @@ describe("review round 1 regressions", () => {
     expect(list.rows[0]?.status.primary).toBe("Recovered");
     expect(list.rows[0]?.status.others).toEqual([{ label: "Checked", count: 1 }]);
   });
+
+  it("lists an invoice-wide finding from an earlier revision as earlier, not as a current invoice-wide one", () => {
+    const specs: Spec[] = [
+      {
+        id: "1",
+        lines: [{ id: "ln_1", container: A }],
+        findings: [
+          { status: "Validated", rule: "R1", wide: true, stale: true },
+          { status: "Validated", rule: "R1", wide: true },
+        ],
+      },
+    ];
+    const group = record(specs, A).findings[0];
+    expect(group?.earlier).toHaveLength(1);
+    expect(group?.invoiceWide).toHaveLength(1);
+  });
+
+  it("keeps an ordinary Checked invoice in the secondary outcomes beside a Not pursued one", () => {
+    const list = buildContainerList(
+      inputs([
+        { id: "1", status: "Not pursued", lines: [{ id: "ln_1", container: A }] },
+        { id: "2", status: "Checked", lines: [{ id: "ln_1", container: A }] },
+      ]),
+    );
+    expect(list.rows[0]?.status.primary).toBe("Not pursued");
+    expect(list.rows[0]?.status.others).toEqual([{ label: "Checked", count: 1 }]);
+  });
 });

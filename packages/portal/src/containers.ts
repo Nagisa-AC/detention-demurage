@@ -414,8 +414,8 @@ function statusOf(list: readonly Placed[], container: string): ContainerStatus {
   outcomes.push(...ordered);
   if (checking > 0) outcomes.push({ label: "Being checked", count: checking });
   for (const label of FINDING_ORDER.slice(3)) outcomes.push({ label, count: counts.get(label) ?? 0 });
-  const anyOther = outcomes.some((item) => item.count > 0);
   if (notPursued > 0) outcomes.push({ label: "Not pursued", count: notPursued });
+  const anyOther = outcomes.some((item) => item.count > 0);
   // With no other outcome the fallback below says Checked; with one, Checked is a secondary count.
   if (anyOther && checked > 0) outcomes.push({ label: "Checked", count: checked });
   const present = outcomes.filter((item) => item.count > 0);
@@ -455,8 +455,9 @@ function findingsOf(entry: Placed, container: string): InvoiceFindings {
   };
   for (const row of entry.findings) {
     const ids = lineIdsOf(row);
-    if (row.invoice_wide) result.invoiceWide.push(findingView(row));
-    else if (ids === null) result.earlier.push(findingView(row));
+    // Revision first: a finding whose run saw another revision is from an earlier version, invoice-wide or not.
+    if (ids === null) result.earlier.push(findingView(row));
+    else if (row.invoice_wide) result.invoiceWide.push(findingView(row));
     else if (ids.length > 0 && ids.every((id) => mine.has(id))) result.onLines.push(findingView(row));
     else if (ids.some((id) => mine.has(id))) result.acrossContainers.push(findingView(row));
   }
