@@ -1110,3 +1110,190 @@ model ManualEntry {
   @@index([customerId])
   @@map("ManualEntry")
 }
+
+/// Where a carrier takes disputes, per customer and carrier (D1a). Append-only: a change adds a row that supersedes
+/// the old one. Written only by record_carrier_dispute_contact and retire_carrier_dispute_contact.
+model CarrierDisputeContact {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId     String   @map("customer_id") @db.Uuid
+  billerId       String   @map("biller_id") @db.Uuid
+  channel        String
+  email          String?
+  portalUrl      String?  @map("portal_url")
+  scope          String
+  scopeNote      String?  @map("scope_note")
+  sourceRef      String   @map("source_ref")
+  verifiedAt     DateTime @default(dbgenerated("clock_timestamp()")) @map("verified_at") @db.Timestamptz(6)
+  verifiedBySub  String   @map("verified_by_sub")
+  verifiedByName String   @map("verified_by_name")
+  supersedesId   String?  @unique @map("supersedes_id") @db.Uuid
+  retired        Boolean  @default(false)
+  retireReason   String?  @map("retire_reason")
+  auditEventId   String   @map("audit_event_id") @db.Uuid
+
+  @@index([customerId])
+  @@index([billerId])
+  @@map("CarrierDisputeContact")
+}
+
+/// One dispute conversation about an invoice (D1a). Only purpose 'initial_dispute' exists so far.
+model DisputeCommunication {
+  id                    String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId            String   @map("customer_id") @db.Uuid
+  invoiceId             String   @map("invoice_id") @db.Uuid
+  purpose               String
+  parentCommunicationId String?  @map("parent_communication_id") @db.Uuid
+  createdAt             DateTime @default(dbgenerated("clock_timestamp()")) @map("created_at") @db.Timestamptz(6)
+
+  @@index([customerId])
+  @@index([invoiceId])
+  @@map("DisputeCommunication")
+}
+
+/// One immutable version of a dispute draft (D1a). Written only by store_dispute_draft_version, with its findings,
+/// evidence and attachments in the same transaction. Nothing is added to a version afterwards.
+model DisputeDraftVersion {
+  id                     String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId             String   @map("customer_id") @db.Uuid
+  invoiceId              String   @map("invoice_id") @db.Uuid
+  communicationId        String   @map("communication_id") @db.Uuid
+  versionNumber          Int      @map("version_number")
+  parentVersionId        String?  @map("parent_version_id") @db.Uuid
+  baselineVersionId      String?  @map("baseline_version_id") @db.Uuid
+  authorType             String   @map("author_type")
+  authorRef              String   @map("author_ref")
+  trigger                String
+  triggeredBy            String   @map("triggered_by")
+  changeReasons          String[] @map("change_reasons")
+  changeSummary          String   @map("change_summary")
+  templateVersion        String   @map("template_version")
+  basisPolicy            String   @map("basis_policy")
+  moneyPolicy            String   @map("money_policy")
+  convention             String
+  rulesRunId             String   @map("rules_run_id") @db.Uuid
+  invoiceReviewRevision  BigInt   @map("invoice_review_revision")
+  invoiceApprovedEventId String   @map("invoice_approved_event_id") @db.Uuid
+  basis                  Json
+  basisSha256            String   @map("basis_sha256") @db.Char(64)
+  subject                String
+  body                   String
+  channel                String
+  recipientEmail         String?  @map("recipient_email")
+  portalUrl              String?  @map("portal_url")
+  contact                Json
+  deadline               Json
+  facts                  Json
+  originalTotal          Decimal? @map("original_total") @db.Decimal(12, 2)
+  originalTotalState     String   @map("original_total_state")
+  requestedAmount        Decimal? @map("requested_amount") @db.Decimal(12, 2)
+  requestedCurrency      String   @map("requested_currency") @db.Char(3)
+  amountState            String   @map("amount_state")
+  amountReason           String?  @map("amount_reason")
+  createdAt              DateTime @default(dbgenerated("clock_timestamp()")) @map("created_at") @db.Timestamptz(6)
+  creatingTxid           BigInt   @default(dbgenerated("txid_current()")) @map("creating_txid")
+
+  @@index([customerId])
+  @@index([invoiceId])
+  @@map("DisputeDraftVersion")
+}
+
+/// A finding included in one draft version, with the amount and claim the database derived (D1a).
+model DisputeDraftFinding {
+  versionId          String   @map("version_id") @db.Uuid
+  customerId         String   @map("customer_id") @db.Uuid
+  invoiceId          String   @map("invoice_id") @db.Uuid
+  findingStatusId    String   @map("finding_status_id") @db.Uuid
+  findingId          String   @map("finding_id") @db.Uuid
+  position           Int
+  rule               String
+  ground             String
+  part               String
+  statusAtGeneration String   @map("status_at_generation")
+  authorizationId    String?  @map("authorization_id") @db.Uuid
+  originalAmount     Decimal? @map("original_amount") @db.Decimal(12, 2)
+  currency           String   @db.Char(3)
+  amountRole         String   @map("amount_role")
+  claim              Json
+  facts              Json
+
+  @@id([versionId, findingStatusId])
+  @@index([customerId])
+  @@map("DisputeDraftFinding")
+}
+
+/// What a draft version's finding rests on: an invoice page, line, element, contract term or related invoice (D1a).
+model DisputeDraftEvidence {
+  id                  String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  versionId           String  @map("version_id") @db.Uuid
+  customerId          String  @map("customer_id") @db.Uuid
+  invoiceId           String  @map("invoice_id") @db.Uuid
+  findingStatusId     String  @map("finding_status_id") @db.Uuid
+  position            Int
+  kind                String
+  sourceInvoiceId     String? @map("source_invoice_id") @db.Uuid
+  documentId          String? @map("document_id") @db.Uuid
+  documentSha256      String? @map("document_sha256") @db.VarChar(64)
+  page                Int?
+  chargeLineId        String? @map("charge_line_id") @db.Uuid
+  lineSinceRevision   BigInt? @map("line_since_revision")
+  elementKey          String? @map("element_key")
+  elementFieldVersion BigInt? @map("element_field_version")
+  contractVersionId   String? @map("contract_version_id") @db.Uuid
+  contractTermId      String? @map("contract_term_id") @db.Uuid
+  sourceSection       String? @map("source_section")
+  sourcePage          Int?    @map("source_page")
+
+  @@index([customerId])
+  @@index([versionId])
+  @@map("DisputeDraftEvidence")
+}
+
+/// A file a draft version would attach. A related invoice is recorded but never suggested (D1a).
+model DisputeDraftAttachment {
+  id              String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  versionId       String  @map("version_id") @db.Uuid
+  customerId      String  @map("customer_id") @db.Uuid
+  invoiceId       String  @map("invoice_id") @db.Uuid
+  sourceInvoiceId String  @map("source_invoice_id") @db.Uuid
+  documentId      String  @map("document_id") @db.Uuid
+  documentSha256  String  @map("document_sha256") @db.VarChar(64)
+  role            String
+  suggested       Boolean
+  reason          String
+
+  @@unique([versionId, documentId])
+  @@index([customerId])
+  @@map("DisputeDraftAttachment")
+}
+
+/// Which of the version's findings an attachment supports (D1a).
+model DisputeDraftAttachmentFinding {
+  attachmentId    String @map("attachment_id") @db.Uuid
+  versionId       String @map("version_id") @db.Uuid
+  customerId      String @map("customer_id") @db.Uuid
+  findingStatusId String @map("finding_status_id") @db.Uuid
+
+  @@id([attachmentId, findingStatusId])
+  @@index([customerId])
+  @@map("DisputeDraftAttachmentFinding")
+}
+
+/// Append-only log of draft generation: created, unchanged, failed, withdrawn (D1a).
+model DisputeDraftEvent {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId      String   @map("customer_id") @db.Uuid
+  invoiceId       String   @map("invoice_id") @db.Uuid
+  communicationId String?  @map("communication_id") @db.Uuid
+  versionId       String?  @map("version_id") @db.Uuid
+  basisSha256     String?  @map("basis_sha256") @db.Char(64)
+  outcome         String
+  reasonCode      String   @map("reason_code")
+  detail          String?
+  trigger         String
+  actor           String
+  at              DateTime @default(dbgenerated("clock_timestamp()")) @map("at") @db.Timestamptz(6)
+
+  @@index([customerId])
+  @@index([invoiceId])
+  @@map("DisputeDraftEvent")
+}

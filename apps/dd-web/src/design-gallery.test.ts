@@ -24,6 +24,8 @@ describe("design gallery", () => {
       "app/(signed-in)/customers/contract-terms-view.tsx",
       "app/(signed-in)/customers/customer-view.tsx",
       "app/(signed-in)/customers/customers-view.tsx",
+      "app/(signed-in)/customers/dispute-contacts-forms.tsx",
+      "app/(signed-in)/customers/dispute-contacts-view.tsx",
       "app/(signed-in)/customers/findings-table.tsx",
       "app/(signed-in)/customers/real-documents-form.tsx",
       "app/(signed-in)/customers/report-flow.tsx",

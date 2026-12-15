@@ -1,0 +1,1723 @@
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { ELEMENT_KEYS, parseMoney } from "dd-core";
+import { Client } from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { addDisputeContact, readDisputeContacts, retireDisputeContact } from "../dispute-contacts";
+import { disputeFromSendGate, linkFinding, transitionFinding } from "../finding-status";
+import { recordPublication } from "../publish";
+import { recordApproval, recordBillingParty, type ReviewSql } from "../review-data";
+import { insertSettingsVersion } from "../settings";
+import { TEST_DELIVERY } from "../test-delivery";
+import { appDatabaseUrl, testDatabaseUrl } from "./guard";
+import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./test-role";
+
+const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const ADA = { name: "Ada", sub: "sub-ada" };
+const TEMPLATE = "dispute-email-v1";
+const TABLES = [
+  "CarrierDisputeContact",
+  "DisputeCommunication",
+  "DisputeDraftVersion",
+  "DisputeDraftFinding",
+  "DisputeDraftEvidence",
+  "DisputeDraftAttachment",
+  "DisputeDraftAttachmentFinding",
+  "DisputeDraftEvent",
+];
+
+type World = { customerId: string; configId: string; invoices: string[] };
+type Seed = {
+  invoiceId: string;
+  statusId: string;
+  amount: string;
+  rule?: string;
+  currency?: string;
+  timeLimit?: string;
+  convention?: "day0" | "day1";
+  contractVersionId?: string;
+};
+type RunOptions = { publish?: boolean; doNotPursue?: string[]; superseded?: Record<string, string>; disputable?: string };
+type Basis = { eligible: boolean; reason: string | null; sha256?: string; basis?: Record<string, unknown>; excluded?: { reason: string }[] };
+type Status = { state: string; reason: string | null; version_id: string | null; detail?: string };
+type Store = { outcome: string; version_id?: string; version_number?: number; reason?: string; basis_sha256?: string };
+
+/**
+ * D1a's database layer: eligibility, freshness, immutability, isolation and the store function, on a migrated
+ * database. Staff steps go through the app's own functions (approve, validate, publish, send); rules runs and
+ * their findings are inserted directly, as the portal money tests do, so each test controls what a run found.
+ * Draft payloads are written by hand here; D1b's generator builds them from templates.
+ */
+describe("dispute drafts (D1a)", () => {
+  let ownerUrl = "";
+  let owner: Client;
+  let app: Client;
+  let seq = 0;
+
+  beforeAll(async () => {
+    const base = new URL(testDatabaseUrl());
+    base.pathname = "/dd_dispute_drafts_test";
+    ownerUrl = base.toString();
+    await dropDatabase(ownerUrl);
+    await ensureDatabase(ownerUrl);
+    await ensureRoles(ownerUrl);
+    execFileSync("pnpm", ["exec", "prisma", "migrate", "deploy"], {
+      cwd: webRoot,
+      env: { ...process.env, DATABASE_URL: ownerUrl },
+      stdio: "inherit",
+    });
+    owner = new Client({ connectionString: ownerUrl });
+    await owner.connect();
+    await allowDdAppLogin(owner);
+    await owner.query("ALTER ROLE dd_portal WITH LOGIN PASSWORD 'dd_portal_test'");
+    app = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
+    await app.connect();
+  }, 180_000);
+
+  afterAll(async () => {
+    await app?.end();
+    await owner?.end();
+  });
+
+  // -------------------------------------------------------------------------
+  describe("permissions and immutability", () => {
+    it("gives dd_app read access only, and the portal roles nothing", async () => {
+      for (const table of TABLES) {
+        for (const privilege of ["SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE"]) {
+          const row = await owner.query<{ app: boolean; portal: boolean; reader: boolean }>(
+            `SELECT has_table_privilege('dd_app', $1, $2) AS app,
+                    has_table_privilege('dd_portal', $1, $2) AS portal,
+                    has_table_privilege('dd_portal_reader', $1, $2) AS reader`,
+            [`"${table}"`, privilege],
+          );
+          expect(row.rows[0]?.app, `${table} ${privilege}`).toBe(privilege === "SELECT");
+          expect(row.rows[0]?.portal, `${table} ${privilege}`).toBe(false);
+          expect(row.rows[0]?.reader, `${table} ${privilege}`).toBe(false);
+        }
+      }
+      const functions = await owner.query<{ name: string; portal: boolean; reader: boolean; config: string[] | null }>(
+        `SELECT p.proname AS name,
+                has_function_privilege('dd_portal', p.oid, 'EXECUTE') AS portal,
+                has_function_privilege('dd_portal_reader', p.oid, 'EXECUTE') AS reader,
+                p.proconfig AS config
+         FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+         WHERE n.nspname = 'public' AND (p.proname LIKE 'dispute%' OR p.proname LIKE '%dispute_contact%'
+           OR p.proname IN ('store_dispute_draft_version', 'record_dispute_draft_event'))`,
+      );
+      expect(functions.rows.length).toBeGreaterThanOrEqual(15);
+      for (const fn of functions.rows) {
+        expect(fn.portal, fn.name).toBe(false);
+        expect(fn.reader, fn.name).toBe(false);
+      }
+    });
+
+    it("refuses dd_app writes and every role's update or delete of stored history", async () => {
+      const w = await world("immutable");
+      const draft = await storedDraft(w);
+      for (const table of TABLES) {
+        await expectDenied(app.query(`DELETE FROM "${table}"`));
+        await expectDenied(app.query(`TRUNCATE "${table}"`));
+      }
+      await expectDenied(app.query(`UPDATE "DisputeDraftVersion" SET body = 'changed' WHERE id = $1`, [draft.versionId]));
+      await expectDenied(
+        app.query(`INSERT INTO "DisputeCommunication" (customer_id, invoice_id, purpose) VALUES ($1, $2, 'initial_dispute')`, [
+          w.customerId,
+          inv(w, 1),
+        ]),
+      );
+      await expect(owner.query(`UPDATE "DisputeDraftVersion" SET body = 'changed' WHERE id = $1`, [draft.versionId])).rejects.toThrow(
+        /kept as it was/,
+      );
+      await expect(owner.query(`DELETE FROM "DisputeDraftFinding" WHERE version_id = $1`, [draft.versionId])).rejects.toThrow(
+        /kept as it was/,
+      );
+      await expect(owner.query(`UPDATE "DisputeDraftEvidence" SET page = 1 WHERE version_id = $1`, [draft.versionId])).rejects.toThrow(
+        /kept as it was/,
+      );
+      await expect(owner.query(`DELETE FROM "DisputeDraftEvent" WHERE invoice_id = $1`, [inv(w, 0)])).rejects.toThrow(/kept as it was/);
+      const body = await owner.query<{ body: string }>(`SELECT body FROM "DisputeDraftVersion" WHERE id = $1`, [draft.versionId]);
+      expect(body.rows[0]?.body).toBe(bodyText());
+    });
+
+    it("refuses a new child on a completed version, and a version with no findings", async () => {
+      const w = await world("complete");
+      const draft = await storedDraft(w);
+      const second = await status(w, inv(w, 0), "ln_2", "R4");
+      await expect(
+        owner.query(
+          `INSERT INTO "DisputeDraftFinding" (version_id, customer_id, invoice_id, finding_status_id, finding_id, position, rule, ground,
+             part, status_at_generation, original_amount, currency, amount_role, claim, facts)
+           SELECT $1, $2, $3, $4, f.id, 9, 'R4', 'billing_error', 'lines', 'validated', 1, 'USD', 'counted', '{}', '{}'
+           FROM "Finding" f WHERE f.finding_status_id = $5 LIMIT 1`,
+          [draft.versionId, w.customerId, inv(w, 0), second, draft.statusId],
+        ),
+      ).rejects.toThrow(/completed draft version cannot be changed/);
+      await expect(
+        owner.query(
+          `INSERT INTO "DisputeDraftAttachment" (version_id, customer_id, invoice_id, source_invoice_id, document_id, document_sha256, role, suggested, reason)
+           SELECT $1, i.customer_id, i.id, i.id, d.id, d.sha256, 'invoice', true, 'disputed_invoice'
+           FROM "Invoice" i JOIN "Document" d ON d.id = i.document_id WHERE i.id = $2`,
+          [draft.versionId, inv(w, 1)],
+        ),
+      ).rejects.toThrow(/completed draft version cannot be changed|violates/);
+
+      // A version written without findings fails at commit.
+      await owner.query("BEGIN");
+      try {
+        const comm = await owner.query<{ id: string }>(
+          `INSERT INTO "DisputeCommunication" (customer_id, invoice_id, purpose) VALUES ($1, $2, 'initial_dispute') RETURNING id`,
+          [w.customerId, inv(w, 1)],
+        );
+        await owner.query(
+          `INSERT INTO "DisputeDraftVersion" (customer_id, invoice_id, communication_id, version_number, author_type, author_ref, trigger,
+             triggered_by, change_reasons, change_summary, template_version, basis_policy, money_policy, convention, rules_run_id,
+             invoice_review_revision, invoice_approved_event_id, basis, basis_sha256, subject, body, channel, contact, deadline, facts,
+             original_total_state, requested_currency, amount_state, amount_reason)
+           SELECT $1, $2, $3, 1, 'tidemark', 'template:x', 'reconcile', 'test', ARRAY['first_version'], 'x', 'x', 'dispute-basis-v1',
+                  'money-v1', 'day1', v.rules_run_id, 0, gen_random_uuid(), '{}', repeat('a', 64), 's', 'b', 'unknown', '{}', '{}', '{}',
+                  'not_calculable', 'USD', 'not_established', 'whole_invoice_only'
+           FROM "DisputeDraftVersion" v WHERE v.id = $4`,
+          [w.customerId, inv(w, 1), comm.rows[0]?.id, draft.versionId],
+        );
+        await expect(owner.query("COMMIT")).rejects.toThrow(/needs its findings/);
+      } finally {
+        await owner.query("ROLLBACK").catch(() => undefined);
+      }
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  describe("eligibility", () => {
+    it("includes validated and currently authorized findings, and says why others are left out", async () => {
+      const w = await world("eligible");
+      const validated = await status(w, inv(w, 0), "ln_1", "R3");
+      const identified = await status(w, inv(w, 0), "ln_2", "R4");
+      const dropped = await status(w, inv(w, 0), "ln_1|ln_2", "R5");
+      await validate(w, validated);
+      await validate(w, dropped);
+      await drop(w, dropped);
+      await run(w, [
+        { invoiceId: inv(w, 0), statusId: validated, amount: "100.00" },
+        { invoiceId: inv(w, 0), statusId: identified, amount: "20.00", rule: "R4" },
+        { invoiceId: inv(w, 0), statusId: dropped, amount: "30.00", rule: "R5" },
+      ]);
+      const result = await basis(w, inv(w, 0));
+      expect(result.eligible).toBe(true);
+      const findings = (result.basis?.findings ?? []) as { finding_status_id: string; status: string }[];
+      expect(findings.map((f) => f.finding_status_id)).toEqual([validated]);
+      expect(result.excluded?.map((e) => e.reason).sort()).toEqual(["status_dropped", "status_identified"]);
+    });
+
+    it("includes an approved finding only while its authorization is current, and never one already sent", async () => {
+      const w = await world("authorized");
+      const approved = await status(w, inv(w, 0), "ln_1", "R3");
+      await validate(w, approved);
+      const first = await run(w, [{ invoiceId: inv(w, 0), statusId: approved, amount: "100.00" }]);
+      await approve(w, approved, first);
+      const current = await basis(w, inv(w, 0));
+      const found = (current.basis?.findings ?? []) as { status: string; authorization_id: string | null }[];
+      expect(found[0]?.status).toBe("approved");
+      expect(found[0]?.authorization_id).toMatch(/^[0-9a-f-]{36}$/);
+
+      // The next run finds a different amount: the authorization is changed, so the finding is left out.
+      await run(w, [{ invoiceId: inv(w, 0), statusId: approved, amount: "90.00" }]);
+      const changed = await basis(w, inv(w, 0));
+      expect(changed.eligible).toBe(false);
+      expect(changed.reason).toBe("no_eligible_findings");
+      expect(changed.excluded?.[0]?.reason).toBe("authorization_changed");
+
+      const sentWorld = await world("sent");
+      const sent = await status(sentWorld, inv(sentWorld, 0), "ln_1", "R3");
+      await validate(sentWorld, sent);
+      const runId = await run(sentWorld, [{ invoiceId: inv(sentWorld, 0), statusId: sent, amount: "100.00" }]);
+      await approve(sentWorld, sent, runId);
+      await disputeFromSendGate(sqlOf(app), { delivery: TEST_DELIVERY, customerId: sentWorld.customerId, findingStatusId: sent, actor: "Ada", sub: ADA.sub });
+      await run(sentWorld, [{ invoiceId: inv(sentWorld, 0), statusId: sent, amount: "100.00" }]);
+      const afterSend = await basis(sentWorld, inv(sentWorld, 0));
+      expect(afterSend.eligible).toBe(false);
+      expect(afterSend.excluded?.[0]?.reason).toBe("already_sent");
+    });
+
+    it("uses the latest finished run only: unpublished, failed and stale runs leave no draft", async () => {
+      const w = await world("runs");
+      const statusId = await status(w, inv(w, 0), "ln_1");
+      await validate(w, statusId);
+      await run(w, [{ invoiceId: inv(w, 0), statusId, amount: "100.00" }]);
+      expect((await basis(w, inv(w, 0))).eligible).toBe(true);
+
+      await run(w, [{ invoiceId: inv(w, 0), statusId, amount: "100.00" }], { publish: false });
+      expect((await basis(w, inv(w, 0))).reason).toBe("checks_not_published");
+
+      await publish(w);
+      expect((await basis(w, inv(w, 0))).eligible).toBe(true);
+      await owner.query(
+        `INSERT INTO "ProcessingRun" (customer_id, kind, finished_at, page_records)
+         VALUES ($1, 'rules', clock_timestamp(), '{"failed":true,"message":"An input was not stored."}'::jsonb)`,
+        [w.customerId],
+      );
+      expect((await basis(w, inv(w, 0))).reason).toBe("checks_failed");
+
+      await run(w, [{ invoiceId: inv(w, 0), statusId, amount: "100.00" }]);
+      expect((await basis(w, inv(w, 0))).eligible).toBe(true);
+      // Any review change for the customer moves eligibility_revision: every draft for it is stale.
+      await owner.query(`UPDATE "Customer" SET eligibility_revision = eligibility_revision + 1 WHERE id = $1`, [w.customerId]);
+      expect((await basis(w, inv(w, 0))).reason).toBe("checks_stale");
+    });
+
+    it("shows a stored version as stale, never current, while the checks wait for the next publish", async () => {
+      const w = await world("waiting");
+      const draft = await storedDraft(w);
+      expect((await draftStatus(w, inv(w, 0))).state).toBe("available");
+      // Known limitation (D3): any review change for the customer stales every draft for it until the next publish.
+      await owner.query(`UPDATE "Customer" SET eligibility_revision = eligibility_revision + 1 WHERE id = $1`, [w.customerId]);
+      expect(await draftStatus(w, inv(w, 0))).toMatchObject({ state: "stale", reason: "checks_stale", version_id: draft.versionId });
+      await run(w, [{ invoiceId: inv(w, 0), statusId: draft.statusId, amount: "100.00" }], { publish: false });
+      expect(await draftStatus(w, inv(w, 0))).toMatchObject({ state: "stale", reason: "checks_not_published", version_id: draft.versionId });
+      await publish(w);
+      expect(await draftStatus(w, inv(w, 0))).toMatchObject({ state: "stale", reason: "inputs_changed", version_id: draft.versionId });
+    });
+
+    it("leaves out do-not-pursue, reissued, replaced, set-aside and non-carrier invoices", async () => {
+      const w = await world("excluded", ["USD", "USD", "USD", "USD"]);
+      const ids = await Promise.all(w.invoices.map((invoiceId) => status(w, invoiceId, "ln_1")));
+      for (const id of ids) await validate(w, id);
+      await run(
+        w,
+        w.invoices.map((invoiceId, index) => ({ invoiceId, statusId: required(ids[index]), amount: "100.00" })),
+        { doNotPursue: [inv(w, 1)], superseded: { [inv(w, 2)]: "SL-NEW" } },
+      );
+      expect((await basis(w, inv(w, 0))).eligible).toBe(true);
+      expect((await basis(w, inv(w, 1))).reason).toBe("do_not_pursue");
+      expect((await basis(w, inv(w, 2))).reason).toBe("superseded_by_reissue");
+
+      await asReplica(async () => {
+        const runId = randomUUID();
+        await owner.query(
+          // Replica mode skips the foreign keys, so the run and replacement rows need not exist; only "replaced" matters here.
+          `INSERT INTO "InvoiceReread" (customer_id, invoice_id, document_id, run_id, queued_by, outcome, finished_at, replacement_invoice_id)
+           SELECT customer_id, id, document_id, $2, 'test', 'replaced', now(), $3 FROM "Invoice" WHERE id = $1`,
+          [inv(w, 3), runId, randomUUID()],
+        );
+      });
+      expect((await basis(w, inv(w, 3))).reason).toBe("invoice_replaced");
+      await asReplica(async () => {
+        await owner.query(
+          `INSERT INTO "InvoiceSetAside" (customer_id, invoice_id, reason, set_by_sub, set_by_name, set_event_id)
+           SELECT customer_id, id, 'Pages are cut off', 'sub', 'Ada', gen_random_uuid() FROM "Invoice" WHERE id = $1`,
+          [inv(w, 0)],
+        );
+      });
+      expect((await basis(w, inv(w, 0))).reason).toBe("invoice_set_aside");
+
+      const terminal = await world("terminal", ["USD"], "terminal");
+      const t = await status(terminal, inv(terminal, 0), "ln_1");
+      await validate(terminal, t);
+      await run(terminal, [{ invoiceId: inv(terminal, 0), statusId: t, amount: "100.00" }]);
+      expect((await basis(terminal, inv(terminal, 0))).reason).toBe("not_a_carrier_invoice");
+
+      const nvocc = await world("nvocc", ["USD"], "nvocc");
+      const n = await status(nvocc, inv(nvocc, 0), "ln_1");
+      await validate(nvocc, n);
+      await run(nvocc, [{ invoiceId: inv(nvocc, 0), statusId: n, amount: "100.00" }]);
+      expect((await basis(nvocc, inv(nvocc, 0))).eligible).toBe(true);
+    });
+
+    it("leaves out an expired finding and keeps only the run's chosen convention", async () => {
+      const w = await world("convention");
+      const statusId = await status(w, inv(w, 0), "ln_1");
+      const expired = await status(w, inv(w, 0), "ln_2", "R4");
+      await validate(w, statusId);
+      await validate(w, expired);
+      await run(w, [
+        { invoiceId: inv(w, 0), statusId, amount: "100.00", convention: "day0" },
+        { invoiceId: inv(w, 0), statusId, amount: "100.00", convention: "day1" },
+        { invoiceId: inv(w, 0), statusId: expired, amount: "10.00", rule: "R4", timeLimit: "expired" },
+      ], { policy: true } as RunOptions);
+      const result = await basis(w, inv(w, 0));
+      const findings = (result.basis?.findings ?? []) as { finding_status_id: string }[];
+      expect(findings.map((f) => f.finding_status_id)).toEqual([statusId]);
+      expect(result.excluded?.map((e) => e.reason)).toEqual(["not_counted"]);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  describe("store", () => {
+    it("writes one consolidated version with its findings, evidence and attachments, and is idempotent", async () => {
+      const w = await world("store");
+      const a = await status(w, inv(w, 0), "ln_1", "R3");
+      const b = await status(w, inv(w, 0), "ln_2", "R4");
+      await validate(w, a);
+      await validate(w, b);
+      await run(w, [
+        { invoiceId: inv(w, 0), statusId: a, amount: "100.00" },
+        { invoiceId: inv(w, 0), statusId: b, amount: "20.00", rule: "R4" },
+      ]);
+      const current = await basis(w, inv(w, 0));
+      const payload = await payloadFor(w, inv(w, 0), current, { original: "100.00", requested: "100.00" });
+      const created = await store(w, inv(w, 0), required(current.sha256), payload);
+      expect(created.outcome).toBe("created");
+      expect(created.version_number).toBe(1);
+      const rows = await owner.query<{ n: number }>(
+        `SELECT (SELECT count(*) FROM "DisputeDraftFinding" WHERE version_id = $1)::int
+              + 100 * (SELECT count(*) FROM "DisputeDraftEvidence" WHERE version_id = $1)::int
+              + 10000 * (SELECT count(*) FROM "DisputeDraftAttachment" WHERE version_id = $1)::int AS n`,
+        [created.version_id],
+      );
+      // Two findings, each with its page and line, plus the total_due element; one invoice attachment.
+      expect(rows.rows[0]?.n).toBe(2 + 100 * 5 + 10000 * 1);
+      const version = await owner.query<{ original_amounts: string[]; reasons: string[]; channel: string; currency: string }>(
+        `SELECT array_agg(f.original_amount::text ORDER BY f.position) AS original_amounts, v.change_reasons AS reasons,
+                v.channel, v.requested_currency AS currency
+         FROM "DisputeDraftVersion" v JOIN "DisputeDraftFinding" f ON f.version_id = v.id WHERE v.id = $1 GROUP BY v.id`,
+        [created.version_id],
+      );
+      // Positions follow the basis order (by finding status id), so compare the amounts as a set.
+      expect([...(version.rows[0]?.original_amounts ?? [])].sort()).toEqual(["100.00", "20.00"]);
+      expect(version.rows[0]?.reasons).toEqual(["first_version"]);
+      expect(version.rows[0]?.channel).toBe("unknown");
+      expect(version.rows[0]?.currency).toBe("USD");
+      expect((await draftStatus(w, inv(w, 0))).state).toBe("available");
+
+      // Retries and repeated publications with identical inputs write nothing new.
+      expect((await store(w, inv(w, 0), required(current.sha256), payload)).outcome).toBe("unchanged");
+      expect((await store(w, inv(w, 0), required(current.sha256), payload, "reconcile")).outcome).toBe("unchanged");
+      expect(await countVersions(inv(w, 0))).toBe(1);
+      expect((await store(w, inv(w, 0), "0".repeat(64), payload)).outcome).toBe("inputs_changed");
+    });
+
+    it("lets two concurrent stores create exactly one version", async () => {
+      const w = await world("race");
+      const statusId = await status(w, inv(w, 0), "ln_1");
+      await validate(w, statusId);
+      await run(w, [{ invoiceId: inv(w, 0), statusId, amount: "100.00" }]);
+      const current = await basis(w, inv(w, 0));
+      const payload = await payloadFor(w, inv(w, 0), current, { original: "100.00", requested: "100.00" });
+      const clients = await Promise.all([0, 1, 2].map(async () => {
+        const client = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
+        await client.connect();
+        return client;
+      }));
+      const results = await Promise.all(clients.map((client) => storeWith(client, w, inv(w, 0), required(current.sha256), payload)));
+      await Promise.all(clients.map((client) => client.end()));
+      expect(results.map((r) => r.outcome).sort()).toEqual(["created", "unchanged", "unchanged"]);
+      expect(await countVersions(inv(w, 0))).toBe(1);
+    });
+
+    it("refuses a draft that leaves out, adds or repeats a finding", async () => {
+      const w = await world("findings");
+      const a = await status(w, inv(w, 0), "ln_1");
+      const b = await status(w, inv(w, 0), "ln_2", "R4");
+      await validate(w, a);
+      await validate(w, b);
+      await run(w, [
+        { invoiceId: inv(w, 0), statusId: a, amount: "100.00" },
+        { invoiceId: inv(w, 0), statusId: b, amount: "20.00", rule: "R4" },
+      ]);
+      const current = await basis(w, inv(w, 0));
+      const payload = await payloadFor(w, inv(w, 0), current, { original: "100.00", requested: "100.00" });
+      const findings = payload.findings as { finding_status_id: string; position: number }[];
+      await expect(store(w, inv(w, 0), required(current.sha256), { ...payload, findings: findings.slice(0, 1), evidence: [], attachments: [] })).rejects.toThrow(
+        /every eligible finding/,
+      );
+      await expect(
+        store(w, inv(w, 0), required(current.sha256), { ...payload, findings: [required(findings[0]), required(findings[0])] }),
+      ).rejects.toThrow(/not eligible|appears once/);
+      const other = await world("findings_other");
+      const foreign = await status(other, inv(other, 0), "ln_1");
+      await validate(other, foreign);
+      await run(other, [{ invoiceId: inv(other, 0), statusId: foreign, amount: "100.00" }]);
+      const foreignFinding = await findingOf(foreign);
+      await expect(
+        store(w, inv(w, 0), required(current.sha256), {
+          ...payload,
+          findings: [required(findings[0]), { finding_status_id: foreign, finding_id: foreignFinding, position: 2, facts: {} }],
+          evidence: [],
+          attachments: [],
+        }),
+      ).rejects.toThrow(/not eligible/);
+      expect(await countVersions(inv(w, 0))).toBe(0);
+    });
+
+    it("refuses evidence and attachments from another customer, a wrong hash, a changed line or a wrong contract version", async () => {
+      const w = await world("evidence");
+      const contract = await contractVersion(w);
+      const statusId = await status(w, inv(w, 0), "ln_1");
+      await validate(w, statusId);
+      await run(w, [{ invoiceId: inv(w, 0), statusId, amount: "100.00", contractVersionId: contract.versionId }]);
+      const current = await basis(w, inv(w, 0));
+      const payload = await payloadFor(w, inv(w, 0), current, { original: "100.00", requested: "100.00" });
+      const doc = await documentOf(inv(w, 0));
+      const other = await world("evidence_other");
+      const otherDoc = await documentOf(inv(other, 0));
+      const otherContract = await contractVersion(w);
+      const sha = required(current.sha256);
+      const evidence = payload.evidence as Record<string, unknown>[];
+
+      await expect(store(w, inv(w, 0), sha, { ...payload, evidence: [{ ...evidence[0], document_id: otherDoc.id, document_sha256: otherDoc.sha256 }] })).rejects.toThrow(
+        /violates foreign key/,
+      );
+      await expect(store(w, inv(w, 0), sha, { ...payload, evidence: [{ ...evidence[0], document_sha256: "f".repeat(64) }] })).rejects.toThrow(
+        /violates foreign key/,
+      );
+      await expect(
+        store(w, inv(w, 0), sha, { ...payload, evidence: [{ ...evidence[1], line_since_revision: "99" }] }),
+      ).rejects.toThrow(/charge line changed/);
+      await expect(
+        store(w, inv(w, 0), sha, { ...payload, evidence: [{ finding_status_id: statusId, kind: "related_invoice", source_invoice_id: inv(other, 0), document_id: otherDoc.id, document_sha256: otherDoc.sha256 }] }),
+      ).rejects.toThrow(/evidence invoice was not found/);
+      await expect(
+        store(w, inv(w, 0), sha, {
+          ...payload,
+          evidence: [{ finding_status_id: statusId, kind: "contract_term", contract_version_id: otherContract.versionId, contract_term_id: otherContract.termId, source_section: "4.2" }],
+        }),
+      ).rejects.toThrow(/not the one the finding used/);
+      await expect(
+        store(w, inv(w, 0), sha, {
+          ...payload,
+          evidence: [{ finding_status_id: statusId, kind: "contract_term", contract_version_id: contract.versionId, contract_term_id: otherContract.termId, source_section: "4.2" }],
+        }),
+      ).rejects.toThrow(/violates foreign key/);
+      await expect(
+        store(w, inv(w, 0), sha, { ...payload, attachments: [{ source_invoice_id: inv(w, 0), document_id: doc.id, document_sha256: doc.sha256, role: "invoice", suggested: true, reason: "disputed_invoice", finding_status_ids: [randomUUID()] }] }),
+      ).rejects.toThrow(/violates foreign key/);
+      expect(await countVersions(inv(w, 0))).toBe(0);
+
+      const ok = await store(w, inv(w, 0), sha, {
+        ...payload,
+        evidence: [...evidence, { finding_status_id: statusId, kind: "contract_term", contract_version_id: contract.versionId, contract_term_id: contract.termId, source_section: "4.2", source_page: 3 }],
+      });
+      expect(ok.outcome).toBe("created");
+    });
+
+    it("never stores a related invoice as a suggested attachment, and only lists one that is evidence", async () => {
+      const w = await world("related", ["USD", "USD"]);
+      const statusId = await status(w, inv(w, 1), "ln_1", "R5");
+      await validate(w, statusId);
+      await run(w, [{ invoiceId: inv(w, 1), statusId, amount: "100.00", rule: "R5" }]);
+      const current = await basis(w, inv(w, 1));
+      const payload = await payloadFor(w, inv(w, 1), current, { original: "100.00", requested: "100.00" });
+      const earlier = await documentOf(inv(w, 0));
+      const related = { source_invoice_id: inv(w, 0), document_id: earlier.id, document_sha256: earlier.sha256, role: "related_invoice", reason: "may_disclose_other_charges", finding_status_ids: [statusId] };
+      const relatedEvidence = { finding_status_id: statusId, kind: "related_invoice", source_invoice_id: inv(w, 0), document_id: earlier.id, document_sha256: earlier.sha256 };
+      const sha = required(current.sha256);
+      await expect(store(w, inv(w, 1), sha, { ...payload, attachments: [...(payload.attachments as unknown[]), { ...related, suggested: false }] })).rejects.toThrow(
+        /only when it is evidence/,
+      );
+      await expect(
+        store(w, inv(w, 1), sha, { ...payload, evidence: [...(payload.evidence as unknown[]), relatedEvidence], attachments: [{ ...related, suggested: true }] }),
+      ).rejects.toThrow(/role_check/);
+      const ok = await store(w, inv(w, 1), sha, {
+        ...payload,
+        evidence: [...(payload.evidence as unknown[]), relatedEvidence],
+        attachments: [...(payload.attachments as unknown[]), { ...related, suggested: false }],
+      });
+      expect(ok.outcome).toBe("created");
+      const suggested = await owner.query<{ role: string; suggested: boolean }>(
+        `SELECT role, suggested FROM "DisputeDraftAttachment" WHERE version_id = $1 ORDER BY role`,
+        [ok.version_id],
+      );
+      expect(suggested.rows).toEqual([
+        { role: "invoice", suggested: true },
+        { role: "related_invoice", suggested: false },
+      ]);
+    });
+
+    it("keeps money states honest: whole-invoice, manual, currency and ceilings", async () => {
+      const w = await world("money");
+      const r1 = await status(w, inv(w, 0), "ln_1|ln_2", "R1");
+      await validate(w, r1);
+      await run(w, [{ invoiceId: inv(w, 0), statusId: r1, amount: "1000.00", rule: "R1" }], { disputable: "1000.00" });
+      let current = await basis(w, inv(w, 0));
+      let payload = await payloadFor(w, inv(w, 0), current, { original: "1000.00", requested: "1000.00" });
+      // R1 alone requests no dollars.
+      await expect(store(w, inv(w, 0), required(current.sha256), payload)).rejects.toThrow(/cannot be established/);
+      payload = { ...payload, requested_amount: null, amount_state: "not_established", amount_reason: "manual_finding_not_combined" };
+      await expect(store(w, inv(w, 0), required(current.sha256), payload)).rejects.toThrow(/reason does not match/);
+      const r1Only = await store(w, inv(w, 0), required(current.sha256), { ...payload, amount_reason: "whole_invoice_only" });
+      expect(r1Only.outcome).toBe("created");
+      const kept = await owner.query<{ original_amount: string; requested_amount: string | null; original_total: string }>(
+        `SELECT f.original_amount::text, v.requested_amount::text, v.original_total::text
+         FROM "DisputeDraftVersion" v JOIN "DisputeDraftFinding" f ON f.version_id = v.id WHERE v.id = $1`,
+        [r1Only.version_id],
+      );
+      expect(kept.rows[0]).toEqual({ original_amount: "1000.00", requested_amount: null, original_total: "1000.00" });
+
+      const m = await world("manual");
+      const manual = await status(m, inv(m, 0), "ln_1", "manual");
+      const r3 = await status(m, inv(m, 0), "ln_2", "R3");
+      await validate(m, manual);
+      await validate(m, r3);
+      await run(m, [
+        { invoiceId: inv(m, 0), statusId: manual, amount: "50.00", rule: "manual" },
+        { invoiceId: inv(m, 0), statusId: r3, amount: "100.00" },
+      ], { disputable: "100.00" });
+      current = await basis(m, inv(m, 0));
+      payload = await payloadFor(m, inv(m, 0), current, { original: "100.00", requested: "100.00" });
+      await expect(store(m, inv(m, 0), required(current.sha256), payload)).rejects.toThrow(/leaves out a manual finding/);
+      await expect(store(m, inv(m, 0), required(current.sha256), { ...payload, original_total_state: "excludes_manual" })).rejects.toThrow(
+        /cannot be established|amount_check/,
+      );
+      const manualOk = await store(m, inv(m, 0), required(current.sha256), {
+        ...payload,
+        original_total_state: "excludes_manual",
+        requested_amount: null,
+        amount_state: "not_established",
+        amount_reason: "manual_finding_not_combined",
+      });
+      expect(manualOk.outcome).toBe("created");
+
+      const c = await world("ceiling");
+      const big = await status(c, inv(c, 0), "ln_1", "R3");
+      await validate(c, big);
+      await run(c, [{ invoiceId: inv(c, 0), statusId: big, amount: "100.00" }], { disputable: "100.00" });
+      current = await basis(c, inv(c, 0));
+      payload = await payloadFor(c, inv(c, 0), current, { original: "100.00", requested: "150.00" });
+      await expect(store(c, inv(c, 0), required(current.sha256), payload)).rejects.toThrow(/amount_check|above what the checks found/);
+      payload = await payloadFor(c, inv(c, 0), current, { original: "120.00", requested: "100.00" });
+      await expect(store(c, inv(c, 0), required(current.sha256), payload)).rejects.toThrow(/above what the checks found/);
+
+      const x = await world("currency");
+      const eur = await status(x, inv(x, 0), "ln_1", "R3");
+      await validate(x, eur);
+      await run(x, [{ invoiceId: inv(x, 0), statusId: eur, amount: "100.00", currency: "EUR" }], { disputable: "100.00" });
+      current = await basis(x, inv(x, 0));
+      payload = await payloadFor(x, inv(x, 0), current, { original: "100.00", requested: "100.00" });
+      await expect(store(x, inv(x, 0), required(current.sha256), payload)).rejects.toThrow(/another currency/);
+      const mixed = await store(x, inv(x, 0), required(current.sha256), {
+        ...payload,
+        original_total: null,
+        original_total_state: "not_calculable",
+        requested_amount: null,
+        amount_state: "not_established",
+        amount_reason: "currency_mismatch",
+      });
+      expect(mixed.outcome).toBe("created");
+    });
+
+    it("reads the printed total only from the canonical stored value, whatever the invoice printed", async () => {
+      // The review layer stores parseMoney(text).toFixed(2) as the value; SQL reads that and never the text.
+      for (const [index, printed] of ["$2,050.00", "USD 2,050.00", "2050", "2,050", "2050.00 USD"].entries()) {
+        const parsed = parseMoney(printed);
+        if ("status" in parsed) throw new Error(`fixture does not parse: ${printed}`);
+        const w = await world(`printed_${index}`);
+        const statusId = await status(w, inv(w, 0), "ln_1");
+        await validate(w, statusId);
+        await setElement(inv(w, 0), "total_due", printed, parsed.amount.toFixed(2));
+        await run(w, [{ invoiceId: inv(w, 0), statusId, amount: "100.00" }], { disputable: "2100.00" });
+        const current = await basis(w, inv(w, 0));
+        const sha = required(current.sha256);
+        // The printed total is 2,050.00 in every format: 2,060.00 is above it, 100.00 is not.
+        const above = await payloadFor(w, inv(w, 0), current, { original: "2060.00", requested: "100.00" });
+        await expect(store(w, inv(w, 0), sha, above), printed).rejects.toThrow(/above what the checks found/);
+        const ok = await store(w, inv(w, 0), sha, await payloadFor(w, inv(w, 0), current, { original: "100.00", requested: "100.00" }));
+        expect(ok.outcome, printed).toBe("created");
+      }
+
+      // A present total with no canonical value: the text is not parsed, even when it looks like a number.
+      const w = await world("printed_no_value");
+      const statusId = await status(w, inv(w, 0), "ln_1");
+      await validate(w, statusId);
+      await setElement(inv(w, 0), "total_due", "2050.00", null);
+      await run(w, [{ invoiceId: inv(w, 0), statusId, amount: "100.00" }], { disputable: "100.00" });
+      const current = await basis(w, inv(w, 0));
+      const payload = await payloadFor(w, inv(w, 0), current, { original: "100.00", requested: "100.00" });
+      await expect(store(w, inv(w, 0), required(current.sha256), payload)).rejects.toThrow(/cannot be established/);
+      const none = await store(w, inv(w, 0), required(current.sha256), {
+        ...payload,
+        requested_amount: null,
+        amount_state: "not_established",
+        amount_reason: "printed_total_not_valid",
+      });
+      expect(none.outcome).toBe("created");
+    });
+
+    it("never accepts a requested amount above the R3, R4 and R5 findings, with R1 on the same invoice", async () => {
+      const w = await world("mixed_r1_r3");
+      const r1 = await status(w, inv(w, 0), "ln_1|ln_2", "R1");
+      const r3 = await status(w, inv(w, 0), "ln_1", "R3");
+      await validate(w, r1);
+      await validate(w, r3);
+      await run(w, [
+        { invoiceId: inv(w, 0), statusId: r1, amount: "1000.00", rule: "R1" },
+        { invoiceId: inv(w, 0), statusId: r3, amount: "100.00" },
+      ], { disputable: "1000.00" });
+      const current = await basis(w, inv(w, 0));
+      const sha = required(current.sha256);
+      // 900.00 is under the run figure (1,000.00) and the printed total (2,050.00), but only R3 carries dollars.
+      for (const requested of ["900.00", "1000.00", "100.01"]) {
+        const payload = await payloadFor(w, inv(w, 0), current, { original: "1000.00", requested });
+        await expect(store(w, inv(w, 0), sha, payload), requested).rejects.toThrow(/above the findings that carry an amount/);
+      }
+      expect(await countVersions(inv(w, 0))).toBe(0);
+      const ok = await store(w, inv(w, 0), sha, await payloadFor(w, inv(w, 0), current, { original: "1000.00", requested: "100.00" }));
+      expect(ok.outcome).toBe("created");
+      const kept = await owner.query<{ requested_amount: string; original_total: string }>(
+        `SELECT requested_amount::text, original_total::text FROM "DisputeDraftVersion" WHERE id = $1`,
+        [ok.version_id],
+      );
+      expect(kept.rows[0]).toEqual({ requested_amount: "100.00", original_total: "1000.00" });
+    });
+
+    it("stores zero and unknown calculated amounts with no requested dollars, under an accurate reason", async () => {
+      const none = { requested_amount: null, amount_state: "not_established" };
+      // R3 and R5 findings of 0.00: counted() comes to 0.00. The printed total (2,050.00) is valid.
+      const z = await world("zero_amount");
+      const r3 = await status(z, inv(z, 0), "ln_1", "R3");
+      const r5 = await status(z, inv(z, 0), "ln_2", "R5");
+      await validate(z, r3);
+      await validate(z, r5);
+      await run(z, [
+        { invoiceId: inv(z, 0), statusId: r3, amount: "0.00" },
+        { invoiceId: inv(z, 0), statusId: r5, amount: "0.00", rule: "R5" },
+      ], { disputable: "0.00" });
+      let current = await basis(z, inv(z, 0));
+      let payload = { ...(await payloadFor(z, inv(z, 0), current, { original: "0.00", requested: "0.00" })), ...none };
+      // The printed total is valid, so it may not be blamed.
+      await expect(store(z, inv(z, 0), required(current.sha256), { ...payload, amount_reason: "printed_total_not_valid" })).rejects.toThrow(
+        /does not match the printed total/,
+      );
+      await expect(store(z, inv(z, 0), required(current.sha256), { ...payload, amount_reason: "whole_invoice_only" })).rejects.toThrow(/reason does not match/);
+      // Zero is never a requested amount.
+      await expect(
+        store(z, inv(z, 0), required(current.sha256), { ...payload, requested_amount: "0.00", amount_state: "established", amount_reason: null }),
+      ).rejects.toThrow(/amount_check/);
+      const zero = await store(z, inv(z, 0), required(current.sha256), { ...payload, amount_reason: "calculated_amount_zero" });
+      expect(zero.outcome).toBe("created");
+      const kept = await owner.query<{ requested_amount: string | null; amount_reason: string; original_total: string }>(
+        `SELECT requested_amount::text, amount_reason, original_total::text FROM "DisputeDraftVersion" WHERE id = $1`,
+        [zero.version_id],
+      );
+      expect(kept.rows[0]).toEqual({ requested_amount: null, amount_reason: "calculated_amount_zero", original_total: "0.00" });
+
+      // Findings carry dollars, but counted() can still come to nothing (a line with no valid printed amount).
+      // Asking for no dollars is stored; the caller says whether the result was zero or unknown.
+      const u = await world("unknown_amount");
+      const r4 = await status(u, inv(u, 0), "ln_1", "R4");
+      await validate(u, r4);
+      await run(u, [{ invoiceId: inv(u, 0), statusId: r4, amount: "100.00", rule: "R4" }], { disputable: "100.00" });
+      current = await basis(u, inv(u, 0));
+      payload = { ...(await payloadFor(u, inv(u, 0), current, { original: "100.00", requested: "100.00" })), ...none };
+      await expect(store(u, inv(u, 0), required(current.sha256), { ...payload, amount_reason: "printed_total_not_valid" })).rejects.toThrow(
+        /does not match the printed total/,
+      );
+      const unknown = await store(u, inv(u, 0), required(current.sha256), {
+        ...payload, original_total: null, original_total_state: "not_calculable", amount_reason: "calculated_amount_unknown",
+      });
+      expect(unknown.outcome).toBe("created");
+
+      // No valid printed total: that is the reason, and no other is accepted.
+      const p = await world("no_printed_total");
+      const only = await status(p, inv(p, 0), "ln_1", "R3");
+      await validate(p, only);
+      await run(p, [{ invoiceId: inv(p, 0), statusId: only, amount: "100.00" }], { disputable: "100.00" });
+      await setElement(inv(p, 0), "total_due", "$2,050.00", null);
+      current = await basis(p, inv(p, 0));
+      payload = { ...(await payloadFor(p, inv(p, 0), current, { original: "100.00", requested: "100.00" })), ...none };
+      for (const reason of ["calculated_amount_zero", "calculated_amount_unknown"]) {
+        await expect(store(p, inv(p, 0), required(current.sha256), { ...payload, amount_reason: reason }), reason).rejects.toThrow(
+          /does not match the printed total/,
+        );
+      }
+      expect((await store(p, inv(p, 0), required(current.sha256), { ...payload, amount_reason: "printed_total_not_valid" })).outcome).toBe("created");
+    });
+
+    it("refuses unresolved placeholders and a subject line break, and keeps reviewed text with brackets", async () => {
+      const w = await world("placeholders");
+      const statusId = await status(w, inv(w, 0), "ln_1");
+      await validate(w, statusId);
+      await run(w, [{ invoiceId: inv(w, 0), statusId, amount: "100.00" }]);
+      const current = await basis(w, inv(w, 0));
+      const payload = await payloadFor(w, inv(w, 0), current, { original: "100.00", requested: "100.00" });
+      const sha = required(current.sha256);
+      for (const body of ["Invoice {{invoice_number}} is disputed.", "Total }} due", "Amount ${total}", "Dear <%= carrier %>", "Lines: [object Object]"]) {
+        await expect(store(w, inv(w, 0), sha, { ...payload, body }), body).rejects.toThrow(/text_check/);
+      }
+      await expect(store(w, inv(w, 0), sha, { ...payload, subject: "Invoice {{number}}" })).rejects.toThrow(/text_check/);
+      await expect(store(w, inv(w, 0), sha, { ...payload, subject: "Invoice SL-1\nBcc: x@example.test" })).rejects.toThrow(/text_check/);
+      await expect(store(w, inv(w, 0), sha, { ...payload, subject: "Invoice SL-1\rBcc: x@example.test" })).rejects.toThrow(/text_check/);
+      await expect(store(w, inv(w, 0), sha, { ...payload, subject: "Invoice SL-1\r\nBcc: x@example.test" })).rejects.toThrow(/text_check/);
+      // Reviewed identifiers and ordinary wording may hold brackets, braces and angle brackets.
+      const kept = await store(w, inv(w, 0), sha, {
+        ...payload,
+        subject: "Invoice SL-1 [B/L EXLN1] <ref 12>: request for review",
+        body: "Container [SLLU0000048], booking {BK-77}, reference <INV 12/26>.\r\nWe ask for a review of the charges [see lines 1 and 2].",
+      });
+      expect(kept.outcome).toBe("created");
+      const text = await app.query<{ t: boolean; f: boolean }>(
+        `SELECT dispute_text_unresolved('Hello {{name}}') AS t, dispute_text_unresolved('Hello [name] {x} <y>') AS f`,
+      );
+      expect(text.rows[0]).toEqual({ t: true, f: false });
+    });
+
+    it("refuses another customer's invoice", async () => {
+      const w = await world("text");
+      const statusId = await status(w, inv(w, 0), "ln_1");
+      await validate(w, statusId);
+      await run(w, [{ invoiceId: inv(w, 0), statusId, amount: "100.00" }]);
+      const current = await basis(w, inv(w, 0));
+      const payload = await payloadFor(w, inv(w, 0), current, { original: "100.00", requested: "100.00" });
+      const other = await world("text_other");
+      await expect(
+        app.query(`SELECT store_dispute_draft_version($1, $2, $3, $4::jsonb, 'reconcile', 'test')`, [
+          other.customerId,
+          inv(w, 0),
+          current.sha256,
+          JSON.stringify(payload),
+        ]),
+      ).rejects.toThrow(/invoice was not found/);
+      const status2 = await app.query<{ s: Status }>(`SELECT dispute_draft_status($1, $2, $3) AS s`, [other.customerId, inv(w, 0), TEMPLATE]);
+      expect(status2.rows[0]?.s.state).toBe("none");
+      expect(status2.rows[0]?.s.reason).toBe("invoice_not_found");
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  describe("freshness", () => {
+    it("makes a draft stale at once when a new run is published, and never revives it", async () => {
+      const w = await world("fresh");
+      const draft = await storedDraft(w);
+      expect((await draftStatus(w, inv(w, 0))).state).toBe("available");
+
+      // A new run with the same findings: new run and finding ids, so the stored version is stale until regenerated.
+      await run(w, [{ invoiceId: inv(w, 0), statusId: draft.statusId, amount: "100.00" }]);
+      const stale = await draftStatus(w, inv(w, 0));
+      expect(stale.state).toBe("stale");
+      expect(stale.version_id).toBe(draft.versionId);
+
+      // A failed regeneration for this basis shows as failed; the old version stays unusable.
+      const current = await basis(w, inv(w, 0));
+      await app.query(`SELECT record_dispute_draft_event($1, $2, 'failed', 'facts_unavailable', 'A related invoice could not be matched.', $3, 'publish', 'system')`, [
+        w.customerId,
+        inv(w, 0),
+        current.sha256,
+      ]);
+      const failed = await draftStatus(w, inv(w, 0));
+      expect(failed.state).toBe("failed");
+      expect(failed.reason).toBe("facts_unavailable");
+
+      const regenerated = await store(w, inv(w, 0), required(current.sha256), await payloadFor(w, inv(w, 0), current, { original: "100.00", requested: "100.00" }));
+      expect(regenerated.outcome).toBe("created");
+      expect(regenerated.version_number).toBe(2);
+      const reasons = await owner.query<{ reasons: string[]; parent: string }>(
+        `SELECT change_reasons AS reasons, parent_version_id AS parent FROM "DisputeDraftVersion" WHERE id = $1`,
+        [regenerated.version_id],
+      );
+      expect(reasons.rows[0]?.parent).toBe(draft.versionId);
+      expect(reasons.rows[0]?.reasons).toContain("new_checks_published");
+      expect((await draftStatus(w, inv(w, 0))).state).toBe("available");
+    });
+
+    it("goes stale on a finding change, an invoice correction, a reapproval and a dropped finding, and none when nothing is left", async () => {
+      const w = await world("changes");
+      const draft = await storedDraft(w);
+      const second = await status(w, inv(w, 0), "ln_2", "R4");
+      await validate(w, second);
+      expect((await draftStatus(w, inv(w, 0))).state).toBe("available");
+      // The new finding is in no published run yet: the draft is unchanged.
+      await run(w, [
+        { invoiceId: inv(w, 0), statusId: draft.statusId, amount: "100.00" },
+        { invoiceId: inv(w, 0), statusId: second, amount: "20.00", rule: "R4" },
+      ]);
+      expect((await draftStatus(w, inv(w, 0))).state).toBe("stale");
+      const current = await basis(w, inv(w, 0));
+      expect(((current.basis?.findings ?? []) as unknown[]).length).toBe(2);
+      const added = await store(w, inv(w, 0), required(current.sha256), await payloadFor(w, inv(w, 0), current, { original: "120.00", requested: "120.00" }));
+      const reasons = await owner.query<{ reasons: string[] }>(`SELECT change_reasons AS reasons FROM "DisputeDraftVersion" WHERE id = $1`, [added.version_id]);
+      expect(reasons.rows[0]?.reasons).toEqual(expect.arrayContaining(["findings_added", "new_checks_published"]));
+
+      // A correction moves the review revision: the invoice is no longer approved, so there is no current draft.
+      await asReplica(async () => {
+        await owner.query(`UPDATE "Invoice" SET review_revision = review_revision + 1 WHERE id = $1`, [inv(w, 0)]);
+      });
+      const corrected = await draftStatus(w, inv(w, 0));
+      expect(corrected.state).toBe("none");
+      expect(corrected.reason).toBe("invoice_not_approved");
+      expect(corrected.version_id).toBe(added.version_id);
+
+      const d = await world("dropped");
+      const one = await storedDraft(d);
+      await drop(d, one.statusId);
+      // The dropped finding leaves the basis at once, before any new run: nothing stays current.
+      const afterDrop = await draftStatus(d, inv(d, 0));
+      expect(afterDrop).toMatchObject({ state: "none", reason: "no_eligible_findings", version_id: one.versionId });
+      await run(d, [{ invoiceId: inv(d, 0), statusId: one.statusId, amount: "100.00" }]);
+      const none = await draftStatus(d, inv(d, 0));
+      expect(none.state).toBe("none");
+      expect(none.reason).toBe("no_eligible_findings");
+      const withdrawn = await app.query<{ id: string }>(
+        `SELECT record_dispute_draft_event($1, $2, 'withdrawn', 'no_eligible_findings', NULL, NULL, 'publish', 'system') AS id`,
+        [d.customerId, inv(d, 0)],
+      );
+      const again = await app.query<{ id: string }>(
+        `SELECT record_dispute_draft_event($1, $2, 'withdrawn', 'no_eligible_findings', NULL, NULL, 'reconcile', 'system') AS id`,
+        [d.customerId, inv(d, 0)],
+      );
+      expect(again.rows[0]?.id).toBe(withdrawn.rows[0]?.id);
+      await expect(
+        app.query(`SELECT record_dispute_draft_event($1, $2, 'withdrawn', 'x', NULL, NULL, 'publish', 'system')`, [w.customerId, inv(w, 1)]),
+      ).resolves.toBeTruthy();
+    });
+
+    it("treats a version from another template as stale at once, with no regeneration", async () => {
+      const w = await world("template");
+      const draft = await storedDraft(w);
+      expect(await draftStatus(w, inv(w, 0))).toMatchObject({ state: "available", version_id: draft.versionId });
+      // The app is deployed with a corrected template: the same stored version is no longer current.
+      expect(await draftStatus(w, inv(w, 0), "dispute-email-v2")).toMatchObject({
+        state: "stale", reason: "template_changed", version_id: draft.versionId,
+      });
+      expect(await countVersions(inv(w, 0))).toBe(1);
+      // Regenerating with the new template writes version 2, which is then the current one for that template only.
+      const current = await basis(w, inv(w, 0));
+      const payload = { ...(await payloadFor(w, inv(w, 0), current, { original: "100.00", requested: "100.00" })), template_version: "dispute-email-v2" };
+      const next = await store(w, inv(w, 0), required(current.sha256), payload);
+      expect(next).toMatchObject({ outcome: "created", version_number: 2 });
+      expect(await draftStatus(w, inv(w, 0), "dispute-email-v2")).toMatchObject({ state: "available", version_id: next.version_id });
+      expect(await draftStatus(w, inv(w, 0))).toMatchObject({ state: "stale", reason: "template_changed" });
+      // A status cannot be read without naming the template, and the old two-argument form is gone.
+      await expect(draftStatus(w, inv(w, 0), null)).rejects.toThrow(/needs the template version/);
+      await expect(draftStatus(w, inv(w, 0), "Not A Version")).rejects.toThrow(/needs the template version/);
+      await expect(app.query(`SELECT dispute_draft_status($1, $2)`, [w.customerId, inv(w, 0)])).rejects.toThrow(/does not exist/);
+    });
+
+    it("does not change when the staff preview reads it", async () => {
+      const w = await world("reads");
+      await storedDraft(w);
+      const before = await snapshot();
+      for (let i = 0; i < 3; i += 1) {
+        await draftStatus(w, inv(w, 0));
+        await basis(w, inv(w, 0));
+        await readDisputeContacts(sqlOf(app), w.customerId);
+      }
+      expect(await snapshot()).toEqual(before);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  describe("contacts", () => {
+    it("prefers a reviewed invoice email, then one directory destination, and never picks a limited-scope row", async () => {
+      const w = await world("contacts");
+      const biller = await billerOf(w, "sample_line");
+      const statusId = await status(w, inv(w, 0), "ln_1");
+      await validate(w, statusId);
+      await run(w, [{ invoiceId: inv(w, 0), statusId, amount: "100.00" }]);
+
+      // The invoice gives a phone number only and the directory is empty: unknown, the body can still be stored.
+      await setElement(inv(w, 0), "dispute_contact", "Call 555-0100");
+      let contact = await contactOf(w);
+      expect(contact.channel).toBe("unknown");
+      expect(contact.invoice_contact).toBe("phone_only");
+      expect(contact.notes).toEqual(["invoice_contact_phone_only", "no_contact"]);
+      const first = await storeCurrent(w);
+      expect(first.outcome).toBe("created");
+
+      // A limited-scope row is a candidate only.
+      const limited = await addDisputeContact(sqlOf(app), {
+        customerId: w.customerId, billerId: biller, replaces: null, channel: "email", email: "gulf@example-line.test",
+        portalUrl: null, scope: "limited", scopeNote: "Gulf Coast billing office only", sourceRef: "https://example-line.test/contact", staff: ADA,
+      });
+      expect(limited.ok).toBe(true);
+      contact = await contactOf(w);
+      expect(contact.channel).toBe("unknown");
+      expect(contact.candidates).toHaveLength(1);
+      expect(contact.notes).toContain("limited_scope_candidates");
+      expect((await draftStatus(w, inv(w, 0))).state).toBe("stale");
+
+      // One all-invoices destination is selected.
+      const portal = await addDisputeContact(sqlOf(app), {
+        customerId: w.customerId, billerId: biller, replaces: null, channel: "carrier_portal", email: null,
+        portalUrl: "https://portal.example-line.test/disputes", scope: "all_invoices", scopeNote: null,
+        sourceRef: "Carrier tariff rule 12", staff: ADA,
+      });
+      expect(portal.ok).toBe(true);
+      contact = await contactOf(w);
+      expect(contact.channel).toBe("carrier_portal");
+      expect(contact.recipient_email).toBeNull();
+      expect(contact.source).toBe("directory");
+      const portalVersion = await storeCurrent(w);
+      const stored = await owner.query<{ channel: string; portal_url: string; recipient_email: string | null }>(
+        `SELECT channel, portal_url, recipient_email FROM "DisputeDraftVersion" WHERE id = $1`,
+        [portalVersion.version_id],
+      );
+      expect(stored.rows[0]).toEqual({ channel: "carrier_portal", portal_url: "https://portal.example-line.test/disputes", recipient_email: null });
+
+      // Two all-invoices rows that disagree: unknown, both kept as candidates.
+      const email = await addDisputeContact(sqlOf(app), {
+        customerId: w.customerId, billerId: biller, replaces: null, channel: "email", email: "Disputes@Example-Line.test",
+        portalUrl: null, scope: "all_invoices", scopeNote: null, sourceRef: "Carrier website, contact page", staff: ADA,
+      });
+      expect(email.ok).toBe(true);
+      contact = await contactOf(w);
+      expect(contact.channel).toBe("unknown");
+      expect(contact.notes).toContain("conflicting");
+      expect(contact.candidates).toHaveLength(3);
+
+      // A reviewed email on the invoice wins; a differing directory row becomes a note.
+      await setElement(inv(w, 0), "dispute_contact", "Questions: AR-Disputes@Example-Line.test");
+      contact = await contactOf(w);
+      expect(contact).toMatchObject({ channel: "email", recipient_email: "ar-disputes@example-line.test", source: "invoice" });
+      expect(contact.notes).toContain("directory_differs");
+
+      // The stored version keeps its contact after the directory changes.
+      if (!portal.ok) throw new Error("no portal");
+      expect((await retireDisputeContact(sqlOf(app), { customerId: w.customerId, contactId: portal.id, reason: "Portal closed", staff: ADA })).ok).toBe(true);
+      const kept = await owner.query<{ channel: string }>(`SELECT channel FROM "DisputeDraftVersion" WHERE id = $1`, [portalVersion.version_id]);
+      expect(kept.rows[0]?.channel).toBe("carrier_portal");
+    });
+
+    it("refuses a replace of a row that is no longer current, keeps history, and never lets an old resolution come back", async () => {
+      const w = await world("history");
+      const biller = await billerOf(w, "sample_line");
+      const statusId = await status(w, inv(w, 0), "ln_1");
+      await validate(w, statusId);
+      await run(w, [{ invoiceId: inv(w, 0), statusId, amount: "100.00" }]);
+      const draft = await storeCurrent(w);
+      const added = await addDisputeContact(sqlOf(app), {
+        customerId: w.customerId, billerId: biller, replaces: null, channel: "email", email: "disputes@example-line.test",
+        portalUrl: null, scope: "all_invoices", scopeNote: null, sourceRef: "Carrier website", staff: ADA,
+      });
+      if (!added.ok) throw new Error("not added");
+      const replaced = await addDisputeContact(sqlOf(app), {
+        customerId: w.customerId, billerId: biller, replaces: added.id, channel: "email", email: "billing@example-line.test",
+        portalUrl: null, scope: "all_invoices", scopeNote: null, sourceRef: "Carrier email of Dec 1", staff: ADA,
+      });
+      expect(replaced.ok).toBe(true);
+      const again = await addDisputeContact(sqlOf(app), {
+        customerId: w.customerId, billerId: biller, replaces: added.id, channel: "email", email: "other@example-line.test",
+        portalUrl: null, scope: "all_invoices", scopeNote: null, sourceRef: "Carrier website", staff: ADA,
+      });
+      expect(again).toEqual({ ok: false, message: "This changed since you opened it. Reload." });
+      if (!replaced.ok) throw new Error("not replaced");
+      expect((await retireDisputeContact(sqlOf(app), { customerId: w.customerId, contactId: replaced.id, reason: "Address bounced", staff: ADA })).ok).toBe(true);
+
+      // Back to no current contact, as when the first version was stored, but the history differs: still stale.
+      const contact = await contactOf(w);
+      expect(contact.channel).toBe("unknown");
+      expect(contact.history_ids).toHaveLength(3);
+      const state = await draftStatus(w, inv(w, 0));
+      expect(state.state).toBe("stale");
+      expect(state.version_id).toBe(draft.version_id);
+
+      const view = await readDisputeContacts(sqlOf(app), w.customerId);
+      const carrier = view?.carriers.find((c) => c.billerId === biller);
+      expect(carrier?.current).toEqual([]);
+      // Newest first: the retire row, the replacement it retired, and the first row the replacement superseded.
+      expect(carrier?.history.map((h) => h.state)).toEqual(["retired", "replaced", "replaced"]);
+      expect(carrier?.history.map((h) => h.email)).toEqual(["billing@example-line.test", "billing@example-line.test", "disputes@example-line.test"]);
+      expect(carrier?.history[0]?.retireReason).toBe("Address bounced");
+
+      const other = await world("history_other");
+      const foreign = await addDisputeContact(sqlOf(app), {
+        customerId: other.customerId, billerId: biller, replaces: null, channel: "email", email: "x@example.test",
+        portalUrl: null, scope: "all_invoices", scopeNote: null, sourceRef: "Carrier website", staff: ADA,
+      });
+      expect(foreign).toEqual({ ok: false, message: "That carrier was not found for this customer." });
+    });
+
+    it("selects nothing when the invoice names several addresses or one it cannot read whole", async () => {
+      const w = await world("ambiguous");
+      const biller = await billerOf(w, "sample_line");
+      const statusId = await status(w, inv(w, 0), "ln_1");
+      await validate(w, statusId);
+      await run(w, [{ invoiceId: inv(w, 0), statusId, amount: "100.00" }]);
+      const added = await addDisputeContact(sqlOf(app), {
+        customerId: w.customerId, billerId: biller, replaces: null, channel: "email", email: "disputes@example-line.test",
+        portalUrl: null, scope: "all_invoices", scopeNote: null, sourceRef: "Carrier website", staff: ADA,
+      });
+      expect(added.ok).toBe(true);
+      // With only a phone number on the invoice, the one directory contact is used.
+      await setElement(inv(w, 0), "dispute_contact", "Call 555-0100");
+      expect(await contactOf(w)).toMatchObject({ channel: "email", source: "directory", invoice_contact: "phone_only" });
+
+      // Two addresses on the invoice: the directory must not decide. Everything stays a candidate.
+      await setElement(inv(w, 0), "dispute_contact", "Disputes: ar@example-line.test or Billing@Example-Line.test.");
+      let contact = await contactOf(w);
+      expect(contact).toMatchObject({
+        channel: "unknown", recipient_email: null, source: "none", contact_id: null,
+        invoice_contact: "ambiguous", needs_confirmation: true,
+        invoice_emails: ["ar@example-line.test", "billing@example-line.test"],
+      });
+      expect(contact.notes).toContain("invoice_contact_ambiguous");
+      expect(contact.candidates).toHaveLength(1);
+      // The body can still be stored, with no recipient.
+      const stored = await storeCurrent(w);
+      const row = await owner.query<{ channel: string; recipient_email: string | null }>(
+        `SELECT channel, recipient_email FROM "DisputeDraftVersion" WHERE id = $1`,
+        [stored.version_id],
+      );
+      expect(row.rows[0]).toEqual({ channel: "unknown", recipient_email: null });
+
+      // The same address twice is one address.
+      await setElement(inv(w, 0), "dispute_contact", "AR@example-line.test, ar@example-line.test");
+      expect(await contactOf(w)).toMatchObject({ channel: "email", recipient_email: "ar@example-line.test", source: "invoice", invoice_contact: "one_email" });
+
+      // A malformed address is never cut down to a shorter one, and never replaced by the directory.
+      for (const text of ["ar@billing@example-line.test", "é-ops@example-line.test", "Email:ar@example-line.test", "ops@example-line.test/disputes", "ar@example-line", "ar..x@example-line.test"]) {
+        await setElement(inv(w, 0), "dispute_contact", text);
+        contact = await contactOf(w);
+        expect(contact, text).toMatchObject({ channel: "unknown", source: "none", invoice_contact: "unsupported", needs_confirmation: true, invoice_emails: [] });
+      }
+      // One good address beside a malformed one is still not selected.
+      await setElement(inv(w, 0), "dispute_contact", "ar@example-line.test, ops@@example-line.test");
+      expect(await contactOf(w)).toMatchObject({ channel: "unknown", invoice_contact: "unsupported", invoice_emails: ["ar@example-line.test"] });
+    });
+
+    it("never cuts an address at an apostrophe", async () => {
+      const w = await world("apostrophe");
+      const statusId = await status(w, inv(w, 0), "ln_1");
+      await validate(w, statusId);
+      await run(w, [{ invoiceId: inv(w, 0), statusId, amount: "100.00" }]);
+      await setElement(inv(w, 0), "dispute_contact", "Disputes: o'brien@example-line.test");
+      const contact = await contactOf(w);
+      expect(contact).toMatchObject({ channel: "email", recipient_email: "o'brien@example-line.test", source: "invoice", invoice_contact: "one_email" });
+      expect(JSON.stringify(contact)).not.toContain('"brien@example-line.test"');
+      await setElement(inv(w, 0), "dispute_contact", "'o'brien@example-line.test");
+      expect(await contactOf(w)).toMatchObject({ channel: "unknown", recipient_email: null, invoice_contact: "unsupported", invoice_emails: [] });
+    });
+
+    it("falls back to the directory for a phone number only, never past the invoice's own instructions", async () => {
+      const w = await world("instructions");
+      const biller = await billerOf(w, "sample_line");
+      const statusId = await status(w, inv(w, 0), "ln_1");
+      await validate(w, statusId);
+      await run(w, [{ invoiceId: inv(w, 0), statusId, amount: "100.00" }]);
+      const added = await addDisputeContact(sqlOf(app), {
+        customerId: w.customerId, billerId: biller, replaces: null, channel: "email", email: "disputes@example-line.test",
+        portalUrl: null, scope: "all_invoices", scopeNote: null, sourceRef: "Carrier website", staff: ADA,
+      });
+      expect(added.ok).toBe(true);
+
+      for (const text of ["Call 555-0100", "Tel: +1 (212) 555-0100 ext. 22", "Phone 212.555.0100 / Fax 212.555.0101"]) {
+        await setElement(inv(w, 0), "dispute_contact", text);
+        const contact = await contactOf(w);
+        expect(contact, text).toMatchObject({
+          channel: "email", recipient_email: "disputes@example-line.test", source: "directory", invoice_contact: "phone_only",
+        });
+        expect(contact.needs_confirmation, text).toBeUndefined();
+      }
+
+      for (const text of [
+        "Submit disputes through the carrier portal only.",
+        "Disputes are accepted only at portal.example-line.test/disputes",
+        "Do not email. Call 212-555-0100.",
+        "Mail to: Example Line, PO Box 12, Newark NJ 07101",
+        "Accounts Receivable",
+        "555-0100 portal only",
+      ]) {
+        await setElement(inv(w, 0), "dispute_contact", text);
+        const contact = await contactOf(w);
+        expect(contact, text).toMatchObject({
+          channel: "unknown", recipient_email: null, portal_url: null, source: "none", contact_id: null,
+          invoice_contact: "instructions", invoice_instructions: text, needs_confirmation: true, invoice_emails: [],
+        });
+        expect(contact.notes, text).toContain("invoice_contact_instructions");
+        // The directory row is kept as a candidate, not chosen.
+        expect(contact.candidates, text).toHaveLength(1);
+      }
+      // The body is still stored, with no recipient.
+      const stored = await storeCurrent(w);
+      const row = await owner.query<{ channel: string; recipient_email: string | null; contact: { invoice_instructions: string } }>(
+        `SELECT channel, recipient_email, contact FROM "DisputeDraftVersion" WHERE id = $1`,
+        [stored.version_id],
+      );
+      expect(row.rows[0]).toMatchObject({ channel: "unknown", recipient_email: null, contact: { invoice_instructions: "555-0100 portal only" } });
+
+      const phone = await app.query<{ a: boolean; b: boolean; c: boolean; d: boolean }>(
+        `SELECT dispute_phone_only('Call 555-0100') AS a, dispute_phone_only('555-01') AS b,
+                dispute_phone_only('') AS c, dispute_phone_only('Call the portal desk 555-0100') AS d`,
+      );
+      expect(phone.rows[0]).toEqual({ a: true, b: false, c: false, d: false });
+    });
+
+    it("reads whole addresses only", async () => {
+      const cases: [string, string[], boolean][] = [
+        ["", [], false],
+        ["Call 555-0100", [], false],
+        ["ar@example-line.test", ["ar@example-line.test"], false],
+        ["Questions: <AR.Disputes+dd@Example-Line.co.uk>.", ["ar.disputes+dd@example-line.co.uk"], false],
+        ["mailto:ar@example-line.test", ["ar@example-line.test"], false],
+        ["a@x.test; b@x.test", ["a@x.test", "b@x.test"], false],
+        ["a@b@x.test", [], true],
+        ["user@-x.test", [], true],
+        ["user@x.t", [], true],
+        [".user@x.test", [], true],
+        ["user@x..test", [], true],
+        ["\u00e9-ops@x.test", [], true],
+        // An apostrophe is part of the address. It is read whole or not at all, never as brien@x.test.
+        ["o'brien@x.test", ["o'brien@x.test"], false],
+        ["Contact: O'Brien@X.test.", ["o'brien@x.test"], false],
+        ["'ar@x.test'", ["ar@x.test"], false],
+        ['"ar@x.test".', ["ar@x.test"], false],
+        ["'o'brien@x.test'", ["o'brien@x.test"], false],
+        ["'o'brien@x.test", [], true],
+        ["o'@x.test", [], true],
+        ["it's:brien@x.test", [], true],
+        ['"o"brien@x.test', [], true],
+        ['"ar"@x.test', [], true],
+        ["Disputes 'ar@x.test' or o'brien@x.test", ["ar@x.test", "o'brien@x.test"], false],
+      ];
+      for (const [text, emails, unsupported] of cases) {
+        const row = await app.query<{ r: { emails: string[]; unsupported: boolean } }>(`SELECT dispute_invoice_emails($1) AS r`, [text]);
+        expect(row.rows[0]?.r, text).toEqual({ emails, unsupported });
+      }
+    });
+
+    it("keeps contacts for ocean carriers and NVOCCs only, in the database", async () => {
+      const contactFor = (customerId: string, billerId: string) => ({
+        customerId, billerId, replaces: null, channel: "email" as const, email: "disputes@example-line.test",
+        portalUrl: null, scope: "all_invoices" as const, scopeNote: null, sourceRef: "Carrier website", staff: ADA,
+      });
+      const terminal = await world("contact_terminal", ["USD"], "terminal");
+      const terminalBiller = await billerOf(terminal, "sample_line");
+      expect(await addDisputeContact(sqlOf(app), contactFor(terminal.customerId, terminalBiller))).toEqual({
+        ok: false,
+        message: "Dispute contacts are kept for ocean carriers and NVOCCs only.",
+      });
+      // The function itself refuses, not only the app code in front of it.
+      await expect(
+        app.query(`SELECT record_carrier_dispute_contact($1, $2, NULL, 'email', 'x@example.test', NULL, 'all_invoices', NULL, 'Carrier website', 'sub-ada', 'Ada')`, [
+          terminal.customerId,
+          terminalBiller,
+        ]),
+      ).rejects.toThrow(/ocean carriers and NVOCCs only/);
+      const none = await owner.query<{ n: number }>(`SELECT count(*)::int AS n FROM "CarrierDisputeContact" WHERE customer_id = $1`, [terminal.customerId]);
+      expect(none.rows[0]?.n).toBe(0);
+      const nvocc = await world("contact_nvocc", ["USD"], "nvocc");
+      expect((await addDisputeContact(sqlOf(app), contactFor(nvocc.customerId, await billerOf(nvocc, "sample_line")))).ok).toBe(true);
+      // A trucker is refused too.
+      await asReplica(async () => {
+        await owner.query(`UPDATE "Biller" SET kind = 'trucker' WHERE id = $1`, [terminalBiller]);
+      });
+      expect((await addDisputeContact(sqlOf(app), contactFor(terminal.customerId, terminalBiller))).ok).toBe(false);
+    });
+
+    it("checks contact input", async () => {
+      const w = await world("contact_input");
+      const biller = await billerOf(w, "sample_line");
+      const base = {
+        customerId: w.customerId, billerId: biller, replaces: null, channel: "email" as const, email: "disputes@example-line.test",
+        portalUrl: null, scope: "all_invoices" as const, scopeNote: null, sourceRef: "Carrier website", staff: ADA,
+      };
+      expect(await addDisputeContact(sqlOf(app), { ...base, email: "not an email" })).toEqual({ ok: false, message: "Enter one email address.", field: "destination" });
+      expect(await addDisputeContact(sqlOf(app), { ...base, channel: "carrier_portal", email: null, portalUrl: "http://plain.example.test" })).toEqual({
+        ok: false,
+        message: "Enter a portal address that starts with https://.",
+        field: "destination",
+      });
+      expect(await addDisputeContact(sqlOf(app), { ...base, scope: "limited" })).toEqual({
+        ok: false,
+        message: "Say where this contact applies.",
+        field: "scopeNote",
+      });
+      expect(await addDisputeContact(sqlOf(app), { ...base, sourceRef: " " })).toEqual({ ok: false, message: "Say where this contact came from.", field: "sourceRef" });
+      expect((await addDisputeContact(sqlOf(app), base)).ok).toBe(true);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  describe("existing workflows", () => {
+    it("publishes, validates, approves and sends as before with drafts stored", async () => {
+      const w = await world("existing");
+      const draft = await storedDraft(w);
+      const runId = await run(w, [{ invoiceId: inv(w, 0), statusId: draft.statusId, amount: "100.00" }]);
+      await approve(w, draft.statusId, runId);
+      await disputeFromSendGate(sqlOf(app), { delivery: TEST_DELIVERY, customerId: w.customerId, findingStatusId: draft.statusId, actor: "Ada", sub: ADA.sub });
+      const row = await owner.query<{ status: string }>(`SELECT status FROM "FindingStatus" WHERE id = $1`, [draft.statusId]);
+      expect(row.rows[0]?.status).toBe("disputed");
+      const after = await draftStatus(w, inv(w, 0));
+      expect(after.state).toBe("none");
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+
+  async function world(name: string, currencies: string[] = ["USD", "USD"], kind = "ocean_carrier"): Promise<World> {
+    seq += 1;
+    const configId = `dispute_${seq}`;
+    const customer = await owner.query<{ id: string }>(
+      `INSERT INTO "Customer" (config_id, display_name) VALUES ($1, $2) RETURNING id`,
+      [configId, `Dispute ${name}`],
+    );
+    const customerId = required(customer.rows[0]?.id);
+    const settings = await insertSettingsVersion(sqlOf(app), { customerId, yaml: settingsYaml(configId, kind), actor: "Ada" });
+    if (!settings.ok) throw new Error(JSON.stringify(settings.problems));
+    const invoices: string[] = [];
+    for (const currency of currencies) {
+      const hash = (randomUUID().replace(/-/g, "") + randomUUID().replace(/-/g, "")).slice(0, 64);
+      const document = await owner.query<{ id: string }>(
+        `INSERT INTO "Document" (customer_id, sha256, byte_size) VALUES ($1, $2, 32) RETURNING id`,
+        [customerId, hash],
+      );
+      const invoiceId = await storeReady(app, { customerId, documentId: required(document.rows[0]?.id) }, currency);
+      await app.query(`SELECT acknowledge_invoice_page($1::uuid, $2::uuid, $3, 1)`, [customerId, invoiceId, ADA.sub]);
+      expect(
+        await recordBillingParty(sqlOf(app), {
+          invoiceId,
+          expectedRevision: Number(await revision(invoiceId)),
+          partyId: "sample_line",
+          actor: ADA.name,
+          reviewerSub: ADA.sub,
+          at: new Date().toISOString(),
+          backfill: false,
+        }),
+      ).toEqual({ ok: true });
+      expect(
+        await recordApproval(sqlOf(app), {
+          invoiceId,
+          reviewer: ADA,
+          expectedRevision: Number(await revision(invoiceId)),
+          partyId: "sample_line",
+          settingsVersion: settings.version,
+        }),
+      ).toEqual({ ok: true });
+      invoices.push(invoiceId);
+    }
+    return { customerId, configId, invoices };
+  }
+
+  async function status(w: World, invoiceId: string | undefined, lineKey: string, rule = "R3"): Promise<string> {
+    return linkFinding(sqlOf(app), {
+      customerId: w.customerId,
+      invoiceId: required(invoiceId),
+      rule,
+      ground: rule === "R1" ? "missing_information" : rule === "R5" ? "duplicate_charge" : "billing_error",
+      lineIds: lineKey.split("|"),
+      evidence: [],
+    });
+  }
+
+  /** A fresh rules run listing every approved invoice, with these findings. Published unless told otherwise. */
+  async function run(w: World, seeds: Seed[], options: RunOptions & { policy?: boolean } = {}): Promise<string> {
+    const approved = await owner.query<{ id: string; review_revision: string }>(
+      `SELECT id, review_revision::text AS review_revision FROM "Invoice"
+       WHERE customer_id = $1 AND invoice_is_approved(customer_id, id) ORDER BY id`,
+      [w.customerId],
+    );
+    const items = approved.rows.map((row) => ({
+      invoice_id: row.id,
+      disputable: options.disputable ?? "2050.00",
+      do_not_pursue: (options.doNotPursue ?? []).includes(row.id),
+      superseded_by: options.superseded?.[row.id] ?? "",
+    }));
+    const customer = await owner.query<{ value: string; version: string }>(
+      `SELECT c.eligibility_revision::text AS value,
+              (SELECT max(v.version)::text FROM "CustomerConfigVersion" v WHERE v.customer_id = c.id) AS version
+       FROM "Customer" c WHERE c.id = $1`,
+      [w.customerId],
+    );
+    const inserted = await owner.query<{ id: string }>(
+      `INSERT INTO "ProcessingRun" (customer_id, kind, started_at, finished_at, page_records)
+       VALUES ($1, 'rules', clock_timestamp(), clock_timestamp(), $2::jsonb) RETURNING id`,
+      [
+        w.customerId,
+        JSON.stringify({
+          failed: false,
+          money_policy: "money-v1",
+          review_policy: "review-v1",
+          settings_version: Number(customer.rows[0]?.version),
+          ...(options.policy === true ? { time_limit_policy: "time-limits-v1" } : {}),
+          eligibility_revision: customer.rows[0]?.value,
+          inputs_loaded_at: new Date().toISOString(),
+          invoice_ids: approved.rows.map((row) => row.id),
+          invoice_revisions: Object.fromEntries(approved.rows.map((row) => [row.id, row.review_revision])),
+          invoices: { day0: items, day1: items },
+          total_disputable: { day0: [], day1: [] },
+          needs_info: { day0: [], day1: [] },
+          not_evaluable: { day0: [], day1: [] },
+        }),
+      ],
+    );
+    const runId = required(inserted.rows[0]?.id);
+    for (const seed of seeds) {
+      await owner.query(
+        `INSERT INTO "Finding" (
+           customer_id, invoice_id, processing_run_id, rule, rule_version, ground, citations, line_ids, expected, actual,
+           disputable_amount, currency, evidence, explain, convention, finding_status_id, time_limit, defense_only, party_kind,
+           contract_version_id
+         )
+         SELECT $1, $2, $3, $10, 2, s.ground, '["46 CFR 541.7"]'::jsonb, to_jsonb(string_to_array(s.line_key, '|')), 'free', 'billed',
+                $5::numeric, $6, '[{"field":"amount","page":1}]'::jsonb,
+                $7, $8, s.id, $9, false, 'ocean_carrier', $11::uuid
+         FROM "FindingStatus" s WHERE s.id = $4`,
+        [
+          w.customerId,
+          seed.invoiceId,
+          runId,
+          seed.statusId,
+          seed.amount,
+          seed.currency ?? "USD",
+          `Explanation ${seed.amount}`,
+          seed.convention ?? "day1",
+          seed.timeLimit ?? "open",
+          seed.rule ?? "R3",
+          seed.contractVersionId ?? null,
+        ],
+      );
+    }
+    if (options.publish !== false) await publish(w);
+    return runId;
+  }
+
+  async function publish(w: World): Promise<void> {
+    expect(await recordPublication(sqlOf(app), w.customerId, "Ada")).toBe(true);
+  }
+
+  async function validate(w: World, statusId: string): Promise<void> {
+    await transitionFinding(sqlOf(app), { customerId: w.customerId, findingStatusId: statusId, step: { to: "validated", actor: "Ada" } });
+  }
+
+  async function approve(w: World, statusId: string, runId: string): Promise<void> {
+    await transitionFinding(sqlOf(app), {
+      customerId: w.customerId,
+      findingStatusId: statusId,
+      step: { to: "approved", actor: ADA.name, sub: ADA.sub, runId, source: "customer", convention: "day1", instructionNote: "Email from Harbor" },
+    });
+  }
+
+  async function drop(w: World, statusId: string): Promise<void> {
+    await transitionFinding(sqlOf(app), {
+      customerId: w.customerId,
+      findingStatusId: statusId,
+      step: { to: "dropped", actor: "Ada", reason: "Not worth pursuing" },
+    });
+  }
+
+  async function basis(w: World, invoiceId: string): Promise<Basis> {
+    const row = await app.query<{ b: Basis }>(`SELECT dispute_draft_basis($1, $2) AS b`, [w.customerId, invoiceId]);
+    return required(row.rows[0]?.b);
+  }
+
+  async function draftStatus(w: World, invoiceId: string, template: string | null = TEMPLATE): Promise<Status> {
+    const row = await app.query<{ s: Status }>(`SELECT dispute_draft_status($1, $2, $3) AS s`, [w.customerId, invoiceId, template]);
+    return required(row.rows[0]?.s);
+  }
+
+  async function contactOf(w: World): Promise<Record<string, unknown> & { notes: string[]; candidates: unknown[]; history_ids: unknown[] }> {
+    const result = await basis(w, inv(w, 0));
+    return result.basis?.contact as Record<string, unknown> & { notes: string[]; candidates: unknown[]; history_ids: unknown[] };
+  }
+
+  async function store(w: World, invoiceId: string, sha: string, payload: Record<string, unknown>, trigger = "publish"): Promise<Store> {
+    return storeWith(app, w, invoiceId, sha, payload, trigger);
+  }
+
+  async function storeWith(
+    client: Client,
+    w: World,
+    invoiceId: string,
+    sha: string,
+    payload: Record<string, unknown>,
+    trigger = "publish",
+  ): Promise<Store> {
+    const row = await client.query<{ r: Store }>(`SELECT store_dispute_draft_version($1, $2, $3, $4::jsonb, $5, 'system') AS r`, [
+      w.customerId,
+      invoiceId,
+      sha,
+      JSON.stringify(payload),
+      trigger,
+    ]);
+    return required(row.rows[0]?.r);
+  }
+
+  async function storeCurrent(w: World): Promise<Store> {
+    const current = await basis(w, inv(w, 0));
+    return store(w, inv(w, 0), required(current.sha256), await payloadFor(w, inv(w, 0), current, { original: "100.00", requested: "100.00" }));
+  }
+
+  /** One validated R3 finding on invoice 0, published, with a stored version. */
+  async function storedDraft(w: World): Promise<{ versionId: string; statusId: string }> {
+    const statusId = await status(w, inv(w, 0), "ln_1");
+    await validate(w, statusId);
+    await run(w, [{ invoiceId: inv(w, 0), statusId, amount: "100.00" }]);
+    const stored = await storeCurrent(w);
+    expect(stored.outcome).toBe("created");
+    return { versionId: required(stored.version_id), statusId };
+  }
+
+  /** A hand-written payload for the basis's findings: invoice page, line and total element evidence, the invoice as attachment. */
+  async function payloadFor(
+    w: World,
+    invoiceId: string,
+    current: Basis,
+    amounts: { original: string; requested: string },
+  ): Promise<Record<string, unknown>> {
+    const findings = (current.basis?.findings ?? []) as { finding_status_id: string; finding_id: string; claim: { line_ids: string[] } }[];
+    const doc = await documentOf(invoiceId);
+    const total = await owner.query<{ field_version: string }>(
+      `SELECT field_version::text FROM "ElementValue" WHERE invoice_id = $1 AND element_key = 'total_due'`,
+      [invoiceId],
+    );
+    const evidence: Record<string, unknown>[] = [];
+    for (const finding of findings) {
+      evidence.push({ finding_status_id: finding.finding_status_id, kind: "invoice_page", source_invoice_id: invoiceId, document_id: doc.id, document_sha256: doc.sha256, page: 1 });
+      const line = await owner.query<{ id: string; since_revision: string }>(
+        `SELECT id, since_revision::text FROM "ChargeLine" WHERE invoice_id = $1 AND line_id = $2`,
+        [invoiceId, finding.claim.line_ids[0]],
+      );
+      if (line.rows[0] !== undefined) {
+        evidence.push({ finding_status_id: finding.finding_status_id, kind: "charge_line", source_invoice_id: invoiceId, charge_line_id: line.rows[0].id, line_since_revision: line.rows[0].since_revision });
+      }
+    }
+    const firstFinding = findings[0];
+    if (firstFinding !== undefined) {
+      evidence.push({ finding_status_id: firstFinding.finding_status_id, kind: "element", source_invoice_id: invoiceId, element_key: "total_due", element_field_version: total.rows[0]?.field_version });
+    }
+    return {
+      template_version: TEMPLATE,
+      subject: "Invoice SL-1 (B/L EXLN1): request for review",
+      body: bodyText(),
+      facts: { invoice_number: "SL-1" },
+      findings: findings.map((finding, index) => ({ finding_status_id: finding.finding_status_id, finding_id: finding.finding_id, position: index + 1, facts: {} })),
+      evidence,
+      attachments: firstFinding === undefined ? [] : [{
+        source_invoice_id: invoiceId,
+        document_id: doc.id,
+        document_sha256: doc.sha256,
+        role: "invoice",
+        suggested: true,
+        reason: "disputed_invoice",
+        finding_status_ids: findings.map((finding) => finding.finding_status_id),
+      }],
+      original_total: amounts.original,
+      original_total_state: "complete",
+      requested_amount: amounts.requested,
+      amount_state: "established",
+      amount_reason: null,
+    };
+  }
+
+  async function documentOf(invoiceId: string): Promise<{ id: string; sha256: string }> {
+    const row = await owner.query<{ id: string; sha256: string }>(
+      `SELECT d.id, d.sha256 FROM "Invoice" i JOIN "Document" d ON d.id = i.document_id WHERE i.id = $1`,
+      [invoiceId],
+    );
+    return required(row.rows[0]);
+  }
+
+  async function findingOf(statusId: string): Promise<string> {
+    const row = await owner.query<{ id: string }>(`SELECT id FROM "Finding" WHERE finding_status_id = $1 ORDER BY id LIMIT 1`, [statusId]);
+    return required(row.rows[0]?.id);
+  }
+
+  async function billerOf(w: World, partyId: string): Promise<string> {
+    const row = await owner.query<{ id: string }>(`SELECT id FROM "Biller" WHERE customer_id = $1 AND party_id = $2`, [w.customerId, partyId]);
+    return required(row.rows[0]?.id);
+  }
+
+  async function contractVersion(w: World): Promise<{ versionId: string; termId: string }> {
+    const biller = await billerOf(w, "sample_line");
+    let ids: { versionId: string; termId: string } | undefined;
+    await asReplica(async () => {
+      const contract = await owner.query<{ id: string }>(
+        `INSERT INTO "Contract" (customer_id, biller_id, reference, source_kind) VALUES ($1, $2, $3, 'service_contract') RETURNING id`,
+        [w.customerId, biller, `SC-${randomUUID().slice(0, 6)}`],
+      );
+      const version = await owner.query<{ id: string }>(
+        `INSERT INTO "ContractVersion" (customer_id, contract_id, version_number, effective_from, created_by)
+         VALUES ($1, $2, 1, '2026-01-01', 'Ada') RETURNING id`,
+        [w.customerId, contract.rows[0]?.id],
+      );
+      const term = await owner.query<{ id: string }>(
+        `INSERT INTO "ContractTerm" (customer_id, version_id, term_type, charge, free_days, day_basis, counts_weekends_holidays, source_section, status, confirmed_by, confirmed_at)
+         VALUES ($1, $2, 'free_time', 'demurrage', 7, 'calendar', true, '4.2', 'confirmed', 'Ada', now()) RETURNING id`,
+        [w.customerId, version.rows[0]?.id],
+      );
+      ids = { versionId: required(version.rows[0]?.id), termId: required(term.rows[0]?.id) };
+    });
+    return required(ids);
+  }
+
+  async function setElement(invoiceId: string, key: string, text: string, value: string | null = text): Promise<void> {
+    await asReplica(async () => {
+      await owner.query(
+        `UPDATE "ElementValue" SET text = $3, value = $4, field_version = field_version + 1, verification_status = 'verified'
+         WHERE invoice_id = $1 AND element_key = $2`,
+        [invoiceId, key, text, value],
+      );
+    });
+  }
+
+  async function asReplica(work: () => Promise<void>): Promise<void> {
+    await owner.query("BEGIN");
+    try {
+      await owner.query("SET LOCAL session_replication_role = replica");
+      await work();
+      await owner.query("COMMIT");
+    } catch (error) {
+      await owner.query("ROLLBACK");
+      throw error;
+    }
+  }
+
+  async function countVersions(invoiceId: string): Promise<number> {
+    const row = await owner.query<{ n: number }>(`SELECT count(*)::int AS n FROM "DisputeDraftVersion" WHERE invoice_id = $1`, [invoiceId]);
+    return row.rows[0]?.n ?? 0;
+  }
+
+  async function snapshot(): Promise<Record<string, number>> {
+    const counts: Record<string, number> = {};
+    for (const table of [...TABLES, "AuditEvent", "FindingStatus", "Finding", "ProcessingRun"]) {
+      const row = await owner.query<{ n: number }>(`SELECT count(*)::int AS n FROM "${table}"`);
+      counts[table] = row.rows[0]?.n ?? 0;
+    }
+    return counts;
+  }
+
+  async function revision(invoiceId: string): Promise<string> {
+    const row = await owner.query<{ value: string }>(`SELECT review_revision::text AS value FROM "Invoice" WHERE id = $1`, [invoiceId]);
+    return required(row.rows[0]?.value);
+  }
+});
+
+function bodyText(): string {
+  return "Hello,\n\nWe are writing about invoice SL-1.\n\nThank you,";
+}
+
+async function expectDenied(pending: Promise<unknown>): Promise<void> {
+  try {
+    await pending;
+  } catch (error) {
+    const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
+    expect(code).toBe("42501");
+    return;
+  }
+  throw new Error("expected SQLSTATE 42501");
+}
+
+function settingsYaml(configId: string, kind: string): string {
+  const yaml = fs.readFileSync(path.resolve(webRoot, "../../fixtures/config/harbor_home.yaml"), "utf8");
+  return `${yaml.replace(/^id: harbor_home/m, `id: ${configId}`).trimEnd()}
+billing_party_kinds:
+  sample_line: ${kind}
+  cobalt_line: ocean_carrier
+  northbay_line: ocean_carrier
+`;
+}
+
+async function storeReady(db: Client, where: { customerId: string; documentId: string }, currency: string): Promise<string> {
+  const elements = ELEMENT_KEYS.map((key) =>
+    key === "earliest_return_date"
+      ? { key, state: "not_applicable", page: null, grounded: null }
+      : key === "total_due"
+        ? { key, state: "present", text: "2,050.00", value: "2050.00", page: 1, grounded: true }
+        : key === "container_number"
+          ? { key, state: "present", text: "SLLU0000048", value: "SLLU0000048", page: 1, grounded: true }
+          : { key, state: "present", text: "seen", value: "seen", page: 1, grounded: true },
+  );
+  const extraction = randomUUID();
+  const stored = await db.query<{ id: string }>(`SELECT store_extraction($1::jsonb) AS id`, [
+    JSON.stringify({
+      customer_id: where.customerId,
+      document_id: where.documentId,
+      invoice_number: `SL-${extraction.slice(-5)}`,
+      billing_party: "Sample",
+      billed_party: "Buyer",
+      currency,
+      invoice_date: "2026-02-25",
+      due_date: null,
+      page_count: 1,
+      unresolved: [],
+      extraction_record: {
+        extraction_policy: "extract-v1",
+        extraction_id: extraction,
+        page_set: { complete: true, pages: [1], pdf_page_count: 1, missing: [], duplicate: [], out_of_range: [] },
+      },
+      element_conflicts: [],
+      header_fields: {
+        invoice_number: { page: 1, grounded: true },
+        billing_party: { page: 1, grounded: true },
+        billed_party: { page: 1, grounded: true },
+        currency: { page: 1, grounded: true },
+      },
+      elements,
+      lines: ["ln_1", "ln_2"].map((lineId, index) => ({
+        line_id: lineId,
+        container: "SLLU0000048",
+        charge: "demurrage",
+        charged_from: index === 0 ? "2026-02-13" : "2026-02-17",
+        charged_to: index === 0 ? "2026-02-16" : "2026-02-20",
+        days: 4,
+        rate: "125.00",
+        amount: "500.00",
+        currency,
+        grounded: true,
+        container_page: 1,
+        charge_page: 1,
+        from_page: 1,
+        to_page: 1,
+        days_page: 1,
+        rate_page: 1,
+        amount_page: 1,
+        field_grounded: { container: true, charge: true, charged_from: true, charged_to: true, days: true, rate: true, amount: true },
+        occurrence_ids: null,
+        predecessor_line_ids: null,
+      })),
+    }),
+  ]);
+  return required(stored.rows[0]?.id);
+}
+
+function sqlOf(client: Client): ReviewSql {
+  return {
+    async query<T extends Record<string, unknown>>(text: string, values?: readonly unknown[]) {
+      const result = await client.query(text, values === undefined ? undefined : [...values]);
+      return { rows: result.rows as T[] };
+    },
+  };
+}
+
+function required<T>(value: T | undefined | null): T {
+  if (value === undefined || value === null) throw new Error("missing row");
+  return value;
+}
+
+function inv(w: { invoices: string[] }, index: number): string {
+  return required(w.invoices[index]);
+}
+
+async function ensureRoles(url: string): Promise<void> {
+  const client = new Client({ connectionString: url });
+  await client.connect();
+  try {
+    await queryIgnoringDuplicateRole(client, `CREATE ROLE dd_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT`);
+    await queryIgnoringDuplicateRole(client, `CREATE ROLE dd_portal LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT`);
+    await queryIgnoringDuplicateRole(client, `CREATE ROLE dd_portal_reader NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT`);
+    await queryIgnoringDuplicateRole(client, `CREATE ROLE dd_portal_lookup NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT`);
+    await client.query(`GRANT dd_portal_reader TO CURRENT_USER`);
+    await client.query(`GRANT dd_portal_lookup TO CURRENT_USER`);
+  } finally {
+    await client.end();
+  }
+}
+
+async function dropDatabase(url: string): Promise<void> {
+  const admin = new URL(url);
+  const name = admin.pathname.slice(1);
+  if (!/^[a-z0-9_]+$/.test(name)) throw new Error("Test database name is not a simple identifier.");
+  admin.pathname = "/postgres";
+  const client = new Client({ connectionString: admin.toString() });
+  await client.connect();
+  try {
+    await client.query(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`, [name]);
+    await client.query(`DROP DATABASE IF EXISTS ${name}`);
+  } finally {
+    await client.end();
+  }
+}
+
+async function ensureDatabase(url: string): Promise<void> {
+  const admin = new URL(url);
+  const name = admin.pathname.slice(1);
+  admin.pathname = "/postgres";
+  const client = new Client({ connectionString: admin.toString() });
+  await client.connect();
+  try {
+    const existing = await client.query("SELECT 1 FROM pg_database WHERE datname = $1", [name]);
+    if (existing.rowCount === 0) await client.query(`CREATE DATABASE ${name}`);
+  } finally {
+    await client.end();
+  }
+}

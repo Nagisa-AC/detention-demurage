@@ -36,11 +36,12 @@ function withRecordedKinds(yaml: string): string {
   return `${yaml.trimEnd()}\nbilling_party_kinds:\n  sample_line: ocean_carrier\n  cobalt_line: ocean_carrier\n  northbay_line: ocean_carrier\n`;
 }
 const documentHash = createHash("sha256").update("synthetic-db-fixture").digest("hex");
-const appendOnly = ["Submission", "LedgerEntry", "FindingDelivery", "AuditEvent", "CustomerConfigVersion", "FirmProfileVersion", "ReportExport", "PortalUser", "Contract", "ContractTerm", "ContainerEvent", "Evidence", "EvidenceTrip", "InvoiceReissue", "InvoiceUnpaid", "DocumentConflict", "InvoiceReread", "InvoiceSetAside", "ManualEntry", "ReviewTime", "ChargeLineLink"] as const;
+const appendOnly = ["Submission", "LedgerEntry", "FindingDelivery", "AuditEvent", "CustomerConfigVersion", "FirmProfileVersion", "ReportExport", "PortalUser", "Contract", "ContractTerm", "ContainerEvent", "Evidence", "EvidenceTrip", "InvoiceReissue", "InvoiceUnpaid", "DocumentConflict", "InvoiceReread", "InvoiceSetAside", "ManualEntry", "ReviewTime", "ChargeLineLink", "CarrierDisputeContact", "DisputeCommunication", "DisputeDraftVersion", "DisputeDraftFinding", "DisputeDraftEvidence", "DisputeDraftAttachment", "DisputeDraftAttachmentFinding", "DisputeDraftEvent"] as const;
 const laterTables = ["Case", "CaseLine", "Submission", "LedgerEntry", "FeeInvoice", "ReportExport"] as const;
 const customerTables = [
   "AuditEvent",
   "Biller",
+  "CarrierDisputeContact",
   "Case",
   "CaseLine",
   "ChargeAllocation",
@@ -55,6 +56,13 @@ const customerTables = [
   "ContractVersion",
   "Customer",
   "CustomerConfigVersion",
+  "DisputeCommunication",
+  "DisputeDraftAttachment",
+  "DisputeDraftAttachmentFinding",
+  "DisputeDraftEvent",
+  "DisputeDraftEvidence",
+  "DisputeDraftFinding",
+  "DisputeDraftVersion",
   "Document",
   "DocumentConflict",
   "ElementValue",
@@ -132,6 +140,7 @@ describe("database", () => {
 
   beforeEach(async () => {
     await owner.query(`TRUNCATE TABLE
+      "DisputeDraftEvent", "DisputeDraftAttachmentFinding", "DisputeDraftAttachment", "DisputeDraftEvidence", "DisputeDraftFinding", "DisputeDraftVersion", "DisputeCommunication", "CarrierDisputeContact",
       "ManualEntry", "InvoiceReread", "InvoiceSetAside", "InvoiceUnpaid", "InvoiceReissue", "DocumentConflict", "ContainerEvent", "EvidenceTrip", "Evidence",
       "ChargeLineLink", "ChargeAllocation", "ContainerTrip", "Shipment",
       "FindingDelivery", "FindingSubmission", "FindingAuthorization", "ReviewTime", "PageAcknowledgement", "ElementConflictPick", "HeaderFieldEvent",
