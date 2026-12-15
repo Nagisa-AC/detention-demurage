@@ -23,6 +23,11 @@ const pageFiles: Record<string, string> = {
   "/book-a-call": "book-a-call", "/privacy": "privacy",
 };
 const html = new Map<string, string>();
+// Tests switch features on and off; each puts features.ts back as shipped afterwards.
+const shipped = Object.fromEntries(Object.entries(features).map(([id, entry]: [string, Feature]) => [id, entry.on]));
+const restoreFeatures = () => {
+  for (const [id, entry] of Object.entries(features) as [string, Feature][]) entry.on = shipped[id] ?? false;
+};
 
 beforeAll(async () => {
   vi.stubEnv("PORTAL_URL", portalUrl);
@@ -106,8 +111,7 @@ describe("links", () => {
 
 describe("release guard", () => {
   afterEach(() => {
-    for (const entry of Object.values(features) as Feature[]) entry.on = false;
-    features.fmcComplaints.on = true;
+    restoreFeatures();
     for (const page of Object.values(legalPages)) page.reviewed = false;
   });
 
@@ -158,8 +162,7 @@ describe("features that are off", () => {
   const badge = '<span data-coming-soon="">Coming soon</span>';
 
   afterEach(() => {
-    for (const entry of Object.values(features) as Feature[]) entry.on = false;
-    features.fmcComplaints.on = true;
+    restoreFeatures();
   });
 
   it("finds nothing on the site except the sample audit form, which E2 switches on", () => {
@@ -170,7 +173,7 @@ describe("features that are off", () => {
 
   it("shows every unbuilt feature with a badge somewhere", () => {
     const all = [...html.values()].join("");
-    for (const id of ["checkBeforePay", "protect", "forwardingInbox"] as const) {
+    for (const id of ["protect", "forwardingInbox"] as const) {
       expect(all).toMatch(new RegExp(`data-feature="${id}"[^>]*>[\\s\\S]*?data-coming-soon`));
     }
   });
@@ -184,12 +187,14 @@ describe("features that are off", () => {
   });
 
   it("fails a buy or sign-up action inside a badged block", () => {
+    (features.checkBeforePay as Feature).on = false;
     expect(check(`<div data-feature="protect">${badge}<a href="${portalUrl}">Sign up</a></div>`)).toEqual([`/x: protect links to ${portalUrl}, so it looks available.`]);
     expect(check(`<div data-feature="checkBeforePay">${badge}<a href="/sample-audit">Start</a></div>`)).toEqual(["/x: checkBeforePay links to /sample-audit, so it looks available."]);
     expect(check(`<div data-feature="protect">${badge}<form action="/buy"><button>Buy</button></form></div>`)).toEqual(["/x: protect has a form or button, so it looks available."]);
   });
 
   it("fails a feature named outside a badged block, but not in the page title", () => {
+    (features.checkBeforePay as Feature).on = false;
     expect(check(`<div data-feature="protect">${badge} Protect</div><p>Try Protect today.</p>`)).toEqual(['/x: "Protect" (protect) appears without a Coming soon badge.']);
     expect(check("<p>Every new invoice checked before you pay it</p>")).toEqual(['/x: "checked before you pay" (checkBeforePay) appears without a Coming soon badge.']);
     expect(check("<p>Forward them by email</p>")).toEqual(['/x: "Forward them by email" (forwardingInbox) appears without a Coming soon badge.']);
@@ -213,7 +218,7 @@ describe("features that are off", () => {
     vi.stubEnv("BOOK_CALL_URL", bookCallUrl);
     const markup = renderToStaticMarkup(createElement(Pricing));
     vi.unstubAllEnvs();
-    expect(markup.match(/data-coming-soon/g)).toHaveLength(2); // only Check before pay, twice
+    expect(markup).not.toContain("data-coming-soon");
     expect(availabilityProblems([{ route: "/pricing", html: markup }], features, bookCallUrl)).toEqual([]);
   });
 });
@@ -252,6 +257,22 @@ describe("badge and sample data", () => {
     expect(page).not.toMatch(/AM ET|Pick a time/);
     expect(attributes(page, "href")).toContain(bookCallUrl);
     expect(html.get("/protect")?.split(`href="${bookCallUrl}"`)).toHaveLength(3);
+  });
+
+  it("shows Check before pay as live, with only the forwarding inbox coming soon", () => {
+    expect(features.checkBeforePay.on).toBe(true);
+    for (const route of ["/", "/pricing", "/how-it-works"]) {
+      const markup = html.get(route) ?? "";
+      const badges = [...markup.matchAll(/data-feature="(\w+)"[^>]*>(?:(?!data-feature=)[\s\S])*?data-coming-soon/g)].map((match) => match[1]);
+      expect(badges, route).not.toContain("checkBeforePay");
+    }
+    expect(html.get("/")).toContain("Within 2 business days we tell you what to pay and dispute the rest.");
+    expect(html.get("/")).toMatch(/data-feature="forwardingInbox"[^>]*>Forward them by email <span[^>]*data-coming-soon/);
+    expect(html.get("/how-it-works")).toMatch(/data-feature="forwardingInbox"[^>]*>Forward them by email <span[^>]*data-coming-soon/);
+    expect(html.get("/pricing")).toContain("You pay $1,100, we dispute $500.");
+    expect(html.get("/pricing")).toContain("If a carrier requires payment to release a container, you pay and we dispute it after.");
+    expect(html.get("/pricing")).toContain("For importers who want their money back and every new bill checked.");
+    expect(html.get("/pricing")?.match(/data-coming-soon/g)).toHaveLength(3); // Protect: the nav, the small-screen menu and the card
   });
 
   it("calls the footer link Pricing", () => {

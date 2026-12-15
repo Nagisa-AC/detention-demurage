@@ -4,9 +4,9 @@ import s from "../site.module.css";
 
 export const config = { unstable_runtimeJS: false };
 
-const columns: { eyebrow: string; title: string; body: string; feature?: FeatureId; more?: string }[] = [
+const columns: { eyebrow: string; title: string; body: string; feature?: FeatureId; more?: string; forwarding?: boolean }[] = [
   { eyebrow: "After it’s paid", title: "Recover", body: "We audit your invoices back to June 2022 and dispute every overcharge. You keep 75% of what comes back." },
-  { eyebrow: "When the bill arrives", title: "Check before pay", body: "Forward new invoices before accounts payable pays them. We tell you what to pay, and dispute the rest.", feature: "checkBeforePay" },
+  { eyebrow: "When the bill arrives", title: "Check before pay", body: "Upload new invoices before accounts payable pays them. Within 2 business days we tell you what to pay and dispute the rest.", feature: "checkBeforePay", forwarding: true },
   { eyebrow: "Before the charge", title: "Protect", body: "Alerts before free time runs out, and evidence saved as it happens. For customers who want fewer charges, not just refunds.", feature: "protect", more: "/protect" },
 ];
 
@@ -47,6 +47,9 @@ export default function Home() {
               {column.feature ? <ComingSoon feature={column.feature} /> : null}
             </h2>
             <p className={s.ink2}>{column.body}</p>
+            {column.forwarding ? (
+              <p className={s.soonLine} {...scope("forwardingInbox")}>Forward them by email <ComingSoon feature="forwardingInbox" /></p>
+            ) : null}
             {column.more ? <p className={s.more}><a href={column.more}>See how {column.title} works →</a></p> : null}
           </div>
         ))}

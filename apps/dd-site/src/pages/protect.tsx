@@ -9,19 +9,22 @@ export const config = { unstable_runtimeJS: false };
  * buttons open BOOK_CALL_URL. Every number is sample data for one container, SLLU0000112 at Port Newark.
  */
 const alerts = [
-  { title: "Free time ends Friday", body: "SLLU0000112 at Port Newark. Pick it up by Friday, Feb 14 to avoid $250 a day.", when: "Feb 12" },
-  { title: "Evidence saved", body: "Terminal record saved: container available, no appointments open.", when: "Feb 13" },
-  { title: "Picked up in free time", body: "Out of the terminal Feb 14, the last free day. Nothing to pay.", when: "Feb 14" },
-];
+  { kind: "red", icon: "!", title: "Free time ends Friday", body: "SLLU0000112 has no pickup booked. Demurrage starts Saturday at $250/day.", when: "Wed Feb 12 · 9:02 AM" },
+  { kind: "amber", icon: "◆", title: "Evidence saved", body: "Port Newark shows no open appointments Feb 13–14. Screenshot and timestamp stored.", when: "Thu Feb 13 · 2:15 PM" },
+  { kind: "teal", icon: "✓", title: "Picked up in free time", body: "Empty return due Feb 19. We’ll remind you the day before.", when: "Fri Feb 14 · 8:32 AM" },
+] as const;
 
+/** Dot and label color by step type: navy, red (alert), amber (evidence), teal (returned). */
 const timeline = [
-  { date: "Feb 10", label: "Available", body: "Ready at Port Newark. Free time starts." },
-  { date: "Feb 12", label: "Alert", body: "Free time ends Friday." },
-  { date: "Feb 13", label: "Evidence", body: "Terminal record saved." },
-  { date: "Feb 14", label: "Picked up", body: "Inside free time." },
-  { date: "Feb 18", label: "Alert", body: "Empty due back tomorrow." },
-  { date: "Feb 19", label: "Returned", body: "Empty back on time." },
-];
+  { date: "Feb 10", label: "Available", kind: "navy", body: "Ready at Port Newark. Free time starts." },
+  { date: "Feb 12", label: "Alert", kind: "red", body: "Free time ends Friday." },
+  { date: "Feb 13", label: "Evidence", kind: "amber", body: "Terminal record saved." },
+  { date: "Feb 14", label: "Picked up", kind: "navy", body: "Inside free time." },
+  { date: "Feb 18", label: "Alert", kind: "red", body: "Empty due back tomorrow." },
+  { date: "Feb 19", label: "Returned", kind: "teal", body: "Empty back on time." },
+] as const;
+
+const tone = { navy: s.toneNavy, red: s.toneRed, amber: s.toneAmber, teal: s.toneTeal };
 
 const included = [
   { title: "Free-time alerts", body: "A heads-up before free time and empty returns run out, while there is still time to act." },
@@ -50,8 +53,11 @@ export default function Protect() {
             <ol aria-label="Sample alerts for SLLU0000112">
               {alerts.map((alert) => (
                 <li key={alert.title} className={s.pAlert}>
-                  <p className={s.pAlertHead}><b>{alert.title}</b><span>{alert.when}</span></p>
-                  <p>{alert.body}</p>
+                  <span className={`${s.pIcon} ${tone[alert.kind]}`} aria-hidden="true">{alert.icon}</span>
+                  <div>
+                    <p className={s.pAlertHead}><b>{alert.title}</b><span>{alert.when}</span></p>
+                    <p className={s.pAlertBody}>{alert.body}</p>
+                  </div>
                 </li>
               ))}
             </ol>
@@ -63,7 +69,7 @@ export default function Protect() {
           <h2 id="ten-days" className={`${s.h2} ${s.mt12}`}>Ten days. Two alerts. $0 billed.</h2>
           <ol className={s.pTimeline}>
             {timeline.map((step) => (
-              <li key={`${step.date}-${step.label}`} className={step.label === "Alert" ? s.pAlertStep : undefined}>
+              <li key={`${step.date}-${step.label}`} className={tone[step.kind]}>
                 <span className={s.pDot} aria-hidden="true" />
                 <p className={s.pDate}>{step.date}</p>
                 <p className={s.pLabel}>{step.label}</p>

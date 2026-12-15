@@ -48,7 +48,7 @@ export default function Pricing() {
           <section className={s.plan} aria-labelledby="plan-recover">
             <h2 id="plan-recover" className={s.planName}>Recover</h2>
             <p className={s.price}><span className={s.priceBig}>25%</span> <span className={s.planMute}>of what we recover or stop</span></p>
-            <p className={s.planNote}>For importers who want their money back.</p>
+            <p className={s.planNote}>For importers who want their money back and every new bill checked.</p>
             <div className={s.planRule} />
             <ul className={s.list}>
               {recover.map((item) => <li key={item}><Check>{item}</Check></li>)}
@@ -56,6 +56,7 @@ export default function Pricing() {
                 <Check>Every new invoice checked before you pay it <ComingSoon feature="checkBeforePay" /></Check>
               </li>
             </ul>
+            <p className={s.planSmall}>If a carrier requires payment to release a container, you pay and we dispute it after.</p>
             <Example>
               <div className={s.exampleSplit}>
                 <div>
@@ -64,7 +65,7 @@ export default function Pricing() {
                 </div>
                 <div className={s.exampleSide} {...scope("checkBeforePay")}>
                   <p className={s.exampleHead}>Check before pay <ComingSoon feature="checkBeforePay" /></p>
-                  <p className={s.exampleText}>A <s>$1,600</s> bill. You pay $1,100.</p>
+                  <p className={s.exampleText}>A <s>$1,600</s> bill. You pay $1,100, we dispute $500.</p>
                 </div>
               </div>
             </Example>
