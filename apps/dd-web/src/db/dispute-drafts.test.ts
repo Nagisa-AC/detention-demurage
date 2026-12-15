@@ -661,6 +661,69 @@ describe("dispute drafts (D1a)", () => {
       expect(kept.rows[0]).toEqual({ requested_amount: "100.00", original_total: "1000.00" });
     });
 
+    it("stores zero and unknown calculated amounts with no requested dollars, under an accurate reason", async () => {
+      const none = { requested_amount: null, amount_state: "not_established" };
+      // R3 and R5 findings of 0.00: counted() comes to 0.00. The printed total (2,050.00) is valid.
+      const z = await world("zero_amount");
+      const r3 = await status(z, inv(z, 0), "ln_1", "R3");
+      const r5 = await status(z, inv(z, 0), "ln_2", "R5");
+      await validate(z, r3);
+      await validate(z, r5);
+      await run(z, [
+        { invoiceId: inv(z, 0), statusId: r3, amount: "0.00" },
+        { invoiceId: inv(z, 0), statusId: r5, amount: "0.00", rule: "R5" },
+      ], { disputable: "0.00" });
+      let current = await basis(z, inv(z, 0));
+      let payload = { ...(await payloadFor(z, inv(z, 0), current, { original: "0.00", requested: "0.00" })), ...none };
+      // The printed total is valid, so it may not be blamed.
+      await expect(store(z, inv(z, 0), required(current.sha256), { ...payload, amount_reason: "printed_total_not_valid" })).rejects.toThrow(
+        /does not match the printed total/,
+      );
+      await expect(store(z, inv(z, 0), required(current.sha256), { ...payload, amount_reason: "whole_invoice_only" })).rejects.toThrow(/reason does not match/);
+      // Zero is never a requested amount.
+      await expect(
+        store(z, inv(z, 0), required(current.sha256), { ...payload, requested_amount: "0.00", amount_state: "established", amount_reason: null }),
+      ).rejects.toThrow(/amount_check/);
+      const zero = await store(z, inv(z, 0), required(current.sha256), { ...payload, amount_reason: "calculated_amount_zero" });
+      expect(zero.outcome).toBe("created");
+      const kept = await owner.query<{ requested_amount: string | null; amount_reason: string; original_total: string }>(
+        `SELECT requested_amount::text, amount_reason, original_total::text FROM "DisputeDraftVersion" WHERE id = $1`,
+        [zero.version_id],
+      );
+      expect(kept.rows[0]).toEqual({ requested_amount: null, amount_reason: "calculated_amount_zero", original_total: "0.00" });
+
+      // Findings carry dollars, but counted() can still come to nothing (a line with no valid printed amount).
+      // Asking for no dollars is stored; the caller says whether the result was zero or unknown.
+      const u = await world("unknown_amount");
+      const r4 = await status(u, inv(u, 0), "ln_1", "R4");
+      await validate(u, r4);
+      await run(u, [{ invoiceId: inv(u, 0), statusId: r4, amount: "100.00", rule: "R4" }], { disputable: "100.00" });
+      current = await basis(u, inv(u, 0));
+      payload = { ...(await payloadFor(u, inv(u, 0), current, { original: "100.00", requested: "100.00" })), ...none };
+      await expect(store(u, inv(u, 0), required(current.sha256), { ...payload, amount_reason: "printed_total_not_valid" })).rejects.toThrow(
+        /does not match the printed total/,
+      );
+      const unknown = await store(u, inv(u, 0), required(current.sha256), {
+        ...payload, original_total: null, original_total_state: "not_calculable", amount_reason: "calculated_amount_unknown",
+      });
+      expect(unknown.outcome).toBe("created");
+
+      // No valid printed total: that is the reason, and no other is accepted.
+      const p = await world("no_printed_total");
+      const only = await status(p, inv(p, 0), "ln_1", "R3");
+      await validate(p, only);
+      await run(p, [{ invoiceId: inv(p, 0), statusId: only, amount: "100.00" }], { disputable: "100.00" });
+      await setElement(inv(p, 0), "total_due", "$2,050.00", null);
+      current = await basis(p, inv(p, 0));
+      payload = { ...(await payloadFor(p, inv(p, 0), current, { original: "100.00", requested: "100.00" })), ...none };
+      for (const reason of ["calculated_amount_zero", "calculated_amount_unknown"]) {
+        await expect(store(p, inv(p, 0), required(current.sha256), { ...payload, amount_reason: reason }), reason).rejects.toThrow(
+          /does not match the printed total/,
+        );
+      }
+      expect((await store(p, inv(p, 0), required(current.sha256), { ...payload, amount_reason: "printed_total_not_valid" })).outcome).toBe("created");
+    });
+
     it("refuses unresolved placeholders and a subject line break, and keeps reviewed text with brackets", async () => {
       const w = await world("placeholders");
       const statusId = await status(w, inv(w, 0), "ln_1");
@@ -842,12 +905,12 @@ describe("dispute drafts (D1a)", () => {
       await validate(w, statusId);
       await run(w, [{ invoiceId: inv(w, 0), statusId, amount: "100.00" }]);
 
-      // No contact: unknown, the body can still be stored.
+      // The invoice gives a phone number only and the directory is empty: unknown, the body can still be stored.
+      await setElement(inv(w, 0), "dispute_contact", "Call 555-0100");
       let contact = await contactOf(w);
       expect(contact.channel).toBe("unknown");
-      // The fixture's reviewed dispute contact is text with no address in it.
-      expect(contact.invoice_contact).toBe("no_email");
-      expect(contact.notes).toEqual(["invoice_contact_no_email", "no_contact"]);
+      expect(contact.invoice_contact).toBe("phone_only");
+      expect(contact.notes).toEqual(["invoice_contact_phone_only", "no_contact"]);
       const first = await storeCurrent(w);
       expect(first.outcome).toBe("created");
 
@@ -965,8 +1028,9 @@ describe("dispute drafts (D1a)", () => {
         portalUrl: null, scope: "all_invoices", scopeNote: null, sourceRef: "Carrier website", staff: ADA,
       });
       expect(added.ok).toBe(true);
-      // With no address on the invoice, the one directory contact is used.
-      expect(await contactOf(w)).toMatchObject({ channel: "email", source: "directory", invoice_contact: "no_email" });
+      // With only a phone number on the invoice, the one directory contact is used.
+      await setElement(inv(w, 0), "dispute_contact", "Call 555-0100");
+      expect(await contactOf(w)).toMatchObject({ channel: "email", source: "directory", invoice_contact: "phone_only" });
 
       // Two addresses on the invoice: the directory must not decide. Everything stays a candidate.
       await setElement(inv(w, 0), "dispute_contact", "Disputes: ar@example-line.test or Billing@Example-Line.test.");
@@ -1001,6 +1065,73 @@ describe("dispute drafts (D1a)", () => {
       expect(await contactOf(w)).toMatchObject({ channel: "unknown", invoice_contact: "unsupported", invoice_emails: ["ar@example-line.test"] });
     });
 
+    it("never cuts an address at an apostrophe", async () => {
+      const w = await world("apostrophe");
+      const statusId = await status(w, inv(w, 0), "ln_1");
+      await validate(w, statusId);
+      await run(w, [{ invoiceId: inv(w, 0), statusId, amount: "100.00" }]);
+      await setElement(inv(w, 0), "dispute_contact", "Disputes: o'brien@example-line.test");
+      const contact = await contactOf(w);
+      expect(contact).toMatchObject({ channel: "email", recipient_email: "o'brien@example-line.test", source: "invoice", invoice_contact: "one_email" });
+      expect(JSON.stringify(contact)).not.toContain('"brien@example-line.test"');
+      await setElement(inv(w, 0), "dispute_contact", "'o'brien@example-line.test");
+      expect(await contactOf(w)).toMatchObject({ channel: "unknown", recipient_email: null, invoice_contact: "unsupported", invoice_emails: [] });
+    });
+
+    it("falls back to the directory for a phone number only, never past the invoice's own instructions", async () => {
+      const w = await world("instructions");
+      const biller = await billerOf(w, "sample_line");
+      const statusId = await status(w, inv(w, 0), "ln_1");
+      await validate(w, statusId);
+      await run(w, [{ invoiceId: inv(w, 0), statusId, amount: "100.00" }]);
+      const added = await addDisputeContact(sqlOf(app), {
+        customerId: w.customerId, billerId: biller, replaces: null, channel: "email", email: "disputes@example-line.test",
+        portalUrl: null, scope: "all_invoices", scopeNote: null, sourceRef: "Carrier website", staff: ADA,
+      });
+      expect(added.ok).toBe(true);
+
+      for (const text of ["Call 555-0100", "Tel: +1 (212) 555-0100 ext. 22", "Phone 212.555.0100 / Fax 212.555.0101"]) {
+        await setElement(inv(w, 0), "dispute_contact", text);
+        const contact = await contactOf(w);
+        expect(contact, text).toMatchObject({
+          channel: "email", recipient_email: "disputes@example-line.test", source: "directory", invoice_contact: "phone_only",
+        });
+        expect(contact.needs_confirmation, text).toBeUndefined();
+      }
+
+      for (const text of [
+        "Submit disputes through the carrier portal only.",
+        "Disputes are accepted only at portal.example-line.test/disputes",
+        "Do not email. Call 212-555-0100.",
+        "Mail to: Example Line, PO Box 12, Newark NJ 07101",
+        "Accounts Receivable",
+        "555-0100 portal only",
+      ]) {
+        await setElement(inv(w, 0), "dispute_contact", text);
+        const contact = await contactOf(w);
+        expect(contact, text).toMatchObject({
+          channel: "unknown", recipient_email: null, portal_url: null, source: "none", contact_id: null,
+          invoice_contact: "instructions", invoice_instructions: text, needs_confirmation: true, invoice_emails: [],
+        });
+        expect(contact.notes, text).toContain("invoice_contact_instructions");
+        // The directory row is kept as a candidate, not chosen.
+        expect(contact.candidates, text).toHaveLength(1);
+      }
+      // The body is still stored, with no recipient.
+      const stored = await storeCurrent(w);
+      const row = await owner.query<{ channel: string; recipient_email: string | null; contact: { invoice_instructions: string } }>(
+        `SELECT channel, recipient_email, contact FROM "DisputeDraftVersion" WHERE id = $1`,
+        [stored.version_id],
+      );
+      expect(row.rows[0]).toMatchObject({ channel: "unknown", recipient_email: null, contact: { invoice_instructions: "555-0100 portal only" } });
+
+      const phone = await app.query<{ a: boolean; b: boolean; c: boolean; d: boolean }>(
+        `SELECT dispute_phone_only('Call 555-0100') AS a, dispute_phone_only('555-01') AS b,
+                dispute_phone_only('') AS c, dispute_phone_only('Call the portal desk 555-0100') AS d`,
+      );
+      expect(phone.rows[0]).toEqual({ a: true, b: false, c: false, d: false });
+    });
+
     it("reads whole addresses only", async () => {
       const cases: [string, string[], boolean][] = [
         ["", [], false],
@@ -1015,6 +1146,18 @@ describe("dispute drafts (D1a)", () => {
         [".user@x.test", [], true],
         ["user@x..test", [], true],
         ["\u00e9-ops@x.test", [], true],
+        // An apostrophe is part of the address. It is read whole or not at all, never as brien@x.test.
+        ["o'brien@x.test", ["o'brien@x.test"], false],
+        ["Contact: O'Brien@X.test.", ["o'brien@x.test"], false],
+        ["'ar@x.test'", ["ar@x.test"], false],
+        ['"ar@x.test".', ["ar@x.test"], false],
+        ["'o'brien@x.test'", ["o'brien@x.test"], false],
+        ["'o'brien@x.test", [], true],
+        ["o'@x.test", [], true],
+        ["it's:brien@x.test", [], true],
+        ['"o"brien@x.test', [], true],
+        ['"ar"@x.test', [], true],
+        ["Disputes 'ar@x.test' or o'brien@x.test", ["ar@x.test", "o'brien@x.test"], false],
       ];
       for (const [text, emails, unsupported] of cases) {
         const row = await app.query<{ r: { emails: string[]; unsupported: boolean } }>(`SELECT dispute_invoice_emails($1) AS r`, [text]);

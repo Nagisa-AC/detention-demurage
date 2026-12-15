@@ -17,6 +17,8 @@
 -- ChargeLine, Biller). The tables are small; apply at a quiet moment.
 --
 -- Rollout, by hand: apply this migration, then merge. No worker change and no worker stop.
+-- This is the only D1a migration. Review fixes were folded into this file, so it must not have been applied
+-- anywhere in an earlier form.
 -- Old app on the new schema: nothing old reads or writes these objects.
 -- New app before this migration: the Dispute contacts page shows an error. Apply the migration first.
 --
@@ -125,6 +127,16 @@ ALTER TABLE "DisputeCommunication" ADD CONSTRAINT "DisputeCommunication_parent_f
 -- 3. DisputeDraftVersion: one immutable snapshot of the whole proposed email.
 --    Children may be inserted only in the transaction that inserted the version (creating_txid).
 -- ---------------------------------------------------------------------------
+-- Brackets, braces and angle brackets are allowed: reviewed identifiers and later customer wording may hold
+-- them. What is refused is an unresolved placeholder. D1b's templates use {{name}} and nothing else, so a
+-- leftover is always {{ or }}; the other patterns catch common template leftovers. A subject is one line.
+CREATE FUNCTION dispute_text_unresolved(p_text text) RETURNS boolean
+LANGUAGE sql
+IMMUTABLE
+AS $$
+  SELECT p_text ~ '(\{\{|\}\}|\$\{|<%|%>|\[object )';
+$$;
+
 CREATE TABLE "DisputeDraftVersion" (
     "id" UUID NOT NULL DEFAULT gen_random_uuid(),
     "customer_id" UUID NOT NULL,
@@ -181,9 +193,10 @@ CREATE TABLE "DisputeDraftVersion" (
       AND cardinality(change_reasons) >= 1 AND char_length(change_summary) BETWEEN 1 AND 2000
     ),
     CONSTRAINT "DisputeDraftVersion_text_check" CHECK (
-      char_length(btrim(subject)) BETWEEN 1 AND 300 AND position(E'\n' IN subject) = 0
+      char_length(btrim(subject)) BETWEEN 1 AND 300
+      AND position(E'\n' IN subject) = 0 AND position(E'\r' IN subject) = 0
       AND char_length(btrim(body)) BETWEEN 1 AND 20000
-      AND subject !~ '[\[\]{}<>]' AND body !~ '[\[\]{}<>]'
+      AND dispute_text_unresolved(subject) IS FALSE AND dispute_text_unresolved(body) IS FALSE
     ),
     CONSTRAINT "DisputeDraftVersion_channel_check" CHECK (
       (channel = 'email' AND recipient_email IS NOT NULL AND portal_url IS NULL)
@@ -198,7 +211,8 @@ CREATE TABLE "DisputeDraftVersion" (
       (amount_state = 'established' AND requested_amount IS NOT NULL AND requested_amount > 0 AND amount_reason IS NULL
         AND original_total_state = 'complete' AND requested_amount <= original_total)
       OR (amount_state = 'not_established' AND requested_amount IS NULL AND amount_reason IN (
-        'whole_invoice_only', 'manual_finding_not_combined', 'currency_mismatch', 'printed_total_not_valid', 'no_counted_findings'
+        'whole_invoice_only', 'manual_finding_not_combined', 'currency_mismatch', 'printed_total_not_valid',
+        'calculated_amount_zero', 'calculated_amount_unknown'
       ))
     ),
     CONSTRAINT "DisputeDraftVersion_currency_check" CHECK (requested_currency ~ '^[A-Z]{3}$')
@@ -533,10 +547,68 @@ AS $$
   SELECT p_state = 'present' AND p_status IN ('automatic', 'verified', 'corrected');
 $$;
 
--- Where the dispute goes. Order: a reviewed email on the invoice; else exactly one current all-invoices
--- directory destination; else unknown. Limited-scope rows are candidates only, never selected.
--- Every current row is returned as a candidate, and every row ever stored for the carrier is named in
--- history_ids, so a replace or retire never lets an older resolution come back.
+-- Reads the email addresses in a reviewed dispute_contact value. The text is cut into tokens at white space
+-- and at , ; < > ( ) [ ] |. A token with an @ must be one whole address, after a trailing full stop, one pair
+-- of quotation marks around the whole token and a leading "mailto:" are removed. Nothing is ever taken from
+-- inside a token, so "a@b@line.com", "Email:ar@line.com" or "ops@line.com/disputes" are reported as
+-- unsupported, never read as a shorter address.
+-- An apostrophe or a double quote is never a place to cut: "o'brien@line.com" is read whole (an apostrophe is
+-- allowed inside the name, not at either end of it), and "'o'brien@line.com" or "\"ar\"@line.com" are
+-- unsupported. Cutting there would turn o'brien@line.com into brien@line.com.
+CREATE FUNCTION dispute_invoice_emails(p_text text) RETURNS jsonb
+LANGUAGE plpgsql
+IMMUTABLE
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+  v_token text;
+  v_emails text[] := ARRAY[]::text[];
+  v_unsupported boolean := false;
+BEGIN
+  FOR v_token IN SELECT t FROM regexp_split_to_table(COALESCE(p_text, ''), '[\s,;<>()\[\]|]+') AS t LOOP
+    CONTINUE WHEN position('@' IN v_token) = 0;
+    v_token := regexp_replace(v_token, '\.+$', '');
+    IF v_token ~ '^''.*''$' OR v_token ~ '^".*"$' THEN
+      v_token := substr(v_token, 2, char_length(v_token) - 2);
+    END IF;
+    v_token := regexp_replace(v_token, '^mailto:', '', 'i');
+    v_token := regexp_replace(v_token, '\.+$', '');
+    IF char_length(v_token) <= 254
+       AND v_token ~ '^[A-Za-z0-9._%+''-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$'
+       AND v_token !~ '(^\.|\.\.|\.@|@-|-\.|\.-|^''|''@)' THEN
+      IF NOT (lower(v_token) = ANY (v_emails)) THEN
+        v_emails := array_append(v_emails, lower(v_token));
+      END IF;
+    ELSE
+      v_unsupported := true;
+    END IF;
+  END LOOP;
+  RETURN jsonb_build_object('emails', to_jsonb(v_emails), 'unsupported', v_unsupported);
+END;
+$$;
+
+-- True when the text is only a telephone number: digits (at least 7) with + ( ) . - / x and spaces, with or
+-- without one of a few labels (tel, telephone, phone, ph, fax, call, ext). Anything else is not interpreted.
+CREATE FUNCTION dispute_phone_only(p_text text) RETURNS boolean
+LANGUAGE sql
+IMMUTABLE
+AS $$
+  SELECT lower(COALESCE(p_text, '')) ~ '^(\s|[0-9+().:/x-]|tel|telephone|phone|ph|fax|call|ext)+$'
+     AND char_length(regexp_replace(COALESCE(p_text, ''), '[^0-9]', '', 'g')) >= 7;
+$$;
+
+-- Where the dispute goes. invoice_contact says what the reviewed invoice gives:
+--   none         no reviewed dispute contact on the invoice. A directory contact may be used.
+--   phone_only   reviewed text that is only a telephone number. A directory contact may be used.
+--   instructions reviewed text with no address that is more than a telephone number: "Submit through the
+--                carrier portal only", a postal address, a name. It may say how the dispute must be sent, and
+--                this function does not interpret it. Nothing is selected, so an email from the directory
+--                can never silently override it. The text is returned as invoice_instructions.
+--   one_email    exactly one address. It is used, and a differing directory row becomes a note.
+--   ambiguous    more than one address. Nothing is selected.
+--   unsupported  something that looks like an address but is not a whole one. Nothing is selected.
+-- For instructions, ambiguous and unsupported, invoice_emails and the directory rows are kept as candidates
+-- and needs_confirmation is true. D1a selects nothing for them; a person confirms the recipient in a later step.
 CREATE FUNCTION dispute_contact_resolution(p_customer uuid, p_invoice uuid, p_party text) RETURNS jsonb
 LANGUAGE plpgsql
 STABLE
@@ -546,8 +618,11 @@ DECLARE
   v_contact "ElementValue"%ROWTYPE;
   v_link "ElementValue"%ROWTYPE;
   v_biller uuid;
-  v_emails text[];
+  v_emails text[] := ARRAY[]::text[];
+  v_read jsonb;
+  v_invoice_contact text := 'none';
   v_invoice_email text;
+  v_instructions text;
   v_candidates jsonb := '[]'::jsonb;
   v_history jsonb := '[]'::jsonb;
   v_all jsonb;
@@ -569,12 +644,25 @@ BEGIN
       'field_version', v_contact.field_version, 'page', v_contact.page
     );
     IF dispute_element_reviewed(v_contact.state, v_contact.verification_status) IS TRUE THEN
-      SELECT COALESCE(array_agg(DISTINCT lower(m[1])), ARRAY[]::text[]) INTO v_emails
-      FROM regexp_matches(COALESCE(v_contact.value, v_contact.text, ''), '([A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)', 'g') AS m;
-      IF cardinality(v_emails) = 1 THEN
+      v_read := dispute_invoice_emails(COALESCE(v_contact.value, v_contact.text, ''));
+      SELECT COALESCE(array_agg(e ORDER BY e), ARRAY[]::text[]) INTO v_emails FROM jsonb_array_elements_text(v_read->'emails') e;
+      IF (v_read->>'unsupported')::boolean THEN
+        -- Something on the invoice looks like an address but is not one this function can read whole.
+        v_invoice_contact := 'unsupported';
+        v_notes := array_append(v_notes, 'invoice_contact_unsupported');
+      ELSIF cardinality(v_emails) = 1 THEN
+        v_invoice_contact := 'one_email';
         v_invoice_email := v_emails[1];
-      ELSE
-        v_notes := array_append(v_notes, 'invoice_contact_not_one_email');
+      ELSIF cardinality(v_emails) > 1 THEN
+        v_invoice_contact := 'ambiguous';
+        v_notes := array_append(v_notes, 'invoice_contact_ambiguous');
+      ELSIF dispute_phone_only(COALESCE(v_contact.value, v_contact.text, '')) THEN
+        v_invoice_contact := 'phone_only';
+        v_notes := array_append(v_notes, 'invoice_contact_phone_only');
+      ELSIF btrim(COALESCE(v_contact.value, v_contact.text, '')) <> '' THEN
+        v_invoice_contact := 'instructions';
+        v_instructions := btrim(COALESCE(v_contact.value, v_contact.text, ''));
+        v_notes := array_append(v_notes, 'invoice_contact_instructions');
       END IF;
     END IF;
   END IF;
@@ -618,6 +706,20 @@ BEGIN
     RETURN jsonb_build_object(
       'channel', 'email', 'recipient_email', v_invoice_email, 'portal_url', NULL,
       'source', 'invoice', 'contact_id', NULL, 'invoice_element', v_element, 'instructions_link', v_link_out,
+      'invoice_contact', v_invoice_contact, 'invoice_emails', to_jsonb(v_emails),
+      'candidates', v_candidates, 'history_ids', v_history, 'notes', to_jsonb(v_notes)
+    );
+  END IF;
+
+  -- The invoice names more than one address, one that cannot be read whole, or gives instructions with no
+  -- address. The directory must not decide for it: nothing is selected, the invoice text and directory rows
+  -- stay as candidates, and a person confirms the recipient later.
+  IF v_invoice_contact IN ('ambiguous', 'unsupported', 'instructions') THEN
+    RETURN jsonb_build_object(
+      'channel', 'unknown', 'recipient_email', NULL, 'portal_url', NULL,
+      'source', 'none', 'contact_id', NULL, 'invoice_element', v_element, 'instructions_link', v_link_out,
+      'invoice_contact', v_invoice_contact, 'invoice_emails', to_jsonb(v_emails), 'needs_confirmation', true,
+      'invoice_instructions', v_instructions,
       'candidates', v_candidates, 'history_ids', v_history, 'notes', to_jsonb(v_notes)
     );
   END IF;
@@ -627,6 +729,7 @@ BEGIN
     RETURN jsonb_build_object(
       'channel', v_pick->>'channel', 'recipient_email', v_pick->>'email', 'portal_url', v_pick->>'portal_url',
       'source', 'directory', 'contact_id', v_pick->>'id', 'invoice_element', v_element, 'instructions_link', v_link_out,
+      'invoice_contact', v_invoice_contact, 'invoice_emails', to_jsonb(v_emails),
       'candidates', v_candidates, 'history_ids', v_history, 'notes', to_jsonb(v_notes)
     );
   END IF;
@@ -639,7 +742,8 @@ BEGIN
   RETURN jsonb_build_object(
     'channel', 'unknown', 'recipient_email', NULL, 'portal_url', NULL,
     'source', 'none', 'contact_id', NULL, 'invoice_element', v_element, 'instructions_link', v_link_out,
-    'candidates', v_candidates, 'history_ids', v_history, 'notes', to_jsonb(v_notes)
+    'invoice_contact', v_invoice_contact, 'invoice_emails', to_jsonb(v_emails),
+      'candidates', v_candidates, 'history_ids', v_history, 'notes', to_jsonb(v_notes)
   );
 END;
 $$;
@@ -858,9 +962,11 @@ BEGIN
 END;
 $$;
 
--- available, awaiting, stale, failed, or none. Read live on every call: nothing here depends on a job.
--- available only when the latest Tidemark version matches the live basis exactly.
-CREATE FUNCTION dispute_draft_status(p_customer uuid, p_invoice uuid) RETURNS jsonb
+-- Read live on every call. p_template_version is the template the calling app would write with now (D1b keeps
+-- it as one constant beside the templates). A stored version counts as current only when its basis AND its
+-- template match. Deploying a corrected template therefore makes every older draft stale at the first read,
+-- with no wait for regeneration, and an old draft can never be shown as current by the new app.
+CREATE FUNCTION dispute_draft_status(p_customer uuid, p_invoice uuid, p_template_version text) RETURNS jsonb
 LANGUAGE plpgsql
 STABLE
 SET search_path = pg_catalog, public
@@ -871,6 +977,9 @@ DECLARE
   v_event "DisputeDraftEvent"%ROWTYPE;
   v_sha text;
 BEGIN
+  IF p_template_version IS NULL OR p_template_version !~ '^[a-z0-9-]{1,60}$' THEN
+    RAISE EXCEPTION 'The draft status needs the template version in use.';
+  END IF;
   v_basis := dispute_draft_basis(p_customer, p_invoice);
   SELECT v.* INTO v_latest
   FROM "DisputeDraftVersion" v
@@ -896,6 +1005,12 @@ BEGIN
                               'excluded', COALESCE(v_basis->'excluded', '[]'::jsonb));
   END IF;
   v_sha := v_basis->>'sha256';
+  -- A version written by another template is never current, even on the same basis. The moment an app with a
+  -- corrected template is deployed, its reads stop showing the old wording; regeneration follows.
+  IF v_latest.id IS NOT NULL AND v_latest.basis_sha256 = v_sha AND v_latest.template_version IS DISTINCT FROM p_template_version THEN
+    RETURN jsonb_build_object('state', 'stale', 'reason', 'template_changed', 'version_id', v_latest.id,
+                              'basis_sha256', v_sha, 'excluded', v_basis->'excluded');
+  END IF;
   IF v_latest.id IS NOT NULL AND v_latest.basis_sha256 = v_sha THEN
     RETURN jsonb_build_object('state', 'available', 'reason', NULL, 'version_id', v_latest.id, 'basis_sha256', v_sha,
                               'excluded', v_basis->'excluded');
@@ -1069,7 +1184,11 @@ BEGIN
 END;
 $$;
 
--- Money fields of one payload against the basis. Raises on any inconsistency.
+-- Checks the caller's aggregate amounts against limits. It does not compute them. D1b computes the exact
+-- original total and requested amount with dd-core counted() (money-v1), the same code the checks and the
+-- portal use, and this function validates the result: never above the run's own figure for the invoice,
+-- never above the valid printed total, and the requested amount never above the sum of the R3, R4 and R5
+-- findings. money-v1 is not written a second time in SQL.
 CREATE FUNCTION dispute_money_check(p_basis jsonb, p_payload jsonb, p_findings jsonb) RETURNS void
 LANGUAGE plpgsql
 STABLE
@@ -1088,6 +1207,8 @@ DECLARE
   v_mixed boolean;
   v_manual boolean;
   v_counted boolean;
+  v_counted_sum numeric;
+  v_counted_unknown boolean;
 BEGIN
   v_mixed := EXISTS (SELECT 1 FROM jsonb_array_elements(p_findings) f WHERE f->>'currency' IS DISTINCT FROM v_currency);
   v_manual := EXISTS (SELECT 1 FROM jsonb_array_elements(p_findings) f WHERE f->>'rule' = 'manual');
@@ -1118,11 +1239,23 @@ BEGIN
 
   -- The ceilings: the run's own money-v1 figure for this invoice and the valid printed total.
   v_run_figure := CASE WHEN (p_basis->'run'->>'disputable') ~ '^[0-9]+\.[0-9]{2}$' THEN (p_basis->'run'->>'disputable')::numeric END;
-  SELECT COALESCE(e.value, e.text) INTO v_total_text FROM "ElementValue" e
-  WHERE e.invoice_id = (p_basis->'invoice'->>'id')::uuid AND e.element_key = 'total_due' AND e.state = 'present';
-  IF v_total_text ~ '^[0-9]+\.[0-9]{2}$' THEN
+  -- The printed total is read only from ElementValue.value, the canonical amount the review layer stores
+  -- (parseMoney(...).toFixed(2), checked by element_value_clean on every review write). The printed text
+  -- ("$1,175.00", "USD 1,175", "1175") is never parsed here: SQL has no second money parser. A present total
+  -- with no canonical value gives no printed total, so no amount is established (money-v1: no valid printed
+  -- total, no money). portal_overview reads the total the same way.
+  SELECT e.value INTO v_total_text FROM "ElementValue" e
+  WHERE e.customer_id = (p_basis->>'customer_id')::uuid
+    AND e.invoice_id = (p_basis->'invoice'->>'id')::uuid AND e.element_key = 'total_due' AND e.state = 'present'
+    AND e.value ~ '^[0-9]{1,10}\.[0-9]{2}$';
+  IF v_total_text IS NOT NULL THEN
     v_printed := v_total_text::numeric;
   END IF;
+  -- The most the R3, R4 and R5 findings could ever add up to. counted() can only return this or less
+  -- (overlapping findings are counted once). R1, R2 and manual findings never add requested dollars.
+  SELECT COALESCE(sum((f->>'amount')::numeric), 0), COALESCE(bool_or(f->>'amount' IS NULL), false)
+  INTO v_counted_sum, v_counted_unknown
+  FROM jsonb_array_elements(p_findings) f WHERE f->>'rule' IN ('R3', 'R4', 'R5');
   IF v_original IS NOT NULL AND ((v_run_figure IS NOT NULL AND v_original > v_run_figure) OR (v_printed IS NOT NULL AND v_original > v_printed)) THEN
     RAISE EXCEPTION 'The total is above what the checks found for this invoice.';
   END IF;
@@ -1134,6 +1267,9 @@ BEGIN
     IF v_requested > v_run_figure OR v_requested > v_printed THEN
       RAISE EXCEPTION 'The requested amount is above what the checks found for this invoice.';
     END IF;
+    IF v_counted_unknown OR v_requested > v_counted_sum THEN
+      RAISE EXCEPTION 'The requested amount is above the findings that carry an amount.';
+    END IF;
   ELSIF v_amount_state = 'not_established' THEN
     IF v_requested IS NOT NULL THEN
       RAISE EXCEPTION 'An amount that is not established is left empty.';
@@ -1141,8 +1277,24 @@ BEGIN
     IF (v_mixed AND v_reason <> 'currency_mismatch')
        OR (NOT v_mixed AND v_manual AND v_reason <> 'manual_finding_not_combined')
        OR (NOT v_mixed AND NOT v_manual AND NOT v_counted AND v_reason <> 'whole_invoice_only')
-       OR (NOT v_mixed AND NOT v_manual AND v_counted AND (v_reason IN ('printed_total_not_valid')) IS NOT TRUE) THEN
+       OR (NOT v_mixed AND NOT v_manual AND v_counted AND (v_reason IN (
+             'printed_total_not_valid', 'calculated_amount_zero', 'calculated_amount_unknown')) IS NOT TRUE) THEN
       RAISE EXCEPTION 'That reason does not match these findings.';
+    END IF;
+    -- R3, R4 and R5 findings with no requested dollars. Asking for no dollars is always inside money-v1, so
+    -- this is never refused for being too low; only the reason has to be true to what the database can see.
+    --   printed_total_not_valid    the invoice has no valid printed total. It is the only reason allowed then,
+    --                              and never allowed when the printed total is valid.
+    --   calculated_amount_zero     counted() came to 0.00: findings of 0.00, or lines with no valid printed
+    --                              amount. Needs the run's own figure for the invoice.
+    --   calculated_amount_unknown  the amount could not be calculated, for example no run figure.
+    IF NOT v_mixed AND NOT v_manual AND v_counted THEN
+      IF (v_printed IS NULL) IS DISTINCT FROM (v_reason = 'printed_total_not_valid') THEN
+        RAISE EXCEPTION 'That reason does not match the printed total.';
+      END IF;
+      IF v_reason = 'calculated_amount_zero' AND v_run_figure IS NULL THEN
+        RAISE EXCEPTION 'An amount with no figure from the checks is unknown, not zero.';
+      END IF;
     END IF;
   ELSE
     RAISE EXCEPTION 'The amount state is not known.';
@@ -1456,15 +1608,20 @@ DECLARE
   v_event uuid;
   v_id uuid;
   v_party text;
+  v_kind text;
 BEGIN
   PERFORM review_reviewer(p_sub, p_name);
   PERFORM 1 FROM "Customer" WHERE id = p_customer FOR UPDATE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'That customer was not found.';
   END IF;
-  SELECT party_id INTO v_party FROM "Biller" WHERE id = p_biller AND customer_id = p_customer FOR UPDATE;
+  SELECT party_id, kind INTO v_party, v_kind FROM "Biller" WHERE id = p_biller AND customer_id = p_customer FOR UPDATE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'That carrier was not found for this customer.';
+  END IF;
+  -- Drafts are written for ocean carrier and NVOCC invoices only, so only those take a contact. NULL fails closed.
+  IF (v_kind IN ('ocean_carrier', 'nvocc')) IS NOT TRUE THEN
+    RAISE EXCEPTION 'Dispute contacts are kept for ocean carriers and NVOCCs only.';
   END IF;
   IF p_replaces IS NOT NULL AND NOT EXISTS (
     SELECT 1 FROM "CarrierDisputeContact" c
@@ -1554,7 +1711,10 @@ REVOKE ALL ON FUNCTION dispute_element_reviewed(text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION dispute_contact_resolution(uuid, uuid, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION dispute_deadline(uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION dispute_draft_basis(uuid, uuid) FROM PUBLIC;
-REVOKE ALL ON FUNCTION dispute_draft_status(uuid, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION dispute_draft_status(uuid, uuid, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION dispute_invoice_emails(text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION dispute_phone_only(text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION dispute_text_unresolved(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION dispute_trigger_ok(text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION dispute_change_reasons(jsonb, jsonb, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION dispute_change_summary(text[]) FROM PUBLIC;
@@ -1571,7 +1731,10 @@ GRANT EXECUTE ON FUNCTION dispute_element_reviewed(text, text) TO dd_app;
 GRANT EXECUTE ON FUNCTION dispute_contact_resolution(uuid, uuid, text) TO dd_app;
 GRANT EXECUTE ON FUNCTION dispute_deadline(uuid, uuid) TO dd_app;
 GRANT EXECUTE ON FUNCTION dispute_draft_basis(uuid, uuid) TO dd_app;
-GRANT EXECUTE ON FUNCTION dispute_draft_status(uuid, uuid) TO dd_app;
+GRANT EXECUTE ON FUNCTION dispute_draft_status(uuid, uuid, text) TO dd_app;
+GRANT EXECUTE ON FUNCTION dispute_invoice_emails(text) TO dd_app;
+GRANT EXECUTE ON FUNCTION dispute_phone_only(text) TO dd_app;
+GRANT EXECUTE ON FUNCTION dispute_text_unresolved(text) TO dd_app;
 GRANT EXECUTE ON FUNCTION record_dispute_draft_event(uuid, uuid, text, text, text, text, text, text) TO dd_app;
 GRANT EXECUTE ON FUNCTION store_dispute_draft_version(uuid, uuid, text, jsonb, text, text) TO dd_app;
 GRANT EXECUTE ON FUNCTION record_carrier_dispute_contact(uuid, uuid, uuid, text, text, text, text, text, text, text, text) TO dd_app;
