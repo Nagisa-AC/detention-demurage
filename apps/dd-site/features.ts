@@ -1,9 +1,13 @@
 /**
- * Every placeholder on the public site. The site describes features that are not built yet; each one is
- * drawn as designed, but its link or form action is a placeholder until the feature ships.
+ * Every feature the public site describes that is not built yet.
  *
- * To switch a feature on, change its `on` to `true`. Its links and actions then use `live`.
- * A production build fails while any entry below is off (see src/config.ts, `releaseProblems`).
+ * An off feature is still shown, inside a block marked with its id (`data-feature`, see `scope` in
+ * src/chrome.tsx) that carries a "Coming soon" badge. A production build fails if an off feature looks
+ * available: a block without the badge, a buy or sign-up action inside it, a link or form that goes to its
+ * placeholder, or its name outside a badged block. The check reads the built pages (check-release.mjs,
+ * rules in src/release.ts).
+ *
+ * To switch a feature on, change its `on` to `true`. The badges go away and its links and actions use `live`.
  */
 export type Feature = {
   /** What the feature is. */
@@ -15,6 +19,13 @@ export type Feature = {
   /** The link or form action it gets once on. `null` when the site only describes it in text. */
   live: string | null;
   on: boolean;
+  /** Text that names the feature. While it is off, this text may only appear inside a badged block. */
+  mentions: readonly RegExp[];
+  /**
+   * Site pages a badged block may link to while the feature is off, to read more. BOOK_CALL_URL (early
+   * access) is always allowed. Any other link, form or button inside the block fails production.
+   */
+  readMore: readonly string[];
 };
 
 export const features = {
@@ -24,27 +35,26 @@ export const features = {
     placeholder: "/sample-result",
     live: "/api/sample-audit",
     on: false,
-  },
-  sampleResult: {
-    feature: "Sample audit result",
-    where: "/sample-result: drawn sample content (Harbor Home Goods)",
-    placeholder: "Static sample content as drawn",
-    live: null,
-    on: false,
+    mentions: [],
+    readMore: [],
   },
   checkBeforePay: {
     feature: "Check before pay",
-    where: "/ (Check before pay column); /pricing (Recover list)",
+    where: "/ (Check before pay column); /pricing (Recover list and example box)",
     placeholder: "text only",
     live: null,
     on: false,
+    mentions: [/check before pay/i, /checked before you pay/i],
+    readMore: [],
   },
   protect: {
     feature: "Protect",
-    where: "/ (Protect column); /pricing (Protect card)",
+    where: "Main nav; / (Protect column); /pricing (Protect card); /protect",
     placeholder: "text only",
     live: null,
     on: false,
+    mentions: [/\bProtect\b/],
+    readMore: ["/protect"],
   },
   forwardingInbox: {
     feature: "Forwarding inbox",
@@ -52,20 +62,18 @@ export const features = {
     placeholder: "text only",
     live: null,
     on: false,
+    mentions: [/forward (them|invoices|new invoices) by email/i, /forwarding inbox/i],
+    readMore: [],
   },
   fmcComplaints: {
     feature: "FMC complaints",
     where: "/how-it-works (step 04); /pricing (Recover list)",
     placeholder: "text only",
     live: null,
-    on: false,
-  },
-  bookingCalendar: {
-    feature: "In-page booking calendar",
-    where: "/book-a-call: the calendar, times and Confirm button",
-    placeholder: "Confirm opens BOOK_CALL_URL; the days and times are not interactive until a booking embed replaces them",
-    live: null,
-    on: false,
+    // The FMC wording is intentional: staff file a charge complaint when a carrier refuses.
+    on: true,
+    mentions: [],
+    readMore: [],
   },
 } satisfies Record<string, Feature>;
 

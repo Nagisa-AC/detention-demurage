@@ -7,6 +7,7 @@ export const routes = [
   { path: "/what-we-audit", title: "What we audit · Tidemark", description: "Every charge a container picks up between the ship and your warehouse, starting with demurrage and detention.", sitemap: true },
   { path: "/the-rules", title: "The rules · Tidemark", description: "What every demurrage and detention invoice must get right under the Ocean Shipping Reform Act of 2022.", sitemap: true },
   { path: "/pricing", title: "Pricing · Tidemark", description: "You only pay from money we save you. No setup fee, no contract minimum, cancel any time.", sitemap: true },
+  { path: "/protect", title: "Protect · Tidemark", description: "The cheapest charge is the one you never get. Alerts before free time runs out and evidence saved as it happens. Coming soon.", sitemap: true },
   { path: "/sample-audit", title: "Free sample audit · Tidemark", description: "Send us 5 to 10 invoices. A person reviews every one. Results in 3 business days.", sitemap: true },
   { path: "/sample-result", title: "Sample audit result · Tidemark", description: "An example sample audit: what a set of six invoices may not owe, and why.", sitemap: false },
   { path: "/about", title: "About · Tidemark", description: "Tidemark is an independent New York company that audits container shipping charges for importers.", sitemap: true },

@@ -5,8 +5,8 @@ import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { features, legalPages, type Feature } from "../features";
-import { monthCells, shortDate } from "./calendar";
 import { assertReleasable, releaseProblems, staffHosts } from "./config";
+import { availabilityProblems } from "./release";
 import { robotsTxt, routes, siteHeaders, sitemapXml } from "./seo";
 
 // next/head renders nothing outside Next. Render its tags inline so the tests can read them.
@@ -19,7 +19,7 @@ const env = { PORTAL_URL: portalUrl, BOOK_CALL_URL: bookCallUrl };
 const production = { ...env, VERCEL_ENV: "production", SITE_URL: "https://tidemark.example" };
 const pageFiles: Record<string, string> = {
   "/": "index", "/how-it-works": "how-it-works", "/what-we-audit": "what-we-audit", "/the-rules": "the-rules",
-  "/pricing": "pricing", "/sample-audit": "sample-audit", "/sample-result": "sample-result", "/about": "about",
+  "/pricing": "pricing", "/protect": "protect", "/sample-audit": "sample-audit", "/sample-result": "sample-result", "/about": "about",
   "/book-a-call": "book-a-call", "/privacy": "privacy",
 };
 const html = new Map<string, string>();
@@ -107,26 +107,29 @@ describe("links", () => {
 describe("release guard", () => {
   afterEach(() => {
     for (const entry of Object.values(features) as Feature[]) entry.on = false;
+    features.fmcComplaints.on = true;
     for (const page of Object.values(legalPages)) page.reviewed = false;
   });
 
-  it("fails a production build while a placeholder or an unreviewed page remains", () => {
+  it("fails a production build while a legal page is unreviewed, and only for that", () => {
     expect(() => assertReleasable(production)).toThrow(/Production build refused/);
-    const problems = releaseProblems(production);
-    for (const id of Object.keys(features)) expect(problems.join("\n")).toContain(`Placeholder: ${id} `);
-    expect(problems.join("\n")).toContain('privacy (/privacy) is "Draft, pending attorney review"');
-    expect(problems.join("\n")).toContain('theRules (/the-rules) is "Draft, pending attorney review"');
-  });
-
-  it("fails production for one remaining placeholder", () => {
-    for (const entry of Object.values(features) as Feature[]) entry.on = true;
-    for (const page of Object.values(legalPages)) page.reviewed = true;
+    expect(releaseProblems(production)).toEqual([
+      'privacy (/privacy) is "Draft, pending attorney review".',
+      'theRules (/the-rules) is "Draft, pending attorney review".',
+    ]);
+    legalPages.privacy.reviewed = true;
+    expect(releaseProblems(production)).toEqual(['theRules (/the-rules) is "Draft, pending attorney review".']);
+    legalPages.theRules.reviewed = true;
     expect(() => assertReleasable(production)).not.toThrow();
-    features.protect.on = false;
-    expect(releaseProblems(production)).toEqual(["Placeholder: protect (Protect) is still off in features.ts."]);
   });
 
-  it("passes a preview build with placeholders", () => {
+  it("no longer refuses production because a feature is off", () => {
+    for (const page of Object.values(legalPages)) page.reviewed = true;
+    expect(Object.values(features).some((entry: Feature) => !entry.on)).toBe(true);
+    expect(() => assertReleasable(production)).not.toThrow();
+  });
+
+  it("passes a preview build with unreviewed pages", () => {
     expect(() => assertReleasable({ ...env, VERCEL_ENV: "preview" })).not.toThrow();
     expect(() => assertReleasable(env)).not.toThrow();
   });
@@ -141,6 +144,118 @@ describe("release guard", () => {
     vi.stubEnv("VERCEL_ENV", "preview");
     expect(() => siteConfig("phase-development-server")).not.toThrow();
     vi.unstubAllEnvs();
+  });
+
+  it("runs the built-page check after next build", () => {
+    const manifest = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")) as { scripts: Record<string, string> };
+    expect(manifest.scripts.build).toBe("next build --webpack && node check-release.mjs");
+  });
+});
+
+describe("features that are off", () => {
+  const pages = () => [...html].map(([route, markup]) => ({ route, html: markup }));
+  const check = (markup: string) => availabilityProblems([{ route: "/x", html: `<html><head><title>Protect</title></head><body>${markup}</body></html>` }], features, bookCallUrl);
+  const badge = '<span data-coming-soon="">Coming soon</span>';
+
+  afterEach(() => {
+    for (const entry of Object.values(features) as Feature[]) entry.on = false;
+    features.fmcComplaints.on = true;
+  });
+
+  it("finds nothing on the site except the sample audit form, which E2 switches on", () => {
+    expect(availabilityProblems(pages(), features, bookCallUrl)).toEqual([
+      "/sample-audit: a link or form goes to sampleAudit's placeholder /sample-result, so it looks available.",
+    ]);
+  });
+
+  it("shows every unbuilt feature with a badge somewhere", () => {
+    const all = [...html.values()].join("");
+    for (const id of ["checkBeforePay", "protect", "forwardingInbox"] as const) {
+      expect(all).toMatch(new RegExp(`data-feature="${id}"[^>]*>[\\s\\S]*?data-coming-soon`));
+    }
+  });
+
+  it("passes a badged block with a read-more link and an early-access link", () => {
+    expect(check(`<div data-feature="protect"><h2>Protect ${badge}</h2><a href="/protect">More</a><a href="${bookCallUrl}">Get early access</a></div>`)).toEqual([]);
+  });
+
+  it("fails a block without its badge", () => {
+    expect(check('<div data-feature="protect"><h2>Protect</h2></div>')).toContain("/x: protect is shown without a Coming soon badge.");
+  });
+
+  it("fails a buy or sign-up action inside a badged block", () => {
+    expect(check(`<div data-feature="protect">${badge}<a href="${portalUrl}">Sign up</a></div>`)).toEqual([`/x: protect links to ${portalUrl}, so it looks available.`]);
+    expect(check(`<div data-feature="checkBeforePay">${badge}<a href="/sample-audit">Start</a></div>`)).toEqual(["/x: checkBeforePay links to /sample-audit, so it looks available."]);
+    expect(check(`<div data-feature="protect">${badge}<form action="/buy"><button>Buy</button></form></div>`)).toEqual(["/x: protect has a form or button, so it looks available."]);
+  });
+
+  it("fails a feature named outside a badged block, but not in the page title", () => {
+    expect(check(`<div data-feature="protect">${badge} Protect</div><p>Try Protect today.</p>`)).toEqual(['/x: "Protect" (protect) appears without a Coming soon badge.']);
+    expect(check("<p>Every new invoice checked before you pay it</p>")).toEqual(['/x: "checked before you pay" (checkBeforePay) appears without a Coming soon badge.']);
+    expect(check("<p>Forward them by email</p>")).toEqual(['/x: "Forward them by email" (forwardingInbox) appears without a Coming soon badge.']);
+    // A block without its badge does not hide the name.
+    expect(check('<li data-feature="checkBeforePay">Check before pay</li>')).toContain('/x: "Check before pay" (checkBeforePay) appears without a Coming soon badge.');
+  });
+
+  it("fails a link or form to an off feature's placeholder", () => {
+    expect(check('<form action="/sample-result"></form>')).toEqual(["/x: a link or form goes to sampleAudit's placeholder /sample-result, so it looks available."]);
+    (features.sampleAudit as Feature).on = true;
+    expect(check('<form action="/sample-result"></form>')).toEqual([]);
+  });
+
+  it("fails a block for a feature that is not listed", () => {
+    expect(check(`<div data-feature="nope">${badge}</div>`)).toEqual(['/x: data-feature="nope" is not in features.ts.']);
+  });
+
+  it("drops the badges, and the check, once a feature is on", async () => {
+    (features.protect as Feature).on = true;
+    const { default: Pricing } = (await import("./pages/pricing")) as { default: () => ReactNode };
+    vi.stubEnv("BOOK_CALL_URL", bookCallUrl);
+    const markup = renderToStaticMarkup(createElement(Pricing));
+    vi.unstubAllEnvs();
+    expect(markup.match(/data-coming-soon/g)).toHaveLength(2); // only Check before pay, twice
+    expect(availabilityProblems([{ route: "/pricing", html: markup }], features, bookCallUrl)).toEqual([]);
+  });
+});
+
+describe("badge and sample data", () => {
+  it("says Coming soon and never a date", () => {
+    for (const [route, markup] of html) {
+      for (const tag of markup.match(/<span[^>]*data-coming-soon[^>]*>[^<]*<\/span>/g) ?? []) expect(tag, route).toMatch(/>Coming soon<\/span>$/);
+    }
+    expect([...html.values()].join("")).not.toMatch(/Coming later|launches later/);
+  });
+
+  it("puts Protect in the nav with a badge and links the home Protect column to /protect", () => {
+    for (const markup of html.values()) expect(markup).toMatch(/<a href="\/protect"[^>]*data-feature="protect"[^>]*>Protect<span[^>]*data-coming-soon/);
+    expect(html.get("/")).toContain('<a href="/protect">See how Protect works →</a>');
+    expect(html.get("/pricing")).toContain('<a href="/protect">See how Protect works →</a>');
+  });
+
+  it("labels every example as illustrative", () => {
+    expect(html.get("/pricing")?.match(/Illustrative · sample data/g)).toHaveLength(2);
+    expect(html.get("/protect")?.match(/Illustrative · sample data/g)).toHaveLength(2);
+    expect(html.get("/protect")).toContain("SLLU0000112");
+    expect(html.get("/sample-result")).toContain("Illustrative example: sample data, not a real customer.");
+  });
+
+  it("offers the sample audit as 5–10 invoices in 3 business days", () => {
+    const all = [...html.values()].join("");
+    expect(all).not.toMatch(/ten invoices/i);
+    expect(html.get("/")).toContain("Send us 5–10 invoices.");
+    expect(html.get("/")).toContain("Results in 3 business days.");
+    expect(html.get("/sample-audit")).toContain("Send us 5–10 invoices.");
+  });
+
+  it("books calls through BOOK_CALL_URL only, with no fake time slots", () => {
+    const page = html.get("/book-a-call") ?? "";
+    expect(page).not.toMatch(/AM ET|Pick a time/);
+    expect(attributes(page, "href")).toContain(bookCallUrl);
+    expect(html.get("/protect")?.split(`href="${bookCallUrl}"`)).toHaveLength(3);
+  });
+
+  it("calls the footer link Pricing", () => {
+    expect(html.get("/")).not.toContain(">Plans<");
   });
 });
 
@@ -163,18 +278,6 @@ describe("indexing", () => {
     expect(sitemap).toContain("<loc>https://x.example/</loc>");
     expect(sitemap).toContain("<loc>https://x.example/pricing</loc>");
     expect(sitemap).not.toContain("sample-result");
-  });
-});
-
-describe("book a call calendar", () => {
-  it("lays out December 2026 from real dates, Monday first", () => {
-    const cells = monthCells(2026, 11);
-    expect(cells[0]).toBeNull();
-    expect(cells[1]).toEqual({ day: 1, weekend: false });
-    expect(cells.filter((cell) => cell?.weekend).map((cell) => cell?.day)).toEqual([5, 6, 12, 13, 19, 20, 26, 27]);
-    expect(cells.filter(Boolean)).toHaveLength(31);
-    expect(shortDate(2026, 11, 3)).toBe("Thu Dec 3");
-    expect(html.get("/book-a-call")).toContain("Confirm Thu Dec 3, 11:00 AM ET");
   });
 });
 

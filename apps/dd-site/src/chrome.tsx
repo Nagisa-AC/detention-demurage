@@ -1,15 +1,17 @@
 import Head from "next/head";
 import type { ReactNode } from "react";
 import { Eyebrow, Logo } from "ui";
+import { features, type FeatureId } from "../features";
 import { siteConfig } from "./config";
 import { organizationJsonLd, routeFor, type RoutePath } from "./seo";
 import s from "./site.module.css";
 
-const nav: { href: RoutePath; label: string }[] = [
+const nav: { href: RoutePath; label: string; feature?: FeatureId }[] = [
   { href: "/how-it-works", label: "How it works" },
   { href: "/what-we-audit", label: "What we audit" },
   { href: "/the-rules", label: "The rules" },
   { href: "/pricing", label: "Pricing" },
+  { href: "/protect", label: "Protect", feature: "protect" },
   { href: "/about", label: "About" },
 ];
 
@@ -17,7 +19,7 @@ const footerLinks: { href: RoutePath; label: string }[] = [
   { href: "/how-it-works", label: "How it works" },
   { href: "/what-we-audit", label: "What we audit" },
   { href: "/the-rules", label: "The rules" },
-  { href: "/pricing", label: "Plans" },
+  { href: "/pricing", label: "Pricing" },
   { href: "/privacy", label: "Privacy" },
 ];
 
@@ -56,8 +58,9 @@ export function SitePage({ path, children }: { path: RoutePath; children: ReactN
 function SiteHeader({ current }: { current: RoutePath }) {
   const { portalUrl } = siteConfig();
   const links = nav.map((item) => (
-    <a key={item.href} href={item.href} aria-current={item.href === current ? "page" : undefined}>
+    <a key={item.href} href={item.href} aria-current={item.href === current ? "page" : undefined} {...(item.feature ? scope(item.feature) : {})}>
       {item.label}
+      {item.feature ? <ComingSoon feature={item.feature} onNavy small /> : null}
     </a>
   ));
   return (
@@ -116,4 +119,18 @@ export function Hero({ eyebrow, title, lede, dark }: { eyebrow: string; title: s
       <p className={s.heroLede}>{lede}</p>
     </section>
   );
+}
+
+/**
+ * Marks a block that describes one feature. While the feature is off, the block must hold its
+ * ComingSoon badge and no buy or sign-up action, or a production build fails (src/release.ts).
+ */
+export function scope(feature: FeatureId): { "data-feature": FeatureId } {
+  return { "data-feature": feature };
+}
+
+/** "Coming soon", while the feature is off in features.ts. Amber on light backgrounds, translucent on navy. */
+export function ComingSoon({ feature, onNavy = false, small = false }: { feature: FeatureId; onNavy?: boolean; small?: boolean }) {
+  if (features[feature].on) return null;
+  return <span className={[s.soon, onNavy ? s.soonNavy : s.soonLight, small ? s.soonSmall : null].filter(Boolean).join(" ")} data-coming-soon="">Coming soon</span>;
 }
