@@ -53,14 +53,21 @@ export function stepZoom(shown: number, direction: -1 | 1): number {
   return [...ZOOM_STEPS].reverse().find((step) => step < shown - 5) ?? first;
 }
 
-/** Wider than this, "fit" fits the whole page on screen. At this width or less it fits the width. */
-export const FIT_PAGE_ABOVE = 700;
+/**
+ * At this width or less, "fit" fits the page's width: the phone layout, where the frame runs edge to edge
+ * (globals.css, max-width: 760px). Wider, it fits the whole page under the toolbar.
+ */
+export const FIT_WIDTH_AT_MOST = 760;
+/** A touch screen this short or shorter is a phone on its side, which also fits the width. */
+export const SIDEWAYS_PHONE_AT_MOST = 500;
 /** Space kept below the page at the bottom of the window. */
 const BOTTOM_GAP = 12;
 
 /**
  * Where the page is drawn. `frameTop` is the frame's top in the document (not the window), so the fit is
  * the same wherever the page is scrolled: the page fits in the window under the toolbar when scrolled to the top.
+ * `padX` is everything across the frame that is not page: its padding and the page's own side borders.
+ * `touch` is true when the main pointer is a finger (pointer: coarse).
  */
 export type ViewerBox = {
   viewportWidth: number;
@@ -69,7 +76,13 @@ export type ViewerBox = {
   frameWidth: number;
   padX: number;
   padY: number;
+  touch: boolean;
 };
+
+/** Whether "fit" fits the width: a narrow window, or a phone turned on its side. A mouse never counts as sideways. */
+export function fitsWidth(box: Pick<ViewerBox, "viewportWidth" | "viewportHeight" | "touch">): boolean {
+  return box.viewportWidth <= FIT_WIDTH_AT_MOST || (box.touch && box.viewportHeight <= SIDEWAYS_PHONE_AT_MOST);
+}
 
 /** The drawing scale for a page of `page` points in `box`. */
 export function scaleFor(zoom: Zoom, page: { width: number; height: number }, box: ViewerBox): number {
@@ -77,7 +90,7 @@ export function scaleFor(zoom: Zoom, page: { width: number; height: number }, bo
   if (page.width <= 0 || page.height <= 0) return 1;
   const width = Math.max(box.frameWidth - box.padX, 1);
   const byWidth = width / page.width;
-  if (box.viewportWidth <= FIT_PAGE_ABOVE) return byWidth;
+  if (fitsWidth(box)) return byWidth;
   // At least a quarter of the window tall, so a very short window still shows a readable page.
   const height = Math.max(box.viewportHeight - box.frameTop - box.padY - BOTTOM_GAP, box.viewportHeight / 4);
   return Math.min(byWidth, height / page.height);

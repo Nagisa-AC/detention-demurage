@@ -185,8 +185,12 @@ html[data-theme="dark"] .strip { border-color: var(--tm-header-link); background
   .box-body { padding: 18px 14px; }
   .search-form, .search-form > span { width: 100%; }
   .viewer-bar { justify-content: center; padding: 10px; }
-  .viewer-frame { padding: 10px; }
   .viewer-pages { width: 100%; justify-content: space-between; }
+  /* The page runs edge to edge: the card takes back the page padding (.wrap, 16px), and the page drops its side borders. */
+  .viewer { margin-left: -16px; margin-right: -16px; border-left: 0; border-right: 0; border-radius: 0; }
+  .viewer-frame { padding: 10px 0; }
+  .viewer-page { border-left: 0; border-right: 0; }
+  .viewer-zoom button { min-width: 44px; }
 }
 
 /* Upload (P12). */
@@ -327,8 +331,19 @@ html[data-theme="dark"] .strip { border-color: var(--tm-header-link); background
 
   /* Stacked rows with the label beside the value: a cell's lines stay one under another. */
   table.beside-rows > tbody > tr > td[data-label] { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 2px 12px; text-align: left; }
-  table.beside-rows > tbody > tr > td[data-label] > * { grid-column: 2; }
+  table.beside-rows > tbody > tr > td[data-label] > * { grid-column: 2; justify-self: start; }
 
   /* Stacked container rows leave out a biller column or total with nothing in it. */
   table.container-rows > tbody > tr > td:has(> .nil:only-child) { display: none; }
+}
+
+/*
+ * Phone polish (360px). Only at 380px and below, so 390px and wider are unchanged.
+ * The bar keeps logo, Upload and the menu button on one line (the kit narrows the gap), and the
+ * reports table fits without sideways scrolling.
+ */
+@media (max-width: 380px) {
+  .header-upload { padding: 0 12px; }
+  .signed-in > header button[aria-expanded] { padding: 0 10px; }
+  table.report-rows > thead > tr > th, table.report-rows > tbody > tr > td { padding-left: 12px; padding-right: 12px; }
 }
