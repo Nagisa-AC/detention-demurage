@@ -241,3 +241,27 @@ export type {
   StitchedInvoice,
   UnresolvedFragment,
 } from "./schema.js";
+
+export { buildDisputeDraft, dateText as disputeDateText, disputeAmounts, informationState, moneyText as disputeMoneyText } from "./disputes/draft.js";
+export type {
+  DisputeAmounts,
+  DisputeDraftFailure,
+  DisputeDraftInput,
+  DisputeDraftPayload,
+  DisputeDraftResult,
+  DraftContract,
+  DraftContractTerm,
+  DraftElement,
+  DraftFinding,
+  DraftInvoice,
+  DraftLine,
+} from "./disputes/draft.js";
+export {
+  DISPUTE_ELEMENT_PHRASES,
+  DISPUTE_MONTHS,
+  DISPUTE_TEMPLATES,
+  DISPUTE_TEMPLATE_VERSION,
+  DISPUTE_TEMPLATE_VERSIONS,
+  DisputeTemplateError,
+  fillTemplate as fillDisputeTemplate,
+} from "./disputes/templates.js";

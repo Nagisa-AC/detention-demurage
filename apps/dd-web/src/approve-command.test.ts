@@ -53,6 +53,9 @@ import { draftFromConfig, settingsYaml as draftYaml } from "./settings-draft";
 import { TEST_DELIVERY } from "./test-delivery";
 
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
+// Work the actions schedule for after the response (dispute drafts). There is no request here, so it is kept, and run where a test says.
+const afterResponse = vi.hoisted(() => [] as (() => Promise<void>)[]);
+vi.mock("next/server", () => ({ after: (work: () => Promise<void>) => void afterResponse.push(work) }));
 vi.mock("next/navigation", () => ({
   redirect: (to: string) => {
     throw new Error(`redirect ${to}`);
@@ -908,6 +911,7 @@ describe("approve command", () => {
       await insertFinding(world, runId, statusId, { amount: "25.00" });
       const ids = { customerId: world.customerId, findingStatusId: statusId };
       const initial = { message: "" };
+      const scheduled = afterResponse.length;
 
       expect(await validateFindingAction(initial, form(ids))).toEqual(initial);
       expect(await statusOf(statusId)).toBe("validated");
@@ -927,6 +931,12 @@ describe("approve command", () => {
       expect(await sendFindingAction(initial, form(sendIds))).toEqual(initial);
       expect(await statusOf(statusId)).toBe("disputed");
       expect(await sendFindingAction(initial, form(sendIds))).toEqual({ message: "This finding was already sent with this authorization." });
+      // Validate, approve and send each scheduled the invoice's dispute draft; the two refused steps scheduled nothing.
+      // The scheduled work runs on the real database and never throws. These checks are not published, so it writes nothing.
+      const drafts = afterResponse.slice(scheduled);
+      expect(drafts).toHaveLength(3);
+      for (const work of drafts) await expect(work()).resolves.toBeUndefined();
+      expect(await statusOf(statusId)).toBe("disputed");
 
       // A later run finds 30.00 on the same basis. Authorize it again, then Send again.
       const later = await insertFreshRun(world.customerId);

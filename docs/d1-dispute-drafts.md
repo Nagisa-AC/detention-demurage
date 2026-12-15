@@ -12,7 +12,7 @@ D1 ships as three stacked PRs. Review and merge them in this order. Each one is 
    after D1a. Depends on nothing.
 2. **D1b: templates and generation.** The deterministic templates (one per rule version and branch), the
    generator that runs after a publish, the retry and the reconcile command. Depends on D1a's migration being
-   applied. No migration of its own is planned.
+   applied. No migration of its own. See "D1b: generation" below.
 3. **D1c: staff preview.** The read-only draft preview at desktop and 390px. Depends on D1b.
 
 ## Rollout for D1a
@@ -27,6 +27,67 @@ unchanged. The new app before the migration shows an error on the Dispute contac
 
 Rollback: revert the merge. The tables can stay; nothing else reads them. Contacts recorded in the meantime are
 kept.
+
+## D1b: generation
+
+**Where the code is.** The templates and the fact readers are in `packages/dd-core/src/disputes`
+(`templates.ts`, `draft.ts`). The generator is `apps/dd-web/src/dispute-drafts.ts`. dd-core builds the text and
+calls `counted()` for money; the generator reads the rows and hands the result to
+`store_dispute_draft_version()`. Nothing else writes a draft.
+
+**When a draft is written.** After the response of three staff actions (Next's `after()`), never inside their
+transaction:
+
+- Publish to customer: every invoice of the customer whose draft is missing, out of date or failed, one batch.
+- A finding is validated, approved, sent, authorized again or dropped: that finding's invoice.
+- A dispute contact is saved or retired: as for publish.
+
+A failed draft never undoes the action. The failure is recorded on the invoice (`DisputeDraftEvent`, outcome
+`failed`) and shown on the customer's **Dispute drafts** page (`/customers/<id>/dispute-drafts`), where staff
+can ask again. That page lists invoices whose draft is missing, out of date, waiting for checks or failed. It
+only reads. The draft itself is shown in D1c.
+
+**One invoice at a time.** The basis and the reviewed rows are read in one read-only snapshot. The store
+function re-derives the basis under its locks; if it moved, the invoice is read and built once more, and a
+second miss is recorded as `inputs_changed`. An error on one invoice does not stop the others. One call works
+on at most 25 invoices.
+
+**Failure reasons.** `facts_unavailable` (a fact the email would state could not be confirmed from reviewed
+data, so nothing was written), `unknown_rule_version`, `inputs_changed`, `store_refused` (the database refused
+the draft; its message is the detail), `generation_error`. An automatic run that fails the same way on the same
+inputs adds no second row; a staff retry always adds one.
+
+**Reconcile: a deploy step.**
+
+```sh
+pnpm disputes reconcile --dry-run            # how many invoices need a draft written or updated
+pnpm disputes reconcile                      # write them, in batches of 25
+pnpm disputes reconcile --customer <config id>
+```
+
+It needs `DATABASE_URL` for dd_app, like `pnpm allocate`. Each invoice is tried once per run. A second run
+with nothing changed writes nothing. Run it:
+
+1. after the first D1b deploy, to write drafts for results that were already published, and
+2. after every deploy that adds a template version, to rewrite the drafts the new app already shows as out of
+   date.
+
+It exits 1 and lists the invoices when any draft failed.
+
+## Rollout for D1b
+
+No migration and no worker change. Merge, let Vercel deploy dd-web, then run `pnpm disputes reconcile`.
+D1a's migration `20261216120000_dispute_drafts` must already be applied; without it the Dispute drafts page
+shows an error and the hooks fail quietly (the staff actions themselves are unaffected).
+
+Rollback: revert the merge. Stored drafts stay as immutable history and nothing reads them.
+
+**Template versions across deploys.** `DISPUTE_TEMPLATE_VERSIONS` in dd-core lists every version, oldest
+first; the last is the one the build writes. A build never writes for an invoice whose latest draft has a
+version outside its list (a newer build wrote it), and shows that draft as "Written by a newer version". One
+gap remains: this is checked when the generator reads, not inside the store function. An old instance that
+read before a new instance stored could still write its older version on top. Closing that needs the store
+function to refuse it, which is a migration; it is listed in the D1b PR for a decision.
 
 ## Rules the database enforces
 
@@ -73,6 +134,9 @@ The database cannot tell zero from unknown when the findings carry dollars, beca
 D1b chooses between them from the `counted()` result and must test that choice.
 
 ## What D1b must keep
+
+D1b's tests for these are in `apps/dd-web/src/db/dispute-generation.test.ts` (the real checks, then the
+generator, then the store function) and `packages/dd-core/src/disputes/draft.test.ts`.
 
 - Real `counted()` output run through the store function in tests, including overlapping findings, the mixed R1
   and R3 case, and the zero and unknown cases above.

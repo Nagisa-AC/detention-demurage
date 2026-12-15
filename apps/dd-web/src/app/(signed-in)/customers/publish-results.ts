@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { scheduleDisputeDrafts } from "../../../dispute-drafts-hook";
 import { recordPublication } from "../../../publish";
 import { withReviewDb } from "../../../review-data";
 import { requireSession } from "../../../session";
@@ -12,5 +13,7 @@ export async function publishResults(formData: FormData): Promise<void> {
   const customerId = formData.get("customerId");
   if (typeof customerId !== "string" || !UUID.test(customerId)) return;
   await withReviewDb((sql) => recordPublication(sql, customerId, session.name));
+  // The publication is saved. Drafts are written after the response; a draft that fails never undoes it.
+  scheduleDisputeDrafts({ customerId, trigger: "publish", actor: session.name });
   revalidatePath(`/customers/${customerId}`);
 }

@@ -1,0 +1,840 @@
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { DISPUTE_TEMPLATE_VERSION, ELEMENT_KEYS, type ElementKey } from "dd-core";
+import { Client } from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { draftRow } from "../app/(signed-in)/customers/dispute-drafts-view";
+import { DISPUTE_BATCH, DRAFT_WRITER, draftCandidates, draftStates, generateDisputeDrafts, type DraftResult, type DraftTrigger, type DraftWriter } from "../dispute-drafts";
+import { reconcileDisputeDrafts } from "../dispute-drafts-command";
+import { addDisputeContact } from "../dispute-contacts";
+import { transitionFinding } from "../finding-status";
+import { recordPublication } from "../publish";
+import { recordApproval, recordBillingParty, type ReviewSql } from "../review-data";
+import { runCustomerChecks } from "../rules-run";
+import { insertSettingsVersion } from "../settings";
+import { appDatabaseUrl, testDatabaseUrl } from "./guard";
+import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./test-role";
+
+const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const ADA = { name: "Ada", sub: "sub-ada" };
+
+type Line = { id: string; charge?: string; from: string; to: string; days: number; rate: string; amount: string; container?: string };
+type Spec = {
+  number: string;
+  date?: string;
+  total: string;
+  availability?: string;
+  absent?: ElementKey[];
+  lines: Line[];
+  currency?: string;
+};
+type World = { customerId: string; configId: string; invoices: string[] };
+type Finding = { id: string; status_id: string; rule: string; amount: string; expected: string; actual: string; status: string; invoice_id: string };
+type Version = {
+  id: string;
+  version_number: number;
+  subject: string;
+  body: string;
+  template_version: string;
+  trigger: string;
+  original_total: string | null;
+  original_total_state: string;
+  requested_amount: string | null;
+  amount_state: string;
+  amount_reason: string | null;
+  change_reasons: string[];
+};
+
+/**
+ * D1b's generator on a migrated database, with dd_app's own login. The checks are the real ones
+ * (runCustomerChecks), so every finding, its fixed wording and the run's own money-v1 figure come from the
+ * rules, and the amounts in a stored draft come from counted() through the store function's limits.
+ */
+describe("dispute draft generation (D1b)", () => {
+  let ownerUrl = "";
+  let owner: Client;
+  let app: Client;
+  let seq = 0;
+
+  beforeAll(async () => {
+    const base = new URL(testDatabaseUrl());
+    base.pathname = "/dd_dispute_generation_test";
+    ownerUrl = base.toString();
+    await dropDatabase(ownerUrl);
+    await ensureDatabase(ownerUrl);
+    await ensureRoles(ownerUrl);
+    execFileSync("pnpm", ["exec", "prisma", "migrate", "deploy"], {
+      cwd: webRoot,
+      env: { ...process.env, DATABASE_URL: ownerUrl },
+      stdio: "inherit",
+    });
+    owner = new Client({ connectionString: ownerUrl });
+    await owner.connect();
+    await allowDdAppLogin(owner);
+    app = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
+    await app.connect();
+  }, 180_000);
+
+  afterAll(async () => {
+    await app?.end();
+    await owner?.end();
+  });
+
+  const MIXED: Spec = { number: "EXL-1", total: "1000.00", availability: "2026-02-12", absent: ["rates", "cert_no_contribution"], lines: LINES };
+  const EARLIER: Spec = {
+    number: "EXL-A",
+    date: "2026-02-18",
+    total: "250.00",
+    availability: "2026-02-01",
+    lines: [{ id: "ln_1", from: "2026-02-13", to: "2026-02-14", days: 2, rate: "125.00", amount: "250.00" }],
+  };
+  /** R3 (500.00), R4 (100.00) and R5 (250.00) on the same lines: 850.00 added up, 500.00 under money-v1. */
+  const OVERLAPPING: Spec = { number: "EXL-B", total: "1100.00", availability: "2026-02-12", lines: [required(LINES[0]), { ...required(LINES[1]), amount: "600.00" }] };
+  const ARITHMETIC: Spec = { number: "EXL-4", total: "1100.00", availability: "2026-02-01", lines: [required(LINES[0]), { ...required(LINES[1]), amount: "600.00" }] };
+
+  // -------------------------------------------------------------------------
+  describe("one draft per invoice, from the real checks", () => {
+    it("writes R1 beside R3 as one email: the invoice total stays R1's, the request is R3's alone", async () => {
+      const w = await world("mixed", [MIXED]);
+      const found = await check(w);
+      expect(found.map((f) => [f.rule, f.amount])).toEqual([
+        ["R1", "1000.00"],
+        ["R3", "400.00"],
+      ]);
+      // The run's own money-v1 figure for the invoice: R1 claims the whole total, so it is 1,000.00, not 1,400.00.
+      expect(await runFigure(w, inv(w, 0))).toBe("1000.00");
+      expect(await generate(w)).toEqual([{ invoiceId: inv(w, 0), outcome: "created", reason: null, detail: null }]);
+
+      const version = required(await latest(inv(w, 0)));
+      expect(version).toMatchObject({
+        version_number: 1,
+        template_version: DISPUTE_TEMPLATE_VERSION,
+        trigger: "publish",
+        original_total: "1000.00",
+        original_total_state: "complete",
+        requested_amount: "400.00",
+        amount_state: "established",
+        amount_reason: null,
+      });
+      expect(version.subject).toBe("Invoice EXL-1 (B/L EXLN4471029): request for information and review");
+      expect(version.body).toBe(`Hello,
+
+We are writing about invoice EXL-1 dated February 25, 2026, for demurrage on bill of lading EXLN4471029, container SLLU0000048. The invoice total is USD 1,000.00.
+
+We reviewed the invoice and ask you to look at the following items.
+
+1. Information we could not locate
+We could not locate the following information on invoice EXL-1:
+- The rate or rates that apply.
+- A statement confirming that your company's performance did not cause or contribute to the charges.
+Please review the invoice and let us know whether it can be corrected, reduced or withdrawn.
+
+2. Free time under the contract terms
+Service contract SC-SYNTH-001 provides 5 free days of demurrage. The invoice charges demurrage for container SLLU0000048 for 8 days, February 13 through February 20, 2026, for USD 1,000.00. Counting February 12, 2026, the container availability date, as the first day of free time, 4 of those days are chargeable under the contract terms, for USD 600.00. Please review this difference.
+
+We request a review and adjustment of USD 400.00 on this invoice. Please send a corrected invoice or a credit note, or let us know if you need more information.
+
+Thank you,`);
+      // The finding's explanation is never copied.
+      for (const finding of found) expect(version.body).not.toContain(finding.expected);
+      const explain = await owner.query<{ explain: string }>(`SELECT explain FROM "Finding" WHERE invoice_id = $1`, [inv(w, 0)]);
+      for (const row of explain.rows) expect(version.body).not.toContain(row.explain);
+
+      const stored = await owner.query<{ rule: string; position: number; amount_role: string; original_amount: string }>(
+        `SELECT rule, position, amount_role, original_amount::text AS original_amount FROM "DisputeDraftFinding" WHERE version_id = $1 ORDER BY position`,
+        [version.id],
+      );
+      expect(stored.rows).toEqual([
+        { rule: "R1", position: 1, amount_role: "whole_invoice", original_amount: "1000.00" },
+        { rule: "R3", position: 2, amount_role: "counted", original_amount: "400.00" },
+      ]);
+      const evidence = await owner.query<{ kind: string; n: number }>(
+        `SELECT kind, count(*)::int AS n FROM "DisputeDraftEvidence" WHERE version_id = $1 GROUP BY kind ORDER BY kind`,
+        [version.id],
+      );
+      expect(evidence.rows.map((row) => row.kind)).toEqual(expect.arrayContaining(["charge_line", "contract_term", "element"]));
+      const attachments = await owner.query<{ role: string; suggested: boolean }>(`SELECT role, suggested FROM "DisputeDraftAttachment" WHERE version_id = $1`, [version.id]);
+      expect(attachments.rows).toEqual([{ role: "invoice", suggested: true }]);
+      expect(await events(inv(w, 0))).toEqual([{ outcome: "created", reason_code: "first_version", detail: "First draft for this invoice.", trigger: "publish" }]);
+    });
+
+    it("is idempotent: the same inputs write nothing more, on any trigger, and at the same moment", async () => {
+      const w = await world("idempotent", [MIXED]);
+      await check(w);
+      const both = await Promise.all([generate(w), generate(w, "reconcile", w.invoices, owner)]);
+      expect(both.map((results) => results[0]?.outcome).sort()).toEqual(["created", "unchanged"]);
+      expect(await countRows("DisputeDraftVersion", inv(w, 0))).toBe(1);
+      const before = await snapshot();
+      for (const trigger of ["publish", "finding_status", "contact", "staff_retry", "reconcile"] as const) {
+        expect((await generate(w, trigger))[0]?.outcome).toBe("unchanged");
+      }
+      expect(await snapshot()).toEqual(before);
+    });
+
+    it("counts overlapping R3, R4 and R5 once, exactly as the run did, and names the earlier invoice without suggesting it", async () => {
+      const w = await world("overlap", [EARLIER, OVERLAPPING]);
+      const found = (await check(w)).filter((f) => f.invoice_id === inv(w, 1));
+      expect(found.map((f) => [f.rule, f.amount])).toEqual([
+        ["R3", "500.00"],
+        ["R4", "100.00"],
+        ["R5", "250.00"],
+      ]);
+      const results = await generate(w);
+      expect(results.map((r) => r.outcome)).toEqual(["not_eligible", "created"]);
+      const version = required(await latest(inv(w, 1)));
+      // 500.00 + 100.00 + 250.00 is 850.00. counted() gives 500.00, the figure the run itself recorded.
+      expect(await runFigure(w, inv(w, 1))).toBe("500.00");
+      expect(version).toMatchObject({ original_total: "500.00", original_total_state: "complete", requested_amount: "500.00", amount_state: "established" });
+      expect(version.body).toContain("1. Free time under the contract terms\n");
+      expect(version.body).toContain(
+        "2. Charge amount does not match the days and rate\nThe invoice charges demurrage for container SLLU0000048 from February 17 through February 20, 2026: 4 days at USD 125.00 per day, shown as USD 600.00. 4 days at USD 125.00 per day is USD 500.00. Please review this charge.",
+      );
+      expect(version.body).toContain(
+        "3. Charges for overlapping dates\nThis invoice charges demurrage for container SLLU0000048 from February 13 through February 16, 2026. Invoice EXL-A dated February 18, 2026 also charges demurrage for this container from February 13 through February 14, 2026. The charges cover overlapping dates, February 13 through February 14, 2026 (2 days). Please clarify the basis for both charges.",
+      );
+      expect(version.body).toContain("We request a review and adjustment of USD 500.00 on this invoice.");
+      expect(version.body).not.toMatch(/twice|duplicate|850/i);
+      const attachments = await owner.query<{ role: string; suggested: boolean; reason: string; source_invoice_id: string }>(
+        `SELECT role, suggested, reason, source_invoice_id FROM "DisputeDraftAttachment" WHERE version_id = $1 ORDER BY role`,
+        [version.id],
+      );
+      expect(attachments.rows).toEqual([
+        { role: "invoice", suggested: true, reason: "disputed_invoice", source_invoice_id: inv(w, 1) },
+        { role: "related_invoice", suggested: false, reason: "may_disclose_other_charges", source_invoice_id: inv(w, 0) },
+      ]);
+    });
+
+    it("asks for no dollars when only R1 was found, and writes for an NVOCC invoice too", async () => {
+      const w = await world("r1", [{ ...MIXED, availability: "2026-02-01" }], "nvocc");
+      const found = await check(w);
+      expect(found.map((f) => f.rule)).toEqual(["R1"]);
+      expect((await generate(w))[0]?.outcome).toBe("created");
+      const version = required(await latest(inv(w, 0)));
+      expect(version).toMatchObject({ original_total: "1000.00", original_total_state: "complete", requested_amount: null, amount_state: "not_established", amount_reason: "whole_invoice_only" });
+      expect(version.body).toContain("Please review the invoice and let us know whether it can be corrected, reduced or withdrawn.");
+      expect(version.body).not.toContain("We request a review and adjustment of");
+      expect(version.body).not.toMatch(/USD 0\.00/);
+    });
+
+    it("stores no dollars when the run recorded no figure for the invoice, and never 0.00", async () => {
+      const w = await world("unknown", [ARITHMETIC]);
+      expect((await check(w, { publish: false })).map((f) => [f.rule, f.amount])).toEqual([["R4", "100.00"]]);
+      // A run that recorded no money-v1 figure for this invoice.
+      await asReplica(async () => {
+        await owner.query(
+          `UPDATE "ProcessingRun" r SET page_records = jsonb_set(jsonb_set(r.page_records,
+               '{invoices,day0}', (SELECT jsonb_agg(item - 'disputable') FROM jsonb_array_elements(r.page_records->'invoices'->'day0') item)),
+               '{invoices,day1}', (SELECT jsonb_agg(item - 'disputable') FROM jsonb_array_elements(r.page_records->'invoices'->'day1') item))
+           WHERE r.customer_id = $1 AND r.kind = 'rules'`,
+          [w.customerId],
+        );
+      });
+      await publish(w);
+      expect(await runFigure(w, inv(w, 0))).toBeNull();
+      expect((await generate(w))[0]?.outcome).toBe("created");
+      const version = required(await latest(inv(w, 0)));
+      expect(version).toMatchObject({ original_total: null, original_total_state: "not_calculable", requested_amount: null, amount_state: "not_established", amount_reason: "calculated_amount_unknown" });
+      expect(version.body).toContain("Please review this charge.");
+      expect(version.body).not.toContain("We request a review and adjustment of");
+    });
+
+    it("is refused by the database when its amount is above the run's figure, and the refusal is recorded", async () => {
+      const w = await world("refused", [ARITHMETIC]);
+      await check(w);
+      expect(await runFigure(w, inv(w, 0))).toBe("100.00");
+      // The generator's own figure is the run's. A payload changed on the way is stopped by the store function.
+      const tampered = intercept(app, async (values) => {
+        values[3] = String(values[3]).replace('"requested_amount":"100.00"', '"requested_amount":"100.01"');
+      });
+      const done = await generateDisputeDrafts(tampered, { customerId: w.customerId, invoiceIds: w.invoices, trigger: "publish", actor: "system" });
+      expect(done.results[0]).toMatchObject({ outcome: "failed", reason: "store_refused" });
+      expect(await latest(inv(w, 0))).toBeNull();
+      expect((await events(inv(w, 0))).map((e) => [e.outcome, e.reason_code])).toEqual([["failed", "store_refused"]]);
+      expect((await generate(w))[0]?.outcome).toBe("created");
+      expect(required(await latest(inv(w, 0)))).toMatchObject({ original_total: "100.00", requested_amount: "100.00" });
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  describe("failures, retries and isolation", () => {
+    it("records a failure on the invoice, leaves the publication and the other invoice alone, and retries", async () => {
+      const w = await world("failure", [ARITHMETIC, { ...ARITHMETIC, number: "EXL-5" }]);
+      const found = await check(w, { publish: false });
+      const broken = required(found.find((f) => f.invoice_id === inv(w, 0)));
+      // A wording the R4 reader does not know: the email states nothing it can't confirm.
+      await asReplica(async () => {
+        await owner.query(`UPDATE "Finding" SET expected = 'about 500 USD' WHERE finding_status_id = $1`, [broken.status_id]);
+      });
+      await publish(w);
+      const results = await generate(w);
+      expect(results.map((r) => [r.outcome, r.reason])).toEqual([
+        ["failed", "facts_unavailable"],
+        ["created", null],
+      ]);
+      expect(await latest(inv(w, 0))).toBeNull();
+      expect(await latest(inv(w, 1))).not.toBeNull();
+      // The publish stands.
+      const published = await owner.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM "AuditEvent" WHERE customer_id = $1 AND action = 'results_published'`,
+        [w.customerId],
+      );
+      expect(published.rows[0]?.n).toBe(1);
+      expect((await app.query<{ b: { eligible: boolean } }>(`SELECT dispute_draft_basis($1, $2) AS b`, [w.customerId, inv(w, 0)])).rows[0]?.b.eligible).toBe(true);
+
+      let states = await draftStates(sqlOf(app), w.customerId);
+      expect(states.find((row) => row.invoiceId === inv(w, 0))).toMatchObject({ state: "failed", work: true, failure: { reason: "facts_unavailable" }, versionId: null });
+      expect(states.find((row) => row.invoiceId === inv(w, 1))).toMatchObject({ state: "available", work: false, failure: null });
+      expect(await draftCandidates(sqlOf(app), w.customerId)).toEqual([inv(w, 0)]);
+
+      // An automatic run failing the same way adds no second row; a staff retry does.
+      await generate(w, "reconcile");
+      expect(await events(inv(w, 0))).toHaveLength(1);
+      await generate(w, "staff_retry", [inv(w, 0)]);
+      expect((await events(inv(w, 0))).map((e) => [e.outcome, e.reason_code, e.trigger])).toEqual([
+        ["failed", "facts_unavailable", "publish"],
+        ["failed", "facts_unavailable", "staff_retry"],
+      ]);
+
+      // Fixed, then retried: the draft is written and the failure no longer shows.
+      await asReplica(async () => {
+        await owner.query(`UPDATE "Finding" SET expected = '4 days, 500.00 USD' WHERE finding_status_id = $1`, [broken.status_id]);
+      });
+      expect((await generate(w, "staff_retry", [inv(w, 0)]))[0]?.outcome).toBe("created");
+      states = await draftStates(sqlOf(app), w.customerId);
+      expect(states.find((row) => row.invoiceId === inv(w, 0))).toMatchObject({ state: "available", work: false, failure: null });
+      expect(required(await latest(inv(w, 0))).trigger).toBe("staff_retry");
+    });
+
+    it("fails closed on a rule version the templates don't know", async () => {
+      const w = await world("version", [ARITHMETIC]);
+      await check(w, { publish: false });
+      await asReplica(async () => {
+        await owner.query(`UPDATE "Finding" SET rule_version = 99 WHERE customer_id = $1`, [w.customerId]);
+      });
+      await publish(w);
+      expect((await generate(w))[0]).toMatchObject({ outcome: "failed", reason: "unknown_rule_version" });
+      expect(await latest(inv(w, 0))).toBeNull();
+    });
+
+    it("reads again once when the inputs move under it, and records a failure when they keep moving", async () => {
+      const w = await world("moving", [ARITHMETIC]);
+      await check(w);
+      let moves = 0;
+      const once = intercept(app, async () => {
+        moves += 1;
+        if (moves === 1) await addContact(w, "disputes@sample-line.example");
+      });
+      const done = await generateDisputeDrafts(once, { customerId: w.customerId, invoiceIds: w.invoices, trigger: "publish", actor: "system" });
+      expect(done.results[0]?.outcome).toBe("created");
+      expect(moves).toBe(2);
+      expect(await countRows("DisputeDraftVersion", inv(w, 0))).toBe(1);
+
+      const v = await world("still-moving", [ARITHMETIC]);
+      await check(v);
+      let n = 0;
+      const always = intercept(app, async () => {
+        n += 1;
+        await addContact(v, `disputes${n}@sample-line.example`);
+      });
+      const failed = await generateDisputeDrafts(always, { customerId: v.customerId, invoiceIds: v.invoices, trigger: "publish", actor: "system" });
+      expect(failed.results[0]).toMatchObject({ outcome: "failed", reason: "inputs_changed" });
+      expect(n).toBe(2);
+      expect(await latest(inv(v, 0))).toBeNull();
+      expect((await draftStates(sqlOf(app), v.customerId))[0]).toMatchObject({ state: "failed", work: true, failure: { reason: "inputs_changed" } });
+      expect((await generate(v, "reconcile"))[0]?.outcome).toBe("created");
+    });
+
+    it("writes a new version when a contact changes, and withdraws once when nothing is eligible", async () => {
+      const w = await world("contact", [ARITHMETIC]);
+      const found = await check(w);
+      await generate(w);
+      expect(await draftCandidates(sqlOf(app), w.customerId)).toEqual([]);
+      await addContact(w, "disputes@sample-line.example");
+      expect((await draftStates(sqlOf(app), w.customerId))[0]).toMatchObject({ state: "stale", reason: "inputs_changed", work: true });
+      expect(await draftCandidates(sqlOf(app), w.customerId)).toEqual([inv(w, 0)]);
+      expect((await generate(w, "contact"))[0]?.outcome).toBe("created");
+      const second = required(await latest(inv(w, 0)));
+      expect(second).toMatchObject({ version_number: 2, trigger: "contact" });
+      expect(second.change_reasons).toContain("contact_changed");
+
+      await drop(w, required(found[0]).status_id);
+      expect((await draftStates(sqlOf(app), w.customerId))[0]).toMatchObject({ state: "none", work: true });
+      expect((await generate(w, "finding_status"))[0]).toMatchObject({ outcome: "withdrawn", reason: "no_eligible_findings" });
+      expect(await draftCandidates(sqlOf(app), w.customerId)).toEqual([]);
+      const before = await snapshot();
+      expect((await generate(w, "reconcile"))[0]?.outcome).toBe("withdrawn");
+      expect(await snapshot()).toEqual(before);
+      expect((await events(inv(w, 0))).map((e) => e.outcome)).toEqual(["created", "created", "withdrawn"]);
+      expect(await countRows("DisputeDraftVersion", inv(w, 0))).toBe(2);
+    });
+
+    it("waits, and writes nothing, while the latest checks are unpublished or older than a review change", async () => {
+      const w = await world("waiting", [ARITHMETIC]);
+      await check(w, { publish: false });
+      expect((await generate(w))[0]).toMatchObject({ outcome: "waiting", reason: "checks_not_published" });
+      expect((await draftStates(sqlOf(app), w.customerId))[0]).toMatchObject({ state: "none", reason: "checks_not_published", work: false });
+      await publish(w);
+      expect((await generate(w))[0]?.outcome).toBe("created");
+      await owner.query(`UPDATE "Customer" SET eligibility_revision = eligibility_revision + 1 WHERE id = $1`, [w.customerId]);
+      const before = await snapshot();
+      expect((await generate(w))[0]).toMatchObject({ outcome: "waiting", reason: "checks_stale" });
+      expect((await draftStates(sqlOf(app), w.customerId))[0]).toMatchObject({ state: "stale", reason: "checks_stale", work: false });
+      expect(await snapshot()).toEqual(before);
+    });
+
+    it("works on one batch per call and looks at nothing past it", async () => {
+      const w = await world("batch", [ARITHMETIC]);
+      await check(w);
+      const ids = [...Array.from({ length: DISPUTE_BATCH }, () => randomUUID()), inv(w, 0)];
+      const done = await generateDisputeDrafts(sqlOf(app), { customerId: w.customerId, invoiceIds: ids, trigger: "publish", actor: "system" });
+      expect(done.results).toHaveLength(DISPUTE_BATCH);
+      expect(done.results.every((r) => r.outcome === "not_eligible" && r.reason === "invoice_not_found")).toBe(true);
+      expect(done.deferred).toEqual([inv(w, 0)]);
+      expect(await latest(inv(w, 0))).toBeNull();
+      // Another customer's invoice is never written through this customer.
+      const other = await world("other", [ARITHMETIC]);
+      await check(other);
+      const crossed = await generateDisputeDrafts(sqlOf(app), { customerId: w.customerId, invoiceIds: other.invoices, trigger: "publish", actor: "system" });
+      expect(crossed.results[0]).toMatchObject({ outcome: "not_eligible", reason: "invoice_not_found" });
+      expect(await latest(inv(other, 0))).toBeNull();
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  describe("template versions", () => {
+    const NEXT = "dispute-email-v2";
+    const nextWriter: DraftWriter = {
+      templateVersion: NEXT,
+      knownVersions: [...DRAFT_WRITER.knownVersions, NEXT],
+      build: (input) => {
+        const built = DRAFT_WRITER.build(input);
+        return built.ok ? { ok: true, payload: { ...built.payload, template_version: NEXT, body: built.payload.body.replace("Hello,", "Good day,") } } : built;
+      },
+    };
+    const brokenWriter: DraftWriter = { ...nextWriter, build: () => ({ ok: false, reason: "facts_unavailable", detail: "the new wording can't state this finding" }) };
+
+    it("shows a failed regeneration after a template change, never the old draft as current", async () => {
+      const w = await world("template", [ARITHMETIC]);
+      await check(w);
+      await generate(w);
+      const first = required(await latest(inv(w, 0)));
+
+      // A build with a new template is deployed. Every read by it shows the old draft as out of date at once.
+      expect((await draftStates(sqlOf(app), w.customerId, nextWriter))[0]).toMatchObject({ state: "stale", reason: "template_changed", work: true, failure: null });
+      // Its regeneration fails. The status still reads stale (an older draft exists); the failure is shown with it.
+      const failed = await generateDisputeDrafts(sqlOf(app), { customerId: w.customerId, invoiceIds: w.invoices, trigger: "reconcile", actor: "reconcile" }, brokenWriter);
+      expect(failed.results[0]).toMatchObject({ outcome: "failed", reason: "facts_unavailable" });
+      const state = required((await draftStates(sqlOf(app), w.customerId, nextWriter))[0]);
+      expect(state).toMatchObject({ state: "stale", reason: "template_changed", versionId: first.id, work: true, failure: { reason: "facts_unavailable", detail: "the new wording can't state this finding" } });
+      expect(draftRow(state)).toMatchObject({ label: "Generation failed", tone: "bad", action: "Try again" });
+      expect(required(draftRow(state)).note).toContain("The earlier draft is kept and is out of date.");
+      expect(await countRows("DisputeDraftVersion", inv(w, 0))).toBe(1);
+
+      // Fixed: the new template writes version 2 on the same inputs.
+      const done = await generateDisputeDrafts(sqlOf(app), { customerId: w.customerId, invoiceIds: w.invoices, trigger: "reconcile", actor: "reconcile" }, nextWriter);
+      expect(done.results[0]?.outcome).toBe("created");
+      const second = required(await latest(inv(w, 0)));
+      expect(second).toMatchObject({ version_number: 2, template_version: NEXT, change_reasons: ["template_changed"] });
+      expect(second.body.startsWith("Good day,")).toBe(true);
+      expect((await draftStates(sqlOf(app), w.customerId, nextWriter))[0]).toMatchObject({ state: "available", work: false, failure: null });
+    });
+
+    it("never writes an older template over a newer build's draft", async () => {
+      const w = await world("downgrade", [ARITHMETIC]);
+      await check(w);
+      await generateDisputeDrafts(sqlOf(app), { customerId: w.customerId, invoiceIds: w.invoices, trigger: "publish", actor: "system" }, nextWriter);
+      expect(required(await latest(inv(w, 0))).template_version).toBe(NEXT);
+
+      // This build (an old instance still running, or a rollback) does not know that version.
+      const before = await snapshot();
+      for (const trigger of ["publish", "finding_status", "contact", "staff_retry", "reconcile"] as const) {
+        expect((await generate(w, trigger))[0]).toMatchObject({ outcome: "newer_template", reason: NEXT });
+      }
+      const totals = await reconcileDisputeDrafts(sqlOf(app), { configId: w.configId, dryRun: false });
+      expect(totals.invoices).toBe(0);
+      expect(await snapshot()).toEqual(before);
+      const state = required((await draftStates(sqlOf(app), w.customerId))[0]);
+      expect(state).toMatchObject({ newerTemplate: true, work: false, failure: null });
+      expect(draftRow(state)).toMatchObject({ label: "Written by a newer version", action: null });
+
+      // New inputs don't change that: the old build still leaves the invoice to the newer one.
+      await addContact(w, "disputes@sample-line.example");
+      expect((await generate(w, "contact"))[0]?.outcome).toBe("newer_template");
+      expect(await countRows("DisputeDraftVersion", inv(w, 0))).toBe(1);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  describe("reconcile and the staff list", () => {
+    it("backfills what is missing, says so first on a dry run, and writes nothing the second time", async () => {
+      const w = await world("reconcile", [MIXED, ARITHMETIC, { ...EARLIER, number: "EXL-NONE" }]);
+      await check(w);
+      const start = await snapshot();
+      const dry = await reconcileDisputeDrafts(sqlOf(app), { configId: w.configId, dryRun: true });
+      expect(dry).toMatchObject({ customers: 1, invoices: 2, counts: {} });
+      expect(await snapshot()).toEqual(start);
+
+      const first = await reconcileDisputeDrafts(sqlOf(app), { configId: w.configId, dryRun: false });
+      expect(first).toMatchObject({ customers: 1, invoices: 2, counts: { created: 2 }, failures: [] });
+      expect(required(await latest(inv(w, 0))).trigger).toBe("reconcile");
+      expect(await latest(inv(w, 2))).toBeNull();
+
+      const after = await snapshot();
+      const second = await reconcileDisputeDrafts(sqlOf(app), { configId: w.configId, dryRun: false });
+      expect(second).toMatchObject({ invoices: 0, counts: {} });
+      expect(await snapshot()).toEqual(after);
+      await expect(reconcileDisputeDrafts(sqlOf(app), { configId: "no_such_customer", dryRun: false })).rejects.toThrow("That customer was not found.");
+    });
+
+    it("lists missing drafts without writing anything", async () => {
+      const w = await world("list", [MIXED, ARITHMETIC]);
+      await check(w);
+      const before = await snapshot();
+      const states = await draftStates(sqlOf(app), w.customerId);
+      expect(states.map((row) => [row.invoiceNumber, row.state, row.work])).toEqual([
+        ["EXL-1", "awaiting", true],
+        ["EXL-4", "awaiting", true],
+      ]);
+      expect(states.map(draftRow).map((row) => [row?.label, row?.action])).toEqual([
+        ["No draft yet", "Generate now"],
+        ["No draft yet", "Generate now"],
+      ]);
+      expect(await draftCandidates(sqlOf(app), w.customerId)).toEqual(w.invoices);
+      expect(await draftStates(sqlOf(app), randomUUID())).toEqual([]);
+      expect(await snapshot()).toEqual(before);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+
+  async function world(name: string, specs: Spec[], kind = "ocean_carrier"): Promise<World> {
+    seq += 1;
+    const configId = `generation_${seq}`;
+    const customer = await owner.query<{ id: string }>(`INSERT INTO "Customer" (config_id, display_name) VALUES ($1, $2) RETURNING id`, [
+      configId,
+      `Generation ${name}`,
+    ]);
+    const customerId = required(customer.rows[0]?.id);
+    const settings = await insertSettingsVersion(sqlOf(app), { customerId, yaml: settingsYaml(configId, kind), actor: "Ada" });
+    if (!settings.ok) throw new Error(JSON.stringify(settings.problems));
+    const invoices: string[] = [];
+    for (const spec of specs) invoices.push(await addInvoice(customerId, settings.version, spec));
+    return { customerId, configId, invoices };
+  }
+
+  /** A reviewed, approved invoice. Elements named absent are confirmed absent by the reviewer, as staff do it. */
+  async function addInvoice(customerId: string, settingsVersion: number, spec: Spec): Promise<string> {
+    const hash = (randomUUID().replace(/-/g, "") + randomUUID().replace(/-/g, "")).slice(0, 64);
+    const document = await owner.query<{ id: string }>(`INSERT INTO "Document" (customer_id, sha256, byte_size) VALUES ($1, $2, 32) RETURNING id`, [
+      customerId,
+      hash,
+    ]);
+    const invoiceId = await storeInvoice(app, { customerId, documentId: required(document.rows[0]?.id) }, spec);
+    for (const key of spec.absent ?? []) {
+      await app.query(
+        `SELECT record_element_state($1::uuid, $2::uuid, $3::bigint, $4, 'confirm_absent', NULL, NULL, NULL, NULL, NULL, $5, $6)`,
+        [customerId, invoiceId, await revision(invoiceId), key, ADA.sub, ADA.name],
+      );
+    }
+    await app.query(`SELECT acknowledge_invoice_page($1::uuid, $2::uuid, $3, 1)`, [customerId, invoiceId, ADA.sub]);
+    expect(
+      await recordBillingParty(sqlOf(app), {
+        invoiceId,
+        expectedRevision: Number(await revision(invoiceId)),
+        partyId: "sample_line",
+        actor: ADA.name,
+        reviewerSub: ADA.sub,
+        at: new Date().toISOString(),
+        backfill: false,
+      }),
+    ).toEqual({ ok: true });
+    expect(
+      await recordApproval(sqlOf(app), { invoiceId, reviewer: ADA, expectedRevision: Number(await revision(invoiceId)), partyId: "sample_line", settingsVersion }),
+    ).toEqual({ ok: true });
+    return invoiceId;
+  }
+
+  /** The real checks, then every finding status validated. Returns the chosen convention's findings on the latest run. */
+  async function check(w: World, options: { validate?: boolean; publish?: boolean } = {}): Promise<Finding[]> {
+    await runCustomerChecks(sqlOf(app), w.customerId);
+    const failed = await owner.query<{ message: string | null }>(
+      `SELECT page_records->>'message' AS message FROM "ProcessingRun"
+       WHERE customer_id = $1 AND kind = 'rules' AND page_records->>'failed' = 'true' ORDER BY finished_at DESC LIMIT 1`,
+      [w.customerId],
+    );
+    expect(failed.rows[0]?.message ?? null).toBeNull();
+    if (options.validate !== false) {
+      const identified = await owner.query<{ id: string }>(`SELECT id FROM "FindingStatus" WHERE customer_id = $1 AND status = 'identified' ORDER BY id`, [
+        w.customerId,
+      ]);
+      for (const row of identified.rows) await validate(w, row.id);
+    }
+    if (options.publish !== false) await publish(w);
+    return findings(w);
+  }
+
+  async function findings(w: World): Promise<Finding[]> {
+    const rows = await owner.query<Finding>(
+      `SELECT f.id, f.finding_status_id AS status_id, f.rule, f.disputable_amount::text AS amount, f.expected, f.actual, s.status, f.invoice_id
+       FROM "Finding" f JOIN "FindingStatus" s ON s.id = f.finding_status_id
+       WHERE f.customer_id = $1
+         AND f.processing_run_id = (SELECT id FROM "ProcessingRun" WHERE customer_id = $1 AND kind = 'rules' ORDER BY finished_at DESC, id DESC LIMIT 1)
+         AND f.convention = portal_chosen_convention((SELECT page_records FROM "ProcessingRun" WHERE customer_id = $1 AND kind = 'rules' ORDER BY finished_at DESC, id DESC LIMIT 1))
+       ORDER BY f.rule, f.id`,
+      [w.customerId],
+    );
+    return rows.rows;
+  }
+
+  async function publish(w: World): Promise<void> {
+    expect(await recordPublication(sqlOf(app), w.customerId, "Ada")).toBe(true);
+  }
+
+  async function validate(w: World, statusId: string): Promise<void> {
+    await transitionFinding(sqlOf(app), { customerId: w.customerId, findingStatusId: statusId, step: { to: "validated", actor: "Ada" } });
+  }
+
+  async function drop(w: World, statusId: string): Promise<void> {
+    await transitionFinding(sqlOf(app), { customerId: w.customerId, findingStatusId: statusId, step: { to: "dropped", actor: "Ada", reason: "Not pursued" } });
+  }
+
+  async function generate(w: World, trigger: DraftTrigger = "publish", invoiceIds: readonly string[] = w.invoices, client: Client = app): Promise<DraftResult[]> {
+    const done = await generateDisputeDrafts(sqlOf(client), { customerId: w.customerId, invoiceIds, trigger, actor: trigger === "staff_retry" ? "Ada" : "system" });
+    return done.results;
+  }
+
+  async function latest(invoiceId: string): Promise<Version | null> {
+    const row = await owner.query<Version>(
+      `SELECT id, version_number, subject, body, template_version, trigger, original_total::text AS original_total, original_total_state,
+              requested_amount::text AS requested_amount, amount_state, amount_reason, change_reasons
+       FROM "DisputeDraftVersion" WHERE invoice_id = $1 ORDER BY version_number DESC LIMIT 1`,
+      [invoiceId],
+    );
+    return row.rows[0] ?? null;
+  }
+
+  async function countRows(table: string, invoiceId: string): Promise<number> {
+    const row = await owner.query<{ n: number }>(`SELECT count(*)::int AS n FROM "${table}" WHERE invoice_id = $1`, [invoiceId]);
+    return row.rows[0]?.n ?? 0;
+  }
+
+  async function events(invoiceId: string): Promise<{ outcome: string; reason_code: string; detail: string | null; trigger: string }[]> {
+    const rows = await owner.query<{ outcome: string; reason_code: string; detail: string | null; trigger: string }>(
+      `SELECT outcome, reason_code, detail, trigger FROM "DisputeDraftEvent" WHERE invoice_id = $1 ORDER BY at, id`,
+      [invoiceId],
+    );
+    return rows.rows;
+  }
+
+  async function runFigure(w: World, invoiceId: string): Promise<string | null> {
+    const row = await app.query<{ b: { basis?: { run: { disputable: string | null } } } }>(`SELECT dispute_draft_basis($1, $2) AS b`, [w.customerId, invoiceId]);
+    return row.rows[0]?.b.basis?.run.disputable ?? null;
+  }
+
+  /** dd_app's connection, with a hook run just before each store call. The hook may change the call's values. */
+  function intercept(client: Client, beforeStore: (values: unknown[]) => Promise<void>): ReviewSql {
+    return {
+      async query<T extends Record<string, unknown>>(text: string, values?: readonly unknown[]) {
+        const args = values === undefined ? undefined : [...values];
+        if (text.includes("store_dispute_draft_version") && args !== undefined) await beforeStore(args);
+        const result = await client.query(text, args);
+        return { rows: result.rows as T[] };
+      },
+    };
+  }
+
+  async function addContact(w: World, email: string): Promise<void> {
+    const biller = await owner.query<{ id: string }>(`SELECT id FROM "Biller" WHERE customer_id = $1 AND party_id = 'sample_line'`, [w.customerId]);
+    const saved = await addDisputeContact(sqlOf(owner), {
+      customerId: w.customerId,
+      billerId: required(biller.rows[0]?.id),
+      replaces: null,
+      channel: "email",
+      email,
+      portalUrl: null,
+      scope: "all_invoices",
+      scopeNote: null,
+      sourceRef: "Carrier website, disputes page",
+      staff: ADA,
+    });
+    expect(saved.ok).toBe(true);
+  }
+
+  async function snapshot(): Promise<Record<string, number>> {
+    const counts: Record<string, number> = {};
+    for (const table of ["DisputeCommunication", "DisputeDraftVersion", "DisputeDraftFinding", "DisputeDraftEvidence", "DisputeDraftAttachment", "DisputeDraftEvent", "AuditEvent", "FindingStatus", "Finding", "ProcessingRun"]) {
+      const row = await owner.query<{ n: number }>(`SELECT count(*)::int AS n FROM "${table}"`);
+      counts[table] = row.rows[0]?.n ?? 0;
+    }
+    return counts;
+  }
+
+  async function asReplica(work: () => Promise<void>): Promise<void> {
+    await owner.query("BEGIN");
+    try {
+      await owner.query("SET LOCAL session_replication_role = replica");
+      await work();
+      await owner.query("COMMIT");
+    } catch (error) {
+      await owner.query("ROLLBACK");
+      throw error;
+    }
+  }
+
+  async function revision(invoiceId: string): Promise<string> {
+    const row = await owner.query<{ value: string }>(`SELECT review_revision::text AS value FROM "Invoice" WHERE id = $1`, [invoiceId]);
+    return required(row.rows[0]?.value);
+  }
+});
+
+/** Two demurrage lines for one container, 13 through 20 February 2026: 8 days at 125.00. */
+const LINES: Line[] = [
+  { id: "ln_1", from: "2026-02-13", to: "2026-02-16", days: 4, rate: "125.00", amount: "500.00" },
+  { id: "ln_2", from: "2026-02-17", to: "2026-02-20", days: 4, rate: "125.00", amount: "500.00" },
+];
+
+function elementOf(spec: Spec, key: ElementKey): Record<string, unknown> {
+  if (key === "earliest_return_date") return { key, state: "not_applicable", page: null, grounded: null };
+  if ((spec.absent ?? []).includes(key)) return { key, state: "suggested_absent", page: null, grounded: null };
+  const date = spec.date ?? "2026-02-25";
+  const values: Partial<Record<ElementKey, [string, string]>> = {
+    total_due: [Number(spec.total).toLocaleString("en-US", { minimumFractionDigits: 2 }), spec.total],
+    container_number: ["SLLU0000048", "SLLU0000048"],
+    bl_number: ["EXLN4471029", "EXLN4471029"],
+    invoice_date: [date, date],
+    container_availability_date: [spec.availability ?? "2026-02-12", spec.availability ?? "2026-02-12"],
+    applicable_rule: ["Service contract SC-SYNTH-001", "Service contract SC-SYNTH-001"],
+  };
+  const [text, value] = values[key] ?? ["seen", "seen"];
+  return { key, state: "present", text, value, page: 1, grounded: true };
+}
+
+async function storeInvoice(db: Client, where: { customerId: string; documentId: string }, spec: Spec): Promise<string> {
+  const currency = spec.currency ?? "USD";
+  const extraction = randomUUID();
+  const stored = await db.query<{ id: string }>(`SELECT store_extraction($1::jsonb) AS id`, [
+    JSON.stringify({
+      customer_id: where.customerId,
+      document_id: where.documentId,
+      invoice_number: spec.number,
+      billing_party: "Sample",
+      billed_party: "Buyer",
+      currency,
+      invoice_date: spec.date ?? "2026-02-25",
+      due_date: null,
+      page_count: 1,
+      unresolved: [],
+      extraction_record: {
+        extraction_policy: "extract-v1",
+        extraction_id: extraction,
+        page_set: { complete: true, pages: [1], pdf_page_count: 1, missing: [], duplicate: [], out_of_range: [] },
+      },
+      element_conflicts: [],
+      header_fields: {
+        invoice_number: { page: 1, grounded: true },
+        billing_party: { page: 1, grounded: true },
+        billed_party: { page: 1, grounded: true },
+        currency: { page: 1, grounded: true },
+      },
+      elements: ELEMENT_KEYS.map((key) => elementOf(spec, key)),
+      lines: spec.lines.map((line) => ({
+        line_id: line.id,
+        container: line.container ?? "SLLU0000048",
+        charge: line.charge ?? "demurrage",
+        charged_from: line.from,
+        charged_to: line.to,
+        days: line.days,
+        rate: line.rate,
+        amount: line.amount,
+        currency,
+        grounded: true,
+        container_page: 1,
+        charge_page: 1,
+        from_page: 1,
+        to_page: 1,
+        days_page: 1,
+        rate_page: 1,
+        amount_page: 1,
+        field_grounded: { container: true, charge: true, charged_from: true, charged_to: true, days: true, rate: true, amount: true },
+        occurrence_ids: null,
+        predecessor_line_ids: null,
+      })),
+    }),
+  ]);
+  return required(stored.rows[0]?.id);
+}
+
+function settingsYaml(configId: string, kind: string): string {
+  const yaml = fs.readFileSync(path.resolve(webRoot, "../../fixtures/config/harbor_home.yaml"), "utf8");
+  return `${yaml.replace(/^id: harbor_home/m, `id: ${configId}`).trimEnd()}
+billing_party_kinds:
+  sample_line: ${kind}
+  cobalt_line: ocean_carrier
+  northbay_line: ocean_carrier
+`;
+}
+
+function sqlOf(client: Client): ReviewSql {
+  return {
+    async query<T extends Record<string, unknown>>(text: string, values?: readonly unknown[]) {
+      const result = await client.query(text, values === undefined ? undefined : [...values]);
+      return { rows: result.rows as T[] };
+    },
+  };
+}
+
+function required<T>(value: T | undefined | null): T {
+  if (value === undefined || value === null) throw new Error("missing row");
+  return value;
+}
+
+function inv(w: { invoices: string[] }, index: number): string {
+  return required(w.invoices[index]);
+}
+
+async function ensureRoles(url: string): Promise<void> {
+  const client = new Client({ connectionString: url });
+  await client.connect();
+  try {
+    await queryIgnoringDuplicateRole(client, `CREATE ROLE dd_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT`);
+    await queryIgnoringDuplicateRole(client, `CREATE ROLE dd_portal LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT`);
+    await queryIgnoringDuplicateRole(client, `CREATE ROLE dd_portal_reader NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT`);
+    await queryIgnoringDuplicateRole(client, `CREATE ROLE dd_portal_lookup NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT`);
+    await client.query(`GRANT dd_portal_reader TO CURRENT_USER`);
+    await client.query(`GRANT dd_portal_lookup TO CURRENT_USER`);
+  } finally {
+    await client.end();
+  }
+}
+
+async function dropDatabase(url: string): Promise<void> {
+  const admin = new URL(url);
+  const name = admin.pathname.slice(1);
+  if (!/^[a-z0-9_]+$/.test(name)) throw new Error("Test database name is not a simple identifier.");
+  admin.pathname = "/postgres";
+  const client = new Client({ connectionString: admin.toString() });
+  await client.connect();
+  try {
+    await client.query(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`, [name]);
+    await client.query(`DROP DATABASE IF EXISTS ${name}`);
+  } finally {
+    await client.end();
+  }
+}
+
+async function ensureDatabase(url: string): Promise<void> {
+  const admin = new URL(url);
+  const name = admin.pathname.slice(1);
+  admin.pathname = "/postgres";
+  const client = new Client({ connectionString: admin.toString() });
+  await client.connect();
+  try {
+    const existing = await client.query("SELECT 1 FROM pg_database WHERE datname = $1", [name]);
+    if (existing.rowCount === 0) await client.query(`CREATE DATABASE ${name}`);
+  } finally {
+    await client.end();
+  }
+}

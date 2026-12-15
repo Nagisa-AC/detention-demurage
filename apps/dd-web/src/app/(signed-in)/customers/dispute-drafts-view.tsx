@@ -1,0 +1,134 @@
+import { Button, Notice, PageTitle, StatusPill, Table, type Column, type PillTone } from "ui";
+import { DISPUTE_BATCH, type DraftState } from "../../../dispute-drafts";
+import { formatSavedAt } from "../../../settings";
+import { generateDraftsNow } from "./dispute-drafts-actions";
+import styles from "./dispute-contacts.module.css";
+
+export type DraftRow = {
+  invoiceId: string;
+  invoiceNumber: string;
+  tone: PillTone;
+  label: string;
+  note: string;
+  /** The button's words, or null when there is nothing staff can do from here. */
+  action: string | null;
+};
+
+const FAILURES: Readonly<Record<string, string>> = {
+  facts_unavailable: "A fact for the email could not be confirmed from the reviewed invoice.",
+  unknown_rule_version: "A finding came from a version of a check the email wording does not cover yet.",
+  inputs_changed: "The invoice or its findings changed while the draft was being written.",
+  store_refused: "The draft was refused when it was saved.",
+  generation_error: "The draft could not be written.",
+};
+
+const WAITING: Readonly<Record<string, string>> = {
+  no_checks: "The checks have not been run yet.",
+  checks_failed: "The latest checks failed. Run the checks again.",
+  checks_not_money_v1: "The latest checks can't be used. Run the checks again.",
+  checks_stale: "Something was reviewed after the latest checks. Run the checks again and publish them.",
+  checks_not_published: "The latest checks are not published yet.",
+};
+
+/**
+ * What staff see for one invoice, or null when the invoice needs no row: its draft is ready, or it has no
+ * draft and nothing eligible. A failed attempt always shows as failed, even when an older draft is stored.
+ */
+export function draftRow(state: DraftState): DraftRow | null {
+  const base = { invoiceId: state.invoiceId, invoiceNumber: state.invoiceNumber };
+  const kept = state.versionId === null ? "" : " The earlier draft is kept and is out of date.";
+  if (state.failure !== null) {
+    const why = FAILURES[state.failure.reason] ?? FAILURES.generation_error ?? "";
+    const said = state.failure.detail === null || state.failure.detail === why ? "" : state.failure.detail.trim();
+    const detail = said === "" ? "" : ` ${said}${/[.!?]$/.test(said) ? "" : "."}`;
+    return { ...base, tone: "bad", label: "Generation failed", note: `${why}${detail} Tried ${formatSavedAt(state.failure.at)}.${kept}`, action: "Try again" };
+  }
+  if (state.newerTemplate && state.state !== "none") {
+    return { ...base, tone: "neutral", label: "Written by a newer version", note: "A newer version of Tidemark wrote this draft. This version leaves it as it is.", action: null };
+  }
+  if (state.state === "available") return null;
+  const waiting = state.reason === null ? undefined : WAITING[state.reason];
+  if (waiting !== undefined) {
+    if (state.state === "none" && state.versionId === null) return { ...base, tone: "neutral", label: "Waiting for checks", note: waiting, action: null };
+    return { ...base, tone: "neutral", label: "Waiting for checks", note: `${waiting}${kept}`, action: null };
+  }
+  if (state.state === "awaiting") return { ...base, tone: "warn", label: "No draft yet", note: "The draft has not been written.", action: "Generate now" };
+  if (state.state === "stale") {
+    const note = state.reason === "template_changed" ? "The email wording was updated." : "The invoice, its findings or the contact changed.";
+    return { ...base, tone: "warn", label: "Out of date", note: `${note} The draft needs to be written again.`, action: "Generate now" };
+  }
+  if (state.state === "none" && state.versionId !== null && state.work) {
+    return { ...base, tone: "warn", label: "Out of date", note: "No finding on this invoice can be disputed now. The stored draft needs to be withdrawn.", action: "Update now" };
+  }
+  return null;
+}
+
+/**
+ * Dispute drafts that are missing, out of date or failed, per customer. Drafts are written automatically after
+ * a publish, a finding step and a contact change; this list is where staff see what did not get written and
+ * ask again. The draft itself is shown in D1c.
+ */
+export function DisputeDraftsView({ customerId, customerName, rows }: { customerId: string; customerName: string; rows: readonly DraftState[] }) {
+  const shown = rows.map(draftRow).filter((row): row is DraftRow => row !== null);
+  const ready = rows.filter((row) => row.state === "available" && row.failure === null).length;
+  const work = rows.filter((row) => row.work).length;
+  const columns: readonly Column<DraftRow>[] = [
+    { key: "invoice", header: "Invoice", cell: (row) => <span className={styles.wrap}>{row.invoiceNumber}</span> },
+    { key: "status", header: "Draft", stackLead: true, cell: (row) => <StatusPill tone={row.tone}>{row.label}</StatusPill> },
+    { key: "note", header: "Why", cell: (row) => <span className={styles.wrap}>{row.note}</span> },
+    {
+      key: "action",
+      header: "Action",
+      cell: (row) =>
+        row.action === null ? (
+          "None"
+        ) : (
+          <form action={generateDraftsNow}>
+            <input type="hidden" name="customerId" value={customerId} />
+            <input type="hidden" name="invoiceId" value={row.invoiceId} />
+            <Button variant="secondary" type="submit" aria-label={`${row.action}: invoice ${row.invoiceNumber}`}>
+              {row.action}
+            </Button>
+          </form>
+        ),
+    },
+  ];
+  const crumb = (
+    <>
+      <a href="/customers">Customers</a> · <a href={`/customers/${customerId}`}>{customerName}</a> · Dispute drafts
+    </>
+  );
+  return (
+    <>
+      <PageTitle
+        eyebrow={crumb}
+        className={styles.title}
+        title="Dispute drafts"
+        meta={`${ready} ${ready === 1 ? "draft is" : "drafts are"} ready · ${shown.length} ${shown.length === 1 ? "needs" : "need"} attention`}
+        actions={
+          work === 0 ? null : (
+            <form action={generateDraftsNow}>
+              <input type="hidden" name="customerId" value={customerId} />
+              <Button variant="primary" type="submit">
+                Generate missing drafts
+              </Button>
+            </form>
+          )
+        }
+      />
+      <Notice tone="info" className={styles.intro} title="Drafts are written automatically. Nothing is sent from this page.">
+        A draft is written after results are published, after a finding is validated or approved, and after a dispute contact changes. Invoices
+        whose draft is missing, out of date or failed are listed here.
+        {work > DISPUTE_BATCH ? ` Generate missing drafts writes ${DISPUTE_BATCH} at a time.` : ""}
+      </Notice>
+      <Table
+        stack="beside"
+        label="Drafts that need attention"
+        columns={columns}
+        rows={shown}
+        rowKey={(row) => row.invoiceId}
+        empty="Every draft is up to date."
+      />
+    </>
+  );
+}

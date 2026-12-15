@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { scheduleDisputeDrafts } from "../../../dispute-drafts-hook";
 import { addDisputeContact, retireDisputeContact, type ContactField } from "../../../dispute-contacts";
 import { withReviewDb } from "../../../review-data";
 import { ReviewerRequired, SIGN_IN_AGAIN, requireSession, reviewerOf, type Reviewer } from "../../../session";
@@ -40,6 +41,8 @@ export async function saveDisputeContact(_previous: ContactFormState, formData: 
   } catch {
     return { message: NOT_SAVED };
   }
+  // A contact is part of every draft's inputs for this carrier: those drafts are written again.
+  scheduleDisputeDrafts({ customerId, trigger: "contact", actor: staff.name });
   revalidatePath(`/customers/${customerId}/dispute-contacts`);
   return { message: "Contact saved." };
 }
@@ -57,6 +60,8 @@ export async function retireContact(_previous: ContactFormState, formData: FormD
   } catch {
     return { message: NOT_SAVED };
   }
+  // A contact is part of every draft's inputs for this carrier: those drafts are written again.
+  scheduleDisputeDrafts({ customerId, trigger: "contact", actor: staff.name });
   revalidatePath(`/customers/${customerId}/dispute-contacts`);
   return { message: "Contact retired." };
 }

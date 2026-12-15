@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { FindingStatusError, newYorkDate } from "dd-core";
 import { normalizeAmount } from "../../../amount-input";
 import { parseDelivery } from "../../../delivery-input";
+import { scheduleDisputeDrafts } from "../../../dispute-drafts-hook";
 import { disputeFromSendGate, reauthorizeFinding, recordDelivery, recordLedgerEntry, transitionFinding } from "../../../finding-status";
 import { withReviewDb } from "../../../review-data";
 import { ReviewerRequired, SIGN_IN_AGAIN, requireSession, reviewerOf, type Reviewer } from "../../../session";
@@ -24,6 +25,7 @@ export async function validateFindingAction(
   if (ids === null) return { message: NOT_SAVED };
   return save(ids.customerId, (sql) =>
     transitionFinding(sql, { ...ids, step: { to: "validated", actor: reviewer.name } }),
+    { findingStatusId: ids.findingStatusId, actor: reviewer.name },
   );
 }
 
@@ -57,6 +59,7 @@ export async function approveFindingAction(
         instructionNote: text(formData, "reference"),
       },
     }),
+    { findingStatusId: ids.findingStatusId, actor: reviewer.name },
   );
 }
 
@@ -76,6 +79,7 @@ export async function sendFindingAction(
   if (!parsed.ok) return { message: parsed.message };
   return save(ids.customerId, (sql) =>
     disputeFromSendGate(sql, { ...ids, actor: reviewer.name, sub: reviewer.sub, delivery: parsed.delivery }),
+    { findingStatusId: ids.findingStatusId, actor: reviewer.name },
   );
 }
 
@@ -169,6 +173,7 @@ export async function reauthorizeAction(
       source,
       reference: text(formData, "reference"),
     }),
+    { findingStatusId, actor: reviewer.name },
   );
 }
 
@@ -188,6 +193,7 @@ export async function dropFindingAction(
       findingStatusId,
       step: { to: "dropped", actor: reviewer.name, reason: text(formData, "reason") },
     }),
+    { findingStatusId, actor: reviewer.name },
   );
 }
 
@@ -253,9 +259,14 @@ export async function reverseEntryAction(
   });
 }
 
+/**
+ * drafts: the step can change which findings a dispute draft holds, so the invoice's draft is written again
+ * after the response. The step is already saved by then; a draft that fails never undoes it.
+ */
 async function save(
   customerId: string,
   run: Parameters<typeof withReviewDb<void>>[0],
+  drafts?: { findingStatusId: string; actor: string },
 ): Promise<FindingStatusFormState> {
   try {
     const done = await withReviewDb(run);
@@ -264,6 +275,7 @@ async function save(
     if (error instanceof FindingStatusError) return { message: error.message };
     return { message: NOT_SAVED };
   }
+  if (drafts !== undefined) scheduleDisputeDrafts({ customerId, trigger: "finding_status", ...drafts });
   revalidatePath(`/customers/${customerId}`, "layout");
   return { message: "" };
 }
