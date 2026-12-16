@@ -24,6 +24,8 @@ export function samplesUsage(): string {
     "Usage: dd samples               list sample audit requests whose staff notification did not go out",
     "       dd samples notify <id>   send that notification again",
     "",
+    "A retry can occasionally send a duplicate: if SES accepted the first email but the answer was lost,",
+    "the first try is recorded as failed and the retry sends it again. A duplicate is harmless.",
     "Staff only. Needs DATABASE_URL (the staff role). notify also needs SAMPLE_AUDIT_NOTIFY, SAMPLE_AUDIT_FROM",
     "and your own AWS credentials with ses:SendEmail. The confirmation to the submitter is never sent again.",
     "",

@@ -102,13 +102,17 @@ ALTER TABLE "SampleFile" ADD CONSTRAINT "SampleFile_sign_check"
   CHECK (sign_count BETWEEN 0 AND 3);
 -- A passed file names the exact checked copy: its key under samples/kept/ and both S3 version ids.
 -- E3 reads storage_key at kept_version. It never reads "the latest object at the key".
+-- The kept key ends in an attempt id that is new for every copy, and the copy is sent with If-None-Match,
+-- so the recorded key is written exactly once. A late copy from a request that lost its lease goes to its
+-- own key, which no row names, and can never make the recorded version noncurrent.
 ALTER TABLE "SampleFile" ADD CONSTRAINT "SampleFile_state_check"
   CHECK (
     (state = 'open' AND reason IS NULL AND byte_size IS NULL AND incoming_version IS NULL
       AND storage_key IS NULL AND kept_version IS NULL AND checked_at IS NULL)
     OR (state = 'passed' AND reason IS NULL AND byte_size BETWEEN 5 AND declared_size
       AND length(incoming_version) BETWEEN 1 AND 1024 AND length(kept_version) BETWEEN 1 AND 1024
-      AND storage_key = 'samples/kept/' || submission_id::text || '/' || id::text || '.pdf'
+      AND storage_key ~ ('^samples/kept/' || submission_id::text || '/' || id::text
+                         || '/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[.]pdf$')
       AND checked_at IS NOT NULL)
     OR (state = 'rejected' AND reason IN ('missing', 'too_large', 'malformed') AND storage_key IS NULL
       AND kept_version IS NULL AND checked_at IS NOT NULL)
@@ -271,6 +275,14 @@ $fn$;
 -- Claims finalization. Returns claimed (with a lease), busy, done, expired or unknown.
 -- Exactly one caller gets the lease. From here portal_sample_sign answers closed.
 -- A finalization that stopped part way is claimed again once its lease is released or two minutes old.
+--
+-- What a token does in each state (the id and token must both match, or the answer is unknown):
+--   open, under 1 hour old   sign: ok                finalize: claimed
+--   open, over 1 hour old    sign: closed            finalize: expired
+--   finalizing               sign: closed            finalize: busy while another request holds a fresh lease,
+--                                                    claimed once the lease is released or 2 minutes old
+--   received or rejected     sign: closed            finalize: done (the stored result, nothing checked again)
+--   any state, 24 hours old  sign: closed            finalize: expired. The token does nothing more.
 CREATE FUNCTION portal_sample_claim_finalize(p_submission uuid, p_token_hash bytea)
 RETURNS TABLE (outcome text, lease uuid)
 LANGUAGE plpgsql
@@ -286,6 +298,10 @@ BEGIN
   FOR UPDATE;
   IF sub.id IS NULL THEN
     RETURN QUERY SELECT 'unknown'::text, NULL::uuid;
+    RETURN;
+  END IF;
+  IF (sub.created_at > clock_timestamp() - interval '24 hours') IS NOT TRUE THEN
+    RETURN QUERY SELECT 'expired'::text, NULL::uuid;
     RETURN;
   END IF;
   IF sub.status IN ('received', 'rejected') THEN
@@ -327,6 +343,8 @@ $fn$;
 
 -- Records one file's check. Only the lease holder, and only while the file has no result: a result is
 -- never overwritten. Returns false when nothing was recorded. Each record renews the lease.
+-- p_kept_attempt is the id in the kept key this caller copied to. A caller that lost its lease records
+-- nothing, so its copy is never named by a row.
 CREATE FUNCTION portal_sample_record_file(
   p_submission uuid,
   p_token_hash bytea,
@@ -335,7 +353,8 @@ CREATE FUNCTION portal_sample_record_file(
   p_reason text,
   p_byte_size integer,
   p_incoming_version text,
-  p_kept_version text
+  p_kept_version text,
+  p_kept_attempt uuid
 ) RETURNS boolean
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -355,11 +374,14 @@ BEGIN
   IF sub_id IS NULL THEN
     RETURN false;
   END IF;
+  IF p_reason IS NULL AND p_kept_attempt IS NULL THEN
+    RAISE EXCEPTION 'A passed file needs the id of its kept copy.' USING ERRCODE = '22023';
+  END IF;
   IF p_reason IS NULL THEN
     UPDATE "SampleFile" f
     SET state = 'passed', byte_size = p_byte_size, incoming_version = p_incoming_version,
         kept_version = p_kept_version,
-        storage_key = 'samples/kept/' || f.submission_id::text || '/' || f.id::text || '.pdf',
+        storage_key = 'samples/kept/' || f.submission_id::text || '/' || f.id::text || '/' || p_kept_attempt::text || '.pdf',
         checked_at = clock_timestamp()
     WHERE f.id = p_file AND f.submission_id = sub_id AND f.state = 'open'
     RETURNING f.id INTO recorded;
@@ -561,7 +583,7 @@ REVOKE ALL ON FUNCTION portal_sample_open(bytea, text, text, text, text, text, j
 REVOKE ALL ON FUNCTION portal_sample_sign(uuid, bytea, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION portal_sample_claim_finalize(uuid, bytea) FROM PUBLIC;
 REVOKE ALL ON FUNCTION portal_sample_unchecked_files(uuid, bytea, uuid) FROM PUBLIC;
-REVOKE ALL ON FUNCTION portal_sample_record_file(uuid, bytea, uuid, uuid, text, integer, text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION portal_sample_record_file(uuid, bytea, uuid, uuid, text, integer, text, text, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION portal_sample_release_finalize(uuid, bytea, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION portal_sample_finish(uuid, bytea, uuid, boolean) FROM PUBLIC;
 REVOKE ALL ON FUNCTION portal_sample_result(uuid, bytea) FROM PUBLIC;
@@ -575,7 +597,7 @@ GRANT EXECUTE ON FUNCTION portal_sample_open(bytea, text, text, text, text, text
 GRANT EXECUTE ON FUNCTION portal_sample_sign(uuid, bytea, uuid) TO dd_portal;
 GRANT EXECUTE ON FUNCTION portal_sample_claim_finalize(uuid, bytea) TO dd_portal;
 GRANT EXECUTE ON FUNCTION portal_sample_unchecked_files(uuid, bytea, uuid) TO dd_portal;
-GRANT EXECUTE ON FUNCTION portal_sample_record_file(uuid, bytea, uuid, uuid, text, integer, text, text) TO dd_portal;
+GRANT EXECUTE ON FUNCTION portal_sample_record_file(uuid, bytea, uuid, uuid, text, integer, text, text, uuid) TO dd_portal;
 GRANT EXECUTE ON FUNCTION portal_sample_release_finalize(uuid, bytea, uuid) TO dd_portal;
 GRANT EXECUTE ON FUNCTION portal_sample_finish(uuid, bytea, uuid, boolean) TO dd_portal;
 GRANT EXECUTE ON FUNCTION portal_sample_result(uuid, bytea) TO dd_portal;

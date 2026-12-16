@@ -209,6 +209,8 @@ describe("terraform plan", () => {
       "s3:GetObject",
       "s3:GetObject",
       "s3:GetObjectVersion",
+      "s3:ListBucket",
+      "s3:PutObject",
       "s3:PutObject",
       "s3:PutObject",
       "ses:SendEmail",
@@ -229,17 +231,37 @@ describe("terraform plan", () => {
   it("lets dd-portal put sample audit files, read only the incoming ones by version, and nothing else under samples/", () => {
     const portal = statements(String(resource("aws_iam_user_policy", "dd_portal").policy));
     expect(actions(portal, "s3:GetObjectVersion")).toEqual(["arn:aws:s3:::dd-recovery-plan-test/samples/incoming/*"]);
-    // No read of the kept copies, no delete, no list, and no bare samples/* grant.
+    // No read of the kept copies, no delete, and no bare samples/* grant.
     const all = portal.flatMap((statement) => statement.resources);
     expect(all).not.toContain("arn:aws:s3:::dd-recovery-plan-test/samples/*");
     expect(actions(portal, "s3:GetObject")).not.toContain("arn:aws:s3:::dd-recovery-plan-test/samples/kept/*");
-    expect(portal.flatMap((statement) => statement.actions).filter((action) => /Delete|List|\*/.test(action))).toEqual([]);
+    expect(portal.flatMap((statement) => statement.actions).filter((action) => /Delete|\*/.test(action))).toEqual([]);
+    expect(portal.flatMap((statement) => statement.actions).filter((action) => /List/.test(action))).toEqual(["s3:ListBucket"]);
+  });
+
+  it("lets dd-portal list only samples/incoming/, so a missing sample is a 404 and not a 403", () => {
+    const raw = portalPolicy();
+    const list = raw.Statement.filter((statement) => [statement.Action].flat().includes("s3:ListBucket"));
+    expect(list).toHaveLength(1);
+    expect([list[0]?.Resource].flat()).toEqual(["arn:aws:s3:::dd-recovery-plan-test"]);
+    expect(list[0]?.Condition).toEqual({ StringLike: { "s3:prefix": "samples/incoming/*" } });
+  });
+
+  it("lets dd-portal copy into samples/kept/ only from samples/incoming/ in the same bucket", () => {
+    const raw = portalPolicy();
+    const kept = raw.Statement.filter((statement) => [statement.Resource].flat().some((arn) => arn.includes("samples/kept/")));
+    expect(kept).toHaveLength(1);
+    expect([kept[0]?.Action].flat()).toEqual(["s3:PutObject"]);
+    expect([kept[0]?.Resource].flat()).toEqual(["arn:aws:s3:::dd-recovery-plan-test/samples/kept/*"]);
+    expect(kept[0]?.Condition).toEqual({ StringLike: { "s3:x-amz-copy-source": "dd-recovery-plan-test/samples/incoming/*" } });
+    // The presigned POST's grant is separate and has no kept resource.
+    const incoming = raw.Statement.find((statement) => statement.Sid === "PutIncomingSamples");
+    expect([incoming?.Resource].flat()).toEqual(["arn:aws:s3:::dd-recovery-plan-test/samples/incoming/*"]);
+    expect(incoming?.Condition).toBeUndefined();
   });
 
   it("lets dd-portal send email only as the one sample audit sender, through the hand-verified domain identity", () => {
-    const raw = JSON.parse(String(resource("aws_iam_user_policy", "dd_portal").policy)) as {
-      Statement: { Sid?: string; Action: string | string[]; Resource: string | string[]; Condition?: Record<string, Record<string, string | string[]>> }[];
-    };
+    const raw = portalPolicy();
     const ses = raw.Statement.filter((statement) => [statement.Action].flat().some((action) => action.startsWith("ses:")));
     expect(ses).toHaveLength(1);
     expect([ses[0]?.Action].flat()).toEqual(["ses:SendEmail"]);
@@ -268,6 +290,10 @@ describe("terraform plan", () => {
     const copyOnly = policy.Statement.find((statement) => statement.Sid === "DenyKeptSamplePutWithoutCopySource");
     expect(copyOnly).toMatchObject({ Effect: "Deny", Action: "s3:PutObject", Resource: "arn:aws:s3:::dd-recovery-plan-test/samples/kept/*" });
     expect(copyOnly?.Condition).toEqual({ Null: { "s3:x-amz-copy-source": "true" } });
+    // Write-once, like evidence/: a write to samples/kept/ without If-None-Match is denied.
+    const once = policy.Statement.find((statement) => statement.Sid === "DenyKeptSamplePutWithoutIfNoneMatch");
+    expect(once).toMatchObject({ Effect: "Deny", Action: "s3:PutObject", Resource: "arn:aws:s3:::dd-recovery-plan-test/samples/kept/*" });
+    expect(once?.Condition).toEqual({ Null: { "s3:if-none-match": "true" } });
     const aes = policy.Statement.find((statement) => statement.Sid === "DenyUploadWithoutAes256");
     expect([aes?.Resource].flat().sort()).toEqual(["arn:aws:s3:::dd-recovery-plan-test/samples/*", "arn:aws:s3:::dd-recovery-plan-test/uploads/*"]);
   });
@@ -466,6 +492,12 @@ function statements(policy: string): { actions: string[]; resources: string[] }[
     actions: statement.Action === undefined ? [] : [statement.Action].flat(),
     resources: statement.Resource === undefined ? [] : [statement.Resource].flat(),
   }));
+}
+
+type RawStatement = { Sid?: string; Action: string | string[]; Resource: string | string[]; Condition?: Record<string, Record<string, string | string[]>> };
+
+function portalPolicy(): { Statement: RawStatement[] } {
+  return JSON.parse(String(resource("aws_iam_user_policy", "dd_portal").policy)) as { Statement: RawStatement[] };
 }
 
 function actions(items: { actions: string[]; resources: string[] }[], action: string): string[] {

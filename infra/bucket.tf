@@ -193,6 +193,28 @@ data "aws_iam_policy_document" "documents_tls" {
     }
   }
 
+  # Kept sample copies are write-once. The portal's CopyObject sends If-None-Match: *, so S3 refuses it
+  # when the key already holds an object. A write without the header is denied here, whoever sends it,
+  # so no copy can put a second version on top of the one a SampleFile row names.
+  statement {
+    sid     = "DenyKeptSamplePutWithoutIfNoneMatch"
+    effect  = "Deny"
+    actions = ["s3:PutObject"]
+
+    resources = ["${local.bucket_arn}/samples/kept/*"]
+
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+
+    condition {
+      test     = "Null"
+      variable = "s3:if-none-match"
+      values   = ["true"]
+    }
+  }
+
   # CopyObject sends If-None-Match. A plain PUT onto evidence/ does not, and is denied.
   statement {
     sid     = "DenyEvidencePutWithoutIfNoneMatch"

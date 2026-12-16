@@ -4,6 +4,7 @@ import { s3SampleStore, sampleIncomingKey, sampleKeptKey } from "./sample-store"
 
 const SUB = "11111111-1111-4111-8111-111111111111";
 const FILE = "33333333-3333-4333-8333-333333333333";
+const TRY = "55555555-5555-4555-8555-555555555555";
 const real = () => new S3Client({ region: "us-east-2", credentials: { accessKeyId: "AKIDTEST", secretAccessKey: "secret" } });
 const s3Error = (name: string, status: number, code?: string) =>
   Object.assign(new Error(name), { name, ...(code === undefined ? {} : { Code: code }), $metadata: { httpStatusCode: status } });
@@ -26,12 +27,13 @@ function fake(answers: { head?: () => unknown; get?: () => unknown; copy?: () =>
 describe("sample audit keys", () => {
   it("builds keys only from two server ids, so nothing escapes samples/<submission>/", () => {
     expect(sampleIncomingKey(SUB, FILE)).toBe(`samples/incoming/${SUB}/${FILE}.pdf`);
-    expect(sampleKeptKey(SUB, FILE)).toBe(`samples/kept/${SUB}/${FILE}.pdf`);
+    expect(sampleKeptKey(SUB, FILE, TRY)).toBe(`samples/kept/${SUB}/${FILE}/${TRY}.pdf`);
+    for (const bad of ["", "..", "x", `${TRY}/..`, `${TRY}.pdf`]) expect(() => sampleKeptKey(SUB, FILE, bad), bad).toThrow();
     for (const bad of ["", "..", "../../documents/x", `${FILE}/../${FILE}`, `${FILE}.pdf`, "incoming", `${FILE}%2f..`, FILE.toUpperCase() + "x"]) {
       expect(() => sampleIncomingKey(SUB, bad), bad).toThrow();
       expect(() => sampleIncomingKey(bad, FILE), bad).toThrow();
-      expect(() => sampleKeptKey(SUB, bad), bad).toThrow();
-      expect(() => sampleKeptKey(bad, FILE), bad).toThrow();
+      expect(() => sampleKeptKey(SUB, bad, TRY), bad).toThrow();
+      expect(() => sampleKeptKey(bad, FILE, TRY), bad).toThrow();
     }
   });
 
@@ -49,9 +51,9 @@ describe("sample audit keys", () => {
       await expect(store.sign(key, 100), key).rejects.toThrow();
       await expect(store.head(key), key).rejects.toThrow();
       await expect(store.firstBytes(key, "v1"), key).rejects.toThrow();
-      await expect(store.keep(key, object, sampleKeptKey(SUB, FILE)), key).rejects.toThrow();
+      await expect(store.keep(key, object, sampleKeptKey(SUB, FILE, TRY)), key).rejects.toThrow();
     }
-    for (const to of [sampleIncomingKey(SUB, FILE), `documents/${SUB}/${FILE}.pdf`, `uploads/${SUB}/${FILE}.pdf`, `samples/kept/${SUB}/../x.pdf`]) {
+    for (const to of [sampleIncomingKey(SUB, FILE), `documents/${SUB}/${FILE}.pdf`, `uploads/${SUB}/${FILE}.pdf`, `samples/kept/${SUB}/../x.pdf`, `samples/kept/${SUB}/${FILE}.pdf`]) {
       await expect(store.keep(sampleIncomingKey(SUB, FILE), object, to), to).rejects.toThrow(/samples\/kept/);
     }
   });
@@ -90,14 +92,15 @@ describe("checking and keeping one version", () => {
     expect(object).toEqual({ size: 64, versionId: "ver-1", etag: '"abc"' });
     if (object === null) throw new Error("missing");
     expect(new TextDecoder().decode((await store.firstBytes(key, object.versionId)) ?? new Uint8Array())).toBe("%PDF-");
-    expect(await store.keep(key, object, sampleKeptKey(SUB, FILE))).toEqual({ versionId: "kept-9" });
+    expect(await store.keep(key, object, sampleKeptKey(SUB, FILE, TRY))).toEqual({ versionId: "kept-9" });
     expect(sent[1]).toMatchObject({ name: "get", input: { Key: key, VersionId: "ver-1", Range: "bytes=0-4" } });
     expect(sent[2]).toMatchObject({
       name: "copy",
       input: {
-        Key: `samples/kept/${SUB}/${FILE}.pdf`,
+        Key: `samples/kept/${SUB}/${FILE}/${TRY}.pdf`,
         CopySource: `dd-recovery-test/${key}?versionId=ver-1`,
         CopySourceIfMatch: '"abc"',
+        IfNoneMatch: "*",
         ServerSideEncryption: "AES256",
       },
     });
@@ -107,22 +110,26 @@ describe("checking and keeping one version", () => {
     const unversioned = s3SampleStore(fake({ head: () => ({ ContentLength: 64, ETag: '"abc"' }) }).client, "dd-recovery-test");
     await expect(unversioned.head(key)).rejects.toThrow(/versioned/);
     const copy = s3SampleStore(fake({ copy: () => ({}) }).client, "dd-recovery-test");
-    await expect(copy.keep(key, { size: 1, versionId: "v", etag: '"e"' }, sampleKeptKey(SUB, FILE))).rejects.toThrow(/versioned/);
+    await expect(copy.keep(key, { size: 1, versionId: "v", etag: '"e"' }, sampleKeptKey(SUB, FILE, TRY))).rejects.toThrow(/versioned/);
   });
 
   it("calls a key missing only when S3 says so, and throws for everything else", async () => {
     const missing404 = s3SampleStore(fake({ head: () => s3Error("NotFound", 404) }).client, "b");
     expect(await missing404.head(key)).toBeNull();
-    // Without s3:ListBucket a missing key is a 403 on HEAD and AccessDenied on the read.
-    const missing403 = s3SampleStore(fake({ head: () => s3Error("Forbidden", 403), get: () => s3Error("AccessDenied", 403, "AccessDenied") }).client, "b");
-    expect(await missing403.head(key)).toBeNull();
-    // A 403 on HEAD while the read works is a real problem, not a missing file.
-    const odd = s3SampleStore(fake({ head: () => s3Error("Forbidden", 403), get: () => ({ Body: {} }) }).client, "b");
-    await expect(odd.head(key)).rejects.toThrow();
+    // A 403 never means missing: a policy or credential problem looks the same. It throws, and no second
+    // request is made to guess. (Round 1: this test used to accept HEAD 403 + GET AccessDenied as missing.)
+    const denied = fake({ head: () => s3Error("Forbidden", 403), get: () => s3Error("AccessDenied", 403, "AccessDenied") });
+    await expect(s3SampleStore(denied.client, "b").head(key)).rejects.toThrow();
+    expect(denied.sent.map((call) => call.name)).toEqual(["head"]);
+    const deniedRead = s3SampleStore(fake({ get: () => s3Error("AccessDenied", 403, "AccessDenied") }).client, "b");
+    await expect(deniedRead.firstBytes(key, "v1")).rejects.toThrow();
+    // The kept key already holds an object: S3 refuses the copy with 412. That is an error, never a success.
+    const taken = s3SampleStore(fake({ copy: () => s3Error("PreconditionFailed", 412, "PreconditionFailed") }).client, "b");
+    await expect(taken.keep(key, { size: 1, versionId: "v", etag: '"e"' }, sampleKeptKey(SUB, FILE, TRY))).rejects.toThrow();
     for (const error of [s3Error("InternalError", 500), s3Error("SlowDown", 503), s3Error("ExpiredToken", 400, "ExpiredToken"), new Error("socket hang up")]) {
       await expect(s3SampleStore(fake({ head: () => error }).client, "b").head(key), error.message).rejects.toThrow();
       await expect(s3SampleStore(fake({ get: () => error }).client, "b").firstBytes(key, "v1"), error.message).rejects.toThrow();
-      await expect(s3SampleStore(fake({ copy: () => error }).client, "b").keep(key, { size: 1, versionId: "v", etag: '"e"' }, sampleKeptKey(SUB, FILE))).rejects.toThrow();
+      await expect(s3SampleStore(fake({ copy: () => error }).client, "b").keep(key, { size: 1, versionId: "v", etag: '"e"' }, sampleKeptKey(SUB, FILE, TRY))).rejects.toThrow();
     }
     const gone = s3SampleStore(fake({ get: () => s3Error("NoSuchVersion", 404, "NoSuchVersion") }).client, "b");
     expect(await gone.firstBytes(key, "v1")).toBeNull();

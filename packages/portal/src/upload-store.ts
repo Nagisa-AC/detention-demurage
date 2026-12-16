@@ -108,7 +108,7 @@ export function isMissing(error: unknown): boolean {
   return record.name === "NoSuchKey" || record.name === "NotFound" || statusOf(error) === 404;
 }
 
-export function statusOf(error: unknown): number | null {
+function statusOf(error: unknown): number | null {
   if (typeof error !== "object" || error === null) return null;
   const status = (error as { $metadata?: { httpStatusCode?: unknown } }).$metadata?.httpStatusCode;
   return typeof status === "number" ? status : null;

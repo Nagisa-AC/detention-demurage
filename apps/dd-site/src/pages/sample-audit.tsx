@@ -25,7 +25,7 @@ export default function SampleAudit() {
         </h2>
         <p className={s.ink2} style={{ marginTop: 8 }}>PDFs, any carrier. Fewer than five is fine. The 3 business days start when we have enough documents to review.</p>
         <div className={s.formFoot}>
-          <p className={s.sub}>We keep these files 30 days unless you become a customer.</p>
+          <p className={s.sub}>We delete sample audit files after about 30 days unless you become a customer.</p>
           {on ? (
             <Pill href={sampleAuditLink()} tone="navy" size="tall">Send your invoices</Pill>
           ) : (

@@ -12,7 +12,7 @@ export type SampleSign = { outcome: "ok"; declaredSize: number } | { outcome: "u
 export type SampleClaim = { outcome: "claimed"; lease: string } | { outcome: "busy" | "done" | "expired" | "unknown" };
 export type SampleRejection = "missing" | "too_large" | "malformed";
 export type SampleFileCheck =
-  | { passed: true; byteSize: number; incomingVersion: string; keptVersion: string }
+  | { passed: true; byteSize: number; incomingVersion: string; keptVersion: string; keptAttempt: string }
   | { passed: false; reason: SampleRejection; byteSize: number | null; incomingVersion: string | null };
 export type SampleResult = {
   status: "open" | "finalizing" | "received" | "rejected";
@@ -105,7 +105,7 @@ export function pgSampleDb(client: Pick<Client, "query">): SampleDb {
     },
     async recordFile(key, lease, fileId, check) {
       const result = await client.query<{ recorded: boolean | null }>(
-        `SELECT portal_sample_record_file($1::uuid, $2::bytea, $3::uuid, $4::uuid, $5, $6::integer, $7, $8) AS recorded`,
+        `SELECT portal_sample_record_file($1::uuid, $2::bytea, $3::uuid, $4::uuid, $5, $6::integer, $7, $8, $9::uuid) AS recorded`,
         [
           key.submissionId,
           key.tokenHash,
@@ -115,6 +115,7 @@ export function pgSampleDb(client: Pick<Client, "query">): SampleDb {
           check.byteSize,
           check.incomingVersion,
           check.passed ? check.keptVersion : null,
+          check.passed ? check.keptAttempt : null,
         ],
       );
       return result.rows[0]?.recorded === true;

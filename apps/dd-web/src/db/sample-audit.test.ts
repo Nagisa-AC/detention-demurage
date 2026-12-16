@@ -10,12 +10,14 @@ import type { SampleObject, SampleStore } from "portal/sample-store";
 import { appDatabaseUrl, testDatabaseUrl } from "./guard";
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./test-role";
 import { finalizeSample, openSample, signSample, type SampleDeps } from "../../../dd-portal/src/sample-audit";
-import { SAMPLE_STATEMENT } from "../../../dd-portal/src/sample-text";
+import { FINALIZE_WAITS_MS, sampleSender, type SampleSendOutcome } from "../../../dd-portal/src/sample-send";
+import { SAMPLE_REFUSED, SAMPLE_STATEMENT } from "../../../dd-portal/src/sample-text";
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const PDF = new TextEncoder().encode("%PDF-1.7\n1 0 obj << >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n");
 const HTML = new TextEncoder().encode("<html>not a pdf, but long enough to pass the size check</html>");
 const SALT = "0123456789abcdef0123456789abcdef-test-salt";
+const TRY = "55555555-5555-4555-8555-555555555555";
 const FUNCTIONS = [
   "portal_sample_open",
   "portal_sample_sign",
@@ -37,6 +39,8 @@ function bucket() {
   const versions = new Map<string, { versionId: string; bytes: Uint8Array }[]>();
   let counter = 0;
   let failing: string | null = null;
+  let failure: Error = new Error("unset");
+  let held: { entered: () => void; gate: Promise<void> } | null = null;
   const put = (key: string, bytes: Uint8Array) => {
     counter += 1;
     const versionId = `v${counter}`;
@@ -44,7 +48,7 @@ function bucket() {
     return versionId;
   };
   const trip = (step: string) => {
-    if (failing === step) throw Object.assign(new Error("S3 is unreachable"), { name: "TimeoutError" });
+    if (failing === step) throw failure;
   };
   const store: SampleStore = {
     sign: async (key, maxBytes) => ({ url: "https://bucket.test/", fields: { key, max: String(maxBytes) } }),
@@ -62,6 +66,15 @@ function bucket() {
       trip("keep");
       const found = versions.get(from)?.find((version) => version.versionId === object.versionId);
       if (found === undefined) throw new Error("no such version");
+      // A slow copy: the request is on its way to S3 and lands only when the test lets it.
+      const hold = held;
+      held = null;
+      if (hold !== null) {
+        hold.entered();
+        await hold.gate;
+      }
+      // If-None-Match: *. S3 refuses the copy when the key already holds an object.
+      if (versions.has(to)) throw Object.assign(new Error("PreconditionFailed"), { name: "PreconditionFailed", $metadata: { httpStatusCode: 412 } });
       return { versionId: put(to, found.bytes) };
     },
   };
@@ -69,8 +82,21 @@ function bucket() {
     store,
     put,
     read: (key: string, versionId: string) => versions.get(key)?.find((version) => version.versionId === versionId)?.bytes ?? null,
-    failAt: (step: string | null) => {
+    /** Every version id at the key, oldest first. The last is the current one. */
+    versionsAt: (key: string) => (versions.get(key) ?? []).map((version) => version.versionId),
+    keys: (prefix: string) => [...versions.keys()].filter((key) => key.startsWith(prefix)),
+    /** Makes the next copy wait. `entered` resolves when a request reaches it; `release` lets it land. */
+    holdNextKeep: () => {
+      let release = () => {};
+      let entered = () => {};
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      const reached = new Promise<void>((resolve) => (entered = resolve));
+      held = { entered, gate };
+      return { entered: reached, release };
+    },
+    failAt: (step: string | null, error: Error = Object.assign(new Error("S3 is unreachable"), { name: "TimeoutError" })) => {
       failing = step;
+      failure = error;
     },
   };
 }
@@ -389,7 +415,7 @@ describe("sample audit intake", () => {
       const [first, second] = made.files.map((file) => file.id);
       const claim = await db.claimFinalize(made.key);
       if (claim.outcome !== "claimed" || first === undefined || second === undefined) throw new Error("not claimed");
-      expect(await db.recordFile(made.key, claim.lease, first, { passed: true, byteSize: 4000, incomingVersion: "in-1", keptVersion: "kept-1" })).toBe(true);
+      expect(await db.recordFile(made.key, claim.lease, first, { passed: true, byteSize: 4000, incomingVersion: "in-1", keptVersion: "kept-1", keptAttempt: TRY })).toBe(true);
       expect(await db.recordFile(made.key, claim.lease, first, { passed: false, reason: "malformed", byteSize: 9, incomingVersion: "in-2" })).toBe(false);
       // A file still unchecked: finish refuses.
       expect(await db.finish(made.key, claim.lease, false)).toBeNull();
@@ -403,7 +429,7 @@ describe("sample audit intake", () => {
       expect(await db.recordFile(made.key, again.lease, second, { passed: false, reason: "malformed", byteSize: 40, incomingVersion: "in-3" })).toBe(true);
       expect(await db.finish(made.key, again.lease, false)).toBe("received");
       const rows = await fileRows(made.key.submissionId);
-      expect(rows[0]).toMatchObject({ state: "passed", incoming_version: "in-1", kept_version: "kept-1", storage_key: `samples/kept/${made.key.submissionId}/${first}.pdf` });
+      expect(rows[0]).toMatchObject({ state: "passed", incoming_version: "in-1", kept_version: "kept-1", storage_key: `samples/kept/${made.key.submissionId}/${first}/${TRY}.pdf` });
       expect(rows[1]).toMatchObject({ state: "rejected", reason: "malformed", storage_key: null, kept_version: null });
       expect(await db.claimFinalize(made.key)).toEqual({ outcome: "done" });
     });
@@ -413,9 +439,17 @@ describe("sample audit intake", () => {
       const claim = await db.claimFinalize(made.key);
       if (claim.outcome !== "claimed") throw new Error("not claimed");
       const fileId = made.files[0]?.id ?? "";
-      await expect(db.recordFile(made.key, claim.lease, fileId, { passed: true, byteSize: 4000, incomingVersion: "in-1", keptVersion: "" })).rejects.toThrow(/SampleFile_state_check/);
-      await expect(db.recordFile(made.key, claim.lease, fileId, { passed: true, byteSize: 4001, incomingVersion: "in-1", keptVersion: "k" })).rejects.toThrow(/SampleFile_state_check/);
+      await expect(db.recordFile(made.key, claim.lease, fileId, { passed: true, byteSize: 4000, incomingVersion: "in-1", keptVersion: "", keptAttempt: TRY })).rejects.toThrow(/SampleFile_state_check/);
+      await expect(db.recordFile(made.key, claim.lease, fileId, { passed: true, byteSize: 4001, incomingVersion: "in-1", keptVersion: "k", keptAttempt: TRY })).rejects.toThrow(/SampleFile_state_check/);
       await expect(db.recordFile(made.key, claim.lease, fileId, { passed: false, reason: "encrypted" as never, byteSize: 1, incomingVersion: null })).rejects.toThrow(/SampleFile_state_check/);
+      // A passed file must name the kept copy this caller made.
+      await expect(db.recordFile(made.key, claim.lease, fileId, { passed: true, byteSize: 4000, incomingVersion: "in-1", keptVersion: "k", keptAttempt: null as never })).rejects.toThrow(/kept copy/);
+      await expect(
+        owner.query(`UPDATE "SampleFile" SET state = 'passed', byte_size = 4000, incoming_version = 'a', kept_version = 'b', checked_at = now(), storage_key = $2 WHERE id = $1`, [
+          fileId,
+          `samples/kept/${made.key.submissionId}/${fileId}.pdf`,
+        ]),
+      ).rejects.toThrow(/SampleFile_state_check/);
     });
   });
 
@@ -434,8 +468,9 @@ describe("sample audit intake", () => {
         ],
       });
       const rows = await fileRows(made.submissionId);
-      const keptKey = `samples/kept/${made.submissionId}/${made.files[0]?.id}.pdf`;
-      expect(rows[0]).toMatchObject({ state: "passed", storage_key: keptKey });
+      const keptKey = rows[0]?.storage_key ?? "";
+      expect(keptKey).toMatch(new RegExp(`^samples/kept/${made.submissionId}/${made.files[0]?.id}/[0-9a-f-]{36}\\.pdf$`));
+      expect(rows[0]).toMatchObject({ state: "passed" });
       expect(s3.read(keptKey, rows[0]?.kept_version ?? "")).toEqual(PDF);
       expect(rows[1]).toMatchObject({ state: "rejected", reason: "malformed", storage_key: null });
       const row = await submissionRow(made.submissionId);
@@ -513,6 +548,211 @@ describe("sample audit intake", () => {
       expect(await submissionRow(made.submissionId)).toMatchObject({ status: "received", notify_status: "sent" });
     });
 
+    it("keeps the recorded copy current when a stale lease holder's copy lands late", async () => {
+      const s3 = bucket();
+      const d = deps(s3);
+      const made = await submit(d, s3, [PDF, PDF]);
+      // Request A claims and starts copying the first file. Its copy is slow.
+      const slow = s3.holdNextKeep();
+      const a = finalizeSample(post("/api/sample-audit/finalize", made.key), d.value);
+      await slow.entered;
+      // A's lease goes stale. Request B takes over, copies both files and records them.
+      await owner.query(`UPDATE "SampleSubmission" SET finalize_leased_at = finalize_leased_at - interval '3 minutes' WHERE id = $1`, [made.submissionId]);
+      const b = await finalizeSample(post("/api/sample-audit/finalize", made.key), d.value);
+      expect(b.status).toBe(200);
+      const recorded = await fileRows(made.submissionId);
+      expect(recorded.map((row) => row.state)).toEqual(["passed", "passed"]);
+      // Now A's copy completes at S3. A no longer holds the lease, so it records nothing.
+      slow.release();
+      expect((await a).status).toBe(409);
+      const after = await fileRows(made.submissionId);
+      expect(after).toEqual(recorded);
+      for (const row of after) {
+        // The recorded key has exactly one version, the recorded one, and it is the current one.
+        expect(s3.versionsAt(row.storage_key ?? "")).toEqual([row.kept_version]);
+        expect(s3.read(row.storage_key ?? "", row.kept_version ?? "")).toEqual(PDF);
+      }
+      // A's copy went to its own key, which no row names. It expires with the prefix.
+      const keys = s3.keys(`samples/kept/${made.submissionId}/`);
+      expect(keys).toHaveLength(3);
+      expect(keys.filter((key) => !after.some((row) => row.storage_key === key))).toHaveLength(1);
+      // And nothing can be copied on top of a recorded key.
+      const firstId = made.files[0]?.id ?? "";
+      const incoming = await s3.store.head(`samples/incoming/${made.submissionId}/${firstId}.pdf`);
+      if (incoming === null) throw new Error("missing");
+      await expect(s3.store.keep(`samples/incoming/${made.submissionId}/${firstId}.pdf`, incoming, after[0]?.storage_key ?? "")).rejects.toThrow(/PreconditionFailed/);
+      expect(s3.versionsAt(after[0]?.storage_key ?? "")).toEqual([after[0]?.kept_version]);
+      expect(d.sent).toHaveLength(1);
+    });
+
+    it("answers each endpoint by the submission's state, and the token stops after 24 hours", async () => {
+      const s3 = bucket();
+      const d = deps(s3);
+      const made = await submit(d, s3, [PDF, null]);
+      const sign = () => signSample(post("/api/sample-audit/sign", { ...made.key, fileId: made.files[1]?.id }), d.value);
+      const finalize = () => finalizeSample(post("/api/sample-audit/finalize", made.key), d.value);
+      const key: SampleKey = { submissionId: made.submissionId, tokenHash: hash(made.token) };
+      // Open: signing works.
+      expect((await sign()).status).toBe(200);
+      // Finalizing under another request's fresh lease: sign is closed, finalize is busy and says to retry.
+      const claim = await db.claimFinalize(key);
+      if (claim.outcome !== "claimed") throw new Error("not claimed");
+      expect((await sign()).status).toBe(409);
+      const busy = await finalize();
+      expect(busy.status).toBe(409);
+      expect(await busy.json()).toEqual({ error: SAMPLE_REFUSED.busy, retry: true });
+      // Lease released: finalize takes over and finishes.
+      await db.releaseFinalize(key, claim.lease);
+      const done = await finalize();
+      expect(done.status).toBe(200);
+      const stored = await done.json();
+      // Finished: sign stays closed, finalize repeats the stored result and checks nothing again.
+      expect((await sign()).status).toBe(409);
+      s3.failAt("head");
+      const again = await finalize();
+      expect(again.status).toBe(200);
+      expect(await again.json()).toEqual(stored);
+      // The stored result holds file names and outcomes only.
+      expect(JSON.stringify(stored)).not.toMatch(/harborhome|Dana|samples\/|kept/);
+      // 24 hours after opening the token does nothing more.
+      await owner.query(`UPDATE "SampleSubmission" SET created_at = created_at - interval '25 hours' WHERE id = $1`, [made.submissionId]);
+      expect((await finalize()).status).toBe(410);
+      expect((await sign()).status).toBe(409);
+      expect(d.sent).toHaveLength(1);
+
+      // An open submission over an hour old: sign closed, finalize 410.
+      const old = await submit(d, s3, [PDF, null], { email: "old@harborhome.com" });
+      await owner.query(`UPDATE "SampleSubmission" SET created_at = created_at - interval '61 minutes' WHERE id = $1`, [old.submissionId]);
+      expect((await signSample(post("/api/sample-audit/sign", { ...old.key, fileId: old.files[1]?.id }), d.value)).status).toBe(409);
+      expect((await finalizeSample(post("/api/sample-audit/finalize", old.key), d.value)).status).toBe(410);
+    });
+
+    describe("the browser's send, against the real routes", () => {
+      /** The sender the form uses, wired to the route handlers and the test bucket. Waits take no time. */
+      function browser(d: ReturnType<typeof deps>, s3: ReturnType<typeof bucket>) {
+        const calls: string[] = [];
+        const waits: number[] = [];
+        const notes: (string | null)[] = [];
+        const sender = sampleSender<Uint8Array>({
+          post: async (url, body) => {
+            calls.push(url);
+            const request = post(url, body);
+            if (url === "/api/sample-audit") return openSample(request, d.value);
+            if (url === "/api/sample-audit/sign") return signSample(request, d.value);
+            return finalizeSample(request, d.value);
+          },
+          upload: async (signed, bytes) => {
+            s3.put(signed.fields.key ?? "", bytes);
+            return true;
+          },
+          wait: async (ms) => {
+            waits.push(ms);
+          },
+          onProgress: () => undefined,
+          onNote: (note) => notes.push(note),
+        });
+        const send = () =>
+          sender.send({ email: "dana@harborhome.com", name: "Dana Reyes", company: "Harbor Home Goods", trap: "" }, [
+            { rowKey: "1-0", name: "SL-88213.pdf", size: PDF.byteLength, type: "application/pdf", file: PDF },
+            { rowKey: "1-1", name: "SL-88240.pdf", size: PDF.byteLength, type: "application/pdf", file: PDF },
+          ]);
+        return { sender, send, calls, waits, notes };
+      }
+      const count = async () => Number((await owner.query<{ n: string }>(`SELECT count(*) AS n FROM "SampleSubmission"`)).rows[0]?.n);
+      const resumed = (outcome: SampleSendOutcome) => expect(outcome).toEqual({ kind: "error", message: SAMPLE_REFUSED.resume, contact: false, resume: true });
+
+      it("resumes the same submission after an interrupted check: no second submission, one confirmation", async () => {
+        const s3 = bucket();
+        const d = deps(s3, { SAMPLE_AUDIT_CONFIRM_EMAILS: "on" });
+        const page = browser(d, s3);
+        // S3 fails at the copy for the whole first click. Every try is a 503 and the retries run out.
+        s3.failAt("keep");
+        resumed(await page.send());
+        expect(page.sender.resuming()).toBe(true);
+        expect(page.waits).toEqual([...FINALIZE_WAITS_MS]);
+        expect(page.calls.filter((url) => url === "/api/sample-audit")).toHaveLength(1);
+        expect(await count()).toBe(1);
+        expect(d.sent).toHaveLength(0);
+        // The user clicks again. Nothing is opened and nothing is uploaded again: only the check runs.
+        s3.failAt(null);
+        const before = page.calls.length;
+        const outcome = await page.send();
+        expect(outcome.kind).toBe("done");
+        if (outcome.kind !== "done") throw new Error("not done");
+        expect(outcome.result.status).toBe("received");
+        expect(outcome.result.files.map((file) => file.accepted)).toEqual([true, true]);
+        expect(page.calls.slice(before)).toEqual(["/api/sample-audit/finalize"]);
+        expect(page.sender.resuming()).toBe(false);
+        expect(await count()).toBe(1);
+        expect(d.sent.map((message) => message.to).sort()).toEqual(["audits@tidemark.test", "dana@harborhome.com"]);
+        // A click after the end would be a new submission, which is what the finished page prevents.
+        expect(page.notes.at(-1)).toBeNull();
+      });
+
+      it("waits out a request that died holding the lease, then finishes on the next click", async () => {
+        const s3 = bucket();
+        const d = deps(s3, { SAMPLE_AUDIT_CONFIRM_EMAILS: "on" });
+        const page = browser(d, s3);
+        // Another request for this submission claims the lease first and dies without giving it back.
+        // This page's request finds the lease taken.
+        let died = false;
+        const realDb = d.value.db;
+        d.value.db = (run) =>
+          realDb((inner) =>
+            run({
+              ...inner,
+              claimFinalize: async (key) => {
+                if (died) return inner.claimFinalize(key);
+                died = true;
+                expect((await inner.claimFinalize(key)).outcome).toBe("claimed");
+                return { outcome: "busy" };
+              },
+            }),
+          );
+        resumed(await page.send());
+        // One click asked for longer than the 2-minute stale-lease threshold, and every later try was busy.
+        expect(page.waits.reduce((sum, ms) => sum + ms, 0)).toBeGreaterThan(120_000);
+        expect(await count()).toBe(1);
+        const id = (await owner.query<{ id: string }>(`SELECT id::text FROM "SampleSubmission"`)).rows[0]?.id ?? "";
+        expect(await submissionRow(id)).toMatchObject({ status: "finalizing" });
+        expect((await submissionRow(id)).finalize_lease).not.toBeNull();
+        // In real time those waits made the lease stale. Here the clock is moved instead.
+        await owner.query(`UPDATE "SampleSubmission" SET finalize_leased_at = finalize_leased_at - interval '3 minutes' WHERE id = $1`, [id]);
+        const outcome = await page.send();
+        expect(outcome.kind).toBe("done");
+        expect(await count()).toBe(1);
+        expect(d.sent.map((message) => message.to).sort()).toEqual(["audits@tidemark.test", "dana@harborhome.com"]);
+      });
+
+      it("sends again only the files that did not arrive, and starts over only when the server says the submission is gone", async () => {
+        const s3 = bucket();
+        const d = deps(s3);
+        const page = browser(d, s3);
+        s3.failAt("head");
+        resumed(await page.send());
+        expect(page.calls.filter((url) => url === "/api/sample-audit/sign")).toHaveLength(2);
+        // The submission expires on the server. The next click is told so and the sender lets go of it.
+        await owner.query(`UPDATE "SampleSubmission" SET created_at = created_at - interval '25 hours'`);
+        s3.failAt(null);
+        const gone = await page.send();
+        expect(gone).toEqual({ kind: "error", message: SAMPLE_REFUSED.expired, contact: false, resume: false });
+        expect(page.sender.resuming()).toBe(false);
+        expect(page.calls.filter((url) => url === "/api/sample-audit")).toHaveLength(1);
+        expect(page.calls.filter((url) => url === "/api/sample-audit/sign")).toHaveLength(2);
+      });
+
+      it("offers the contact fallback when intake is off or the limit is reached, and keeps nothing to resume", async () => {
+        const s3 = bucket();
+        const off = browser(deps(s3, { SAMPLE_AUDIT_INTAKE: "off" }), s3);
+        expect(await off.send()).toEqual({ kind: "error", message: SAMPLE_REFUSED.unavailable, contact: true, resume: false });
+        const limited = browser(deps(s3, { SAMPLE_AUDIT_DAILY_LIMIT: "1" }), s3);
+        expect((await limited.send()).kind).toBe("done");
+        const second = browser(deps(s3, { SAMPLE_AUDIT_DAILY_LIMIT: "1" }), s3);
+        expect(await second.send()).toEqual({ kind: "error", message: SAMPLE_REFUSED.limited, contact: true, resume: false });
+        expect(second.sender.resuming()).toBe(false);
+      });
+    });
+
     it("treats an S3 failure as retryable, never as a verdict on the file", async () => {
       const s3 = bucket();
       const d = deps(s3);
@@ -523,6 +763,14 @@ describe("sample audit intake", () => {
         expect(failed.status).toBe(503);
         expect(((await failed.json()) as { retry: boolean }).retry).toBe(true);
         expect((await fileRows(made.submissionId)).map((row) => row.state)).toEqual(["open", "open"]);
+        expect(await submissionRow(made.submissionId)).toMatchObject({ status: "finalizing", finalize_lease: null });
+      }
+      // A 403 is the same: it may be a policy or credential problem, so it is never "the file did not arrive".
+      const denied = Object.assign(new Error("Forbidden"), { name: "AccessDenied", Code: "AccessDenied", $metadata: { httpStatusCode: 403 } });
+      for (const step of ["head", "first", "keep"]) {
+        s3.failAt(step, denied);
+        expect((await finalizeSample(post("/api/sample-audit/finalize", made.key), d.value)).status).toBe(503);
+        expect((await fileRows(made.submissionId)).map((row) => [row.state, row.reason])).toEqual([["open", null], ["open", null]]);
         expect(await submissionRow(made.submissionId)).toMatchObject({ status: "finalizing", finalize_lease: null });
       }
       expect(d.logs.every((line) => !line.includes(made.token) && !line.includes("harborhome"))).toBe(true);
@@ -543,7 +791,7 @@ describe("sample audit intake", () => {
       const claim = await db.claimFinalize(key);
       if (claim.outcome !== "claimed") throw new Error("not claimed");
       const firstId = made.files[0]?.id ?? "";
-      expect(await db.recordFile(key, claim.lease, firstId, { passed: true, byteSize: PDF.byteLength, incomingVersion: "v-first", keptVersion: "kept-first" })).toBe(true);
+      expect(await db.recordFile(key, claim.lease, firstId, { passed: true, byteSize: PDF.byteLength, incomingVersion: "v-first", keptVersion: "kept-first", keptAttempt: TRY })).toBe(true);
       // While its lease is fresh, another request waits.
       expect((await finalizeSample(post("/api/sample-audit/finalize", made.key), d.value)).status).toBe(409);
       await owner.query(`UPDATE "SampleSubmission" SET finalize_leased_at = finalize_leased_at - interval '3 minutes' WHERE id = $1`, [made.submissionId]);

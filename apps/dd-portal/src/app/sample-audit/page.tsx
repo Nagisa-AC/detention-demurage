@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Logo, site, themeCss, themes } from "ui";
-import { sampleIntakeOpen } from "../../sample-audit";
+import { sampleIntakeOpen, sampleLinks } from "../../sample-audit";
+import { SampleContact } from "../../sample-contact";
 import { SampleForm } from "../../sample-form";
 import "./sample-audit.css";
 import { SAMPLE_HEADLINE, SAMPLE_REFUSED, SAMPLE_SUB } from "../../sample-text";
@@ -20,11 +21,18 @@ const pageStyles = `${themeCss(".sample-page", themes.portal)}.sample-page{${sit
  */
 export default function SampleAuditPage() {
   const open = sampleIntakeOpen(process.env);
+  const links = sampleLinks(process.env);
   return (
     <div className="sample-page">
       <style dangerouslySetInnerHTML={{ __html: pageStyles }} />
       <header className="sample-header">
-        <Logo variant="on-dark" />
+        {links.site === null ? (
+          <Logo variant="on-dark" />
+        ) : (
+          <a className="sample-home" href={links.site} aria-label="Tidemark home">
+            <Logo variant="on-dark" />
+          </a>
+        )}
       </header>
       <main>
         <section className="sample-hero">
@@ -33,10 +41,11 @@ export default function SampleAuditPage() {
           <p className="sample-sub">{SAMPLE_SUB}</p>
         </section>
         {open ? (
-          <SampleForm />
+          <SampleForm links={links} />
         ) : (
           <div className="sample-card" role="status">
             <p className="sample-done-text">{SAMPLE_REFUSED.unavailable}</p>
+            <SampleContact links={links} />
           </div>
         )}
       </main>

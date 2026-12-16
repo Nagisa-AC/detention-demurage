@@ -97,11 +97,15 @@ Until these are set, the download links answer "not found" and the Reports page 
 
 ### Public sample audit
 
-`/sample-audit` on the portal takes 1 to 10 invoice PDFs from someone with no account. `dd-portal` gets `s3:PutObject` on `samples/incoming/*` and `samples/kept/*`, `s3:GetObject` and `s3:GetObjectVersion` on `samples/incoming/*`, and `ses:SendEmail` as `sample_audit_from` only. It cannot read `samples/kept/`.
+`/sample-audit` on the portal takes 1 to 10 invoice PDFs from someone with no account. `dd-portal` gets `s3:PutObject` on `samples/incoming/*`, `s3:PutObject` on `samples/kept/*` only for a copy whose source is under `samples/incoming/` in this bucket, `s3:GetObject` and `s3:GetObjectVersion` on `samples/incoming/*`, `s3:ListBucket` limited to the prefix `samples/incoming/`, and `ses:SendEmail` as `sample_audit_from` only. It cannot read `samples/kept/`.
 
-The browser posts each file to `samples/incoming/<submission>/<file>.pdf` with a presigned POST (exact key, PDF type, AES256, five minutes, capped at the file's declared size). A presigned POST can be used again until it expires, so finalize checks one S3 version, copies that exact version to `samples/kept/<submission>/<file>.pdf`, and stores the copy's version id in `SampleFile.kept_version`. Read a sample file by that key and version id, never the latest object. The bucket policy refuses any write to `samples/kept/` that is not a server-side copy.
+`s3:ListBucket` is there so S3 answers 404 for a file that never arrived. Finalize rejects a file as "did not arrive" only on a 404. A 403 is treated as a problem on our side: nothing is recorded and the sender is asked to try again. After applying, send one test submission with a file left out and confirm it is reported as "did not arrive". If it comes back as "try again" instead, S3 is still answering 403 for missing keys and the `s3:prefix` condition on the list grant needs to be loosened.
 
-Lifecycle: `samples/incoming/` is deleted after 1 day. `samples/kept/` is deleted after 30 days; with versioning the data goes one day after that, so a file is gone about 31 days after it was sent. E3 moves a converted prospect's files out of `samples/` so they are kept.
+The browser posts each file to `samples/incoming/<submission>/<file>.pdf` with a presigned POST (exact key, PDF type, AES256, five minutes, capped at the file's declared size). A presigned POST can be used again until it expires, so finalize checks one S3 version, copies that exact version to `samples/kept/<submission>/<file>/<attempt>.pdf`, and stores the copy's key and version id in `SampleFile.storage_key` and `SampleFile.kept_version`. Read a sample file by that key and version id, never the latest object.
+
+Kept copies are write-once. Every copy attempt gets its own key and is sent with `If-None-Match: *`, and the bucket policy refuses any write to `samples/kept/` that is not a server-side copy or does not carry `If-None-Match`. So a slow copy from a request that lost its place can never add a version on top of the recorded one, and the 1-day noncurrent expiry never touches a recorded copy. A copy that lost is left at its own key, which no row names, and expires with the prefix.
+
+Lifecycle: `samples/incoming/` is deleted after 1 day. `samples/kept/` is deleted after 30 days; with versioning the data goes one day after that, and S3 runs lifecycle rules in a daily pass, so a file is gone roughly a month after it was sent. The page says "about 30 days" and promises no exact time. E3 moves a converted prospect's files out of `samples/` so they are kept.
 
 Before applying, verify the sender's domain in SES (us-east-2) by hand and set `sample_audit_from`. Terraform does not create the SES identity. While SES is in the sandbox, only verified recipients get mail, so verify the notify address too.
 
@@ -110,13 +114,15 @@ On the portal's Vercel project, set:
 - `SAMPLE_AUDIT_INTAKE`: `on` to take submissions. Anything else and the page says the form is not available. Leave it off until staff can process a submission (E3, or a tested manual procedure).
 - `SAMPLE_AUDIT_IP_SALT` (Sensitive): a random secret of 32 characters or more, for example `openssl rand -hex 32`. Client addresses are stored only as an HMAC with it. Without it every submission is refused.
 - `SAMPLE_AUDIT_NOTIFY`: the staff address that hears about each received submission.
-- `SAMPLE_AUDIT_FROM`: the same address as `sample_audit_from`.
+- `SAMPLE_AUDIT_FROM`: the same address as `sample_audit_from`. The page also shows it as the address to email when the form is off or has had too many requests.
+- `SITE_URL`: the marketing site, `https://…`. The logo links to it and the privacy policy link beside the checkbox is `SITE_URL/privacy`. A production deployment refuses submissions without it.
+- `BOOK_CALL_URL`: the booking link, `https://…`, the same value dd-site uses. Shown with the address when the form is off or has had too many requests.
 - `SAMPLE_AUDIT_CONFIRM_EMAILS`: `on` to email the submitter a confirmation. Leave it unset until SES has production access.
 - `SAMPLE_AUDIT_DAILY_LIMIT`: the most submissions accepted in any 24 hours, 1 to 1000. Defaults to 30.
 
 A production deployment also refuses submissions while the confidentiality statement in `apps/dd-portal/src/sample-text.ts` is still the placeholder (`final: false`).
 
-If a notification email fails, the submission is still received. Find those with `pnpm dd samples` and send one again with `pnpm dd samples notify <id>` (needs `DATABASE_URL`, `SAMPLE_AUDIT_NOTIFY`, `SAMPLE_AUDIT_FROM`, and your own AWS credentials with `ses:SendEmail`).
+If a notification email fails, the submission is still received. Find those with `pnpm dd samples` and send one again with `pnpm dd samples notify <id>` (needs `DATABASE_URL`, `SAMPLE_AUDIT_NOTIFY`, `SAMPLE_AUDIT_FROM`, and your own AWS credentials with `ses:SendEmail`). A retry can occasionally send a duplicate: if SES accepted the first email but its answer never came back, that try is recorded as failed, and the retry sends the same notification again. A duplicate notification is harmless; a missing one is not, so the retry is allowed.
 
 The files are untrusted. Nothing in the portal reads more than their first five bytes. Open them only through the extraction worker.
 

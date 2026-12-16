@@ -21,6 +21,10 @@
 .sample-foot .sample-note { flex: 1 1 260px; margin: 0; }
 .sample-done-title { margin: 0; font-family: var(--tm-font-serif), Fraunces, serif; font-weight: 400; font-size: 26px; }
 .sample-done-text { margin: 10px 0 0; font-size: 15px; color: var(--site-ink-2); }
+.sample-home { display: inline-flex; text-decoration: none; }
+.sample-page .sample-card a { color: var(--site-navy); text-decoration: underline; }
+.sample-contact { margin: 8px 0 0; font-size: 14px; color: var(--site-ink-2); overflow-wrap: anywhere; }
+.sample-reassure { margin: 18px 0 0; font-size: 13.5px; color: var(--site-ink-2); }
 @media (max-width: 760px) {
   .sample-header { padding: 0 20px; }
   .sample-hero { padding: 56px 20px 120px; }
@@ -29,3 +33,4 @@
   .sample-fields { grid-template-columns: 1fr; }
   .sample-foot > button { width: 100%; }
 }
+.sample-card [role="alert"] { margin-top: 14px; }

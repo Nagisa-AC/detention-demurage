@@ -85,18 +85,46 @@ data "aws_iam_policy_document" "portal" {
 
   # Public sample audit (E2). The browser posts to samples/incoming/. Finalize checks one version there
   # (HeadObject, a 5-byte range read of that version) and copies that exact version to samples/kept/.
-  # PutObject covers the presigned POST and the copy's destination. GetObjectVersion is the read of a named
-  # version, which the check and the copy source both need. Nothing reads samples/kept/: no public route
-  # can download a submitted file.
+  # PutObject on samples/incoming/ is the presigned POST. PutObject on samples/kept/ is the copy's
+  # destination, and only when the copy's source is under samples/incoming/ in this bucket: the portal
+  # cannot copy a customer upload, a report or a document into samples/kept/. GetObjectVersion is the read
+  # of a named version, which the check and the copy source both need. Nothing reads samples/kept/: no
+  # public route can download a submitted file.
   statement {
-    sid     = "PutSamples"
-    effect  = "Allow"
-    actions = ["s3:PutObject"]
+    sid       = "PutIncomingSamples"
+    effect    = "Allow"
+    actions   = ["s3:PutObject"]
+    resources = ["${local.bucket_arn}/samples/incoming/*"]
+  }
 
-    resources = [
-      "${local.bucket_arn}/samples/incoming/*",
-      "${local.bucket_arn}/samples/kept/*",
-    ]
+  statement {
+    sid       = "KeepCheckedSamples"
+    effect    = "Allow"
+    actions   = ["s3:PutObject"]
+    resources = ["${local.bucket_arn}/samples/kept/*"]
+
+    # The header is "<bucket>/<key>?versionId=<id>". The pattern ends in * for the version id.
+    condition {
+      test     = "StringLike"
+      variable = "s3:x-amz-copy-source"
+      values   = ["${var.bucket_name}/samples/incoming/*"]
+    }
+  }
+
+  # With s3:ListBucket, S3 answers 404 for a key that is not there. Without it the answer is 403, the same
+  # as a policy or credential problem, and finalize could not tell "the file never arrived" from "we cannot
+  # read the bucket". Limited to listing under samples/incoming/.
+  statement {
+    sid       = "TellMissingIncomingSamples"
+    effect    = "Allow"
+    actions   = ["s3:ListBucket"]
+    resources = [local.bucket_arn]
+
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values   = ["samples/incoming/*"]
+    }
   }
 
   statement {

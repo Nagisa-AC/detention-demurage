@@ -33,11 +33,12 @@ export type SampleDeps = {
 
 /**
  * True when this deployment takes sample audits: the switch is on, and a production deployment also needs
- * the final confidentiality wording. Off, the page says so and every route answers 503 before reading anything.
+ * the final confidentiality wording and SITE_URL, because the privacy policy link beside the checkbox is
+ * built from it. Off, the page says so and every route answers 503 before reading anything.
  */
 export function sampleIntakeOpen(env: Env, statementFinal: boolean = SAMPLE_STATEMENT.final): boolean {
   if (env.SAMPLE_AUDIT_INTAKE !== "on") return false;
-  if (env.VERCEL_ENV === "production" && !statementFinal) return false;
+  if (env.VERCEL_ENV === "production" && (!statementFinal || sampleLinks(env).privacy === null)) return false;
   return true;
 }
 
@@ -54,6 +55,29 @@ export function clientAddress(headers: Headers, env: Env): string | null {
     return /^[0-9a-fA-F:.]{3,45}$/.test(first) ? first.toLowerCase() : null;
   }
   return env.NODE_ENV === "development" ? "127.0.0.1" : null;
+}
+
+export type SampleLinks = { site: string | null; privacy: string | null; book: string | null; email: string | null };
+
+/**
+ * Where the public page points: the marketing site (SITE_URL), its privacy policy, the booking link
+ * (BOOK_CALL_URL) and the audits address (SAMPLE_AUDIT_FROM). Each is null unless it is a plain https URL
+ * or a plain address, so nothing odd from the environment becomes a link.
+ */
+export function sampleLinks(env: Env): SampleLinks {
+  const site = httpsUrl(env.SITE_URL);
+  return {
+    site,
+    privacy: site === null ? null : new URL("/privacy", site).toString(),
+    book: httpsUrl(env.BOOK_CALL_URL),
+    email: isAddress(env.SAMPLE_AUDIT_FROM) ? env.SAMPLE_AUDIT_FROM : null,
+  };
+}
+
+function httpsUrl(value: string | undefined): string | null {
+  if (value === undefined || !URL.canParse(value)) return null;
+  const url = new URL(value);
+  return url.protocol === "https:" && url.username === "" && url.password === "" ? url.toString() : null;
 }
 
 /** HMAC-SHA256 of the address with the secret salt. Null without a salt of at least 32 characters: fail closed. */
@@ -158,7 +182,18 @@ export async function signSample(request: Request, deps: SampleDeps): Promise<Re
  * incoming key, checks that version's size and first five bytes, copies that exact version to samples/kept/
  * and records both version ids. A file that is missing, too big or not a PDF is rejected. An S3 failure of
  * any other kind is not a verdict: the lease is released and the answer is 503, so the browser tries again
- * and only the files still without a result are checked.
+ * and only the files still without a result are checked. That includes every 403: S3 answers a missing key
+ * with 404 here, so a 403 means a policy or credential problem and never "the file did not arrive".
+ * Each copy goes to its own new key under samples/kept/ and is refused if the key exists, so a request that
+ * lost its lease cannot change the copy a row names. Its copy is left unnamed and expires with the prefix.
+ *
+ * What the token does, by state (id and token must both match, or 404):
+ *   open, under 1 hour old   sign 200            finalize checks the files
+ *   open, over 1 hour old    sign 409 closed     finalize 410
+ *   finalizing               sign 409 closed     finalize 409 busy (retry: true) while another request holds
+ *                                                a lease under 2 minutes old, otherwise it takes over
+ *   received or rejected     sign 409 closed     finalize 200 with the stored result, nothing checked again
+ *   24 hours after opening   sign 409 closed     finalize 410. The token does nothing more.
  * Calling again after the end returns the stored result. Each email is claimed in the database first, so it
  * is sent at most once however many calls arrive.
  */
@@ -212,8 +247,9 @@ async function checkFile(store: SampleStore, submissionId: string, file: { fileI
   const first = await store.firstBytes(from, object.versionId);
   if (first === null) return { passed: false, reason: "missing", ...seen } as const;
   if (!startsWithPdf(first)) return { passed: false, reason: "malformed", ...seen } as const;
-  const kept = await store.keep(from, object, sampleKeptKey(submissionId, file.fileId));
-  return { passed: true, byteSize: object.size, incomingVersion: object.versionId, keptVersion: kept.versionId } as const;
+  const keptAttempt = randomUUID();
+  const kept = await store.keep(from, object, sampleKeptKey(submissionId, file.fileId, keptAttempt));
+  return { passed: true, byteSize: object.size, incomingVersion: object.versionId, keptVersion: kept.versionId, keptAttempt } as const;
 }
 
 function clampSize(size: number): number {

@@ -16,7 +16,11 @@ export const SAMPLE_HEADLINE = "Send us 5–10 invoices. We’ll show you what y
 export const SAMPLE_SUB = "A person reviews every one. Results in 3 business days.";
 export const SAMPLE_FEWER = "Fewer than five is fine. Send what you have, up to 10 PDFs.";
 export const SAMPLE_CLOCK = "The 3 business days start when we have enough documents to review.";
-export const SAMPLE_RETENTION = "We keep these files 30 days unless you become a customer.";
+/** No exact deletion time: storage removes files in a daily pass, so the day is approximate. */
+export const SAMPLE_RETENTION = "We delete sample audit files after about 30 days unless you become a customer.";
+export const SAMPLE_REASSURANCE = "No charge and no commitment. We never contact a carrier without your written authorization.";
+export const SAMPLE_LIMITS_HINT = "PDFs, any carrier · up to 25 MB each, 100 MB together";
+export const SAMPLE_STILL_CHECKING = "Still checking your files. This can take up to two minutes.";
 
 export const SAMPLE_REFUSED = {
   invalid: "That request could not be read. Refresh the page and try again.",
@@ -28,13 +32,15 @@ export const SAMPLE_REFUSED = {
   tooBig: "These files are over 100 MB together. Send fewer or smaller files.",
   badFile: "One of these files can't be sent. Remove it and try again.",
   limited: "We've had too many requests today. Try again tomorrow, or email us.",
-  unavailable: "The sample audit form is not available right now. Try again later.",
+  unavailable: "The sample audit form is not available right now. Try again later, or email us.",
   notFound: "We couldn't find that request. Refresh the page and start again.",
   closed: "This request is already being checked, so no more files can be added.",
   expired: "This request took too long. Refresh the page and start again.",
   signLimit: "This file was tried too many times. Refresh the page and start again.",
   busy: "We're still checking your files. Try again in a moment.",
   retry: "We couldn't finish checking your files. Try again.",
+  resume:
+    "We couldn't finish checking your files yet. They are uploaded, so nothing needs to be sent again. Wait two minutes, then press “Finish sending”.",
 } as const;
 
 export function sampleFileMessage(reason: string | null): string {

@@ -8,9 +8,10 @@ import type { SampleStore } from "portal/sample-store";
 import { site } from "ui";
 import { isApiPath, isPublicPath, unsignedRedirect } from "./auth/gate";
 import { ID_COOKIE, REFRESH_COOKIE } from "./auth/cookies";
-import { clientAddress, dailyLimit, finalizeSample, hashToken, ipHash, openSample, sampleIntakeOpen, signSample, type SampleDeps } from "./sample-audit";
+import { clientAddress, dailyLimit, finalizeSample, hashToken, ipHash, openSample, sampleIntakeOpen, sampleLinks, signSample, type SampleDeps } from "./sample-audit";
+import { FINALIZE_WAITS_MS } from "./sample-send";
 import { addSamplePicks, sendLabel } from "./sample-pick";
-import { SAMPLE_REFUSED, SAMPLE_STATEMENT } from "./sample-text";
+import { SAMPLE_LIMITS_HINT, SAMPLE_REASSURANCE, SAMPLE_REFUSED, SAMPLE_RETENTION, SAMPLE_STATEMENT, SAMPLE_STILL_CHECKING } from "./sample-text";
 
 const refresh = vi.hoisted(() => vi.fn(async () => null));
 vi.mock("./auth/cognito", () => ({ refreshTokens: refresh }));
@@ -113,7 +114,24 @@ describe("the switches", () => {
     expect(sampleIntakeOpen({ SAMPLE_AUDIT_INTAKE: "on" })).toBe(true);
     expect(sampleIntakeOpen({ SAMPLE_AUDIT_INTAKE: "on", VERCEL_ENV: "preview" })).toBe(true);
     expect(sampleIntakeOpen({ SAMPLE_AUDIT_INTAKE: "on", VERCEL_ENV: "production" })).toBe(false);
-    expect(sampleIntakeOpen({ SAMPLE_AUDIT_INTAKE: "on", VERCEL_ENV: "production" }, true)).toBe(true);
+    // Round 1: production also needs SITE_URL, because the privacy policy link beside the checkbox is built from it.
+    expect(sampleIntakeOpen({ SAMPLE_AUDIT_INTAKE: "on", VERCEL_ENV: "production" }, true)).toBe(false);
+    expect(sampleIntakeOpen({ SAMPLE_AUDIT_INTAKE: "on", VERCEL_ENV: "production", SITE_URL: "https://www.tidemark.test" }, true)).toBe(true);
+    expect(sampleIntakeOpen({ SAMPLE_AUDIT_INTAKE: "on", VERCEL_ENV: "production", SITE_URL: "https://www.tidemark.test" })).toBe(false);
+  });
+
+  it("builds the page's links only from a plain https URL and a plain address", () => {
+    expect(sampleLinks({})).toEqual({ site: null, privacy: null, book: null, email: null });
+    expect(sampleLinks({ SITE_URL: "https://www.tidemark.test", BOOK_CALL_URL: "https://cal.test/tidemark/intro", SAMPLE_AUDIT_FROM: "audits@tidemark.test" })).toEqual({
+      site: "https://www.tidemark.test/",
+      privacy: "https://www.tidemark.test/privacy",
+      book: "https://cal.test/tidemark/intro",
+      email: "audits@tidemark.test",
+    });
+    for (const bad of ["javascript:alert(1)", "http://www.tidemark.test", "//evil.test", "www.tidemark.test", "https://user:pw@evil.test", ""]) {
+      expect(sampleLinks({ SITE_URL: bad, BOOK_CALL_URL: bad }), bad).toMatchObject({ site: null, privacy: null, book: null });
+    }
+    for (const bad of ["Audits <audits@tidemark.test>", "audits@tidemark.test, x@evil.test", "audits"]) expect(sampleLinks({ SAMPLE_AUDIT_FROM: bad }).email, bad).toBeNull();
   });
 
   it("reads the global daily limit, falling back to 30", () => {
@@ -329,6 +347,41 @@ describe("the file list", () => {
     expect(sendLabel(0)).toBe("Send invoices for review");
     expect(sendLabel(1)).toBe("Send 1 invoice for review");
     expect(sendLabel(6)).toBe("Send 6 invoices for review");
+  });
+});
+
+describe("the page's words", () => {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const form = readFileSync(path.join(here, "sample-form.tsx"), "utf8");
+  const page = readFileSync(path.join(here, "app/sample-audit/page.tsx"), "utf8");
+
+  it("shows both size limits, the reassurance line, the privacy link and the contact fallback", () => {
+    expect(SAMPLE_LIMITS_HINT).toContain("25 MB each");
+    expect(SAMPLE_LIMITS_HINT).toContain("100 MB together");
+    expect(form).toContain("hint={SAMPLE_LIMITS_HINT}");
+    expect(SAMPLE_REASSURANCE).toBe("No charge and no commitment. We never contact a carrier without your written authorization.");
+    expect(form).toContain("{SAMPLE_REASSURANCE}");
+    expect(form).toContain("href={links.privacy}");
+    expect(form).toContain("problem.contact ? <SampleContact links={links} />");
+    expect(page).toContain("<SampleContact links={links} />");
+    expect(page).toContain('href={links.site} aria-label="Tidemark home"');
+    expect(SAMPLE_REFUSED.limited).toContain("email us");
+    expect(SAMPLE_REFUSED.unavailable).toContain("email us");
+  });
+
+  it("never promises an exact deletion time", () => {
+    expect(SAMPLE_RETENTION).toContain("about 30 days");
+    for (const text of [form, page, readFileSync(path.join(here, "sample-text.ts"), "utf8").replace(/\/\*[^]*?\*\//g, "")]) {
+      expect(text).not.toMatch(/keep these files 30 days|within 30 days|exactly 30|31 days/i);
+    }
+  });
+
+  it("keeps the submission in memory only, and asks for longer than the 2-minute stale lease", () => {
+    expect(FINALIZE_WAITS_MS.reduce((sum, ms) => sum + ms, 0)).toBeGreaterThan(120_000);
+    expect(SAMPLE_STILL_CHECKING).toContain("two minutes");
+    expect(SAMPLE_REFUSED.resume).toContain("Wait two minutes");
+    const send = readFileSync(path.join(here, "sample-send.ts"), "utf8");
+    for (const text of [form, send]) expect(text).not.toMatch(/localStorage|sessionStorage|document\.cookie|indexedDB|location\.|history\./);
   });
 });
 
