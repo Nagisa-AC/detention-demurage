@@ -1,3 +1,4 @@
+import { CUSTOMER_LABEL_SQL, NOT_EXPIRED_PROSPECT_SQL } from "./customer-label";
 import { Client } from "pg";
 
 export type ListedInvoice = {
@@ -38,7 +39,7 @@ export async function listInvoices(): Promise<ListedInvoice[] | null> {
       approved_at: string | null;
       set_aside: boolean;
     }>(
-      `SELECT i.id, i.customer_id, c.display_name, i.invoice_number, i.billing_party, i.page_count, i.currency,
+      `SELECT i.id, i.customer_id, ${CUSTOMER_LABEL_SQL}, i.invoice_number, i.billing_party, i.page_count, i.currency,
               i.created_at, d.sha256, ev.value AS total, invoice_is_approved(i.customer_id, i.id) AS approved,
               current_approval(i.customer_id, i.id)->>'decided_at' AS approved_at,
               invoice_set_aside_id(i.id) IS NOT NULL AS set_aside
@@ -46,7 +47,7 @@ export async function listInvoices(): Promise<ListedInvoice[] | null> {
        JOIN "Customer" c ON c.id = i.customer_id
        JOIN "Document" d ON d.id = i.document_id
        LEFT JOIN "ElementValue" ev ON ev.invoice_id = i.id AND ev.element_key = 'total_due'
-       WHERE invoice_replaced(i.id) IS NOT TRUE
+       WHERE invoice_replaced(i.id) IS NOT TRUE AND ${NOT_EXPIRED_PROSPECT_SQL}
        ORDER BY i.created_at ASC, i.id ASC`,
     );
     return invoices.rows.map((row) => {

@@ -15,7 +15,7 @@ export default function Privacy() {
         <div className={s.prose}>
           <p className={s.sub}>{reviewStatus}</p>
           <p>This site sets no cookies and runs no analytics or advertising scripts.</p>
-          <p>If you send us invoices for a free sample audit, we use them only to prepare your sample audit. We delete sample audit files after about 30 days unless you become a customer.</p>
+          <p>If you send us invoices for a free sample audit, we use them only to prepare your sample audit. We delete sample audit files, and the data we read from them, after about 30 days unless you become a customer. To recognize repeat requests, we keep your company name, contact name, email address and file names for 12 months.</p>
           <p>We never sell your information or your invoices.</p>
           <p>Questions about privacy: use the contact link on Book a call.</p>
         </div>

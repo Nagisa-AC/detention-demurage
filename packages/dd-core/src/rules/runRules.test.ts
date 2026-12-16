@@ -127,6 +127,31 @@ describe("runRules", () => {
     expect(Object.keys(clean?.elements ?? {})).toEqual([...ELEMENT_KEYS]);
   });
 
+  it("gives a prospect with audit_parties and no authorization the same findings and amounts as a customer", () => {
+    const invoices = fixtureIds.map((id) => load(id).invoice);
+    const parties = partyMap(invoices, "sample_line");
+    const customer = harbor();
+    const prospect: CustomerConfig = {
+      ...structuredClone(customer),
+      authorization: null,
+      billing_parties: { pursue: [], do_not_pursue: [] },
+      audit_parties: ["sample_line", "cobalt_line", "northbay_line"],
+    };
+    for (const convention of ["day0", "day1"] as const) {
+      const asCustomer = fixtureRules(invoices, customer, convention, parties, []);
+      const asProspect = fixtureRules(invoices, prospect, convention, parties, []);
+      expect(reportJson(asProspect)).toBe(reportJson(asCustomer));
+      expect(findingsCsv(asProspect)).toBe(findingsCsv(asCustomer));
+      expect(asProspect.total_disputable).toEqual(asCustomer.total_disputable);
+      // No invoice is held for an unset carrier: every one gets its rule set.
+      expect(asProspect.invoices.every((invoice) => invoice.rule_set !== null)).toBe(true);
+    }
+    // Without audit_parties and without an authorization, every invoice would be held: the fix is what lists them.
+    const unlisted: CustomerConfig = { ...prospect, audit_parties: [], billing_party_kinds: {}, party_names: {}, contract_terms: [], store_contract_terms: false };
+    const held = fixtureRules(invoices, unlisted, "day1", parties, []);
+    expect(held.findings).toEqual([]);
+  });
+
   it("stores each invoice's counted amount, and the included amounts sum to the total", () => {
     const loaded = fixtureIds.map((id) => load(id));
     const invoices = loaded.map((entry) => entry.invoice);
@@ -473,7 +498,8 @@ function harbor(): CustomerConfig {
 /** The saved harbor file stores no kinds. Money tests record ocean carrier explicitly. */
 function recordOceanCarriers(config: CustomerConfig): CustomerConfig {
   const ids = [
-    ...config.authorization.covers,
+    ...(config.authorization?.covers ?? []),
+    ...(config.audit_parties ?? []),
     ...config.billing_parties.pursue,
     ...config.billing_parties.do_not_pursue,
   ];

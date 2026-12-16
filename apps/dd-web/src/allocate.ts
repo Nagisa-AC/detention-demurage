@@ -80,7 +80,7 @@ export async function allocateInvoice(sql: ReviewSql, invoiceId: string): Promis
 }
 
 export async function allocateAll(sql: ReviewSql): Promise<AllocateCounts & { customers: number }> {
-  const customers = await sql.query<{ id: string }>(`SELECT id FROM "Customer" ORDER BY id`);
+  const customers = await sql.query<{ id: string }>(`SELECT id FROM "Customer" WHERE sample_prospect_state(id) IS DISTINCT FROM 'expired' ORDER BY id`);
   const totals = { customers: customers.rows.length, suggested: 0, queued: 0 };
   for (const customer of customers.rows) {
     const counts = await allocateCustomer(sql, customer.id);

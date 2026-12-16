@@ -31,6 +31,7 @@ import {
   type QueueSource,
   type StoredElement,
 } from "./review-view";
+import { CUSTOMER_LABEL_SQL, NOT_EXPIRED_PROSPECT_SQL } from "./customer-label";
 
 export type { ManualDocument };
 
@@ -169,7 +170,7 @@ export async function readQueue(
     has_reread: boolean;
   }>(
     `SELECT i.id, i.customer_id, i.invoice_number, i.billing_party, i.billed_party, i.currency,
-            i.page_count, i.created_at, c.display_name, d.sha256,
+            i.page_count, i.created_at, ${CUSTOMER_LABEL_SQL}, d.sha256,
             invoice_is_approved(i.customer_id, i.id) AS approved,
             sa.reason AS aside_reason, rr.outcome AS reread_outcome, rr.id IS NOT NULL AS has_reread
      FROM "Invoice" i
@@ -179,6 +180,7 @@ export async function readQueue(
      LEFT JOIN LATERAL (
        SELECT r.id, r.outcome FROM "InvoiceReread" r WHERE r.invoice_id = i.id ORDER BY r.queued_at DESC, r.id DESC LIMIT 1
      ) rr ON true
+     WHERE ${NOT_EXPIRED_PROSPECT_SQL}
      ORDER BY i.created_at ASC, i.id ASC`,
   );
   // A replaced original and a set-aside invoice are not waiting for approval. They are listed apart.
@@ -231,12 +233,12 @@ export async function readQueue(
     manual_pages: number[] | null;
     file_name: string | null;
   }>(
-    `SELECT d.id AS document_id, c.display_name, d.received_at, r.invoice_id, r.finished_at, r.page_records,
+    `SELECT d.id AS document_id, ${CUSTOMER_LABEL_SQL}, d.received_at, r.invoice_id, r.finished_at, r.page_records,
             manual_entry_pages(r.page_records) AS manual_pages, ${FILE_NAME} AS file_name
      FROM "ProcessingRun" r
      JOIN "Document" d ON d.id = r.document_id
      JOIN "Customer" c ON c.id = d.customer_id
-     WHERE r.finished_at IS NOT NULL`,
+     WHERE r.finished_at IS NOT NULL AND ${NOT_EXPIRED_PROSPECT_SQL}`,
   );
   const conflicts = await sql.query<{ document_id: string; field: string; page: number; value: string }>(
     `SELECT document_id, field, page, value FROM "DocumentConflict" ORDER BY page, field, id`,
@@ -287,7 +289,7 @@ export async function readInvoice(sql: ReviewSql, invoiceId: string): Promise<Lo
   const header = await sql.query<HeaderRow>(
     `SELECT i.customer_id, i.invoice_number, i.billing_party, i.billed_party, i.currency,
             i.invoice_date::text AS invoice_date, i.page_count, i.review_revision::text AS review_revision, invoice_is_approved(i.customer_id, i.id) AS approved,
-            current_approval(i.customer_id, i.id) AS approval, c.display_name, d.sha256
+            current_approval(i.customer_id, i.id) AS approval, ${CUSTOMER_LABEL_SQL}, d.sha256
      FROM "Invoice" i
      JOIN "Customer" c ON c.id = i.customer_id
      JOIN "Document" d ON d.id = i.document_id
@@ -447,7 +449,7 @@ async function lockInvoice(sql: ReviewSql, invoiceId: string): Promise<HeaderRow
   const header = await sql.query<HeaderRow>(
     `SELECT i.customer_id, i.invoice_number, i.billing_party, i.billed_party, i.currency,
             i.invoice_date::text AS invoice_date, i.page_count, i.review_revision::text AS review_revision, invoice_is_approved(i.customer_id, i.id) AS approved,
-            current_approval(i.customer_id, i.id) AS approval, c.display_name, d.sha256
+            current_approval(i.customer_id, i.id) AS approval, ${CUSTOMER_LABEL_SQL}, d.sha256
      FROM "Invoice" i
      JOIN "Customer" c ON c.id = i.customer_id
      JOIN "Document" d ON d.id = i.document_id

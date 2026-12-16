@@ -27,6 +27,7 @@ export default async function CustomerSettingsPage({ params }: { params: Promise
         configId={customer.configId}
         config={current?.config ?? null}
         editable={current === undefined || current.config !== null}
+        canRecordAuthorization={customer.kind === "customer" && customer.fromSample}
       />
     </StaffFrame>
   );

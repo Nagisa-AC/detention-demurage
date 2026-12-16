@@ -575,7 +575,7 @@ function plain(amount: string | null): string {
 /** The saved harbor file stores no kinds. These report fixtures record ocean carrier explicitly. */
 function recordedCarriers(config: ReturnType<typeof loadCustomerConfig>): ReturnType<typeof loadCustomerConfig> {
   const ids = [
-    ...config.authorization.covers,
+    ...(config.authorization?.covers ?? []),
     ...config.billing_parties.pursue,
     ...config.billing_parties.do_not_pursue,
   ];

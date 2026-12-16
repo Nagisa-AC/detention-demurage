@@ -2,7 +2,9 @@ import { CustomerConfigError, customerConfigSchema, parseCustomerConfig, type Cu
 import { Client } from "pg";
 import { syncBillers } from "./billers";
 import { contractWriteProblem, loadContractCatalog, recordContractChange, type OpenedContract, type TermChange } from "./contracts";
-import { CARRIER_NAME_REQUIRED, termDraftsFromCatalog, type TermDraft } from "./settings-draft";
+import { CARRIER_NAME_REQUIRED, NO_AUTHORIZATION, termDraftsFromCatalog, type TermDraft } from "./settings-draft";
+
+export { NO_AUTHORIZATION };
 
 export type SettingsProblem = { path: string; message: string };
 
@@ -17,6 +19,10 @@ export type CustomerSettings = {
   id: string;
   displayName: string;
   configId: string;
+  /** "prospect" for a sample audit prospect, which is never listed with customers. */
+  kind: "customer" | "prospect";
+  /** True for a prospect and for a customer converted from one: no signed authorization may be on file yet. */
+  fromSample: boolean;
   versions: SettingsVersion[];
 };
 
@@ -39,8 +45,16 @@ export async function readCustomerSettings(): Promise<CustomerSettings[]> {
   const client = new Client({ connectionString: url });
   await client.connect();
   try {
-    const customers = await client.query<{ id: string; display_name: string; config_id: string }>(
-      `SELECT id, display_name, config_id FROM "Customer" ORDER BY display_name, id`,
+    const customers = await client.query<{
+      id: string;
+      display_name: string;
+      config_id: string;
+      kind: string;
+      from_sample: boolean;
+    }>(
+      `SELECT c.id, c.display_name, c.config_id, c.kind,
+              EXISTS (SELECT 1 FROM "SampleProspect" p WHERE p.customer_id = c.id) AS from_sample
+       FROM "Customer" c ORDER BY c.display_name, c.id`,
     );
     const versions = await client.query<{
       customer_id: string;
@@ -69,6 +83,8 @@ export async function readCustomerSettings(): Promise<CustomerSettings[]> {
       id: customer.id,
       displayName: customer.display_name,
       configId: customer.config_id,
+      kind: customer.kind === "customer" ? "customer" : "prospect",
+      fromSample: customer.from_sample,
       versions: byCustomer.get(customer.id) ?? [],
     }));
   } finally {
@@ -331,7 +347,12 @@ export function unnamedNewCarriers(config: CustomerConfig, previous: CustomerCon
 }
 
 function listedIds(config: CustomerConfig): string[] {
-  return [...config.authorization.covers, ...config.billing_parties.pursue, ...config.billing_parties.do_not_pursue];
+  return [
+    ...(config.authorization?.covers ?? []),
+    ...config.billing_parties.pursue,
+    ...config.billing_parties.do_not_pursue,
+    ...(config.audit_parties ?? []),
+  ];
 }
 
 async function latestConfig(sql: SettingsSql, customerId: string): Promise<CustomerConfig | null> {
@@ -378,6 +399,7 @@ export function feePercent(fee: string): string {
   return tail === "" ? `${whole}%` : `${whole}.${tail}%`;
 }
 
+
 export function settingsFacts(config: CustomerConfig): { label: string; value: string }[] {
   const terms = config.contract_terms?.length ?? 0;
   const termLabel = terms === 1 ? "1 contract term" : `${terms} contract terms`;
@@ -385,9 +407,13 @@ export function settingsFacts(config: CustomerConfig): { label: string; value: s
     { label: "Fee", value: feePercent(config.fee_pct) },
     {
       label: "Authorization",
-      value: `signed ${config.authorization.signed_on}, valid until ${config.authorization.valid_until}`,
+      value:
+        config.authorization === null
+          ? NO_AUTHORIZATION
+          : `signed ${config.authorization.signed_on}, valid until ${config.authorization.valid_until}`,
     },
     { label: "Pursue", value: partyList(config.billing_parties.pursue) },
+    ...((config.audit_parties?.length ?? 0) > 0 ? [{ label: "Check only", value: partyList(config.audit_parties ?? []) }] : []),
     { label: "Do not pursue", value: partyList(config.billing_parties.do_not_pursue) },
     { label: "Contract terms", value: termLabel },
     { label: "Lookback", value: config.lookback_from },

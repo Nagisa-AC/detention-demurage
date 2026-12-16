@@ -14,6 +14,7 @@ function claimedRun(id: string, attempts: number): ClaimedRun {
     attempts,
     leaseToken: "token",
     storageKey: "documents/cust/file.pdf",
+    storageVersion: null,
     sha256: "ab".repeat(32),
     rereadOf: null,
   };
@@ -34,6 +35,7 @@ describe("runOnce", () => {
       attempts: 1,
       leaseToken: "token",
       storageKey: `documents/cust/${secret}.pdf`,
+      storageVersion: null,
       sha256: "ab".repeat(32),
       rereadOf: null,
     };
@@ -151,6 +153,7 @@ describe("runOnce", () => {
         attempts: 3,
         leaseToken: "token",
         storageKey: "documents/cust/file.pdf",
+        storageVersion: null,
         sha256: "ab".repeat(32),
         rereadOf: null,
       }),
@@ -176,6 +179,7 @@ describe("runOnce", () => {
         attempts: 1,
         leaseToken: "token",
         storageKey: "documents/cust/file.pdf",
+        storageVersion: null,
         sha256: "ab".repeat(32),
         rereadOf: null,
       }),

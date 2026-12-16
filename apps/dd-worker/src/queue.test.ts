@@ -73,6 +73,7 @@ describe("extract queue", () => {
     if (runId === undefined) throw new Error("missing run");
     expect(await loadRunDocument(pool, runId)).toEqual({
       storageKey: `documents/${customerId}/${hash}.pdf`,
+      storageVersion: null,
       sha256: hash,
       customerId,
     });

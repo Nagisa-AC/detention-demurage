@@ -15,7 +15,7 @@ export type ImportTotals = {
 
 /** Copy each customer's settings into contract versions. A second run adds nothing. */
 export async function importAllContracts(sql: SettingsSql): Promise<ImportTotals> {
-  const customers = await sql.query<{ id: string }>(`SELECT id FROM "Customer" ORDER BY id`);
+  const customers = await sql.query<{ id: string }>(`SELECT id FROM "Customer" WHERE sample_prospect_state(id) IS DISTINCT FROM 'expired' ORDER BY id`);
   const totals: ImportTotals = { customers: 0, versions: 0, skipped: 0, missingBillers: [], drifted: [] };
   for (const customer of customers.rows) {
     const imported = await importOne(sql, customer.id);

@@ -6,7 +6,8 @@ type Stage = "download" | "process" | "finish";
 
 export async function runOnce(deps: {
   claim: () => Promise<ClaimedRun | null>;
-  download: (key: string) => Promise<Uint8Array>;
+  /** version is the S3 VersionId to read, or null for the current object. */
+  download: (key: string, version: string | null) => Promise<Uint8Array>;
   process: (
     pdf: Uint8Array,
     declaredHash: string,
@@ -33,7 +34,7 @@ export async function runOnce(deps: {
   let result: ProcessResult;
   let terminal = false;
   try {
-    const pdf = await deps.download(claimed.storageKey);
+    const pdf = await deps.download(claimed.storageKey, claimed.storageVersion);
     stage = "process";
     result = await deps.process(pdf, claimed.sha256, log, claimed.customerId);
   } catch (error) {

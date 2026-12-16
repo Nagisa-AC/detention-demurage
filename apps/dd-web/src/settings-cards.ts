@@ -1,6 +1,6 @@
 import { billerKind, partyName, type CustomerConfig } from "dd-core";
 import { billerKindLabel, type TermDraft } from "./settings-draft";
-import { feePercent, formatSavedAt, type CustomerSettings } from "./settings";
+import { feePercent, formatSavedAt, NO_AUTHORIZATION, type CustomerSettings } from "./settings";
 
 export type Fact = { label: string; value: string };
 
@@ -79,13 +79,14 @@ export function settingsCards(customer: CustomerSettings, terms: TermCard[] = []
 }
 
 function engagementOf(config: CustomerConfig): Fact[] {
-  const covers = config.authorization.covers.length === 0 ? "none" : config.authorization.covers.join(", ");
+  const auth = config.authorization;
+  const covers = auth === null || auth.covers.length === 0 ? "none" : auth.covers.join(", ");
   return [
     { label: "Fee", value: feePercent(config.fee_pct) },
     { label: "Billed as (deprecated)", value: `${billedAs(config)}. Scheduled for removal.` },
     {
       label: "Authorization",
-      value: `Signed ${config.authorization.signed_on} · valid to ${config.authorization.valid_until} · covers ${covers}`,
+      value: auth === null ? NO_AUTHORIZATION : `Signed ${auth.signed_on} · valid to ${auth.valid_until} · covers ${covers}`,
     },
     { label: "Lookback from", value: config.lookback_from },
     { label: "Retention", value: `Documents kept ${config.retention_days_after_close} days after the case closes` },
@@ -95,6 +96,7 @@ function engagementOf(config: CustomerConfig): Fact[] {
 
 function carrierCards(config: CustomerConfig, counts: CarrierCounts): CarrierCard[] {
   const seen = new Set<string>();
+  const audited = new Set(config.audit_parties ?? []);
   const cards: CarrierCard[] = [];
   const add = (id: string) => {
     if (seen.has(id)) return;
@@ -106,13 +108,14 @@ function carrierCards(config: CustomerConfig, counts: CarrierCounts): CarrierCar
       name: partyName(config, id),
       pursue,
       kind: billerKind(config, id) === null ? "Kind not set" : billerKindLabel(billerKind(config, id) ?? ""),
-      mark: pursue ? "Pursue" : skip ? "Do not pursue" : "Covered",
+      mark: pursue ? "Pursue" : skip ? "Do not pursue" : audited.has(id) ? "Check only" : "Covered",
       invoices: counts === null ? null : (counts.get(id) ?? 0),
     });
   };
-  for (const id of config.authorization.covers) add(id);
+  for (const id of config.authorization?.covers ?? []) add(id);
   for (const id of config.billing_parties.pursue) add(id);
   for (const id of config.billing_parties.do_not_pursue) add(id);
+  for (const id of config.audit_parties ?? []) add(id);
   return cards;
 }
 

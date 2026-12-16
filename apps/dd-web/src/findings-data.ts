@@ -635,9 +635,10 @@ function approvedCarrier(partyId: string | null, config: CustomerConfig | null):
 
 function listedPartyIds(config: CustomerConfig): Set<string> {
   const ids = new Set<string>();
-  for (const id of config.authorization.covers) ids.add(id);
+  for (const id of config.authorization?.covers ?? []) ids.add(id);
   for (const id of config.billing_parties.pursue) ids.add(id);
   for (const id of config.billing_parties.do_not_pursue) ids.add(id);
+  for (const id of config.audit_parties ?? []) ids.add(id);
   return ids;
 }
 

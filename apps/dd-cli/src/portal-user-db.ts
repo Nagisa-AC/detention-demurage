@@ -8,7 +8,7 @@ export function ownerStore(env: NodeJS.ProcessEnv): PortalUserStore {
   return {
     async customerExists(customerId) {
       return withClient(url, async (client) => {
-        const result = await client.query(`SELECT 1 FROM "Customer" WHERE id = $1`, [customerId]);
+        const result = await client.query(`SELECT 1 FROM "Customer" WHERE id = $1 AND kind = 'customer'`, [customerId]);
         return (result.rowCount ?? 0) > 0;
       });
     },

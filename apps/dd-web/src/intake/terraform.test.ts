@@ -177,6 +177,7 @@ describe("terraform plan", () => {
       "s3:GetObject",
       "s3:GetObject",
       "s3:GetObject",
+      "s3:GetObjectVersion",
       "s3:PutObject",
     ]);
     expect(actions(web, "s3:GetObject").sort()).toEqual([
@@ -194,6 +195,19 @@ describe("terraform plan", () => {
     expect(policy).toContain("s3:if-none-match");
     expect(policy).toContain("arn:aws:s3:::dd-recovery-plan-test/evidence/*");
     expect(policy).toContain("DenyEvidencePutWithoutIfNoneMatch");
+  });
+
+  it("lets dd-web and the worker read kept sample audit files only by version, and write nothing under samples/", () => {
+    const web = statements(String(resource("aws_iam_user_policy", "dd_web").policy));
+    const worker = statements(String(resource("aws_iam_role_policy", "worker").policy));
+    for (const policy of [web, worker]) {
+      expect(actions(policy, "s3:GetObjectVersion")).toEqual(["arn:aws:s3:::dd-recovery-plan-test/samples/kept/*"]);
+      // No read that names no version, no write, and nothing on samples/incoming/ or a bare samples/*.
+      expect(actions(policy, "s3:GetObject").filter((arn) => arn.includes("/samples/"))).toEqual([]);
+      expect(actions(policy, "s3:PutObject").filter((arn) => arn.includes("/samples/"))).toEqual([]);
+      const sampleArns = policy.flatMap((statement) => statement.resources).filter((arn) => arn.includes("/samples/"));
+      expect(sampleArns).toEqual(["arn:aws:s3:::dd-recovery-plan-test/samples/kept/*"]);
+    }
   });
 
   it("gives dd-portal a read of reports and a put and read of uploads only, with no other policy and no login", () => {

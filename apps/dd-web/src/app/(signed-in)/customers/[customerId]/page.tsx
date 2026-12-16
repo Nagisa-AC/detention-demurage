@@ -7,7 +7,7 @@ import { readFindingsBoard } from "../../../../findings-data";
 import { readRecovered } from "../../../../finding-status";
 import { withReviewDb } from "../../../../review-data";
 import { requireSession } from "../../../../session";
-import { feePercent, formatSavedAt, readCustomerSettings } from "../../../../settings";
+import { feePercent, formatSavedAt, NO_AUTHORIZATION, readCustomerSettings } from "../../../../settings";
 import { shellFrame } from "../../../../shell-frame";
 import { StaffFrame } from "../../../../staff-frame";
 import { exportStatus, readSameRunExport } from "../../../../report/export";
@@ -41,9 +41,11 @@ export default async function CustomerPage({ params }: { params: Promise<{ custo
   const acceptsReal = config?.accepts_real_documents === true;
   const refusals = await readUploadRefusals(customer.id);
   const trips = await loadCustomerTrips(customer.id);
+  const prospect = customer.kind === "prospect";
   const meta = [
+    prospect ? "Sample audit prospect, not a customer" : null,
     config === null ? null : `Fee ${feePercent(config.fee_pct)}`,
-    config === null ? null : `authorization valid to ${config.authorization.valid_until}`,
+    config === null ? null : config.authorization === null ? NO_AUTHORIZATION : `authorization valid to ${config.authorization.valid_until}`,
     acceptsReal ? "Real documents on" : "Real documents off",
     current === undefined ? null : `settings v${current.version}`,
     checks?.status === "ok" ? `checks ran ${formatSavedAt(checks.ranAt)}` : null,
@@ -64,10 +66,16 @@ export default async function CustomerPage({ params }: { params: Promise<{ custo
         duplicate={duplicate}
         trips={<TripTable customerId={customer.id} trips={trips} />}
         upload={
+          prospect ? (
+            <p className={styles.empty}>
+              Files come only from the sample audit. <a href="/samples">Sample audits</a>
+            </p>
+          ) : (
           <UploadForm
             customers={[{ id: customer.id, displayName: customer.displayName }]}
             maxBytes={acceptsReal ? realPdfLimits().maxBytes : MAX_PDF_BYTES}
           />
+          )
         }
         refusals={
           refusals.length === 0 ? (

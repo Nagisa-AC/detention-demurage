@@ -6,7 +6,7 @@ type QueryClient = Pick<Client, "query">;
 export function pgIntake(client: QueryClient): IntakeDb {
   return {
     async customerExists(customerId) {
-      const result = await client.query(`SELECT 1 FROM "Customer" WHERE id = $1`, [customerId]);
+      const result = await client.query(`SELECT 1 FROM "Customer" WHERE id = $1 AND kind = 'customer'`, [customerId]);
       return (result.rowCount ?? 0) > 0;
     },
     async acceptsRealDocuments(customerId) {

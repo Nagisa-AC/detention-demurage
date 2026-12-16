@@ -2,7 +2,15 @@ import type { ContractCatalog, ContractVersionView, CustomerConfig } from "dd-co
 import { stringifyCustomerConfig } from "dd-core/config-write";
 import { normalizeAmount } from "./amount-input";
 
-export type CarrierStance = "pursue" | "skip" | "covered";
+/**
+ * pursue, skip (do not pursue) and covered sit inside the signed authorization.
+ * audit is "check only": the rules check the carrier's invoices and staff can approve them, but nothing is
+ * disputed. It is the only stance without an authorization on file.
+ */
+/** Shown wherever a customer's authorization would be: a prospect, or a converted customer that has not signed yet. */
+export const NO_AUTHORIZATION = "No dispute authorization on file";
+
+export type CarrierStance = "pursue" | "skip" | "covered" | "audit";
 
 export const BILLER_KIND_OPTIONS = [
   { value: "ocean_carrier", label: "Ocean carrier" },
@@ -47,7 +55,7 @@ export type TermDraft = {
  */
 export type CarrierDraft = { id: string; stance: CarrierStance; kind: string; name: string; savedId: string };
 
-export type SavedOrder = { covers: string[]; pursue: string[]; doNotPursue: string[] };
+export type SavedOrder = { covers: string[]; pursue: string[]; doNotPursue: string[]; audit?: string[] };
 
 const NO_SAVED_ORDER: SavedOrder = { covers: [], pursue: [], doNotPursue: [] };
 
@@ -61,6 +69,12 @@ export type SettingsDraft = {
   feePercent: string;
   billedAs: string;
   forwarder: string;
+  /**
+   * False when no signed authorization is on file (a sample audit prospect, or a customer converted from one).
+   * Then the authorization fields are not shown, the saved config has authorization: null, and every carrier
+   * is check only.
+   */
+  hasAuthorization: boolean;
   document: string;
   signedOn: string;
   validUntil: string;
@@ -80,7 +94,7 @@ export type SettingsDraft = {
   terms: TermDraft[];
 };
 
-const STANCES = new Set<CarrierStance>(["pursue", "skip", "covered"]);
+const STANCES = new Set<CarrierStance>(["pursue", "skip", "covered", "audit"]);
 
 /** The number shown in the fee field. "0.25" is "25". */
 export function percentFromFee(fee: string): string {
@@ -116,7 +130,7 @@ export function feeFromPercent(input: string): string {
 export function draftFromConfig(config: CustomerConfig): SettingsDraft {
   const covered = new Set<string>();
   const carriers: SettingsDraft["carriers"] = [];
-  for (const id of config.authorization.covers) {
+  for (const id of config.authorization?.covers ?? []) {
     covered.add(id);
     const stance: CarrierStance = config.billing_parties.pursue.includes(id)
       ? "pursue"
@@ -135,6 +149,10 @@ export function draftFromConfig(config: CustomerConfig): SettingsDraft {
       savedId: id,
     });
   }
+  for (const id of config.audit_parties ?? []) {
+    if (covered.has(id)) continue;
+    carriers.push({ id, stance: "audit", kind: config.billing_party_kinds?.[id] ?? "", name: config.party_names?.[id] ?? "", savedId: id });
+  }
   return {
     configId: config.id,
     name: config.name,
@@ -142,14 +160,16 @@ export function draftFromConfig(config: CustomerConfig): SettingsDraft {
     feePercent: percentFromFee(config.fee_pct),
     billedAs: config.billed_party_role,
     forwarder: config.nvocc ?? "",
-    document: config.authorization.document,
-    signedOn: config.authorization.signed_on,
-    validUntil: config.authorization.valid_until,
+    hasAuthorization: config.authorization !== null,
+    document: config.authorization?.document ?? "",
+    signedOn: config.authorization?.signed_on ?? "",
+    validUntil: config.authorization?.valid_until ?? "",
     carriers,
     savedOrder: {
-      covers: [...config.authorization.covers],
+      covers: [...(config.authorization?.covers ?? [])],
       pursue: [...config.billing_parties.pursue],
       doNotPursue: [...config.billing_parties.do_not_pursue],
+      audit: [...(config.audit_parties ?? [])],
     },
     lookbackFrom: config.lookback_from,
     retentionDays: String(config.retention_days_after_close),
@@ -210,6 +230,7 @@ export function blankDraft(input: { configId: string; name: string }): SettingsD
     feePercent: "",
     billedAs: "direct",
     forwarder: "",
+    hasAuthorization: true,
     document: "",
     signedOn: "",
     validUntil: "",
@@ -226,7 +247,16 @@ export function blankDraft(input: { configId: string; name: string }): SettingsD
 }
 
 export function addCarrier(draft: SettingsDraft): SettingsDraft {
-  return { ...draft, carriers: [...draft.carriers, { id: "", stance: "pursue", kind: "", name: "", savedId: "" }] };
+  const stance: CarrierStance = draft.hasAuthorization === false ? "audit" : "pursue";
+  return { ...draft, carriers: [...draft.carriers, { id: "", stance, kind: "", name: "", savedId: "" }] };
+}
+
+/**
+ * Staff record the signed authorization for a customer that has none yet (one converted from a sample audit).
+ * The carriers stay check only until staff choose pursue or do not pursue for each.
+ */
+export function recordAuthorization(draft: SettingsDraft): SettingsDraft {
+  return { ...draft, hasAuthorization: true };
 }
 
 /** A party has no kind until staff choose one, including ocean carrier. */
@@ -314,21 +344,34 @@ export function documentFromDraft(draft: SettingsDraft): Record<string, unknown>
     saved.doNotPursue,
     draft.carriers.filter((carrier) => carrier.stance === "skip").map((carrier) => carrier.id),
   );
-  const covers = keepOrder(saved.covers, draft.carriers.map((carrier) => carrier.id));
+  const authorized = draft.hasAuthorization !== false;
+  const covers = keepOrder(
+    saved.covers,
+    draft.carriers.filter((carrier) => carrier.stance !== "audit").map((carrier) => carrier.id),
+  );
+  const audit = keepOrder(
+    saved.audit ?? [],
+    draft.carriers.filter((carrier) => carrier.stance === "audit").map((carrier) => carrier.id),
+  );
   const document: Record<string, unknown> = {
     id: draft.configId,
     name: draft.name,
     fee_pct: feeForSave(draft.feePct, draft.feePercent),
     billed_party_role: draft.billedAs,
     nvocc: draft.billedAs === "nvocc_passthrough" ? draft.forwarder : null,
-    authorization: {
-      document: draft.document,
-      signed_on: draft.signedOn,
-      valid_until: draft.validUntil,
-      covers,
-    },
+    // Without an authorization on file, every carrier is saved as check only and the lists that need the
+    // authorization stay empty. A carrier row still marked pursue is saved there, and the settings check refuses it.
+    authorization: authorized
+      ? {
+          document: draft.document,
+          signed_on: draft.signedOn,
+          valid_until: draft.validUntil,
+          covers,
+        }
+      : null,
     billing_parties: { pursue, do_not_pursue: skip },
   };
+  if (audit.length > 0 || (saved.audit?.length ?? 0) > 0 || !authorized) document.audit_parties = audit;
   const kinds: Record<string, string> = {};
   for (const carrier of draft.carriers) {
     if (carrier.kind !== undefined && carrier.kind !== "") {
@@ -365,6 +408,7 @@ export function isSettingsDraft(value: unknown): value is SettingsDraft {
     typeof draft.feePercent === "string" &&
     typeof draft.billedAs === "string" &&
     typeof draft.forwarder === "string" &&
+    (draft.hasAuthorization === undefined || typeof draft.hasAuthorization === "boolean") &&
     typeof draft.document === "string" &&
     typeof draft.signedOn === "string" &&
     typeof draft.validUntil === "string" &&
@@ -464,7 +508,12 @@ function isSavedOrder(value: unknown): value is SavedOrder {
   if (value === null || typeof value !== "object") return false;
   const order = value as SavedOrder;
   const strings = (list: unknown) => Array.isArray(list) && list.every((id) => typeof id === "string");
-  return strings(order.covers) && strings(order.pursue) && strings(order.doNotPursue);
+  return (
+    strings(order.covers) &&
+    strings(order.pursue) &&
+    strings(order.doNotPursue) &&
+    (order.audit === undefined || strings(order.audit))
+  );
 }
 
 function isTermDraft(value: unknown): value is TermDraft {

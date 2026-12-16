@@ -18,6 +18,8 @@ export const SAMPLE_FEWER = "Fewer than five is fine. Send what you have, up to 
 export const SAMPLE_CLOCK = "The 3 business days start when we have enough documents to review.";
 /** No exact deletion time: storage removes files in a daily pass, so the day is approximate. */
 export const SAMPLE_RETENTION = "We delete sample audit files after about 30 days unless you become a customer.";
+/** Shown beside the form (E3). Staff see repeat requests and may decline them; nothing is refused automatically. */
+export const SAMPLE_ONE_PER_COMPANY = "One complimentary sample audit per company, covering up to 10 invoices. No commitment. We may decline repeat requests.";
 export const SAMPLE_REASSURANCE = "No charge and no commitment. We never contact a carrier without your written authorization.";
 export const SAMPLE_LIMITS_HINT = "PDFs, any carrier · up to 25 MB each, 100 MB together";
 export const SAMPLE_STILL_CHECKING = "Still checking your files. This can take up to two minutes.";

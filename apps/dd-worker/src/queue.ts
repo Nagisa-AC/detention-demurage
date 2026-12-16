@@ -11,6 +11,8 @@ export type ClaimedExtract = {
   attempts: number;
   leaseToken: string;
   storageKey: string;
+  /** The S3 VersionId to read. Set only for a sample audit file, which is read at its exact kept version. */
+  storageVersion: string | null;
   sha256: string;
   /** The original invoice when this run is a re-read. Null for a normal upload. */
   rereadOf: string | null;
@@ -72,6 +74,8 @@ export async function claimNext(pool: Pool, leaseSeconds: number, prefer: WorkCl
              (r.kind = 'extract' AND d.storage_key IS NOT NULL)
              OR r.kind = 'report'
            )
+           -- An expired sample audit prospect is never worked on again (its writes are refused anyway).
+           AND sample_prospect_state(r.customer_id) IS DISTINCT FROM 'expired'
          ORDER BY (EXISTS (SELECT 1 FROM "InvoiceReread" rr WHERE rr.run_id = r.id) = ($3::text = 'reread')) DESC,
                   r.started_at
          FOR UPDATE OF r SKIP LOCKED
@@ -100,8 +104,8 @@ export async function claimNext(pool: Pool, leaseSeconds: number, prefer: WorkCl
       await client.query("ROLLBACK");
       return null;
     }
-    const document = await client.query<{ storage_key: string | null; sha256: string }>(
-      `SELECT storage_key, sha256 FROM "Document" WHERE id = $1`,
+    const document = await client.query<{ storage_key: string | null; storage_version: string | null; sha256: string }>(
+      `SELECT storage_key, storage_version, sha256 FROM "Document" WHERE id = $1`,
       [row.document_id],
     );
     const stored = document.rows[0];
@@ -118,6 +122,7 @@ export async function claimNext(pool: Pool, leaseSeconds: number, prefer: WorkCl
       attempts: row.attempts,
       leaseToken: row.lease_token,
       storageKey: stored.storage_key,
+      storageVersion: stored.storage_version,
       sha256: stored.sha256,
       rereadOf: row.reread_of,
     };
@@ -132,9 +137,14 @@ export async function claimNext(pool: Pool, leaseSeconds: number, prefer: WorkCl
 export async function loadRunDocument(
   pool: Pool,
   runId: string,
-): Promise<{ storageKey: string; sha256: string; customerId: string } | null> {
-  const result = await pool.query<{ storage_key: string | null; sha256: string; customer_id: string }>(
-    `SELECT d.storage_key, d.sha256, r.customer_id
+): Promise<{ storageKey: string; storageVersion: string | null; sha256: string; customerId: string } | null> {
+  const result = await pool.query<{
+    storage_key: string | null;
+    storage_version: string | null;
+    sha256: string;
+    customer_id: string;
+  }>(
+    `SELECT d.storage_key, d.storage_version, d.sha256, r.customer_id
      FROM "ProcessingRun" r
      JOIN "Document" d ON d.id = r.document_id
      WHERE r.id = $1::uuid`,
@@ -142,7 +152,12 @@ export async function loadRunDocument(
   );
   const row = result.rows[0];
   if (row === undefined || row.storage_key === null) return null;
-  return { storageKey: row.storage_key, sha256: row.sha256, customerId: row.customer_id };
+  return {
+    storageKey: row.storage_key,
+    storageVersion: row.storage_version,
+    sha256: row.sha256,
+    customerId: row.customer_id,
+  };
 }
 
 export const REREAD_PAUSED = "This document already has a read. Re-reading is paused until a later update.";

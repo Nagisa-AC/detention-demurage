@@ -18,7 +18,8 @@ export default async function CustomersPage() {
   const checks = await readLatestChecks();
   const invoices = (await listInvoices()) ?? [];
   const recovered = await withReviewDb((sql) => readRecovered(sql));
-  const rows: CustomerListRow[] = settings.map((customer) => {
+  // A sample audit prospect is never listed with customers. It appears under Sample audits.
+  const rows: CustomerListRow[] = settings.filter((customer) => customer.kind === "customer").map((customer) => {
     const current = customer.versions[0];
     const owned = invoices.filter((invoice) => invoice.customerId === customer.id);
     return {
@@ -27,7 +28,7 @@ export default async function CustomersPage() {
       configId: customer.configId,
       version: current?.version ?? null,
       fee: current?.config === null || current?.config === undefined ? null : feePercent(current.config.fee_pct),
-      validUntil: current?.config?.authorization.valid_until ?? null,
+      validUntil: current?.config?.authorization?.valid_until ?? null,
       unreadable: current !== undefined && current.config === null,
       invoiceCount: owned.length,
       approvedCount: owned.filter((invoice) => invoice.approved).length,

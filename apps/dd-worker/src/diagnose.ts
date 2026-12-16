@@ -4,6 +4,8 @@ const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export type DiagnoseDocument = {
   storageKey: string;
+  /** S3 VersionId for a sample audit file. Absent or null reads the current object. */
+  storageVersion?: string | null;
   sha256: string;
   customerId?: string;
 };
@@ -18,7 +20,7 @@ export async function diagnoseRun(input: {
   allow: ReadonlySet<string>;
   acceptsReal?: (customerId: string) => Promise<boolean>;
   load: (runId: string) => Promise<DiagnoseDocument | null>;
-  download: (key: string) => Promise<Uint8Array>;
+  download: (key: string, version: string | null) => Promise<Uint8Array>;
   process: (pdf: Uint8Array, declaredHash: string) => Promise<ProcessResult>;
   write: (line: string) => void;
   secrets?: readonly string[];
@@ -51,7 +53,7 @@ export async function diagnoseRun(input: {
   }
   let pdf: Uint8Array;
   try {
-    pdf = await input.download(document.storageKey);
+    pdf = await input.download(document.storageKey, document.storageVersion ?? null);
   } catch (error) {
     input.write(formatFailure(error, secrets));
     return 1;

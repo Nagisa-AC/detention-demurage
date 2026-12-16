@@ -7,11 +7,13 @@ import type { CustomerConfig } from "dd-core";
 import type { SettingsProblem } from "../../../settings";
 import {
   BILLER_KIND_OPTIONS,
+  NO_AUTHORIZATION,
   addCarrier,
   addRate,
   addTerm,
   blankDraft,
   draftFromConfig,
+  recordAuthorization,
   removeCarrier,
   removeRate,
   removeTerm,
@@ -32,12 +34,15 @@ export function SettingsForm({
   displayName,
   config,
   terms = [],
+  canRecordAuthorization = false,
 }: {
   customerId: string;
   configId: string;
   displayName: string;
   config: CustomerConfig | null;
   terms?: TermDraft[];
+  /** True only for a customer converted from a sample audit that has no signed authorization on file yet. */
+  canRecordAuthorization?: boolean;
 }) {
   const [draft, setDraft] = useState<SettingsDraft>(() => {
     const base = config === null ? blankDraft({ configId, name: displayName }) : draftFromConfig(config);
@@ -171,6 +176,20 @@ export function SettingsForm({
           </section>
           <section className={styles.section} aria-labelledby={`${base}-authorization`}>
             <h3 id={`${base}-authorization`}>Authorization</h3>
+            {draft.hasAuthorization === false ? (
+              <>
+                <p className={styles.help}>
+                  {NO_AUTHORIZATION}. Carriers can only be marked Check only: their invoices are checked, and nothing
+                  is disputed.
+                </p>
+                {canRecordAuthorization ? (
+                  <Button variant="secondary" onClick={() => setDraft(recordAuthorization(draft))}>
+                    Record signed authorization
+                  </Button>
+                ) : null}
+              </>
+            ) : (
+              <>
             <Field id={`${base}-document`} label="Document name" error={take("authorization.document")}>
               <input
                 id={`${base}-document`}
@@ -200,7 +219,9 @@ export function SettingsForm({
                 />
               </Field>
             </div>
-            <p className={styles.help}>Carriers covered are the list in Carriers.</p>
+            <p className={styles.help}>Carriers covered are the list in Carriers, except those marked Check only.</p>
+              </>
+            )}
           </section>
           <section className={styles.section} aria-labelledby={`${base}-carriers`}>
             <div className={styles.repeatHead}>
@@ -278,6 +299,7 @@ export function SettingsForm({
                       <option value="pursue">Pursue</option>
                       <option value="skip">Do not pursue</option>
                       <option value="covered">Covered only</option>
+                      <option value="audit">Check only</option>
                     </select>
                   </Field>
                   <Field

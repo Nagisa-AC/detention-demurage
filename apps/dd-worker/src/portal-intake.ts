@@ -58,11 +58,13 @@ export async function recoverStuckUploads(pool: Pool, leaseSeconds: number): Pro
 }
 
 /**
- * One loop iteration: at most one portal intake, then one normal run. Neither queue can starve the other.
+ * One loop iteration: at most one portal intake, one sample audit file, then one normal run. Neither queue can starve the other.
  * Returns idle only when both had nothing to do.
  */
 export async function serveOnce(deps: {
   intake: () => Promise<IntakeOutcome>;
+  /** Sample audit files (E3): at most one per iteration, after the portal upload. */
+  samples?: () => Promise<IntakeOutcome>;
   run: () => Promise<"idle" | "finished">;
   log: (line: string) => void;
 }): Promise<"idle" | "worked"> {
@@ -73,8 +75,17 @@ export async function serveOnce(deps: {
     deps.log(`upload failed ${error instanceof Error ? error.name : "Error"}`);
     intake = "retry";
   }
+  let samples: IntakeOutcome = "idle";
+  if (deps.samples !== undefined) {
+    try {
+      samples = await deps.samples();
+    } catch (error) {
+      deps.log(`sample failed ${error instanceof Error ? error.name : "Error"}`);
+      samples = "retry";
+    }
+  }
   const run = await deps.run();
-  return intake === "idle" && run === "idle" ? "idle" : "worked";
+  return intake === "idle" && samples === "idle" && run === "idle" ? "idle" : "worked";
 }
 
 /** Recover stuck uploads, claim one, and take it in. Idle when there is none. */

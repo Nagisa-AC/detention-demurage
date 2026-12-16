@@ -15,12 +15,15 @@ export function SettingsView({
   configId,
   config,
   editable,
+  canRecordAuthorization = false,
 }: {
   cards: SettingsCards;
   terms?: TermDraft[];
   configId: string;
   config: CustomerConfig | null;
   editable: boolean;
+  /** A customer converted from a sample audit may record its signed authorization. A prospect never may. */
+  canRecordAuthorization?: boolean;
 }) {
   const [editing, setEditing] = useState(false);
   const [history, setHistory] = useState(false);
@@ -124,6 +127,7 @@ export function SettingsView({
                 displayName={cards.displayName}
                 config={config}
                 terms={terms}
+                canRecordAuthorization={canRecordAuthorization}
               />
             ) : (
               <p className={styles.help}>This version cannot be edited because it could not be read.</p>

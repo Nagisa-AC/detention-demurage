@@ -43,6 +43,15 @@ data "aws_iam_policy_document" "web" {
     resources = ["${local.bucket_arn}/evidence/*"]
   }
 
+  # Sample audit files (E3): staff view a prospect's PDF during review, only at the exact kept version stored
+  # on its Document row. GetObjectVersion alone: a read that names no version is not allowed here.
+  statement {
+    sid       = "ReadKeptSampleVersions"
+    effect    = "Allow"
+    actions   = ["s3:GetObjectVersion"]
+    resources = ["${local.bucket_arn}/samples/kept/*"]
+  }
+
   # The worker writes reports. The web app only streams a stored file. No DeleteObject.
   statement {
     sid       = "ReadReports"
@@ -88,7 +97,7 @@ data "aws_iam_policy_document" "portal" {
   # PutObject on samples/incoming/ is the presigned POST. PutObject on samples/kept/ is the copy's
   # destination, and only when the copy's source is under samples/incoming/ in this bucket: the portal
   # cannot copy a customer upload, a report or a document into samples/kept/. GetObjectVersion is the read
-  # of a named version, which the check and the copy source both need. Nothing reads samples/kept/: no
+  # of a named version, which the check and the copy source both need. The portal never reads samples/kept/: no
   # public route can download a submitted file.
   statement {
     sid       = "PutIncomingSamples"
@@ -184,6 +193,15 @@ data "aws_iam_policy_document" "worker" {
     effect    = "Allow"
     actions   = ["s3:GetObject"]
     resources = ["${local.bucket_arn}/documents/*"]
+  }
+
+  # Sample audit files (E3): the worker reads each file at its exact kept version and never copies it.
+  # GetObjectVersion alone: a read that names no version is not allowed here. No write under samples/.
+  statement {
+    sid       = "ReadKeptSampleVersions"
+    effect    = "Allow"
+    actions   = ["s3:GetObjectVersion"]
+    resources = ["${local.bucket_arn}/samples/kept/*"]
   }
 
   # Portal uploads: the worker downloads the upload (GetObject), checks it again, and writes the exact

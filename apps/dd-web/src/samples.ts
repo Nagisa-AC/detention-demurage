@@ -1,0 +1,324 @@
+import type { ReviewSql } from "./review-data";
+
+/**
+ * Staff side of the public sample audit (E3a). Reads only, except processSample and declineSample, which call
+ * the database's own functions (one decision per submission, recorded there).
+ *
+ *   waiting     received, no staff decision yet
+ *   processing  accepted: its prospect is reading and reviewing the files (until day 30)
+ *   declined    staff declined it
+ *   expired     accepted, and its 30 days have passed
+ *   rejected    every file failed the upload check
+ *
+ * Unfinished uploads (open or finalizing) are not staff work and are not listed.
+ */
+export type SampleStage = "waiting" | "processing" | "declined" | "expired" | "rejected";
+
+export type SampleRow = {
+  id: string;
+  company: string;
+  contactName: string;
+  email: string;
+  receivedAt: string;
+  filesPassed: number;
+  filesRejected: number;
+  notifyStatus: string;
+  stage: SampleStage;
+  customerId: string | null;
+};
+
+export type SampleFileRow = {
+  id: string;
+  position: number;
+  fileName: string;
+  byteSize: number | null;
+  /** passed or rejected at the form. */
+  check: string;
+  checkReason: string | null;
+  /** The worker's read of a passed file once processing started: queued, accepted or rejected. Null before. */
+  read: string | null;
+  readReason: string | null;
+};
+
+export type SampleMatch = {
+  id: string;
+  company: string;
+  email: string;
+  receivedAt: string | null;
+  createdAt: string;
+  history: string;
+  by: string[];
+};
+
+export type SampleMatches = {
+  personalEmail: boolean;
+  domain: string | null;
+  submissions: SampleMatch[];
+  customers: { id: string; name: string; by: string[] }[];
+};
+
+export type SampleDetail = SampleRow & {
+  statementVersion: string;
+  files: SampleFileRow[];
+  decision: { decision: string; reason: string | null; note: string | null; by: string; at: string } | null;
+  deadlines: { processBy: string; exportBy: string; expiresAt: string } | null;
+  matches: SampleMatches;
+};
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+const LIST_SQL = `
+  SELECT s.id, s.company, s.contact_name, s.email, s.finalized_at, s.notify_status, s.status,
+         d.decision, p.customer_id,
+         CASE WHEN p.customer_id IS NULL THEN NULL ELSE sample_prospect_state(p.customer_id) END AS prospect_state,
+         (SELECT count(*)::int FROM "SampleFile" f WHERE f.submission_id = s.id AND f.state = 'passed') AS passed,
+         (SELECT count(*)::int FROM "SampleFile" f WHERE f.submission_id = s.id AND f.state = 'rejected') AS rejected
+  FROM "SampleSubmission" s
+  LEFT JOIN "SampleDecision" d ON d.submission_id = s.id
+  LEFT JOIN "SampleProspect" p ON p.submission_id = s.id
+  WHERE s.status IN ('received', 'rejected')`;
+
+type ListRow = {
+  id: string;
+  company: string;
+  contact_name: string;
+  email: string;
+  finalized_at: Date;
+  notify_status: string;
+  status: string;
+  decision: string | null;
+  customer_id: string | null;
+  prospect_state: string | null;
+  passed: number;
+  rejected: number;
+};
+
+/** Every received or rejected submission, newest first. */
+export async function readSampleList(sql: ReviewSql): Promise<SampleRow[]> {
+  const rows = await sql.query<ListRow>(`${LIST_SQL} ORDER BY s.finalized_at DESC, s.id`);
+  return rows.rows.map(rowOf);
+}
+
+export async function readSampleDetail(sql: ReviewSql, id: string): Promise<SampleDetail | null> {
+  if (!UUID.test(id)) return null;
+  const found = await sql.query<ListRow & { statement_version: string }>(
+    `SELECT q.*, s2.statement_version FROM (${LIST_SQL} AND s.id = $1::uuid) q
+     JOIN "SampleSubmission" s2 ON s2.id = q.id`,
+    [id],
+  );
+  const head = found.rows[0];
+  if (head === undefined) return null;
+  const files = await sql.query<{
+    id: string;
+    position: number;
+    file_name: string;
+    byte_size: number | null;
+    state: string;
+    reason: string | null;
+    read: string | null;
+    read_reason: string | null;
+  }>(
+    `SELECT f.id, f.position, f.file_name, f.byte_size, f.state, f.reason, i.state AS read, i.reason AS read_reason
+     FROM "SampleFile" f
+     LEFT JOIN "SampleIntake" i ON i.file_id = f.id
+     WHERE f.submission_id = $1::uuid AND f.state IN ('passed', 'rejected')
+     ORDER BY f.position`,
+    [id],
+  );
+  const decision = await sql.query<{ decision: string; reason: string | null; note: string | null; decided_by_name: string; decided_at: Date }>(
+    `SELECT decision, reason, note, decided_by_name, decided_at FROM "SampleDecision" WHERE submission_id = $1::uuid`,
+    [id],
+  );
+  const extra = await sql.query<{ deadlines: Record<string, string> | null; matches: RawMatches }>(
+    `SELECT sample_deadlines($1::uuid) AS deadlines, staff_sample_matches($1::uuid) AS matches`,
+    [id],
+  );
+  const made = decision.rows[0];
+  const deadlines = extra.rows[0]?.deadlines ?? null;
+  return {
+    ...rowOf(head),
+    statementVersion: head.statement_version,
+    files: files.rows.map((file) => ({
+      id: file.id,
+      position: file.position,
+      fileName: file.file_name,
+      byteSize: file.byte_size,
+      check: file.state,
+      checkReason: file.reason,
+      read: file.read,
+      readReason: file.read_reason,
+    })),
+    decision:
+      made === undefined
+        ? null
+        : { decision: made.decision, reason: made.reason, note: made.note, by: made.decided_by_name, at: made.decided_at.toISOString() },
+    deadlines:
+      deadlines === null || typeof deadlines.process_by !== "string"
+        ? null
+        : { processBy: String(deadlines.process_by), exportBy: String(deadlines.export_by), expiresAt: String(deadlines.expires_at) },
+    matches: matchesOf(extra.rows[0]?.matches),
+  };
+}
+
+export type SampleWrite = { ok: true; customerId: string | null } | { ok: false; message: string };
+
+export const DECLINE_REASONS = [
+  { value: "repeat", label: "Repeat request" },
+  { value: "not_a_fit", label: "Not a fit" },
+  { value: "other", label: "Other" },
+] as const;
+
+/** Accept & process: records the decision and starts reading the files, in one database call. */
+export async function processSample(
+  sql: ReviewSql,
+  input: { submissionId: string; reviewerSub: string; actor: string; note: string },
+): Promise<SampleWrite> {
+  if (!UUID.test(input.submissionId)) return { ok: false, message: "That sample audit request was not found." };
+  try {
+    const result = await sql.query<{ customer: string }>(`SELECT staff_sample_process($1::uuid, $2, $3, $4) AS customer`, [
+      input.submissionId,
+      input.reviewerSub,
+      input.actor,
+      input.note.trim() === "" ? null : input.note,
+    ]);
+    return { ok: true, customerId: result.rows[0]?.customer ?? null };
+  } catch (error) {
+    return { ok: false, message: plainMessage(error) };
+  }
+}
+
+export async function declineSample(
+  sql: ReviewSql,
+  input: { submissionId: string; reviewerSub: string; actor: string; reason: string; note: string },
+): Promise<SampleWrite> {
+  if (!UUID.test(input.submissionId)) return { ok: false, message: "That sample audit request was not found." };
+  try {
+    await sql.query(`SELECT staff_sample_decline($1::uuid, $2, $3, $4, $5)`, [
+      input.submissionId,
+      input.reviewerSub,
+      input.actor,
+      input.reason,
+      input.note.trim() === "" ? null : input.note,
+    ]);
+    return { ok: true, customerId: null };
+  } catch (error) {
+    return { ok: false, message: plainMessage(error) };
+  }
+}
+
+/** The purge deadline the activation checklist tracks. Null until the first sample is processed. */
+export async function readPurgeDeadline(sql: ReviewSql): Promise<string | null> {
+  const row = await sql.query<{ deadline: Date | null }>(`SELECT sample_purge_deadline() AS deadline`);
+  const deadline = row.rows[0]?.deadline ?? null;
+  return deadline === null ? null : deadline.toISOString();
+}
+
+/** Messages the database functions raise are written for staff; anything else is not shown. */
+function plainMessage(error: unknown): string {
+  const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
+  if (["22023", "55000", "P0002"].includes(code) && error instanceof Error) return error.message;
+  return "That did not save. Try again.";
+}
+
+function rowOf(row: ListRow): SampleRow {
+  return {
+    id: row.id,
+    company: row.company,
+    contactName: row.contact_name,
+    email: row.email,
+    receivedAt: row.finalized_at.toISOString(),
+    filesPassed: row.passed,
+    filesRejected: row.rejected,
+    notifyStatus: row.notify_status,
+    stage: stageOf(row),
+    customerId: row.customer_id,
+  };
+}
+
+function stageOf(row: ListRow): SampleStage {
+  if (row.status === "rejected") return "rejected";
+  if (row.decision === "declined") return "declined";
+  if (row.decision === "accepted") return row.prospect_state === "expired" ? "expired" : "processing";
+  return "waiting";
+}
+
+type RawMatches = {
+  personal_email?: boolean;
+  domain?: string | null;
+  submissions?: { id: string; company: string; email: string; received_at: string | null; created_at: string; history: string; by: string[] }[];
+  customers?: { id: string; name: string; by: string[] }[];
+};
+
+function matchesOf(raw: RawMatches | undefined): SampleMatches {
+  return {
+    personalEmail: raw?.personal_email === true,
+    domain: raw?.domain ?? null,
+    submissions: (raw?.submissions ?? []).map((item) => ({
+      id: item.id,
+      company: item.company,
+      email: item.email,
+      receivedAt: item.received_at,
+      createdAt: item.created_at,
+      history: item.history,
+      by: item.by,
+    })),
+    customers: raw?.customers ?? [],
+  };
+}
+
+const ET = "America/New_York";
+
+/** The calendar day in Eastern time, as yyyy-mm-dd. */
+function easternDay(at: Date): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: ET, year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
+}
+
+/**
+ * Business days (Monday to Friday, Eastern time, no holidays) from the day after receipt through today.
+ * A request received on Friday evening is on business day 1 on Monday.
+ */
+export function businessDaysSince(receivedAt: string, now: Date = new Date()): number {
+  let day = new Date(`${easternDay(new Date(receivedAt))}T12:00:00Z`);
+  const today = easternDay(now);
+  let count = 0;
+  for (let guard = 0; guard < 400 && easternDay(day) < today; guard += 1) {
+    day = new Date(day.getTime() + 86_400_000);
+    const weekday = day.getUTCDay();
+    if (weekday !== 0 && weekday !== 6) count += 1;
+  }
+  return count;
+}
+
+/**
+ * Staff decide within 3 business days, counting the day received as day 1 (or the next business day when it
+ * came in on a weekend). "Day 1 of 3", "Day 2 of 3", "Due today", then "1 day over".
+ */
+export function ageLabel(receivedAt: string, now: Date = new Date()): string {
+  const received = new Date(receivedAt);
+  const weekend = [0, 6].includes(new Date(`${easternDay(received)}T12:00:00Z`).getUTCDay());
+  const day = businessDaysSince(receivedAt, now) + (weekend ? 0 : 1);
+  if (day < 1) return "Day 1 of 3";
+  if (day < 3) return `Day ${day} of 3`;
+  if (day === 3) return "Due today";
+  const over = day - 3;
+  return over === 1 ? "1 day over" : `${over} days over`;
+}
+
+export const STAGE_LABELS: Record<SampleStage, string> = {
+  waiting: "Waiting for a decision",
+  processing: "Processing",
+  declined: "Declined",
+  expired: "Expired",
+  rejected: "No usable files",
+};
+
+export const HISTORY_LABELS: Record<string, string> = {
+  converted: "became a customer",
+  in_progress: "accepted, still in progress",
+  expired: "accepted, expired without converting",
+  declined: "declined",
+  rejected: "no usable files",
+  abandoned: "never finished sending",
+  unfinished: "still sending",
+  waiting: "waiting for a decision",
+};

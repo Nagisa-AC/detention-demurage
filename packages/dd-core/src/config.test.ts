@@ -6,8 +6,11 @@ import { stringify } from "yaml";
 import { describe, expect, it } from "vitest";
 import { stringifyCustomerConfig } from "./config-write.js";
 import {
+  billingPartyListed,
   CustomerConfigError,
+  listedBillingParties,
   loadCustomerConfig,
+  partyName,
   parseCustomerConfig,
   type ConfigProblem,
   type CustomerConfig,
@@ -124,7 +127,7 @@ describe("loadCustomerConfig", () => {
     const covers = (doc.authorization as { covers: string[] }).covers;
     covers.push("extra_line");
     const loaded = loadCustomerConfig(writeYaml("superset", doc));
-    expect(loaded.authorization.covers).toEqual(["sample_line", "cobalt_line", "northbay_line", "extra_line"]);
+    expect(loaded.authorization?.covers).toEqual(["sample_line", "cobalt_line", "northbay_line", "extra_line"]);
   });
 
   it("rejects a repeated pursue id", () => {
@@ -160,6 +163,56 @@ describe("loadCustomerConfig", () => {
     (doc.authorization as { valid_until: string }).valid_until = "2027-01-01";
     expect(problemsOf(writeYaml("auth-dates", doc))).toEqual([
       { path: "authorization.valid_until", message: "valid_until is before signed_on" },
+    ]);
+  });
+
+  it("accepts audit_parties with no authorization, and lists them for the rules and billers", () => {
+    const doc = documentOf(loadCustomerConfig(harborPath));
+    doc.authorization = null;
+    doc.billing_parties = { pursue: [], do_not_pursue: [] };
+    doc.audit_parties = ["sample_line", "cobalt_line"];
+    doc.billing_party_kinds = { sample_line: "ocean_carrier", cobalt_line: "ocean_carrier" };
+    doc.party_names = { sample_line: "Sample Line Logistics" };
+    const loaded = loadCustomerConfig(writeYaml("audit-only", doc));
+    expect(loaded.authorization).toBeNull();
+    expect(loaded.audit_parties).toEqual(["sample_line", "cobalt_line"]);
+    expect(billingPartyListed(loaded, "sample_line")).toBe(true);
+    expect(billingPartyListed(loaded, "northbay_line")).toBe(false);
+    expect(partyName(loaded, "sample_line")).toBe("Sample Line Logistics");
+    expect(listedBillingParties(loaded)).toEqual([
+      { id: "cobalt_line", kind: "ocean_carrier" },
+      { id: "sample_line", kind: "ocean_carrier" },
+    ]);
+    expect(parseCustomerConfig(stringifyCustomerConfig(loaded), "round trip")).toEqual(loaded);
+  });
+
+  it("never lets pursue lists stand without an authorization", () => {
+    const doc = documentOf(loadCustomerConfig(harborPath));
+    doc.authorization = null;
+    delete doc.contract_terms;
+    doc.store_contract_terms = false;
+    expect(problemsOf(writeYaml("no-auth-pursue", doc))).toEqual([
+      { path: "billing_parties.pursue", message: "sample_line is not in authorization.covers" },
+      { path: "billing_parties.pursue", message: "cobalt_line is not in authorization.covers" },
+      { path: "billing_parties.do_not_pursue", message: "northbay_line is not in authorization.covers" },
+    ]);
+  });
+
+  it("keeps an audit party out of the signed authorization", () => {
+    const doc = documentOf(loadCustomerConfig(harborPath));
+    doc.audit_parties = ["sample_line", "extra_line", "extra_line"];
+    expect(problemsOf(writeYaml("audit-overlap", doc))).toEqual([
+      { path: "audit_parties", message: "extra_line is repeated" },
+      { path: "audit_parties", message: "sample_line is in authorization.covers; list it in one place" },
+    ]);
+  });
+
+  it("names audit_parties in the message only when the config uses it", () => {
+    const doc = documentOf(loadCustomerConfig(harborPath));
+    doc.audit_parties = ["extra_line"];
+    firstTerm(doc).billing_party = "other_line";
+    expect(problemsOf(writeYaml("term-party-audit", doc))).toEqual([
+      { path: "contract_terms.0.billing_party", message: "other_line is not in authorization.covers or audit_parties" },
     ]);
   });
 

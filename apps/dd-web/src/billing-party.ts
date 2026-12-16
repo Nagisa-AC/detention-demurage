@@ -34,7 +34,10 @@ export function parseBillingParty(value: unknown): BillingPartyPayload | null {
   };
 }
 
-/** Pursue ids, then do-not-pursue ids. The printed invoice name is not matched. */
+/**
+ * Pursue ids, then do-not-pursue ids, then check-only ids (audit_parties: checked and approved, never disputed).
+ * The printed invoice name is not matched.
+ */
 export function partyOptions(config: CustomerConfig): PartyOption[] {
   return [
     ...config.billing_parties.pursue.map((id) => ({ id, label: id, name: partyName(config, id), doNotPursue: false })),
@@ -44,12 +47,15 @@ export function partyOptions(config: CustomerConfig): PartyOption[] {
       name: partyName(config, id),
       doNotPursue: true,
     })),
+    ...(config.audit_parties ?? []).map((id) => ({ id, label: `${id} (check only)`, name: partyName(config, id), doNotPursue: false })),
   ];
 }
 
 export function partyInConfig(config: CustomerConfig, partyId: string): boolean {
   return (
-    config.billing_parties.pursue.includes(partyId) || config.billing_parties.do_not_pursue.includes(partyId)
+    config.billing_parties.pursue.includes(partyId) ||
+    config.billing_parties.do_not_pursue.includes(partyId) ||
+    (config.audit_parties?.includes(partyId) ?? false)
   );
 }
 

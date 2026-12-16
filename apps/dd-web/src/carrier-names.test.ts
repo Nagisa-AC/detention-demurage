@@ -129,7 +129,7 @@ describe("carrier names in settings", () => {
     });
     const stored = JSON.parse(String(sql.inserts[0]?.[2])) as Record<string, Record<string, unknown>>;
     expect(JSON.stringify(stored.billing_parties)).toBe(JSON.stringify(old.billing_parties));
-    expect(JSON.stringify(stored.authorization?.covers)).toBe(JSON.stringify(old.authorization.covers));
+    expect(JSON.stringify(stored.authorization?.covers)).toBe(JSON.stringify(old.authorization?.covers));
     expect(stored.party_names).toEqual(NAMES);
     expect({ ...savedConfig(sql), party_names: undefined }).toEqual({ ...old, party_names: undefined });
   });
@@ -153,10 +153,10 @@ describe("carrier list order", () => {
       await insertSettingsVersion(sql, { customerId: CUSTOMER, yaml: settingsYaml(withNames), actor: "Ada", requireNewCarrierNames: true }),
     ).toEqual({ ok: true, version: 2 });
     const stored = JSON.parse(String(sql.inserts[0]?.[2])) as CustomerConfig;
-    expect(JSON.stringify(stored.authorization.covers)).toBe('["sample_line","cobalt_line","northbay_line"]');
+    expect(JSON.stringify(stored.authorization?.covers)).toBe('["sample_line","cobalt_line","northbay_line"]');
     expect(JSON.stringify(stored.billing_parties)).toBe('{"pursue":["cobalt_line","sample_line"],"do_not_pursue":["northbay_line"]}');
     expect(JSON.stringify(stored.billing_parties)).toBe(JSON.stringify(old.billing_parties));
-    expect(JSON.stringify(stored.authorization.covers)).toBe(JSON.stringify(old.authorization.covers));
+    expect(JSON.stringify(stored.authorization?.covers)).toBe(JSON.stringify(old.authorization?.covers));
   });
 
   it("keeps the saved order for carriers still listed and puts a new carrier or a changed stance at the end", () => {
@@ -174,7 +174,7 @@ describe("carrier list order", () => {
       { stance: "pursue" },
     );
     const saved = parseCustomerConfig(settingsYaml(changed), "settings");
-    expect(saved.authorization.covers).toEqual(["sample_line", "cobalt_line", "northbay_line", "harbor_line"]);
+    expect(saved.authorization?.covers).toEqual(["sample_line", "cobalt_line", "northbay_line", "harbor_line"]);
     expect(saved.billing_parties.pursue).toEqual(["cobalt_line", "sample_line", "northbay_line", "harbor_line"]);
     expect(saved.billing_parties.do_not_pursue).toEqual([]);
   });
@@ -221,6 +221,8 @@ describe("carrier names on staff screens", () => {
       id: CUSTOMER,
       displayName: "Harbor Home Goods",
       configId: config.id,
+      kind: "customer" as const,
+      fromSample: false,
       versions: [{ version: 2, createdBy: "Ada", createdAt: "2026-12-04T15:00:00.000Z", config }],
     };
     const terms = termCards(termDraftsFromCatalog(catalogFromConfig(config)));
