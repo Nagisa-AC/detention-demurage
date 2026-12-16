@@ -1,0 +1,76 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+import type { DraftState } from "../../../dispute-drafts";
+
+vi.mock("./dispute-drafts-actions", () => ({ generateDraftsNow: async () => undefined }));
+
+const { DisputeDraftsView, draftRow } = await import("./dispute-drafts-view");
+
+function state(over: Partial<DraftState>): DraftState {
+  return { invoiceId: "inv-1", invoiceNumber: "EXL-1", state: "awaiting", reason: null, detail: null, versionId: null, failure: null, newerTemplate: false, work: true, ...over };
+}
+
+function render(rows: DraftState[]): string {
+  return renderToStaticMarkup(createElement(DisputeDraftsView, { customerId: "c-1", customerName: "Harbor Home Goods", rows }));
+}
+
+describe("Dispute drafts list", () => {
+  it("gives each state its own words, and no row to a draft that is ready or not wanted", () => {
+    expect(draftRow(state({}))).toMatchObject({ label: "No draft yet", tone: "warn", action: "Generate now" });
+    expect(draftRow(state({ state: "available", versionId: "v1", work: false }))).toBeNull();
+    expect(draftRow(state({ state: "none", reason: "no_eligible_findings", work: false }))).toBeNull();
+    expect(draftRow(state({ state: "none", reason: "no_eligible_findings", versionId: "v1", work: false }))).toBeNull();
+    expect(draftRow(state({ state: "none", reason: "no_eligible_findings", versionId: "v1", work: true }))).toMatchObject({ label: "Out of date", action: "Update now" });
+    expect(draftRow(state({ state: "stale", reason: "inputs_changed", versionId: "v1" }))).toMatchObject({
+      label: "Out of date",
+      note: "The invoice, its findings or the contact changed. The draft needs to be written again.",
+      action: "Generate now",
+    });
+    expect(draftRow(state({ state: "stale", reason: "template_changed", versionId: "v1" }))?.note).toBe("The email wording was updated. The draft needs to be written again.");
+    expect(draftRow(state({ state: "stale", reason: "checks_stale", versionId: "v1", work: false }))).toMatchObject({
+      label: "Waiting for checks",
+      note: "Something was reviewed after the latest checks. Run the checks again and publish them. The earlier draft is kept and is out of date.",
+      action: null,
+    });
+    expect(draftRow(state({ state: "none", reason: "checks_not_published", work: false }))).toMatchObject({ label: "Waiting for checks", note: "The latest checks are not published yet.", action: null });
+    expect(draftRow(state({ state: "available", versionId: "v1", newerTemplate: true, work: false }))).toMatchObject({ label: "Written by a newer version", action: null });
+  });
+
+  it("shows a failure as failed even when an older draft is stored, with what failed and when", () => {
+    const failure = { reason: "facts_unavailable", detail: "R4 on ln_2: the expected figure is not in the rule's format", at: "2026-12-15T15:00:00.000Z" };
+    const row = draftRow(state({ state: "stale", reason: "template_changed", versionId: "v1", failure }));
+    expect(row).toMatchObject({ label: "Generation failed", tone: "bad", action: "Try again" });
+    expect(row?.note).toBe(
+      "A fact for the email could not be confirmed from the reviewed invoice. R4 on ln_2: the expected figure is not in the rule's format. Tried Dec 15, 2026, 10:00 AM ET. The earlier draft is kept and is out of date.",
+    );
+    expect(draftRow(state({ state: "failed", failure: { ...failure, reason: "something_new", detail: null } }))?.note).toMatch(/^The draft could not be written\. Tried /);
+  });
+
+  it("renders the rows with one form each, counts the ready ones, and offers the batch only when there is work", () => {
+    const html = render([
+      state({}),
+      state({ invoiceId: "inv-2", invoiceNumber: "EXL-2", state: "available", versionId: "v2", work: false }),
+      state({ invoiceId: "inv-3", invoiceNumber: "EXL-3", state: "stale", reason: "checks_stale", versionId: "v3", work: false }),
+    ]);
+    expect(html).toContain("1 draft is ready · 2 need attention");
+    expect(html).toContain("Generate missing drafts");
+    expect(html).toContain('aria-label="Generate now: invoice EXL-1"');
+    expect(html).not.toContain("EXL-2");
+    expect(html).toContain("Nothing is sent from this page.");
+    expect(html.match(/name="invoiceId"/g)).toHaveLength(1);
+
+    // A draft a newer version wrote is listed, with no button, and is not counted as needing attention.
+    const newer = render([state({}), state({ invoiceId: "inv-9", invoiceNumber: "EXL-9", state: "stale", reason: "template_changed", versionId: "v9", newerTemplate: true, work: false })]);
+    expect(newer).toContain("0 drafts are ready · 1 needs attention");
+    expect(newer).toContain("EXL-9");
+    expect(newer).toContain("Written by a newer version");
+    const only = render([state({ invoiceNumber: "EXL-9", state: "available", versionId: "v9", newerTemplate: true, work: false })]);
+    expect(only).toContain("0 need attention");
+    expect(only).not.toContain("Generate missing drafts");
+
+    const quiet = render([state({ invoiceNumber: "EXL-2", state: "available", versionId: "v2", work: false })]);
+    expect(quiet).toContain("Every draft is up to date.");
+    expect(quiet).not.toContain("Generate missing drafts");
+  });
+});
