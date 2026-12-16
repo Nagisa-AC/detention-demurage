@@ -404,6 +404,7 @@ async function readSnapshot(sql: ReviewSql, customerId: string, invoiceId: strin
     );
     relatedIds = related.rows.map((row) => row.id);
   }
+  const customer = await sql.query<{ display_name: string | null }>(`SELECT display_name FROM "Customer" WHERE id = $1`, [customerId]);
   const invoices = await readInvoices(sql, customerId, [invoiceId, ...relatedIds]);
   const invoice = invoices.find((candidate) => candidate.id === invoiceId);
   if (invoice === undefined) return { eligible: false, reason: "invoice_not_found", latest };
@@ -418,6 +419,7 @@ async function readSnapshot(sql: ReviewSql, customerId: string, invoiceId: strin
       findings,
       contracts: await readContracts(sql, customerId, basis.contract_versions.map((version) => version.id)),
       related: invoices.filter((candidate) => candidate.id !== invoiceId),
+      customerName: customer.rows[0]?.display_name ?? null,
       runFigure: basis.run.disputable,
     },
   };

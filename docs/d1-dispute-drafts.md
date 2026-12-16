@@ -84,10 +84,57 @@ Rollback: revert the merge. Stored drafts stay as immutable history and nothing 
 
 **Template versions across deploys.** `DISPUTE_TEMPLATE_VERSIONS` in dd-core lists every version, oldest
 first; the last is the one the build writes. A build never writes for an invoice whose latest draft has a
-version outside its list (a newer build wrote it), and shows that draft as "Written by a newer version". One
-gap remains: this is checked when the generator reads, not inside the store function. An old instance that
-read before a new instance stored could still write its older version on top. Closing that needs the store
-function to refuse it, which is a migration; it is listed in the D1b PR for a decision.
+version outside its list (a newer build wrote it), and shows that draft as "Written by a newer version".
+
+**The deploy race, and why there is no migration for it.** The check above runs when the generator reads, not
+inside the store function. While old and new instances run side by side, an old instance that read before a new
+instance stored can still write its older version on top of the newer one. This heals itself: the new app
+shows that draft as out of date (`template_changed`) at once, never as current, and the next trigger for the
+invoice or the next `pnpm disputes reconcile` writes the newer version again. Reconcile after a template deploy
+is therefore part of the rollout, not optional.
+
+## Who the email is from
+
+Tidemark writes as the importer's authorized representative, never as the importer. After the greeting, every
+draft carries one fixed line:
+
+> Tidemark writes on behalf of {{customer}}, the billed party for this invoice, who has authorized us to handle
+> this review. The authorization is attached.
+
+`{{customer}}` is the customer's name on the customer record (`Customer.display_name`; the record has no
+separate legal-name field today). If it is blank the draft fails with `facts_unavailable` and nothing is
+written. The element phrase for `billed_party_basis` says "the billed party", which that line has just
+defined, so the phrase table holds no customer data.
+
+**The authorization attachment.** `DisputeDraftAttachment` can only hold an invoice's own stored document:
+its role check allows `invoice` and `related_invoice` only, and `source_invoice_id`, `document_id` and
+`document_sha256` are required and tied to `Invoice` and `Document`. An `authorization` entry with no document
+is refused (a test shows the refusal). Until D3 supplies the file, each draft records it in its stored facts:
+`facts.authorization = { suggested: true, reason: "authorization_on_file", document: null }`. To hold it as a
+real attachment row the table needs: `authorization` allowed in the role check with reason
+`authorization_on_file`, `source_invoice_id` no longer required for that role, and either a nullable
+`document_id` / `document_sha256` for that role or a stored authorization document to point at.
+
+**Example: one R3 finding, day 1 counting.**
+
+```text
+Subject: Invoice EXL-1: request for review
+
+Hello,
+
+Tidemark writes on behalf of Harbor Home Goods, the billed party for this invoice, who has authorized us to handle this review. The authorization is attached.
+
+We are writing about invoice EXL-1 dated April 20, 2026, for demurrage, container TGHU8123456. The invoice total is USD 1,800.00.
+
+We reviewed the invoice and ask you to look at the following item.
+
+1. Free time under the contract terms
+Service contract SC-2291, section 4.2, provides 7 free days of demurrage. The invoice charges demurrage for container TGHU8123456 for 12 days, March 3 through March 14, 2026, for USD 1,800.00. Counting March 3, 2026, the container availability date, as the first day of free time, 5 of those days are chargeable under the contract terms, for USD 750.00. Please review this difference.
+
+We request a review and adjustment of USD 1,050.00 on this invoice. Please send a corrected invoice or a credit note, or let us know if you need more information.
+
+Thank you,
+```
 
 ## Rules the database enforces
 

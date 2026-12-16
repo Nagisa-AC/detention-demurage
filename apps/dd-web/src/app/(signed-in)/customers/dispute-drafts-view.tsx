@@ -12,6 +12,8 @@ export type DraftRow = {
   note: string;
   /** The button's words, or null when there is nothing staff can do from here. */
   action: string | null;
+  /** Counts toward "need attention". A draft a newer version wrote is listed but needs nothing from staff. */
+  attention: boolean;
 };
 
 const FAILURES: Readonly<Record<string, string>> = {
@@ -35,7 +37,7 @@ const WAITING: Readonly<Record<string, string>> = {
  * draft and nothing eligible. A failed attempt always shows as failed, even when an older draft is stored.
  */
 export function draftRow(state: DraftState): DraftRow | null {
-  const base = { invoiceId: state.invoiceId, invoiceNumber: state.invoiceNumber };
+  const base = { invoiceId: state.invoiceId, invoiceNumber: state.invoiceNumber, attention: true };
   const kept = state.versionId === null ? "" : " The earlier draft is kept and is out of date.";
   if (state.failure !== null) {
     const why = FAILURES[state.failure.reason] ?? FAILURES.generation_error ?? "";
@@ -44,7 +46,7 @@ export function draftRow(state: DraftState): DraftRow | null {
     return { ...base, tone: "bad", label: "Generation failed", note: `${why}${detail} Tried ${formatSavedAt(state.failure.at)}.${kept}`, action: "Try again" };
   }
   if (state.newerTemplate && state.state !== "none") {
-    return { ...base, tone: "neutral", label: "Written by a newer version", note: "A newer version of Tidemark wrote this draft. This version leaves it as it is.", action: null };
+    return { ...base, attention: false, tone: "neutral", label: "Written by a newer version", note: "A newer version of Tidemark wrote this draft. This version leaves it as it is.", action: null };
   }
   if (state.state === "available") return null;
   const waiting = state.reason === null ? undefined : WAITING[state.reason];
@@ -70,6 +72,7 @@ export function draftRow(state: DraftState): DraftRow | null {
  */
 export function DisputeDraftsView({ customerId, customerName, rows }: { customerId: string; customerName: string; rows: readonly DraftState[] }) {
   const shown = rows.map(draftRow).filter((row): row is DraftRow => row !== null);
+  const attention = shown.filter((row) => row.attention).length;
   const ready = rows.filter((row) => row.state === "available" && row.failure === null).length;
   const work = rows.filter((row) => row.work).length;
   const columns: readonly Column<DraftRow>[] = [
@@ -104,7 +107,7 @@ export function DisputeDraftsView({ customerId, customerName, rows }: { customer
         eyebrow={crumb}
         className={styles.title}
         title="Dispute drafts"
-        meta={`${ready} ${ready === 1 ? "draft is" : "drafts are"} ready · ${shown.length} ${shown.length === 1 ? "needs" : "need"} attention`}
+        meta={`${ready} ${ready === 1 ? "draft is" : "drafts are"} ready · ${attention} ${attention === 1 ? "needs" : "need"} attention`}
         actions={
           work === 0 ? null : (
             <form action={generateDraftsNow}>
@@ -123,7 +126,7 @@ export function DisputeDraftsView({ customerId, customerName, rows }: { customer
       </Notice>
       <Table
         stack="beside"
-        label="Drafts that need attention"
+        label="Drafts that are missing, out of date or failed"
         columns={columns}
         rows={shown}
         rowKey={(row) => row.invoiceId}

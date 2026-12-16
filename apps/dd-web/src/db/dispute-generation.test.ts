@@ -122,6 +122,8 @@ describe("dispute draft generation (D1b)", () => {
       expect(version.subject).toBe("Invoice EXL-1 (B/L EXLN4471029): request for information and review");
       expect(version.body).toBe(`Hello,
 
+Tidemark writes on behalf of Harbor Home Goods, the billed party for this invoice, who has authorized us to handle this review. The authorization is attached.
+
 We are writing about invoice EXL-1 dated February 25, 2026, for demurrage on bill of lading EXLN4471029, container SLLU0000048. The invoice total is USD 1,000.00.
 
 We reviewed the invoice and ask you to look at the following items.
@@ -306,6 +308,32 @@ Thank you,`);
       states = await draftStates(sqlOf(app), w.customerId);
       expect(states.find((row) => row.invoiceId === inv(w, 0))).toMatchObject({ state: "available", work: false, failure: null });
       expect(required(await latest(inv(w, 0))).trigger).toBe("staff_retry");
+    });
+
+    it("writes nothing when the customer record has no name to write on behalf of", async () => {
+      const w = await world("nameless", [ARITHMETIC]);
+      await check(w);
+      expect((await generate(w))[0]).toMatchObject({ outcome: "failed", reason: "facts_unavailable", detail: "The customer's legal name is missing from the customer record." });
+      expect(await latest(inv(w, 0))).toBeNull();
+      await owner.query(`UPDATE "Customer" SET display_name = 'Harbor Home Goods' WHERE id = $1`, [w.customerId]);
+      expect((await generate(w, "staff_retry"))[0]?.outcome).toBe("created");
+      const version = required(await latest(inv(w, 0)));
+      expect(version.body).toContain("Tidemark writes on behalf of Harbor Home Goods, the billed party for this invoice, who has authorized us to handle this review. The authorization is attached.");
+      const facts = await owner.query<{ facts: { authorization: unknown } }>(`SELECT facts FROM "DisputeDraftVersion" WHERE id = $1`, [version.id]);
+      expect(facts.rows[0]?.facts.authorization).toEqual({ suggested: true, reason: "authorization_on_file", document: null });
+    });
+
+    it("refuses an authorization attachment with no document: the attachment table holds an invoice's own document only", async () => {
+      const w = await world("authorization", [ARITHMETIC]);
+      await check(w);
+      const withEntry = intercept(app, async (values) => {
+        const payload = JSON.parse(String(values[3])) as { attachments: Record<string, unknown>[] };
+        payload.attachments.push({ role: "authorization", suggested: true, reason: "authorization_on_file", finding_status_ids: payload.attachments[0]?.finding_status_ids });
+        values[3] = JSON.stringify(payload);
+      });
+      const done = await generateDisputeDrafts(withEntry, { customerId: w.customerId, invoiceIds: w.invoices, trigger: "publish", actor: "system" });
+      expect(done.results[0]).toMatchObject({ outcome: "failed", reason: "store_refused" });
+      expect(await latest(inv(w, 0))).toBeNull();
     });
 
     it("fails closed on a rule version the templates don't know", async () => {
@@ -515,7 +543,7 @@ Thank you,`);
     const configId = `generation_${seq}`;
     const customer = await owner.query<{ id: string }>(`INSERT INTO "Customer" (config_id, display_name) VALUES ($1, $2) RETURNING id`, [
       configId,
-      `Generation ${name}`,
+      name === "nameless" ? " " : "Harbor Home Goods",
     ]);
     const customerId = required(customer.rows[0]?.id);
     const settings = await insertSettingsVersion(sqlOf(app), { customerId, yaml: settingsYaml(configId, kind), actor: "Ada" });

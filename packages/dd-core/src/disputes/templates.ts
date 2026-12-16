@@ -19,6 +19,9 @@ export const DISPUTE_TEMPLATES = {
   subject_information: "request for information and review",
 
   greeting: "Hello,",
+  // Tidemark writes as the importer's authorized representative, never as the importer.
+  sender:
+    "Tidemark writes on behalf of {{customer}}, the billed party for this invoice, who has authorized us to handle this review. The authorization is attached.",
   opening: "We are writing about invoice {{invoice_number}}{{dated}}{{charges}}{{bl}}{{containers}}.{{total}}",
   opening_dated: " dated {{date}}",
   opening_charges: ", for {{charges}}",
@@ -114,7 +117,7 @@ export const DISPUTE_ELEMENT_PHRASES: Record<string, string> = {
   bl_number: "The bill of lading number.",
   container_number: "The container number.",
   port_of_discharge: "The port of discharge.",
-  billed_party_basis: "The basis for billing our company for these charges.",
+  billed_party_basis: "The basis for billing the billed party for these charges.",
   invoice_date: "The invoice date.",
   invoice_due_date: "The invoice due date.",
   free_time_days: "The allowed free time in days.",

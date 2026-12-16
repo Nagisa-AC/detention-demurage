@@ -60,6 +60,15 @@ describe("Dispute drafts list", () => {
     expect(html).toContain("Nothing is sent from this page.");
     expect(html.match(/name="invoiceId"/g)).toHaveLength(1);
 
+    // A draft a newer version wrote is listed, with no button, and is not counted as needing attention.
+    const newer = render([state({}), state({ invoiceId: "inv-9", invoiceNumber: "EXL-9", state: "stale", reason: "template_changed", versionId: "v9", newerTemplate: true, work: false })]);
+    expect(newer).toContain("0 drafts are ready · 1 needs attention");
+    expect(newer).toContain("EXL-9");
+    expect(newer).toContain("Written by a newer version");
+    const only = render([state({ invoiceNumber: "EXL-9", state: "available", versionId: "v9", newerTemplate: true, work: false })]);
+    expect(only).toContain("0 need attention");
+    expect(only).not.toContain("Generate missing drafts");
+
     const quiet = render([state({ invoiceNumber: "EXL-2", state: "available", versionId: "v2", work: false })]);
     expect(quiet).toContain("Every draft is up to date.");
     expect(quiet).not.toContain("Generate missing drafts");

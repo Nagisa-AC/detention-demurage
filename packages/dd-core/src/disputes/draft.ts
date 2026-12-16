@@ -97,6 +97,8 @@ export type DisputeDraftInput = {
   contracts: readonly DraftContract[];
   /** Other invoices approved in the same checks, for the same carrier and currency. R5 names only these. */
   related: readonly DraftInvoice[];
+  /** The customer's name from the customer record. The email is written on their behalf; without it nothing is written. */
+  customerName: string | null;
   /** The run's own money-v1 figure for this invoice, or null when the run recorded none. */
   runFigure: string | null;
 };
@@ -186,12 +188,14 @@ function build(input: DisputeDraftInput): DisputeDraftPayload {
   if (invoice.number.trim() === "" || !/^[A-Z]{3}$/.test(invoice.currency)) {
     throw new FactsError("facts_unavailable", "The invoice number or currency is missing.");
   }
+  const customer = oneLine(input.customerName ?? "");
+  if (customer === "") throw new FactsError("facts_unavailable", "The customer's legal name is missing from the customer record.");
   const ordered = [...input.findings].sort(byRuleThenLine);
   const items = ordered.map((finding) => itemFor(finding, input));
   const amounts = disputeAmounts(input);
   const header = headerFacts(invoice);
 
-  const lines: string[] = [fillTemplate("greeting"), "", opening(header), ""];
+  const lines: string[] = [fillTemplate("greeting"), "", fillTemplate("sender", { customer }), "", opening(header), ""];
   lines.push(fillTemplate(items.length === 1 ? "intro_one" : "intro_many"), "");
   items.forEach((item, index) => {
     lines.push(fillTemplate("item", { number: String(index + 1), heading: item.heading, text: item.text }), "");
@@ -220,6 +224,10 @@ function build(input: DisputeDraftInput): DisputeDraftPayload {
       invoice_total: header.total,
       currency: invoice.currency,
       left_out: header.leftOut,
+      customer_name: customer,
+      // The signed authorization goes with every email. The attachment table can only hold an invoice's
+      // own document today, so it is recorded here until D3 supplies the file.
+      authorization: { suggested: true, reason: "authorization_on_file", document: null },
     },
     findings: ordered.map((finding, index) => ({
       finding_status_id: finding.findingStatusId,
