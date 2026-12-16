@@ -58,7 +58,7 @@ describe("reaching an approved invoice", () => {
     const table = renderToStaticMarkup(
       createElement(FindingsTable, {
         customerId,
-        board: board([row({ invoiceId, findingId, checks: [{ label: "Late invoice", reason: "issued late" }] })]),
+        board: board([row({ invoiceId, findingId, checks: [{ label: "Late invoice", reason: "issued late", findingIds: [findingId] }] })]),
       }),
     );
     expect(table).toContain(`href="/customers/${customerId}/findings/${findingId}"`);

@@ -33,9 +33,10 @@ describe("terminal deadline display", () => {
       unknownReason: null,
       partyKind: null,
     });
-    expect(html).toContain("Not checked");
+    expect(html).toContain("Dispute window not checked");
     expect(html).toContain("Outside time limits");
     expect(html).not.toContain(">Open<");
+    expect(html).not.toContain("Dispute window open");
   });
 
   it("keeps an excluded finding in its group and says why it is excluded", () => {
