@@ -490,6 +490,15 @@ export const site = {
   free: brand.free,
   charged: brand.charged,
   redBar: brand.redBar,
+  /** The Coming soon badge: amber on light backgrounds, translucent white on navy. */
+  soon: brand.warn,
+  soonInk: brand.warnInk,
+  soonOnNavy: "rgba(255, 255, 255, 0.12)",
+  soonOnNavyInk: brand.cream,
+  /** Protect page alerts and timeline: icon squares, dots and their labels. White glyphs sit on them. */
+  alertRed: brand.portalBadInk,
+  alertAmber: brand.portalWarnInk,
+  alertTeal: brand.teal,
   shadowHero: "0 30px 80px rgba(11, 35, 64, 0.3)",
   shadowCard: "0 20px 60px rgba(11, 35, 64, 0.15)",
 } as const;
@@ -514,5 +523,15 @@ export const sitePairs: readonly ContrastPair[] = [
   { name: "Site: mute in the drop zone", fg: site.mute, bg: site.dropBg, kind: "text", note: "" },
   { name: "Site: readable dim on white", fg: site.dimReadable, bg: site.white, kind: "text", note: "Weekend dates on Book a call." },
   { name: "Site: control border on white", fg: site.controlBorder, bg: site.white, kind: "boundary", note: "Inputs and time buttons." },
+  { name: "Site: Coming soon on amber", fg: site.soonInk, bg: site.soon, kind: "text", note: "The badge on white and cream." },
+  // 12% white over navy and navy 2, flattened: #283D57 and #324E70.
+  { name: "Site: Coming soon on navy", fg: site.soonOnNavyInk, bg: "#283D57", kind: "text", note: "The badge on the Protect card, heroes and the header." },
+  { name: "Site: Coming soon on navy 2", fg: site.soonOnNavyInk, bg: "#324E70", kind: "text", note: "Where a navy gradient lightens." },
+  { name: "Site: alert red label on white", fg: site.alertRed, bg: site.white, kind: "text", note: "Protect timeline Alert steps." },
+  { name: "Site: white on alert red", fg: site.white, bg: site.alertRed, kind: "text", note: "The ! in the alert icon." },
+  { name: "Site: alert amber label on white", fg: site.alertAmber, bg: site.white, kind: "text", note: "Protect timeline Evidence step." },
+  { name: "Site: white on alert amber", fg: site.white, bg: site.alertAmber, kind: "text", note: "The diamond in the evidence icon." },
+  { name: "Site: alert teal label on white", fg: site.alertTeal, bg: site.white, kind: "text", note: "Protect timeline Returned step." },
+  { name: "Site: white on alert teal", fg: site.white, bg: site.alertTeal, kind: "text", note: "The check in the picked-up icon." },
   { name: "Site: drop zone edge", fg: site.dropLine, bg: site.dropBg, kind: "decorative", note: "Drawn dashed edge. The control inside is the choose files label." },
 ];

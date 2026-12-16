@@ -5,7 +5,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "dev": "next dev --webpack",
-    "build": "next build --webpack",
+    "build": "next build --webpack && node check-release.mjs",
     "start": "next start"
   },
   "dependencies": {

@@ -22,6 +22,7 @@ export default function SampleResult() {
         <h1 className={`${s.pageTitle} ${s.t46}`} style={{ margin: "10px 0" }}>
           In 6 invoices, you may not owe <span className={s.money}>$2,500</span> of <span>$5,625</span>.
         </h1>
+        <p className={s.illustrative}>Illustrative example: sample data, not a real customer.</p>
         <p className={s.ink2}>That’s 44% of what was billed, across 4 of 6 invoices. Your full history since June 2022 likely holds more.</p>
         <div className={s.card} style={{ margin: "22px 0" }}>
           <table className={s.table}>

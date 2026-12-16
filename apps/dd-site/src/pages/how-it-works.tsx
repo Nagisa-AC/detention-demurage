@@ -1,10 +1,10 @@
-import { Eye, Hero, SitePage } from "../chrome";
+import { ComingSoon, Eye, Hero, SitePage, scope } from "../chrome";
 import s from "../site.module.css";
 
 export const config = { unstable_runtimeJS: false };
 
 const steps = [
-  { title: "Send us your D&D invoices", body: "Forward them by email or upload PDFs. We take invoices back to June 16, 2022." },
+  { title: "Send us your D&D invoices", body: "Upload PDFs. We take invoices back to June 16, 2022." },
   { title: "We check every line", body: "Each value is read and confirmed by a person, then tested against the 20 items federal rules require, your free time, the math and duplicates." },
   { title: "You approve the disputes", body: "You see every finding, the calculation and the page it’s on. Nothing is sent without your yes." },
   { title: "We dispute and you get paid", body: "We send disputes to the carrier and, where needed, file a charge complaint with the FMC. You pay 25% of what comes back. Nothing if nothing does." },
@@ -23,6 +23,9 @@ export default function HowItWorks() {
             <span className={s.stepNum} aria-hidden="true">{`0${index + 1}`}</span>
             <h2 className={s.stepTitle}>{step.title}</h2>
             <p className={s.ink2}>{step.body}</p>
+            {index === 0 ? (
+              <p className={s.soonLine} {...scope("forwardingInbox")}>Forward them by email <ComingSoon feature="forwardingInbox" /></p>
+            ) : null}
           </li>
         ))}
       </ol>
