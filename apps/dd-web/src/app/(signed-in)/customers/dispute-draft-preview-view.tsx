@@ -1,6 +1,7 @@
 import { ELEMENTS } from "dd-core";
 import { FactList, ListPanel, Notice, PageTitle, StatusPill, type Fact, type PillTone } from "ui";
 import type { DraftPreview, PreviewCandidate, PreviewContact, PreviewDeadline, PreviewEvidence, PreviewVersion } from "../../../dispute-draft-preview";
+import { CONTACT_NOTES, candidateLimits, routingText } from "../../../contact-routing";
 import { ruleLabel } from "../../../findings-view";
 import { formatAmount } from "../../../review-format";
 import { formatSavedAt } from "../../../settings";
@@ -28,17 +29,6 @@ const AMOUNT_REASONS: Readonly<Record<string, string>> = {
   printed_total_not_valid: "The invoice has no valid printed total.",
   calculated_amount_zero: "The calculated amount is zero.",
   calculated_amount_unknown: "The calculated amount is not known.",
-};
-
-const CONTACT_NOTES: Readonly<Record<string, string>> = {
-  invoice_contact_unsupported: "The invoice shows an address that could not be read whole. A person must confirm the recipient.",
-  invoice_contact_ambiguous: "The invoice names more than one address. A person must confirm the recipient.",
-  invoice_contact_phone_only: "The invoice gives a phone number only.",
-  invoice_contact_instructions: "The invoice gives instructions and no address. A person must confirm the recipient.",
-  limited_scope_candidates: "A dispute contact with a limited scope is on file. It was not used as the recipient.",
-  directory_differs: "The dispute contact on file differs from the address on the invoice. The invoice's address was used.",
-  conflicting: "The dispute contacts on file disagree. None was used.",
-  no_contact: "No dispute contact is on file for this carrier.",
 };
 
 const CHANNELS: Readonly<Record<string, string>> = { email: "Email", carrier_portal: "Carrier portal", unknown: "Not known" };
@@ -117,8 +107,9 @@ function checkName(rule: string): string {
 function candidateText(item: PreviewCandidate): string {
   const verified = item.verifiedAt === null ? "" : ` Verified ${formatSavedAt(item.verifiedAt)}${item.verifiedBy === null ? "" : ` by ${item.verifiedBy}`}.`;
   const scope = item.scope === "limited" ? ` Limited scope${item.scopeNote === null ? "" : `: ${item.scopeNote}`}.` : "";
+  const limits = item.chargeType === "both" && item.office === null ? "" : ` ${candidateLimits(item)}.`;
   const source = item.sourceRef === null ? "" : ` Source: ${item.sourceRef}`;
-  return `${CHANNELS[item.channel] ?? item.channel}: ${item.destination}.${scope}${verified}${source}`;
+  return `${CHANNELS[item.channel] ?? item.channel}: ${item.destination}.${scope}${limits}${verified}${source}`;
 }
 
 function contactFacts(contact: PreviewContact): Fact[] {
@@ -136,6 +127,7 @@ function contactFacts(contact: PreviewContact): Fact[] {
     { label: "Recipient", value: <span className={styles.wrap}>{to ?? "Not known"}</span> },
     { label: "Contact source", value: <span className={styles.wrap}>{source}</span> },
   ];
+  if (contact.routing !== null) facts.push({ label: "Why this recipient", value: <span className={styles.wrap}>{routingText(contact.routing)}</span> });
   if (contact.invoiceInstructions !== null) facts.push({ label: "Invoice instructions", value: <span className={styles.wrap}>{contact.invoiceInstructions}</span> });
   if (contact.invoiceEmails.length > 1) facts.push({ label: "Addresses on the invoice", value: <span className={styles.wrap}>{contact.invoiceEmails.join(", ")}</span> });
   if (contact.instructionsLink !== null) facts.push({ label: "Dispute instructions link", value: <span className={styles.wrap}>{contact.instructionsLink}</span> });
@@ -161,8 +153,9 @@ function excludedText(reason: string): string {
 }
 
 function Draft({ customerId, version, current }: { customerId: string; version: PreviewVersion; current: boolean }) {
-  const contactNotes = version.contact.notes.map((note) => CONTACT_NOTES[note] ?? `Contact note: ${note.replaceAll("_", " ")}.`);
-  if (version.contact.needsConfirmation && contactNotes.length === 0) contactNotes.push("A person must confirm the recipient.");
+  // A routing note says what "Why this recipient" already says, so it is not repeated.
+  const contactNotes = version.contact.notes.filter((note) => !note.startsWith("routing_")).map((note) => CONTACT_NOTES[note] ?? `Contact note: ${note.replaceAll("_", " ")}.`);
+  if (version.contact.needsConfirmation && version.contact.routing === null && contactNotes.length === 0) contactNotes.push("A person must confirm the recipient.");
   const original =
     version.originalTotalState === "not_calculable" || version.originalTotal === null
       ? "Not calculable"

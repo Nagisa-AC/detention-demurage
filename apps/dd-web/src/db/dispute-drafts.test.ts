@@ -6,7 +6,8 @@ import { fileURLToPath } from "node:url";
 import { ELEMENT_KEYS, parseMoney } from "dd-core";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { addDisputeContact, readDisputeContacts, retireDisputeContact } from "../dispute-contacts";
+import { addDisputeContact, readDisputeContacts, retireDisputeContact, type ContactChargeType } from "../dispute-contacts";
+import { draftStates } from "../dispute-drafts";
 import { disputeFromSendGate, linkFinding, transitionFinding } from "../finding-status";
 import { recordPublication } from "../publish";
 import { recordApproval, recordBillingParty, type ReviewSql } from "../review-data";
@@ -18,6 +19,8 @@ import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./test-role";
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const ADA = { name: "Ada", sub: "sub-ada" };
 const TEMPLATE = "dispute-email-v1";
+/** The charge of each of an invoice's two lines. Every world is all demurrage unless a test says otherwise. */
+const DEMURRAGE = ["demurrage", "demurrage"] as const;
 const TABLES = [
   "CarrierDisputeContact",
   "DisputeCommunication",
@@ -1217,6 +1220,376 @@ describe("dispute drafts (D1a)", () => {
     });
   });
 
+
+  // -------------------------------------------------------------------------
+  // E7: a contact can be limited to a charge type and to an office or desk. The invoice's own contact still comes
+  // first, the most specific fitting contact wins, and anything that can't be settled from reviewed data is left
+  // for a person, with the candidates and the reason.
+  describe("contact routing by charge type and office (E7)", () => {
+    type Routed = Record<string, unknown> & { notes: string[]; candidates: Record<string, unknown>[]; routing?: { reason: string; charge_types: string[]; charge_types_known: boolean } };
+
+    beforeAll(async () => {
+      // D1a's own resolution function, under another name, to compare against byte for byte.
+      const d1a = fs.readFileSync(path.join(webRoot, "prisma/migrations/20261216120000_dispute_drafts/migration.sql"), "utf8");
+      const from = d1a.indexOf("CREATE FUNCTION dispute_contact_resolution(");
+      const to = d1a.indexOf("\n$$;\n", from);
+      expect(from).toBeGreaterThan(0);
+      await owner.query(`${d1a.slice(from, to)}\n$$;`.replace("dispute_contact_resolution(", "dispute_contact_resolution_d1a("));
+    });
+
+    /** A carrier world whose invoices give a phone number only, so the directory decides. */
+    async function routedWorld(name: string, charges: readonly string[] = DEMURRAGE): Promise<{ w: World; biller: string }> {
+      const w = await world(name, ["USD"], "ocean_carrier", charges);
+      await setElement(inv(w, 0), "dispute_contact", "Call 555-0100");
+      return { w, biller: await billerOf(w, "sample_line") };
+    }
+
+    async function add(
+      at: { w: World; biller: string },
+      email: string,
+      chargeType: ContactChargeType = "both",
+      office: string | null = null,
+      replaces: string | null = null,
+    ): Promise<string> {
+      const saved = await addDisputeContact(sqlOf(app), {
+        customerId: at.w.customerId, billerId: at.biller, replaces, channel: "email", email, portalUrl: null,
+        scope: "all_invoices", scopeNote: null, chargeType, office, sourceRef: "Carrier tariff", staff: ADA,
+      });
+      if (!saved.ok) throw new Error(saved.message);
+      return saved.id;
+    }
+
+    async function retire(at: { w: World }, contactId: string): Promise<void> {
+      expect((await retireDisputeContact(sqlOf(app), { customerId: at.w.customerId, contactId, reason: "No longer used", staff: ADA })).ok).toBe(true);
+    }
+
+    async function resolve(w: World, fn = "dispute_contact_resolution"): Promise<Routed> {
+      const row = await app.query<{ c: Routed }>(`SELECT ${fn}($1, $2, 'sample_line') AS c`, [w.customerId, inv(w, 0)]);
+      return required(row.rows[0]?.c);
+    }
+
+    it("leaves a carrier with no limited contact exactly as D1a resolved it, down to the draft's basis hash", async () => {
+      const at = await routedWorld("e7_unchanged");
+      const { w } = at;
+      const statusId = await status(w, inv(w, 0), "ln_1");
+      await validate(w, statusId);
+      await run(w, [{ invoiceId: inv(w, 0), statusId, amount: "100.00" }]);
+
+      // The basis hash, with the contact D1a's own function returns in place of the new one.
+      const same = async (step: string) => {
+        const row = await owner.query<{ now: unknown; then: unknown; equal: boolean; sha_then: string }>(
+          `SELECT n AS now, o AS then, n::text = o::text AS equal,
+                  encode(sha256(convert_to((($3::jsonb) || jsonb_build_object('contact', o))::text, 'UTF8')), 'hex') AS sha_then
+           FROM dispute_contact_resolution($1, $2, 'sample_line') n, dispute_contact_resolution_d1a($1, $2, 'sample_line') o`,
+          [w.customerId, inv(w, 0), JSON.stringify((await basis(w, inv(w, 0))).basis)],
+        );
+        expect(row.rows[0]?.now, step).toEqual(row.rows[0]?.then);
+        expect(row.rows[0]?.equal, step).toBe(true);
+        expect((await basis(w, inv(w, 0))).sha256, step).toBe(row.rows[0]?.sha_then);
+        const contact = await resolve(w);
+        expect(contact.routing, step).toBeUndefined();
+        expect(JSON.stringify(contact), step).not.toMatch(/"(charge_type|office|routing)"/);
+        return contact;
+      };
+
+      expect(await same("no contact")).toMatchObject({ channel: "unknown", notes: ["invoice_contact_phone_only", "no_contact"] });
+      // Recorded the way the old app does, through the 11-argument function.
+      const old = await app.query<{ id: string }>(
+        `SELECT record_carrier_dispute_contact($1, $2, NULL, 'email', 'disputes@example-line.test', NULL, 'all_invoices', NULL, 'Carrier website', 'sub-ada', 'Ada') AS id`,
+        [w.customerId, at.biller],
+      );
+      const row = await owner.query(`SELECT charge_type, office FROM "CarrierDisputeContact" WHERE id = $1`, [old.rows[0]?.id]);
+      expect(row.rows[0]).toEqual({ charge_type: "both", office: null });
+      expect(await same("one contact")).toMatchObject({ source: "directory", recipient_email: "disputes@example-line.test" });
+
+      // A draft stored on it stays current: nothing about this migration makes it stale.
+      const stored = await storeCurrent(w);
+      expect(stored.outcome).toBe("created");
+      expect((await draftStatus(w, inv(w, 0))).state).toBe("available");
+
+      await add(at, "billing@example-line.test");
+      expect(await same("two destinations")).toMatchObject({ channel: "unknown", notes: ["invoice_contact_phone_only", "conflicting"] });
+      const limited = await addDisputeContact(sqlOf(app), {
+        customerId: w.customerId, billerId: at.biller, replaces: null, channel: "email", email: "gulf@example-line.test", portalUrl: null,
+        scope: "limited", scopeNote: "Gulf Coast office only", sourceRef: "Carrier tariff", staff: ADA,
+      });
+      expect(limited.ok).toBe(true);
+      expect((await same("limited scope")).notes).toContain("limited_scope_candidates");
+      await setElement(inv(w, 0), "dispute_contact", "ar@example-line.test");
+      expect(await same("invoice email")).toMatchObject({ source: "invoice", recipient_email: "ar@example-line.test" });
+      await setElement(inv(w, 0), "dispute_contact", "Submit through the carrier portal only");
+      expect(await same("invoice instructions")).toMatchObject({ channel: "unknown", needs_confirmation: true, invoice_contact: "instructions" });
+    });
+
+    it("MSC-style: sends a demurrage invoice to the demurrage address and a detention invoice to the detention address", async () => {
+      const dem = await routedWorld("e7_msc_demurrage");
+      const demurrage = await add(dem, "demurrage@msc.test", "demurrage");
+      await add(dem, "detention@msc.test", "detention");
+      let contact = await resolve(dem.w);
+      expect(contact).toMatchObject({ channel: "email", recipient_email: "demurrage@msc.test", source: "directory", contact_id: demurrage });
+      expect(contact.needs_confirmation).toBeUndefined();
+      expect(contact.routing).toEqual({ policy: "contact-routing-v1", reason: "charge_type_match", charge_types: ["demurrage"], charge_types_known: true });
+      expect(contact.candidates.map((c) => [c.email, c.charge_type, c.office])).toEqual(
+        expect.arrayContaining([["demurrage@msc.test", "demurrage", null], ["detention@msc.test", "detention", null]]),
+      );
+
+      // A general address is also on file: the charge-specific one is more specific and still wins.
+      const general = await add(dem, "disputes@msc.test");
+      contact = await resolve(dem.w);
+      expect(contact).toMatchObject({ recipient_email: "demurrage@msc.test", contact_id: demurrage });
+      expect(contact.routing?.reason).toBe("charge_type_match");
+      // With the demurrage address retired, the general one is the only one that fits a demurrage invoice.
+      await retire(dem, demurrage);
+      contact = await resolve(dem.w);
+      expect(contact).toMatchObject({ recipient_email: "disputes@msc.test", contact_id: general });
+      expect(contact.routing?.reason).toBe("general_contact");
+      // Only the detention address left: nothing fits a demurrage invoice, and nothing is guessed.
+      await retire(dem, general);
+      contact = await resolve(dem.w);
+      expect(contact).toMatchObject({ channel: "unknown", recipient_email: null, source: "none", contact_id: null });
+      expect(contact.notes).toEqual(["invoice_contact_phone_only", "routing_no_match"]);
+      expect(contact.candidates).toHaveLength(1);
+
+      const det = await routedWorld("e7_msc_detention", ["detention", "detention"]);
+      await add(det, "demurrage@msc.test", "demurrage");
+      const detention = await add(det, "detention@msc.test", "detention");
+      contact = await resolve(det.w);
+      expect(contact).toMatchObject({ recipient_email: "detention@msc.test", contact_id: detention });
+      expect(contact.routing).toMatchObject({ reason: "charge_type_match", charge_types: ["detention"] });
+    });
+
+    it("mixed-charge invoice: never picks between separate charge addresses, and takes a general one only when it is the only destination", async () => {
+      const at = await routedWorld("e7_mixed", ["demurrage", "detention"]);
+      const demurrage = await add(at, "demurrage@msc.test", "demurrage");
+      const detention = await add(at, "detention@msc.test", "detention");
+      let contact = await resolve(at.w);
+      expect(contact).toMatchObject({ channel: "unknown", recipient_email: null, source: "none", contact_id: null, needs_confirmation: true });
+      expect(contact.routing).toMatchObject({ reason: "charge_types_mixed", charge_types: ["demurrage", "detention"], charge_types_known: true });
+      expect(contact.notes).toContain("routing_charge_types_mixed");
+      expect(contact.candidates.map((c) => c.email).sort()).toEqual(["demurrage@msc.test", "detention@msc.test"]);
+
+      // A general address beside different charge-specific ones: still a person's choice.
+      const general = await add(at, "disputes@msc.test");
+      contact = await resolve(at.w);
+      expect(contact).toMatchObject({ channel: "unknown", recipient_email: null, needs_confirmation: true });
+      expect(contact.routing?.reason).toBe("charge_types_mixed");
+      expect(contact.candidates).toHaveLength(3);
+
+      // The charge-specific rows all point at the general address: one destination, so it is used.
+      await add(at, "disputes@msc.test", "demurrage", null, demurrage);
+      await add(at, "disputes@msc.test", "detention", null, detention);
+      contact = await resolve(at.w);
+      expect(contact).toMatchObject({ channel: "email", recipient_email: "disputes@msc.test", source: "directory", contact_id: general });
+      expect(contact.routing?.reason).toBe("general_contact");
+      expect(contact.needs_confirmation).toBeUndefined();
+    });
+
+    it("Evergreen-style: a contact for one office or desk is listed and never picked, with or without a general address", async () => {
+      const at = await routedWorld("e7_offices");
+      await add(at, "ny@evergreen.test", "both", "New York");
+      await add(at, "la@evergreen.test", "both", " Los Angeles ");
+      let contact = await resolve(at.w);
+      expect(contact).toMatchObject({ channel: "unknown", recipient_email: null, source: "none", contact_id: null, needs_confirmation: true });
+      expect(contact.routing?.reason).toBe("office_unresolved");
+      expect(contact.notes).toEqual(["invoice_contact_phone_only", "routing_office_unresolved"]);
+      expect(contact.candidates.map((c) => [c.email, c.office]).sort()).toEqual([["la@evergreen.test", "Los Angeles"], ["ny@evergreen.test", "New York"]]);
+
+      // A general address does not stand in for an office that might be the right one.
+      const general = await add(at, "disputes@evergreen.test");
+      contact = await resolve(at.w);
+      expect(contact).toMatchObject({ channel: "unknown", recipient_email: null, needs_confirmation: true });
+      expect(contact.routing?.reason).toBe("office_unresolved");
+
+      // An office contact for the other charge type can't apply to a demurrage invoice, so it holds nothing up.
+      const other = await routedWorld("e7_office_other_charge");
+      const only = await add(other, "disputes@evergreen.test");
+      await add(other, "rail-detention@evergreen.test", "detention", "Rail");
+      contact = await resolve(other.w);
+      expect(contact).toMatchObject({ recipient_email: "disputes@evergreen.test", contact_id: only });
+      expect(contact.routing?.reason).toBe("general_contact");
+      expect(general).not.toBe(only);
+    });
+
+    it("ties: two fitting contacts with different addresses need a person; the same address twice is one destination", async () => {
+      const at = await routedWorld("e7_tie");
+      const first = await add(at, "demurrage@msc.test", "demurrage");
+      const second = await add(at, "per-diem@msc.test", "demurrage");
+      let contact = await resolve(at.w);
+      expect(contact).toMatchObject({ channel: "unknown", recipient_email: null, contact_id: null, needs_confirmation: true });
+      expect(contact.routing?.reason).toBe("tie");
+      expect(contact.notes).toEqual(["invoice_contact_phone_only", "conflicting", "routing_tie"]);
+
+      await add(at, "Demurrage@MSC.test", "demurrage", null, second);
+      contact = await resolve(at.w);
+      expect(contact).toMatchObject({ channel: "email", recipient_email: "demurrage@msc.test", source: "directory" });
+      expect(contact.routing?.reason).toBe("charge_type_match");
+      expect(first).not.toBe(second);
+    });
+
+    it("never lets a limited contact override the invoice's own address, several addresses, an unreadable one or instructions", async () => {
+      const at = await routedWorld("e7_precedence");
+      await add(at, "demurrage@msc.test", "demurrage");
+      await setElement(inv(at.w, 0), "dispute_contact", "ar@example-line.test");
+      let contact = await resolve(at.w);
+      expect(contact).toMatchObject({ channel: "email", recipient_email: "ar@example-line.test", source: "invoice", contact_id: null });
+      expect(contact.notes).toContain("directory_differs");
+      expect(contact.routing?.reason).toBe("invoice_contact");
+      for (const [text, kind] of [
+        ["ar@example-line.test or billing@example-line.test", "ambiguous"],
+        ["Email:ar@example-line.test", "unsupported"],
+        ["Submit through the carrier portal only", "instructions"],
+      ] as const) {
+        await setElement(inv(at.w, 0), "dispute_contact", text);
+        contact = await resolve(at.w);
+        expect(contact, text).toMatchObject({ channel: "unknown", recipient_email: null, source: "none", contact_id: null, invoice_contact: kind, needs_confirmation: true });
+        expect(contact.routing?.reason, text).toBe("invoice_contact");
+      }
+    });
+
+    it("reads charge types from active, reviewed lines of this customer only: none known is never a charge-specific match", async () => {
+      const at = await routedWorld("e7_lines");
+      const demurrage = await add(at, "demurrage@msc.test", "demurrage");
+      expect(await resolve(at.w)).toMatchObject({ contact_id: demurrage });
+
+      // A charge field that is no longer reviewed: the type is not known, so the demurrage contact is not matched.
+      await asReplica(async () => {
+        await owner.query(
+          `UPDATE "ChargeLine" SET field_verification = jsonb_set(field_verification, '{charge,status}', '"ungrounded"') WHERE invoice_id = $1 AND line_id = 'ln_2'`,
+          [inv(at.w, 0)],
+        );
+      });
+      let contact = await resolve(at.w);
+      expect(contact).toMatchObject({ channel: "unknown", recipient_email: null, contact_id: null, needs_confirmation: true });
+      expect(contact.routing).toMatchObject({ reason: "charge_types_unknown", charge_types_known: false });
+
+      // A retired line does not count: with the unreviewed line retired, the one active line is reviewed demurrage.
+      await asReplica(async () => {
+        await owner.query(`UPDATE "ChargeLine" SET retired = true WHERE invoice_id = $1 AND line_id = 'ln_2'`, [inv(at.w, 0)]);
+      });
+      expect(await resolve(at.w)).toMatchObject({ contact_id: demurrage });
+
+      // No active line at all: never a charge-specific match, even with only demurrage contacts on file.
+      await asReplica(async () => {
+        await owner.query(`UPDATE "ChargeLine" SET retired = true WHERE invoice_id = $1`, [inv(at.w, 0)]);
+      });
+      contact = await resolve(at.w);
+      expect(contact).toMatchObject({ channel: "unknown", recipient_email: null, contact_id: null, needs_confirmation: true });
+      expect(contact.routing).toEqual({ policy: "contact-routing-v1", reason: "charge_types_unknown", charge_types: [], charge_types_known: false });
+      // A general address alone would be fine, but not beside a charge-specific one that can't be ruled out.
+      await add(at, "disputes@msc.test");
+      expect(await resolve(at.w)).toMatchObject({ channel: "unknown", needs_confirmation: true });
+
+      // Another customer's detention lines never reach this invoice's charge types.
+      const other = await routedWorld("e7_lines_other", ["detention", "detention"]);
+      const mine = await routedWorld("e7_lines_mine");
+      const own = await add(mine, "demurrage@msc.test", "demurrage");
+      await asReplica(async () => {
+        await owner.query(`UPDATE "ChargeLine" SET invoice_id = $1, line_id = 'ln_9' WHERE invoice_id = $2 AND line_id = 'ln_2'`, [inv(mine.w, 0), inv(other.w, 0)]);
+      });
+      expect(await resolve(mine.w)).toMatchObject({ contact_id: own });
+    });
+
+    it("keeps a contact's limits through a replace by the old function and through a retire, and records them in the audit events", async () => {
+      const at = await routedWorld("e7_writers");
+      const first = await add(at, "rail@msc.test", "detention", "Rail");
+      const recorded = await owner.query<{ payload: Record<string, unknown> }>(
+        `SELECT a.payload FROM "AuditEvent" a JOIN "CarrierDisputeContact" c ON c.audit_event_id = a.id WHERE c.id = $1`,
+        [first],
+      );
+      expect(recorded.rows[0]?.payload).toMatchObject({ charge_type: "detention", office: "Rail", email: "rail@msc.test" });
+
+      // The old app replaces it with the 11-argument function, which knows nothing of limits: they carry over.
+      const old = await app.query<{ id: string }>(
+        `SELECT record_carrier_dispute_contact($1, $2, $3, 'email', 'rail-desk@msc.test', NULL, 'all_invoices', NULL, 'Carrier email', 'sub-ada', 'Ada') AS id`,
+        [at.w.customerId, at.biller, first],
+      );
+      const replacement = required(old.rows[0]?.id);
+      const kept = await owner.query(`SELECT email, charge_type, office FROM "CarrierDisputeContact" WHERE id = $1`, [replacement]);
+      expect(kept.rows[0]).toEqual({ email: "rail-desk@msc.test", charge_type: "detention", office: "Rail" });
+      // It still refuses a row that is no longer current.
+      await expect(
+        app.query(`SELECT record_carrier_dispute_contact($1, $2, $3, 'email', 'x@msc.test', NULL, 'all_invoices', NULL, 'Carrier email', 'sub-ada', 'Ada')`, [
+          at.w.customerId,
+          at.biller,
+          first,
+        ]),
+      ).rejects.toThrow(/changed since you opened it/);
+
+      await retire(at, replacement);
+      const retired = await owner.query<{ charge_type: string; office: string | null; retired: boolean; payload: Record<string, unknown> }>(
+        `SELECT c.charge_type, c.office, c.retired, a.payload
+         FROM "CarrierDisputeContact" c JOIN "AuditEvent" a ON a.id = c.audit_event_id WHERE c.supersedes_id = $1`,
+        [replacement],
+      );
+      expect(retired.rows[0]).toMatchObject({ charge_type: "detention", office: "Rail", retired: true });
+      expect(retired.rows[0]?.payload).toMatchObject({ contact_id: replacement, charge_type: "detention", office: "Rail" });
+      const view = await readDisputeContacts(sqlOf(app), at.w.customerId);
+      expect(view?.carriers.find((c) => c.billerId === at.biller)?.history.map((h) => [h.state, h.chargeType, h.office])).toEqual([
+        ["retired", "detention", "Rail"],
+        ["replaced", "detention", "Rail"],
+        ["replaced", "detention", "Rail"],
+      ]);
+
+      // Input is checked in the app and again in the database.
+      const base = { customerId: at.w.customerId, billerId: at.biller, replaces: null, channel: "email" as const, email: "a@msc.test", portalUrl: null, scope: "all_invoices" as const, scopeNote: null, sourceRef: "Carrier tariff", staff: ADA };
+      expect(await addDisputeContact(sqlOf(app), { ...base, office: "x" })).toEqual({ ok: false, message: "Keep the office or desk between 2 and 200 characters.", field: "office" });
+      expect(await addDisputeContact(sqlOf(app), { ...base, chargeType: "per_diem" as ContactChargeType })).toEqual({ ok: false, message: "Choose demurrage, detention or both." });
+      await expect(
+        app.query(`SELECT record_carrier_dispute_contact($1, $2, NULL, 'email', 'a@msc.test', NULL, 'all_invoices', NULL, 'Carrier tariff', 'import', NULL, 'sub-ada', 'Ada')`, [at.w.customerId, at.biller]),
+      ).rejects.toThrow(/Choose demurrage, detention or both/);
+      await expect(
+        app.query(`SELECT record_carrier_dispute_contact($1, $2, NULL, 'email', 'a@msc.test', NULL, 'all_invoices', NULL, 'Carrier tariff', 'both', 'x', 'sub-ada', 'Ada')`, [at.w.customerId, at.biller]),
+      ).rejects.toThrow(/between 2 and 200 characters/);
+      const columns = await owner.query(`SELECT column_name FROM information_schema.columns WHERE table_name = 'CarrierDisputeContact' AND column_name = 'direction'`);
+      expect(columns.rows).toEqual([]);
+    });
+
+    it("makes a stored draft out of date when a contact's limits change and when it is retired, and lists an open recipient", async () => {
+      const at = await routedWorld("e7_fresh");
+      const { w } = at;
+      const statusId = await status(w, inv(w, 0), "ln_1");
+      await validate(w, statusId);
+      await run(w, [{ invoiceId: inv(w, 0), statusId, amount: "100.00" }]);
+      const general = await add(at, "disputes@msc.test");
+      const first = await storeCurrent(w);
+      const firstSha = (await basis(w, inv(w, 0))).sha256;
+      expect((await draftStatus(w, inv(w, 0))).state).toBe("available");
+
+      // The same address, now for detention only: a demurrage invoice no longer has a recipient.
+      const limited = await add(at, "disputes@msc.test", "detention", null, general);
+      let state = await draftStatus(w, inv(w, 0));
+      expect(state).toMatchObject({ state: "stale", version_id: first.version_id });
+      expect((await basis(w, inv(w, 0))).sha256).not.toBe(firstSha);
+      const second = await storeCurrent(w);
+      expect(second.outcome).toBe("created");
+      const reasons = await owner.query<{ change_reasons: string[]; channel: string; recipient_email: string | null }>(
+        `SELECT change_reasons, channel, recipient_email FROM "DisputeDraftVersion" WHERE id = $1`,
+        [second.version_id],
+      );
+      expect(reasons.rows[0]).toEqual({ change_reasons: ["contact_changed"], channel: "unknown", recipient_email: null });
+      expect((await draftStatus(w, inv(w, 0))).state).toBe("available");
+
+      // An office contact joins: the draft is out of date again, and the next version says a person must choose.
+      await add(at, "ny@msc.test", "both", "New York");
+      expect((await draftStatus(w, inv(w, 0))).state).toBe("stale");
+      const third = await storeCurrent(w);
+      const listed = (await draftStates(sqlOf(app), w.customerId)).find((row) => row.invoiceId === inv(w, 0));
+      expect(listed?.state).toBe("available");
+      expect(listed?.recipient?.why).toContain("does not say which office handles it");
+      expect(listed?.recipient?.candidates.map((c) => [c.destination, c.chargeType, c.office]).sort()).toEqual([
+        ["disputes@msc.test", "detention", null],
+        ["ny@msc.test", "both", "New York"],
+      ]);
+
+      // Retiring a limited contact changes the inputs too. The stored versions keep what they recorded.
+      await retire(at, limited);
+      state = await draftStatus(w, inv(w, 0));
+      expect(state).toMatchObject({ state: "stale", version_id: third.version_id });
+      const kept = await owner.query<{ contact: Routed }>(`SELECT contact FROM "DisputeDraftVersion" WHERE id = $1`, [third.version_id]);
+      expect(kept.rows[0]?.contact.routing?.reason).toBe("office_unresolved");
+    });
+  });
+
   // -------------------------------------------------------------------------
   describe("existing workflows", () => {
     it("publishes, validates, approves and sends as before with drafts stored", async () => {
@@ -1234,7 +1607,7 @@ describe("dispute drafts (D1a)", () => {
 
   // ---------------------------------------------------------------------------
 
-  async function world(name: string, currencies: string[] = ["USD", "USD"], kind = "ocean_carrier"): Promise<World> {
+  async function world(name: string, currencies: string[] = ["USD", "USD"], kind = "ocean_carrier", charges: readonly string[] = DEMURRAGE): Promise<World> {
     seq += 1;
     const configId = `dispute_${seq}`;
     const customer = await owner.query<{ id: string }>(
@@ -1251,7 +1624,7 @@ describe("dispute drafts (D1a)", () => {
         `INSERT INTO "Document" (customer_id, sha256, byte_size) VALUES ($1, $2, 32) RETURNING id`,
         [customerId, hash],
       );
-      const invoiceId = await storeReady(app, { customerId, documentId: required(document.rows[0]?.id) }, currency);
+      const invoiceId = await storeReady(app, { customerId, documentId: required(document.rows[0]?.id) }, currency, charges);
       await app.query(`SELECT acknowledge_invoice_page($1::uuid, $2::uuid, $3, 1)`, [customerId, invoiceId, ADA.sub]);
       expect(
         await recordBillingParty(sqlOf(app), {
@@ -1597,7 +1970,7 @@ billing_party_kinds:
 `;
 }
 
-async function storeReady(db: Client, where: { customerId: string; documentId: string }, currency: string): Promise<string> {
+async function storeReady(db: Client, where: { customerId: string; documentId: string }, currency: string, charges: readonly string[] = DEMURRAGE): Promise<string> {
   const elements = ELEMENT_KEYS.map((key) =>
     key === "earliest_return_date"
       ? { key, state: "not_applicable", page: null, grounded: null }
@@ -1636,7 +2009,7 @@ async function storeReady(db: Client, where: { customerId: string; documentId: s
       lines: ["ln_1", "ln_2"].map((lineId, index) => ({
         line_id: lineId,
         container: "SLLU0000048",
-        charge: "demurrage",
+        charge: charges[index] ?? "demurrage",
         charged_from: index === 0 ? "2026-02-13" : "2026-02-17",
         charged_to: index === 0 ? "2026-02-16" : "2026-02-20",
         days: 4,

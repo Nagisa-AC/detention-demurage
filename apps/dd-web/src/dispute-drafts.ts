@@ -1,3 +1,4 @@
+import { confirmationText, contactCandidates, type RoutingCandidate } from "./contact-routing";
 import {
   buildDisputeDraft,
   DISPUTE_TEMPLATE_VERSION,
@@ -139,6 +140,11 @@ export type DraftState = {
   newerTemplate: boolean;
   /** Generation has something to do for this invoice. */
   work: boolean;
+  /**
+   * The latest stored draft has no recipient, and a person must confirm one (E7 shows why and the candidates;
+   * choosing comes with sending, D3). Null when the draft has a recipient or there is no draft.
+   */
+  recipient: { why: string; candidates: RoutingCandidate[] } | null;
 };
 
 /**
@@ -152,6 +158,7 @@ export async function draftStates(sql: ReviewSql, customerId: string, writer: Dr
     invoice_number: string;
     status: { state: string; reason: string | null; detail?: string | null; version_id: string | null; basis_sha256?: string | null };
     template: string | null;
+    contact: unknown;
     event: LatestEvent | null;
   }>(
     `WITH wanted AS (
@@ -167,6 +174,11 @@ export async function draftStates(sql: ReviewSql, customerId: string, writer: Dr
              JOIN "DisputeCommunication" c ON c.id = v.communication_id
              WHERE v.customer_id = i.customer_id AND v.invoice_id = i.id AND c.purpose = 'initial_dispute' AND v.author_type = 'tidemark'
              ORDER BY v.version_number DESC LIMIT 1) AS template,
+            (SELECT v.contact
+             FROM "DisputeDraftVersion" v
+             JOIN "DisputeCommunication" c ON c.id = v.communication_id
+             WHERE v.customer_id = i.customer_id AND v.invoice_id = i.id AND c.purpose = 'initial_dispute' AND v.author_type = 'tidemark'
+             ORDER BY v.version_number DESC LIMIT 1) AS contact,
             (SELECT jsonb_build_object('outcome', e.outcome, 'reason_code', e.reason_code, 'detail', e.detail,
                                        'basis_sha256', e.basis_sha256,
                                        'at', to_char(e.at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'))
@@ -205,8 +217,13 @@ export async function draftStates(sql: ReviewSql, customerId: string, writer: Dr
       failure: state === "available" || state === "none" || newerTemplate ? null : failure,
       newerTemplate,
       work,
+      recipient: hasVersion && confirmationNeeded(row.contact) ? { why: confirmationText(row.contact), candidates: contactCandidates(row.contact) } : null,
     };
   });
+}
+
+function confirmationNeeded(contact: unknown): boolean {
+  return typeof contact === "object" && contact !== null && (contact as Record<string, unknown>).needs_confirmation === true;
 }
 
 /** The invoice a finding status belongs to, for the hook after a finding step. Null when it has none. */

@@ -8,7 +8,7 @@ vi.mock("./dispute-drafts-actions", () => ({ generateDraftsNow: async () => unde
 const { DisputeDraftsView, draftRow } = await import("./dispute-drafts-view");
 
 function state(over: Partial<DraftState>): DraftState {
-  return { invoiceId: "inv-1", invoiceNumber: "EXL-1", state: "awaiting", reason: null, detail: null, versionId: null, failure: null, newerTemplate: false, work: true, ...over };
+  return { invoiceId: "inv-1", invoiceNumber: "EXL-1", state: "awaiting", reason: null, detail: null, versionId: null, failure: null, newerTemplate: false, work: true, recipient: null, ...over };
 }
 
 function render(rows: DraftState[]): string {
@@ -72,6 +72,30 @@ describe("Dispute drafts list", () => {
     const only = render([state({ invoiceNumber: "EXL-9", state: "available", versionId: "v9", newerTemplate: true, work: false })]);
     expect(only).toContain("0 need attention");
     expect(only).not.toContain("Generate missing drafts");
+
+    // E7: a stored draft with no recipient is listed with the reason and the contacts on file. Nothing chooses one here.
+    const open = render([
+      state({
+        invoiceId: "inv-5",
+        invoiceNumber: "EXL-5",
+        state: "available",
+        versionId: "v5",
+        work: false,
+        recipient: {
+          why: "The invoice has demurrage and detention lines, and the carrier has a separate address for one charge type. A person must confirm the recipient.",
+          candidates: [
+            { channel: "email", destination: "demurrage@msc.example", scope: "all_invoices", scopeNote: null, chargeType: "demurrage", office: null },
+            { channel: "email", destination: "rail@msc.example", scope: "all_invoices", scopeNote: null, chargeType: "both", office: "Rail" },
+          ],
+        },
+      }),
+    ]);
+    expect(open).toContain("Recipient to confirm");
+    expect(open).toContain("The invoice has demurrage and detention lines");
+    expect(open).toContain("demurrage@msc.example · Demurrage only");
+    expect(open).toContain("rail@msc.example · Demurrage and detention · Office or desk: Rail");
+    expect(open).toContain("Confirming a recipient comes with sending, which is not built yet.");
+    expect(open.match(/<form/g)).toBeNull();
 
     const quiet = render([state({ invoiceNumber: "EXL-2", state: "available", versionId: "v2", work: false })]);
     expect(quiet).toContain("Every draft is up to date.");

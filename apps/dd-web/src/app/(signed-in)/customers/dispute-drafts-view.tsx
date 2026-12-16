@@ -1,4 +1,5 @@
 import { Button, Notice, PageTitle, StatusPill, Table, type Column, type PillTone } from "ui";
+import { candidateLimits } from "../../../contact-routing";
 import { DISPUTE_BATCH, type DraftState } from "../../../dispute-drafts";
 import { formatSavedAt } from "../../../settings";
 import { generateDraftsNow } from "./dispute-drafts-actions";
@@ -117,6 +118,36 @@ export function DisputeDraftsView({ customerId, customerName, rows }: { customer
     },
     { key: "status", header: "Draft", stackLead: true, cell: () => <StatusPill tone="good">Draft ready</StatusPill> },
   ];
+  const confirm = rows.filter((row) => row.recipient !== null && !row.newerTemplate);
+  const confirmColumns: readonly Column<DraftState>[] = [
+    {
+      key: "invoice",
+      header: "Invoice",
+      cell: (row) => (
+        <a className={styles.wrap} href={`/customers/${customerId}/dispute-drafts/${row.invoiceId}`} aria-label={`Dispute email for invoice ${row.invoiceNumber}`}>
+          {row.invoiceNumber}
+        </a>
+      ),
+    },
+    { key: "why", header: "Why", stackLead: true, cell: (row) => <span className={styles.wrap}>{row.recipient?.why}</span> },
+    {
+      key: "candidates",
+      header: "Contacts on file",
+      cell: (row) =>
+        row.recipient === null || row.recipient.candidates.length === 0 ? (
+          "None"
+        ) : (
+          <ul className={styles.plain}>
+            {row.recipient.candidates.map((item) => (
+              <li key={`${item.channel}-${item.destination}-${item.chargeType}-${item.office ?? ""}-${item.scope}`} className={styles.wrap}>
+                {item.destination} · {candidateLimits(item)}
+                {item.scope === "limited" ? ` · Only: ${item.scopeNote ?? ""}` : ""}
+              </li>
+            ))}
+          </ul>
+        ),
+    },
+  ];
   const crumb = (
     <>
       <a href="/customers">Customers</a> · <a href={`/customers/${customerId}`}>{customerName}</a> · Dispute drafts
@@ -153,6 +184,15 @@ export function DisputeDraftsView({ customerId, customerName, rows }: { customer
         rowKey={(row) => row.invoiceId}
         empty="Every draft is up to date."
       />
+      {confirm.length === 0 ? null : (
+        <>
+          <h2 className={styles.sub}>Recipient to confirm</h2>
+          <p className={styles.note}>
+            These drafts have no recipient. Tidemark does not guess one. Confirming a recipient comes with sending, which is not built yet.
+          </p>
+          <Table stack="beside" label="Drafts whose recipient a person must confirm" columns={confirmColumns} rows={confirm} rowKey={(row) => row.invoiceId} empty="None." />
+        </>
+      )}
       {readyRows.length === 0 ? null : (
         <>
           <h2 className={styles.sub}>Ready drafts</h2>

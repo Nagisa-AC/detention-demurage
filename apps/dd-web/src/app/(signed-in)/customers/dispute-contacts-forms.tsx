@@ -15,6 +15,12 @@ const CHANNELS = [
   { value: "carrier_portal", label: "Carrier portal" },
 ] as const;
 
+const CHARGE_TYPES = [
+  { value: "both", label: "Demurrage and detention" },
+  { value: "demurrage", label: "Demurrage only" },
+  { value: "detention", label: "Detention only" },
+] as const;
+
 const SCOPES = [
   { value: "all_invoices", label: "All of this carrier's invoices" },
   { value: "limited", label: "Only some invoices" },
@@ -76,6 +82,23 @@ export function ContactForm({ customerId, billerId, replaces }: { customerId: st
           {...errorFor(state, "destination")}
         />
       )}
+      <Field
+        kind="select"
+        label="Charges"
+        name="chargeType"
+        options={CHARGE_TYPES}
+        defaultValue={replaces?.chargeType ?? "both"}
+        hint="A contact for one charge type is used only when every charge line on the invoice is that type."
+      />
+      <Field
+        kind="text"
+        label="Office or desk"
+        name="office"
+        autoComplete="off"
+        defaultValue={replaces?.office ?? ""}
+        hint={'Optional. Such as "Rail" or "New York". Leave blank for any office. A contact for one office is never chosen automatically.'}
+        {...errorFor(state, "office")}
+      />
       <Field
         kind="select"
         label="Applies to"
