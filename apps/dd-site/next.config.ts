@@ -11,7 +11,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 export default function siteConfig(phase: string): NextConfig {
   const site = readConfig(process.env);
   if (phase === PHASE_PRODUCTION_BUILD) {
-    // The release guard: a production build fails while a placeholder or an unreviewed page remains.
+    // The release guard: a production build fails while a legal page is unreviewed. Off features are
+    // checked on the built pages by check-release.mjs, which `pnpm build` runs after `next build`.
     assertReleasable(process.env);
     writeFileSync(path.join(here, "public/robots.txt"), robotsTxt(site.production, site.siteUrl));
     writeFileSync(path.join(here, "public/sitemap.xml"), sitemapXml(site.siteUrl));

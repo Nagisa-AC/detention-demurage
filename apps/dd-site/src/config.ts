@@ -1,4 +1,4 @@
-import { features, legalPages, type Feature } from "../features";
+import { legalPages } from "../features";
 
 type Env = Record<string, string | undefined>;
 
@@ -28,7 +28,10 @@ export function readConfig(env: Env): SiteConfig {
   };
 }
 
-/** Why this build may not ship. Placeholders and unreviewed pages only block production. */
+/**
+ * Why this build may not ship. Unreviewed legal pages only block production. Features that are off are
+ * checked on the built pages after `next build` (check-release.mjs): they must carry a Coming soon badge.
+ */
 export function releaseProblems(env: Env): string[] {
   const config = readConfig(env);
   const problems: string[] = [];
@@ -39,9 +42,6 @@ export function releaseProblems(env: Env): string[] {
   }
   if (!config.production) return problems;
   if (!/^https:\/\//.test(config.siteUrl)) problems.push("SITE_URL must be the https canonical URL.");
-  for (const [id, entry] of Object.entries(features) as [string, Feature][]) {
-    if (!entry.on) problems.push(`Placeholder: ${id} (${entry.feature}) is still off in features.ts.`);
-  }
   for (const [id, page] of Object.entries(legalPages)) {
     if (!page.reviewed) problems.push(`${id} (${page.path}) is "${page.status}".`);
   }
