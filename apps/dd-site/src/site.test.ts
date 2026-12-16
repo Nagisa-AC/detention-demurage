@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { features, legalPages, type Feature } from "../features";
+import { features, legalPages, sampleAuditHref, type Feature } from "../features";
 import { assertReleasable, releaseProblems, staffHosts } from "./config";
 import { availabilityProblems } from "./release";
 import { robotsTxt, routes, siteHeaders, sitemapXml } from "./seo";
@@ -165,10 +165,43 @@ describe("features that are off", () => {
     restoreFeatures();
   });
 
-  it("finds nothing on the site except the sample audit form, which E2 switches on", () => {
-    expect(availabilityProblems(pages(), features, bookCallUrl)).toEqual([
-      "/sample-audit: a link or form goes to sampleAudit's placeholder /sample-result, so it looks available.",
-    ]);
+  it("finds nothing on the site: the sample audit is off and shown as Coming soon", () => {
+    expect(features.sampleAudit.on).toBe(false);
+    expect(availabilityProblems(pages(), features, bookCallUrl)).toEqual([]);
+  });
+
+  it("shows the sample audit offer with a badge, no form, and no link to the portal while it is off", () => {
+    const page = html.get("/sample-audit") ?? "";
+    expect(page).toMatch(/data-feature="sampleAudit"[^>]*>[\s\S]*?data-coming-soon/);
+    expect(page).not.toMatch(/<form|<input|<button/);
+    expect(page).toContain(`href="${bookCallUrl}"`);
+    const all = [...html.values()].join("");
+    expect(attributes(all, "href")).not.toContain(`${portalUrl}/sample-audit`);
+    expect(attributes(all, "href")).not.toContain("/sample-result");
+    expect(attributes(all, "action")).toEqual([]);
+    // Every Free sample audit button stays on this site's page.
+    expect(html.get("/")).toMatch(/<a href="\/sample-audit" class="[^"]*">Get a free sample audit<\/a>/);
+    expect(html.get("/pricing")).toMatch(/<a href="\/sample-audit" class="[^"]*">Get a free sample audit<\/a>/);
+    expect(html.get("/about")).toMatch(/<a class="[^"]*" href="\/sample-audit">Free sample audit<\/a>/);
+  });
+
+  it("sends every sample audit button to the portal page once the feature is on", async () => {
+    (features.sampleAudit as Feature).on = true;
+    vi.stubEnv("PORTAL_URL", `${portalUrl}/`);
+    vi.stubEnv("BOOK_CALL_URL", bookCallUrl);
+    const render = async (file: string) => renderToStaticMarkup(createElement(((await import(`./pages/${file}.tsx`)) as { default: () => ReactNode }).default));
+    const [home, pricing, sample] = [await render("index"), await render("pricing"), await render("sample-audit")];
+    vi.unstubAllEnvs();
+    const target = `${portalUrl}/sample-audit`;
+    expect(sampleAuditHref(`${portalUrl}/`)).toBe(target);
+    expect(attributes(home, "href").filter((href) => href === target)).toHaveLength(3);
+    expect(attributes(pricing, "href").filter((href) => href === target)).toHaveLength(2);
+    expect(attributes(sample, "href").filter((href) => href === target)).toHaveLength(2);
+    for (const page of [home, pricing, sample]) expect(attributes(page, "href")).not.toContain("/sample-audit");
+    expect(sample).not.toMatch(/data-feature="sampleAudit"[^>]*>(?:(?!<\/main>)[\s\S])*data-coming-soon/);
+    expect(sample).not.toMatch(/<form|<input|<button/);
+    expect(sample).toContain("Send us 5–10 invoices.");
+    expect(availabilityProblems([{ route: "/sample-audit", html: sample }, { route: "/", html: home }], features, bookCallUrl)).toEqual([]);
   });
 
   it("shows every unbuilt feature with a badge somewhere", () => {
@@ -203,9 +236,17 @@ describe("features that are off", () => {
   });
 
   it("fails a link or form to an off feature's placeholder", () => {
-    expect(check('<form action="/sample-result"></form>')).toEqual(["/x: a link or form goes to sampleAudit's placeholder /sample-result, so it looks available."]);
-    (features.sampleAudit as Feature).on = true;
-    expect(check('<form action="/sample-result"></form>')).toEqual([]);
+    // No shipped feature has a placeholder page any more (the sample audit's was /sample-result until E2), so give one for the test.
+    const entry = features.sampleAudit as Feature;
+    const shippedPlaceholder = entry.placeholder;
+    entry.placeholder = "/sample-result";
+    try {
+      expect(check('<form action="/sample-result"></form>')).toEqual(["/x: a link or form goes to sampleAudit's placeholder /sample-result, so it looks available."]);
+      entry.on = true;
+      expect(check('<form action="/sample-result"></form>')).toEqual([]);
+    } finally {
+      entry.placeholder = shippedPlaceholder;
+    }
   });
 
   it("fails a block for a feature that is not listed", () => {

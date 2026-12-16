@@ -404,7 +404,7 @@ export async function resolvePortalRequest(token: string | null): Promise<Portal
   });
 }
 
-function portalClient(): Client {
+export function portalClient(): Client {
   const url = process.env.PORTAL_DATABASE_URL;
   if (url === undefined || url === "") throw new Error("PORTAL_DATABASE_URL is not set.");
   return new Client({ connectionString: url });

@@ -31,9 +31,12 @@ export type Feature = {
 export const features = {
   sampleAudit: {
     feature: "Free sample audit upload",
-    where: "/sample-audit: the upload form and its Send button",
-    placeholder: "/sample-result",
-    live: "/api/sample-audit",
+    where: "/sample-audit: the button to the upload page; every Free sample audit button",
+    placeholder: "text only",
+    // A path on the customer portal, which hosts the upload page: PORTAL_URL + this. See sampleAuditHref.
+    live: "/sample-audit",
+    // The portal page is built (E2). This stays off until staff can process a submission (E3, or a tested
+    // manual procedure). Off, the site's own /sample-audit page shows the offer with a Coming soon badge.
     on: false,
     mentions: [],
     readMore: [],
@@ -84,6 +87,15 @@ export type FeatureId = keyof typeof features;
 export function featureHref(id: FeatureId): string {
   const entry: Feature = features[id];
   return entry.on && entry.live !== null ? entry.live : entry.placeholder;
+}
+
+/**
+ * Where every "Free sample audit" button goes. Once the feature is on: the upload page on the portal.
+ * Until then: this site's own /sample-audit page, which shows the offer and a Coming soon badge.
+ */
+export function sampleAuditHref(portalUrl: string): string {
+  const entry: Feature = features.sampleAudit;
+  return entry.on && entry.live !== null ? `${portalUrl.replace(/\/+$/, "")}${entry.live}` : "/sample-audit";
 }
 
 /**

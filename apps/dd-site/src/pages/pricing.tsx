@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { Chip } from "ui";
 import { siteConfig } from "../config";
-import { ComingSoon, Eye, Pill, SitePage, scope } from "../chrome";
+import { ComingSoon, Eye, Pill, SitePage, sampleAuditLink, scope } from "../chrome";
 import s from "../site.module.css";
 
 export const config = { unstable_runtimeJS: false };
@@ -69,7 +69,7 @@ export default function Pricing() {
                 </div>
               </div>
             </Example>
-            <div className={s.planCta}><Pill href="/sample-audit" tone="navy" size="block">Get a free sample audit</Pill></div>
+            <div className={s.planCta}><Pill href={sampleAuditLink()} tone="navy" size="block">Get a free sample audit</Pill></div>
           </section>
           <section className={`${s.plan} ${s.planDark}`} aria-labelledby="plan-protect" {...scope("protect")}>
             <p className={s.planTags}><Chip tone="premium">For ongoing protection</Chip><ComingSoon feature="protect" onNavy /></p>

@@ -2,10 +2,12 @@ import { NextResponse, type NextRequest } from "next/server";
 import { verifyPortalIdToken } from "portal/verify";
 import { refreshTokens, type CognitoTokens } from "./auth/cognito";
 import { ID_COOKIE, ACCESS_COOKIE, REFRESH_COOKIE, sessionCookieOptions } from "./auth/cookies";
-import { isApiPath, unsignedRedirect } from "./auth/gate";
+import { isApiPath, isPublicPath, unsignedRedirect } from "./auth/gate";
 
 export async function middleware(request: NextRequest): Promise<NextResponse> {
   const pathname = request.nextUrl.pathname;
+  // Before anything touches a cookie: a public request passes through with its cookies as they came.
+  if (isPublicPath(pathname)) return NextResponse.next();
   const idToken = request.cookies.get(ID_COOKIE)?.value ?? null;
   const refresh = request.cookies.get(REFRESH_COOKIE)?.value ?? null;
   const verified = idToken === null ? null : await verifyPortalIdToken(idToken);

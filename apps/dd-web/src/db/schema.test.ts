@@ -149,7 +149,7 @@ describe("database", () => {
       "ChargeLine", "ElementValue", "Invoice",
       "ContractTerm", "ContractVersion", "Contract", "Biller", "Document",
       "CaseLine", "Case", "Submission", "LedgerEntry", "FeeInvoice", "AuditEvent", "PortalUpload", "PortalUser",
-      "CustomerConfigVersion", "FirmProfileVersion", "Customer"`);
+      "SampleFile", "SampleSubmission", "CustomerConfigVersion", "FirmProfileVersion", "Customer"`);
   });
 
   it("gives dd_app no update, delete, or truncate on the append-only tables", async () => {

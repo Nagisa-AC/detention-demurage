@@ -59,7 +59,7 @@ describe("contract versions", () => {
       "ChargeLine", "ElementValue", "Invoice",
       "ContractTerm", "ContractVersion", "Contract", "Biller", "Document",
       "CaseLine", "Case", "Submission", "LedgerEntry", "FeeInvoice", "AuditEvent", "PortalUpload", "PortalUser",
-      "CustomerConfigVersion", "FirmProfileVersion", "Customer"`);
+      "SampleFile", "SampleSubmission", "CustomerConfigVersion", "FirmProfileVersion", "Customer"`);
   });
 
   it("creates btree_gist so the overlap check can compare a contract id and a date range", async () => {

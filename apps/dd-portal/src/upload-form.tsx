@@ -245,7 +245,7 @@ export async function errorOf(response: Response): Promise<string> {
 }
 
 /** S3 POST: the signed fields first, the file last. XHR, so the row shows progress while the body is sent. */
-function postToS3(post: { url: string; fields: Record<string, string> }, file: File, progress: (percent: number) => void): Promise<boolean> {
+export function postToS3(post: { url: string; fields: Record<string, string> }, file: File, progress: (percent: number) => void): Promise<boolean> {
   return new Promise((resolve) => {
     const form = new FormData();
     for (const [name, value] of Object.entries(post.fields)) form.append(name, value);

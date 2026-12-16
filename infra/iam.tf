@@ -2,6 +2,8 @@ locals {
   database_url_parameter  = "/dd/worker/database-url"
   anthropic_key_parameter = "/dd/worker/anthropic-api-key"
   bucket_arn              = "arn:aws:s3:::${var.bucket_name}"
+  # The SES domain identity is verified by hand. Terraform only names it, from the sender's domain.
+  sample_audit_ses_identity_arn = "arn:aws:ses:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:identity/${element(split("@", var.sample_audit_from), 1)}"
 }
 
 # Presign PutObject, HeadObject the incoming copy source, and CopyObject onto documents/ and evidence/.
@@ -62,7 +64,7 @@ resource "aws_iam_user_policy" "dd_web" {
   policy = data.aws_iam_policy_document.web.json
 }
 
-# The customer portal streams published reports and takes customer uploads.
+# The customer portal streams published reports, takes customer uploads, and takes public sample audits.
 # Which report a customer may read is decided by the portal_report view, not by this policy.
 # uploads/: the presigned POST needs PutObject. Confirm needs GetObject for HeadObject and a 5-byte range read.
 # Nothing under documents/: the worker downloads the upload, checks it again, and stores those bytes there.
@@ -79,6 +81,72 @@ data "aws_iam_policy_document" "portal" {
     effect    = "Allow"
     actions   = ["s3:PutObject", "s3:GetObject"]
     resources = ["${local.bucket_arn}/uploads/*"]
+  }
+
+  # Public sample audit (E2). The browser posts to samples/incoming/. Finalize checks one version there
+  # (HeadObject, a 5-byte range read of that version) and copies that exact version to samples/kept/.
+  # PutObject on samples/incoming/ is the presigned POST. PutObject on samples/kept/ is the copy's
+  # destination, and only when the copy's source is under samples/incoming/ in this bucket: the portal
+  # cannot copy a customer upload, a report or a document into samples/kept/. GetObjectVersion is the read
+  # of a named version, which the check and the copy source both need. Nothing reads samples/kept/: no
+  # public route can download a submitted file.
+  statement {
+    sid       = "PutIncomingSamples"
+    effect    = "Allow"
+    actions   = ["s3:PutObject"]
+    resources = ["${local.bucket_arn}/samples/incoming/*"]
+  }
+
+  statement {
+    sid       = "KeepCheckedSamples"
+    effect    = "Allow"
+    actions   = ["s3:PutObject"]
+    resources = ["${local.bucket_arn}/samples/kept/*"]
+
+    # The header is "<bucket>/<key>?versionId=<id>". The pattern ends in * for the version id.
+    condition {
+      test     = "StringLike"
+      variable = "s3:x-amz-copy-source"
+      values   = ["${var.bucket_name}/samples/incoming/*"]
+    }
+  }
+
+  # With s3:ListBucket, S3 answers 404 for a key that is not there. Without it the answer is 403, the same
+  # as a policy or credential problem, and finalize could not tell "the file never arrived" from "we cannot
+  # read the bucket". Limited to listing under samples/incoming/.
+  statement {
+    sid       = "TellMissingIncomingSamples"
+    effect    = "Allow"
+    actions   = ["s3:ListBucket"]
+    resources = [local.bucket_arn]
+
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values   = ["samples/incoming/*"]
+    }
+  }
+
+  statement {
+    sid       = "CheckIncomingSamples"
+    effect    = "Allow"
+    actions   = ["s3:GetObject", "s3:GetObjectVersion"]
+    resources = ["${local.bucket_arn}/samples/incoming/*"]
+  }
+
+  # Sample audit emails: the staff notification and, once switched on, the confirmation to the submitter.
+  # Only through the domain identity verified by hand in SES, and only as the one configured sender.
+  statement {
+    sid       = "SendSampleAuditEmail"
+    effect    = "Allow"
+    actions   = ["ses:SendEmail"]
+    resources = [local.sample_audit_ses_identity_arn]
+
+    condition {
+      test     = "StringEquals"
+      variable = "ses:FromAddress"
+      values   = [var.sample_audit_from]
+    }
   }
 }
 

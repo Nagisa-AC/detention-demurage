@@ -80,6 +80,49 @@ resource "aws_s3_bucket_lifecycle_configuration" "documents" {
       noncurrent_days = 1
     }
   }
+
+  # Public sample audit uploads, as the browser posted them. Finalize copies each checked file to
+  # samples/kept/ within minutes, so nothing needs these after a day.
+  rule {
+    id     = "samples-incoming-expire"
+    status = "Enabled"
+
+    filter {
+      prefix = "samples/incoming/"
+    }
+
+    expiration {
+      days = 1
+    }
+
+    noncurrent_version_expiration {
+      noncurrent_days = 1
+    }
+  }
+
+  # The checked copies. Deleted 30 days after the copy was made. On this versioned bucket that adds a
+  # delete marker, and the data itself goes one day later, so a file is gone about 31 days after it was
+  # sent (S3 runs lifecycle once a day). E3 moves a converted prospect's files out of samples/ before
+  # then, so those are kept.
+  # The one-day noncurrent rule cannot remove a checked copy early: nothing is ever signed for this
+  # prefix and the bucket policy refuses any write here that is not a server-side copy, so a kept key
+  # has one version until it expires.
+  rule {
+    id     = "samples-kept-expire"
+    status = "Enabled"
+
+    filter {
+      prefix = "samples/kept/"
+    }
+
+    expiration {
+      days = 30
+    }
+
+    noncurrent_version_expiration {
+      noncurrent_days = 1
+    }
+  }
 }
 
 data "aws_iam_policy_document" "documents_tls" {
@@ -105,13 +148,17 @@ data "aws_iam_policy_document" "documents_tls" {
     }
   }
 
-  # A portal upload must ask for AES256. The presigned POST sends the field; anything without it is denied.
+  # A portal upload or a sample audit file must ask for AES256. The presigned POST sends the field, and so
+  # does the copy to samples/kept/. Anything without it is denied.
   statement {
     sid     = "DenyUploadWithoutAes256"
     effect  = "Deny"
     actions = ["s3:PutObject"]
 
-    resources = ["${local.bucket_arn}/uploads/*"]
+    resources = [
+      "${local.bucket_arn}/uploads/*",
+      "${local.bucket_arn}/samples/*",
+    ]
 
     principals {
       type        = "*"
@@ -122,6 +169,49 @@ data "aws_iam_policy_document" "documents_tls" {
       test     = "StringNotEquals"
       variable = "s3:x-amz-server-side-encryption"
       values   = ["AES256"]
+    }
+  }
+
+  # samples/kept/ holds the exact versions the sample audit check passed. Only a server-side copy may
+  # write there: a plain PUT or a browser POST carries no x-amz-copy-source and is denied, whoever sends it.
+  statement {
+    sid     = "DenyKeptSamplePutWithoutCopySource"
+    effect  = "Deny"
+    actions = ["s3:PutObject"]
+
+    resources = ["${local.bucket_arn}/samples/kept/*"]
+
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+
+    condition {
+      test     = "Null"
+      variable = "s3:x-amz-copy-source"
+      values   = ["true"]
+    }
+  }
+
+  # Kept sample copies are write-once. The portal's CopyObject sends If-None-Match: *, so S3 refuses it
+  # when the key already holds an object. A write without the header is denied here, whoever sends it,
+  # so no copy can put a second version on top of the one a SampleFile row names.
+  statement {
+    sid     = "DenyKeptSamplePutWithoutIfNoneMatch"
+    effect  = "Deny"
+    actions = ["s3:PutObject"]
+
+    resources = ["${local.bucket_arn}/samples/kept/*"]
+
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+
+    condition {
+      test     = "Null"
+      variable = "s3:if-none-match"
+      values   = ["true"]
     }
   }
 

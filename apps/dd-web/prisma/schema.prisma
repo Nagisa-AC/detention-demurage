@@ -48,6 +48,7 @@ model Customer {
   invoiceReissues InvoiceReissue[]
   invoiceUnpaids  InvoiceUnpaid[]
   documentConflicts DocumentConflict[]
+  sampleSubmissions SampleSubmission[]
 
   @@map("Customer")
 }
@@ -1296,4 +1297,58 @@ model DisputeDraftEvent {
   @@index([customerId])
   @@index([invoiceId])
   @@map("DisputeDraftEvent")
+}
+
+/// A public sample audit request (E2). Written only through the sample_* database functions.
+/// `customerId` stays null until E3 converts the submission into a customer.
+model SampleSubmission {
+  id                  String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tokenHash           Bytes     @unique @map("token_hash")
+  email               String
+  contactName         String    @map("contact_name")
+  company             String
+  ipHash              String    @map("ip_hash")
+  status              String    @default("open")
+  statementVersion    String    @map("statement_version")
+  statementAcceptedAt DateTime  @default(now()) @map("statement_accepted_at") @db.Timestamptz(6)
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  finalizedAt         DateTime? @map("finalized_at") @db.Timestamptz(6)
+  finalizeLease       String?   @map("finalize_lease") @db.Uuid
+  finalizeLeasedAt    DateTime? @map("finalize_leased_at") @db.Timestamptz(6)
+  notifyStatus        String    @default("none") @map("notify_status")
+  notifyAttemptedAt   DateTime? @map("notify_attempted_at") @db.Timestamptz(6)
+  confirmStatus       String    @default("none") @map("confirm_status")
+  confirmAttemptedAt  DateTime? @map("confirm_attempted_at") @db.Timestamptz(6)
+  customerId          String?   @map("customer_id") @db.Uuid
+
+  customer Customer?    @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  files    SampleFile[]
+
+  @@index([createdAt])
+  @@index([ipHash, createdAt], map: "SampleSubmission_ip_hash_idx")
+  @@index([email, createdAt], map: "SampleSubmission_email_idx")
+  @@map("SampleSubmission")
+}
+
+/// One file of a sample audit request. A passed file names its checked copy under samples/kept/ and the
+/// exact S3 version that was checked. Read that version, never the latest object at the key.
+model SampleFile {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  submissionId    String    @map("submission_id") @db.Uuid
+  position        Int
+  fileName        String    @map("file_name")
+  declaredSize    Int       @map("declared_size")
+  state           String    @default("open")
+  reason          String?
+  byteSize        Int?      @map("byte_size")
+  incomingVersion String?   @map("incoming_version")
+  storageKey      String?   @map("storage_key")
+  keptVersion     String?   @map("kept_version")
+  signCount       Int       @default(0) @map("sign_count")
+  checkedAt       DateTime? @map("checked_at") @db.Timestamptz(6)
+
+  submission SampleSubmission @relation(fields: [submissionId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([submissionId, position], map: "SampleFile_submission_position_key")
+  @@map("SampleFile")
 }
