@@ -643,6 +643,69 @@ Thank you,`);
       expect(await snapshot()).toEqual(before);
     });
 
+    it("reads one snapshot: a contact change and a new version saved between its queries change nothing it shows", async () => {
+      const w = await world("preview-snapshot", [MIXED]);
+      await check(w);
+      await generate(w);
+      const first = required(await latest(inv(w, 0)));
+
+      // The status is read first. Just before the version query, another session saves a contact and writes
+      // version 2. Without a shared snapshot the preview would pair version 1's status with version 2's text.
+      const statements: string[] = [];
+      let moved = false;
+      const racing: ReviewSql = {
+        query: async (text, values) => {
+          if (!moved && /FROM "DisputeDraftVersion" v\s+JOIN "DisputeCommunication"/.test(text) && text.includes("v.change_summary")) {
+            moved = true;
+            await addContact(w, "disputes@sample-line.example");
+            expect(await generate(w, "contact", w.invoices, owner)).toMatchObject([{ outcome: "created" }]);
+          }
+          statements.push(text.trim().split("\n")[0] ?? "");
+          return sqlOf(app).query(text, values);
+        },
+      };
+      const before = await snapshot();
+      const preview = required(await readDraftPreview(racing, w.customerId, inv(w, 0)));
+      expect(moved).toBe(true);
+      expect(required(await latest(inv(w, 0))).version_number).toBe(2);
+      // Every part is the moment before the change: ready, version 1, one version in the history, no contact on file.
+      expect(previewStatus(preview)).toMatchObject({ label: "Draft ready", current: true });
+      expect(required(preview.state).versionId).toBe(first.id);
+      expect(required(preview.version)).toMatchObject({ id: first.id, number: 1, body: first.body, contact: { others: [] } });
+      expect(preview.history.map((item) => item.number)).toEqual([1]);
+      // The whole read sat inside one read-only transaction, which the database would have ended on any write.
+      expect(statements[0]).toBe("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+      expect(statements.at(-1)).toBe("COMMIT");
+      expect(statements.filter((text) => /^(BEGIN|COMMIT|ROLLBACK)/.test(text))).toHaveLength(2);
+      // Only the other session's one version was added.
+      const after = await snapshot();
+      expect(after.DisputeDraftVersion).toBe((before.DisputeDraftVersion ?? 0) + 1);
+      expect(after.DisputeDraftEvent).toBe((before.DisputeDraftEvent ?? 0) + 1);
+
+      // The next read sees the new state, whole.
+      const next = required(await readDraftPreview(sqlOf(app), w.customerId, inv(w, 0)));
+      expect(required(next.state).versionId).toBe(required(next.version).id);
+      expect(next.history.map((item) => item.number)).toEqual([2, 1]);
+    });
+
+    it("leaves no transaction open when a query fails", async () => {
+      const w = await world("preview-rollback", [MIXED]);
+      await check(w);
+      await generate(w);
+      const statements: string[] = [];
+      const failing: ReviewSql = {
+        query: async (text, values) => {
+          statements.push(text.trim().split("\n")[0] ?? "");
+          if (text.includes(`FROM "DisputeDraftEvent"`) && text.includes("'withdrawn'")) throw new Error("connection lost");
+          return sqlOf(app).query(text, values);
+        },
+      };
+      await expect(readDraftPreview(failing, w.customerId, inv(w, 0))).rejects.toThrow("connection lost");
+      expect(statements.at(-1)).toBe("ROLLBACK");
+      // The connection is usable and outside a transaction again.
+      expect(required(await readDraftPreview(sqlOf(app), w.customerId, inv(w, 0))).version).not.toBeNull();
+    });
+
     it("never reads another customer's draft, and shows an invoice with nothing to dispute as having no draft", async () => {
       const w = await world("preview-own", [MIXED, { ...EARLIER, number: "EXL-NONE" }]);
       const other = await world("preview-other", [MIXED]);

@@ -2,8 +2,8 @@ import { draftStates, DRAFT_WRITER, type DraftState, type DraftWriter } from "./
 import type { ReviewSql } from "./review-data";
 
 /**
- * Reads one invoice's stored dispute email draft for the staff preview (D1c). SELECTs only: opening or
- * refreshing the preview never writes a draft or an event.
+ * Reads one invoice's stored dispute email draft for the staff preview (D1c). SELECTs only, in one read-only
+ * snapshot: opening or refreshing the preview never writes a draft or an event.
  *
  * Everything shown about the draft comes from the stored version's own columns and child rows, never from
  * the invoice, findings, contract or contact as they are now. Only the status line is read live
@@ -139,8 +139,25 @@ type VersionRow = {
   amount_reason: string | null;
 };
 
+/**
+ * The whole preview is read in one REPEATABLE READ READ ONLY transaction, so the status, the version, its
+ * child rows, the history and the left-out findings all describe the same moment, whatever is saved
+ * meanwhile. READ ONLY also makes the database refuse any write from this path.
+ */
 export async function readDraftPreview(sql: ReviewSql, customerId: string, invoiceId: string, writer: DraftWriter = DRAFT_WRITER): Promise<DraftPreview | null> {
   if (!UUID.test(customerId) || !UUID.test(invoiceId)) return null;
+  await sql.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+  try {
+    const preview = await readSnapshot(sql, customerId, invoiceId, writer);
+    await sql.query("COMMIT");
+    return preview;
+  } catch (error) {
+    await sql.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  }
+}
+
+async function readSnapshot(sql: ReviewSql, customerId: string, invoiceId: string, writer: DraftWriter): Promise<DraftPreview | null> {
   const invoice = await sql.query<{ invoice_number: string }>(`SELECT invoice_number FROM "Invoice" WHERE id = $2 AND customer_id = $1`, [customerId, invoiceId]);
   const found = invoice.rows[0];
   if (found === undefined) return null;

@@ -261,7 +261,10 @@ links to it ("Dispute email", beside "Open invoice"), and so does every invoice 
 which now also lists ready drafts. Staff only: it sits under the signed-in staff app like the other customer
 pages. The portal has no route to it.
 
-**It only reads.** The page runs SELECTs and nothing else (`apps/dd-web/src/dispute-draft-preview.ts`). Opening
+**It only reads, from one snapshot.** The page runs SELECTs and nothing else
+(`apps/dd-web/src/dispute-draft-preview.ts`), all inside one `REPEATABLE READ READ ONLY` transaction, so the
+status, the version, its findings and the left-out findings describe the same moment even when a contact or a
+finding changes while the page loads, and the database itself refuses a write from this path. Opening
 or refreshing it never writes a draft or an event. It has no form and no button. Staff cannot edit, approve or
 send from it. To write a draft again, staff use the Dispute drafts page.
 
@@ -276,8 +279,12 @@ recipient, where the contact came from and any uncertainty (several addresses, i
 file that disagree or have a limited scope); each finding with its own amount; the requested adjustment and
 the original calculated total, kept apart and never added up from the findings; evidence under each finding;
 suggested attachments, with the authorization shown as required and not stored; the deadline as the invoice
-states it, or unknown or conflicting; findings left out and why; and the history: every version with why it
+states it, or unknown or conflicting; findings the latest checks leave out and why (these are from the latest
+checks, not necessarily the draft shown); and the history: every version with why it
 was written and what replaced it, withdrawals and failed attempts.
+
+**Evidence is a reference.** Evidence lines identify the records used when the draft was written. Linked
+records and the invoice identifiers shown beside them may reflect later changes; the page says so.
 
 **Not in D1c.** Earlier versions are listed with their reasons; only the latest version's full text is shown.
 

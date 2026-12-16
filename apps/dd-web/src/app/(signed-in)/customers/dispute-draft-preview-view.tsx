@@ -52,8 +52,8 @@ const TRIGGERS: Readonly<Record<string, string>> = {
 };
 
 const ROLES: Readonly<Record<string, string>> = {
-  whole_invoice: "Concerns the whole invoice. Not added to a total.",
-  counted: "Counted once in the total.",
+  whole_invoice: "Concerns the whole invoice. It requests no separate adjustment amount.",
+  counted: "Included in the overlap-adjusted calculation.",
   manual_not_combined: "Manual finding. Not combined with the others.",
 };
 
@@ -207,6 +207,10 @@ function Draft({ customerId, version, current }: { customerId: string; version: 
               );
             })}
           </ul>
+          <p className={`${styles.text} ${styles.mute}`}>
+            Evidence references identify the records used when the draft was written. Linked records and the invoice identifiers shown here may reflect
+            later changes.
+          </p>
         </ListPanel>
       </div>
       <div className={styles.stack}>
@@ -324,7 +328,8 @@ export function DisputeDraftPreviewView({ customerName, preview }: { customerNam
       )}
       {version === null ? null : <Draft customerId={customerId} version={version} current={status.current} />}
       {preview.excluded.length === 0 ? null : (
-        <ListPanel title="Findings left out" side={`${preview.excluded.length}`} className={styles.below}>
+        <ListPanel title="Findings left out (latest checks)" side={`${preview.excluded.length}`} className={styles.below}>
+          <p className={`${styles.text} ${styles.mute}`}>These are from the latest checks. They are not necessarily the findings left out of the draft shown above.</p>
           <ul className={styles.rows}>
             {preview.excluded.map((item) => (
               <li key={item.findingId}>

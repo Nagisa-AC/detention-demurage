@@ -111,7 +111,9 @@ describe("Dispute email preview", () => {
     // R5 is named by what it found. The page never calls the charges a duplicate.
     expect(text).toContain("2. R5 · Overlapping dates · USD 250.00");
     expect(text).not.toMatch(/duplicate/i);
-    expect(text).toContain("Approved when the draft was written. Counted once in the total.");
+    expect(text).toContain("Approved when the draft was written. Included in the overlap-adjusted calculation.");
+    expect(text).not.toContain("Counted once in the total");
+    expect(text).toContain("Evidence references identify the records used when the draft was written. Linked records and the invoice identifiers shown here may reflect later changes.");
     expect(text).toContain("Requested adjustment USD 500.00");
     expect(text).toContain("Original calculated total USD 500.00");
     expect(text).toContain("Finding amounts can cover the same dollars, so they are not added together.");
@@ -186,6 +188,9 @@ describe("Dispute email preview", () => {
 
     const partial = textOf(render(preview({ version: version({ originalTotalState: "excludes_manual", requestedAmount: null, amountState: "not_established", amountReason: "whole_invoice_only" }) })));
     expect(partial).toContain("Original calculated total USD 500.00. This leaves out manual findings; it is not the complete total.");
+    const whole = textOf(render(preview({ version: version({ findings: [{ findingId: "f-1", findingStatusId: "s-1", position: 1, rule: "R1", status: "validated", amount: "1000.00", currency: "USD", role: "whole_invoice" }], evidence: [] }) })));
+    expect(whole).toContain("Validated when the draft was written. Concerns the whole invoice. It requests no separate adjustment amount.");
+    expect(whole).not.toContain("Not added to a total");
     expect(partial).toContain("No amount is requested. A finding concerns the whole invoice, so the email asks for a review and names no amount.");
   });
 
@@ -251,7 +256,8 @@ describe("Dispute email preview", () => {
     expect(text).toMatch(/Version 1 written Dec 15.*, by the reconcile command First draft for this invoice\. Replaced by version 2: Findings were added\./);
     expect(text).toMatch(/Generation failed Dec 15.* The draft was refused when it was saved\. The requested amount is above the checks' figure\./);
     expect(text.indexOf("Withdrawn Dec 16")).toBeLessThan(text.indexOf("Version 2 written"));
-    expect(text).toContain("Findings left out 3");
+    expect(text).toContain("Findings left out (latest checks) 3");
+    expect(text).toContain("These are from the latest checks. They are not necessarily the findings left out of the draft shown above.");
     expect(text).toContain("Open finding Already sent.");
     expect(text).toContain("Open finding Its status is dropped.");
     expect(text).toContain("Open finding Approved, but the approval is not current.");
