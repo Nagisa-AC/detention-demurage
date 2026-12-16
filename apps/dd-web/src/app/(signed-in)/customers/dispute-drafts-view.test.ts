@@ -56,7 +56,11 @@ describe("Dispute drafts list", () => {
     expect(html).toContain("1 draft is ready · 2 need attention");
     expect(html).toContain("Generate missing drafts");
     expect(html).toContain('aria-label="Generate now: invoice EXL-1"');
-    expect(html).not.toContain("EXL-2");
+    // D1c: a ready draft is listed under "Ready drafts" as a link to its preview, with no form of its own.
+    expect(html.match(/EXL-2/g)).toHaveLength(2);
+    expect(html).toContain('href="/customers/c-1/dispute-drafts/inv-2" aria-label="Dispute email for invoice EXL-2">EXL-2</a>');
+    expect(html).toContain('href="/customers/c-1/dispute-drafts/inv-1"');
+    expect(html).not.toContain('value="inv-2"');
     expect(html).toContain("Nothing is sent from this page.");
     expect(html.match(/name="invoiceId"/g)).toHaveLength(1);
 

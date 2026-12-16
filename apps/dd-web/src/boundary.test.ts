@@ -42,6 +42,7 @@ describe("dd-web boundary", () => {
       "(signed-in)/containers/resolve/page.tsx",
       "(signed-in)/customers/[customerId]/contracts/page.tsx",
       "(signed-in)/customers/[customerId]/dispute-contacts/page.tsx",
+      "(signed-in)/customers/[customerId]/dispute-drafts/[invoiceId]/page.tsx",
       "(signed-in)/customers/[customerId]/dispute-drafts/page.tsx",
       "(signed-in)/customers/[customerId]/findings/[findingId]/page.tsx",
       "(signed-in)/customers/[customerId]/page.tsx",

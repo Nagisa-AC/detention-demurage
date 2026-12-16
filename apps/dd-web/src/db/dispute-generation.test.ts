@@ -6,7 +6,9 @@ import { fileURLToPath } from "node:url";
 import { DISPUTE_TEMPLATE_VERSION, ELEMENT_KEYS, type ElementKey } from "dd-core";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { previewStatus } from "../app/(signed-in)/customers/dispute-draft-preview-view";
 import { draftRow } from "../app/(signed-in)/customers/dispute-drafts-view";
+import { readDraftPreview } from "../dispute-draft-preview";
 import { DISPUTE_BATCH, DRAFT_WRITER, draftCandidates, draftStates, generateDisputeDrafts, type DraftResult, type DraftTrigger, type DraftWriter } from "../dispute-drafts";
 import { reconcileDisputeDrafts } from "../dispute-drafts-command";
 import { addDisputeContact } from "../dispute-contacts";
@@ -536,6 +538,189 @@ Thank you,`);
       expect(await draftCandidates(sqlOf(app), w.customerId)).toEqual(w.invoices);
       expect(await draftStates(sqlOf(app), randomUUID())).toEqual([]);
       expect(await snapshot()).toEqual(before);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  describe("the staff preview (D1c)", () => {
+    it("shows the stored draft exactly as written, with its findings, amounts, evidence and attachments, and writes nothing", async () => {
+      const w = await world("preview", [MIXED]);
+      await check(w);
+      await generate(w);
+      const stored = required(await latest(inv(w, 0)));
+      const before = await snapshot();
+
+      const preview = required(await readDraftPreview(sqlOf(app), w.customerId, inv(w, 0)));
+      const version = required(preview.version);
+      expect(preview.invoiceNumber).toBe("EXL-1");
+      expect(previewStatus(preview)).toMatchObject({ label: "Draft ready", current: true });
+      expect(version).toMatchObject({
+        id: stored.id,
+        number: 1,
+        subject: stored.subject,
+        body: stored.body,
+        templateVersion: DISPUTE_TEMPLATE_VERSION,
+        trigger: "publish",
+        originalTotal: "1000.00",
+        originalTotalState: "complete",
+        requestedAmount: "400.00",
+        currency: "USD",
+        amountState: "established",
+        authorizationRequired: true,
+      });
+      expect(version.findings.map((f) => [f.position, f.rule, f.amount, f.currency, f.role, f.status])).toEqual([
+        [1, "R1", "1000.00", "USD", "whole_invoice", "validated"],
+        [2, "R3", "400.00", "USD", "counted", "validated"],
+      ]);
+      // The fixture invoice's contact text ("seen") is instructions with no address: no recipient is selected,
+      // and the draft says a person must confirm it.
+      expect(version.contact).toMatchObject({
+        channel: "unknown",
+        recipientEmail: null,
+        portalUrl: null,
+        source: "none",
+        chosen: null,
+        invoiceContact: "instructions",
+        invoiceInstructions: "seen",
+        needsConfirmation: true,
+        notes: ["invoice_contact_instructions"],
+      });
+      expect(version.deadline).toMatchObject({ state: "printed", text: "seen" });
+      // Evidence belongs to the draft's own findings; only the disputed invoice is a suggested attachment.
+      expect(version.evidence.length).toBeGreaterThan(0);
+      const ids = version.findings.map((f) => f.findingStatusId);
+      expect(version.evidence.every((item) => ids.includes(item.findingStatusId))).toBe(true);
+      expect(version.evidence.some((item) => item.kind === "contract_term")).toBe(true);
+      expect(version.attachments.map((item) => [item.role, item.suggested, item.invoiceNumber])).toEqual([["invoice", true, "EXL-1"]]);
+      expect(preview.history.map((item) => [item.number, item.summary])).toEqual([[1, "First draft for this invoice."]]);
+      expect(preview.events).toEqual([]);
+
+      // Opening it again changes nothing, in any table.
+      await readDraftPreview(sqlOf(app), w.customerId, inv(w, 0));
+      expect(await snapshot()).toEqual(before);
+    });
+
+    it("shows a draft as out of date the moment its inputs move, keeps what it said, and lists why each version was replaced or withdrawn", async () => {
+      const w = await world("preview-stale", [MIXED]);
+      const found = await check(w);
+      await generate(w);
+      await addContact(w, "disputes@sample-line.example");
+
+      // Not written again yet: the status is live, and the draft is still version 1, which knew no contact on file.
+      const stale = required(await readDraftPreview(sqlOf(app), w.customerId, inv(w, 0)));
+      expect(previewStatus(stale)).toMatchObject({ label: "Out of date", current: false });
+      expect(required(stale.version)).toMatchObject({ number: 1, contact: { channel: "unknown", recipientEmail: null, others: [] } });
+
+      await generate(w, "contact");
+      const fresh = required(await readDraftPreview(sqlOf(app), w.customerId, inv(w, 0)));
+      expect(previewStatus(fresh)).toMatchObject({ label: "Draft ready", current: true });
+      expect(required(fresh.version)).toMatchObject({
+        number: 2,
+        trigger: "contact",
+        // The invoice gives its own instructions, so the contact on file is kept as a candidate, not the recipient.
+        contact: {
+          channel: "unknown",
+          recipientEmail: null,
+          source: "none",
+          chosen: null,
+          needsConfirmation: true,
+          others: [{ channel: "email", destination: "disputes@sample-line.example", scope: "all_invoices", verifiedBy: "Ada", sourceRef: "Carrier website, disputes page" }],
+        },
+      });
+      expect(fresh.history.map((item) => [item.number, item.summary])).toEqual([
+        [2, "Dispute contact changed."],
+        [1, "First draft for this invoice."],
+      ]);
+
+      for (const finding of found) await drop(w, finding.status_id);
+      await generate(w, "finding_status");
+      const before = await snapshot();
+      const gone = required(await readDraftPreview(sqlOf(app), w.customerId, inv(w, 0)));
+      expect(previewStatus(gone)).toMatchObject({ label: "Withdrawn", current: false });
+      // The withdrawn draft is still shown, unchanged, for the record.
+      expect(required(gone.version)).toMatchObject({ number: 2, body: required(fresh.version).body });
+      expect(gone.events.map((event) => [event.outcome, event.reason])).toEqual([["withdrawn", "no_eligible_findings"]]);
+      expect(await snapshot()).toEqual(before);
+    });
+
+    it("reads one snapshot: a contact change and a new version saved between its queries change nothing it shows", async () => {
+      const w = await world("preview-snapshot", [MIXED]);
+      await check(w);
+      await generate(w);
+      const first = required(await latest(inv(w, 0)));
+
+      // The status is read first. Just before the version query, another session saves a contact and writes
+      // version 2. Without a shared snapshot the preview would pair version 1's status with version 2's text.
+      const statements: string[] = [];
+      let moved = false;
+      const racing: ReviewSql = {
+        query: async (text, values) => {
+          if (!moved && /FROM "DisputeDraftVersion" v\s+JOIN "DisputeCommunication"/.test(text) && text.includes("v.change_summary")) {
+            moved = true;
+            await addContact(w, "disputes@sample-line.example");
+            expect(await generate(w, "contact", w.invoices, owner)).toMatchObject([{ outcome: "created" }]);
+          }
+          statements.push(text.trim().split("\n")[0] ?? "");
+          return sqlOf(app).query(text, values);
+        },
+      };
+      const before = await snapshot();
+      const preview = required(await readDraftPreview(racing, w.customerId, inv(w, 0)));
+      expect(moved).toBe(true);
+      expect(required(await latest(inv(w, 0))).version_number).toBe(2);
+      // Every part is the moment before the change: ready, version 1, one version in the history, no contact on file.
+      expect(previewStatus(preview)).toMatchObject({ label: "Draft ready", current: true });
+      expect(required(preview.state).versionId).toBe(first.id);
+      expect(required(preview.version)).toMatchObject({ id: first.id, number: 1, body: first.body, contact: { others: [] } });
+      expect(preview.history.map((item) => item.number)).toEqual([1]);
+      // The whole read sat inside one read-only transaction, which the database would have ended on any write.
+      expect(statements[0]).toBe("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+      expect(statements.at(-1)).toBe("COMMIT");
+      expect(statements.filter((text) => /^(BEGIN|COMMIT|ROLLBACK)/.test(text))).toHaveLength(2);
+      // Only the other session's one version was added.
+      const after = await snapshot();
+      expect(after.DisputeDraftVersion).toBe((before.DisputeDraftVersion ?? 0) + 1);
+      expect(after.DisputeDraftEvent).toBe((before.DisputeDraftEvent ?? 0) + 1);
+
+      // The next read sees the new state, whole.
+      const next = required(await readDraftPreview(sqlOf(app), w.customerId, inv(w, 0)));
+      expect(required(next.state).versionId).toBe(required(next.version).id);
+      expect(next.history.map((item) => item.number)).toEqual([2, 1]);
+    });
+
+    it("leaves no transaction open when a query fails", async () => {
+      const w = await world("preview-rollback", [MIXED]);
+      await check(w);
+      await generate(w);
+      const statements: string[] = [];
+      const failing: ReviewSql = {
+        query: async (text, values) => {
+          statements.push(text.trim().split("\n")[0] ?? "");
+          if (text.includes(`FROM "DisputeDraftEvent"`) && text.includes("'withdrawn'")) throw new Error("connection lost");
+          return sqlOf(app).query(text, values);
+        },
+      };
+      await expect(readDraftPreview(failing, w.customerId, inv(w, 0))).rejects.toThrow("connection lost");
+      expect(statements.at(-1)).toBe("ROLLBACK");
+      // The connection is usable and outside a transaction again.
+      expect(required(await readDraftPreview(sqlOf(app), w.customerId, inv(w, 0))).version).not.toBeNull();
+    });
+
+    it("never reads another customer's draft, and shows an invoice with nothing to dispute as having no draft", async () => {
+      const w = await world("preview-own", [MIXED, { ...EARLIER, number: "EXL-NONE" }]);
+      const other = await world("preview-other", [MIXED]);
+      await check(w);
+      await check(other);
+      await generate(w);
+      await generate(other);
+      expect(await readDraftPreview(sqlOf(app), other.customerId, inv(w, 0))).toBeNull();
+      expect(await readDraftPreview(sqlOf(app), w.customerId, inv(other, 0))).toBeNull();
+      expect(await readDraftPreview(sqlOf(app), w.customerId, randomUUID())).toBeNull();
+      expect(await readDraftPreview(sqlOf(app), w.customerId, "not-an-id")).toBeNull();
+
+      const none = required(await readDraftPreview(sqlOf(app), w.customerId, inv(w, 1)));
+      expect(none).toMatchObject({ invoiceNumber: "EXL-NONE", state: null, version: null, history: [], events: [] });
+      expect(previewStatus(none)).toMatchObject({ label: "No draft", current: false });
     });
   });
 
