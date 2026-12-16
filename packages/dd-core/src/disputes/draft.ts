@@ -225,9 +225,9 @@ function build(input: DisputeDraftInput): DisputeDraftPayload {
       currency: invoice.currency,
       left_out: header.leftOut,
       customer_name: customer,
-      // The signed authorization goes with every email. The attachment table can only hold an invoice's
-      // own document today, so it is recorded here until D3 supplies the file.
-      authorization: { suggested: true, reason: "authorization_on_file", document: null },
+      // The wording says an authorization exists and is attached. Nothing here checks either, so the draft
+      // only marks that one is required before it can be submitted. No document is recorded as present.
+      authorization: { required_before_submission: true, document: null },
     },
     findings: ordered.map((finding, index) => ({
       finding_status_id: finding.findingStatusId,

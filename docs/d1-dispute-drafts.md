@@ -106,14 +106,29 @@ separate legal-name field today). If it is blank the draft fails with `facts_una
 written. The element phrase for `billed_party_basis` says "the billed party", which that line has just
 defined, so the phrase table holds no customer data.
 
-**The authorization attachment.** `DisputeDraftAttachment` can only hold an invoice's own stored document:
-its role check allows `invoice` and `related_invoice` only, and `source_invoice_id`, `document_id` and
-`document_sha256` are required and tied to `Invoice` and `Document`. An `authorization` entry with no document
-is refused (a test shows the refusal). Until D3 supplies the file, each draft records it in its stored facts:
-`facts.authorization = { suggested: true, reason: "authorization_on_file", document: null }`. To hold it as a
-real attachment row the table needs: `authorization` allowed in the role check with reason
-`authorization_on_file`, `source_invoice_id` no longer required for that role, and either a nullable
-`document_id` / `document_sha256` for that role or a stored authorization document to point at.
+**The authorization is required, not recorded as present.** The wording says an authorization exists and is
+attached. D1 checks neither, so each draft stores only a marker in its facts:
+`facts.authorization = { required_before_submission: true, document: null }`. Nothing represents a missing
+document as an attachment: `DisputeDraftAttachment` holds an invoice's own stored document only (roles
+`invoice` and `related_invoice`), and the store function refuses an `authorization` entry (a test shows the
+refusal). There is no schema change for this in D1.
+
+### What D3 must verify before any draft becomes sendable
+
+The fixed wording asserts each of these. Internal drafts may be generated before they exist; no draft can
+become sendable until all of them are met.
+
+1. **A valid signed standing authorization exists for this customer**: stored, scoped, and not revoked. This
+   is separate from approval of the individual dispute, which never stands in for it.
+2. **The invoice is actually billed to this customer.** The email calls the customer "the billed party for
+   this invoice".
+3. **The authorization document is actually attached** whenever the wording says it is.
+4. **The customer's legal name is verified.** Today the name comes from `Customer.display_name`, which is not
+   a verified legal name.
+5. **Template downgrade protection at the database level.** Today it is checked by the generator only (see
+   "The deploy race" above).
+
+Legal name and authorization storage come with onboarding.
 
 **Example: one R3 finding, day 1 counting.**
 

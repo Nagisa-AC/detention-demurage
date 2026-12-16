@@ -320,7 +320,10 @@ Thank you,`);
       const version = required(await latest(inv(w, 0)));
       expect(version.body).toContain("Tidemark writes on behalf of Harbor Home Goods, the billed party for this invoice, who has authorized us to handle this review. The authorization is attached.");
       const facts = await owner.query<{ facts: { authorization: unknown } }>(`SELECT facts FROM "DisputeDraftVersion" WHERE id = $1`, [version.id]);
-      expect(facts.rows[0]?.facts.authorization).toEqual({ suggested: true, reason: "authorization_on_file", document: null });
+      // Required before submission, not present: no document, and no attachment row stands in for one.
+      expect(facts.rows[0]?.facts.authorization).toEqual({ required_before_submission: true, document: null });
+      const roles = await owner.query<{ role: string }>(`SELECT role FROM "DisputeDraftAttachment" WHERE version_id = $1`, [version.id]);
+      expect(roles.rows).toEqual([{ role: "invoice" }]);
     });
 
     it("refuses an authorization attachment with no document: the attachment table holds an invoice's own document only", async () => {
@@ -328,7 +331,7 @@ Thank you,`);
       await check(w);
       const withEntry = intercept(app, async (values) => {
         const payload = JSON.parse(String(values[3])) as { attachments: Record<string, unknown>[] };
-        payload.attachments.push({ role: "authorization", suggested: true, reason: "authorization_on_file", finding_status_ids: payload.attachments[0]?.finding_status_ids });
+        payload.attachments.push({ role: "authorization", suggested: true, reason: "authorization", finding_status_ids: payload.attachments[0]?.finding_status_ids });
         values[3] = JSON.stringify(payload);
       });
       const done = await generateDisputeDrafts(withEntry, { customerId: w.customerId, invoiceIds: w.invoices, trigger: "publish", actor: "system" });

@@ -545,7 +545,11 @@ describe("dispute email wording", () => {
       "",
       "Tidemark writes on behalf of Harbor Home Goods, the billed party for this invoice, who has authorized us to handle this review. The authorization is attached.",
     ]);
-    expect(payload.facts).toMatchObject({ customer_name: "Harbor Home Goods", authorization: { suggested: true, reason: "authorization_on_file", document: null } });
+    // The authorization is marked as required before submission. Nothing says one is on file or attached.
+    expect(payload.facts.customer_name).toBe("Harbor Home Goods");
+    expect(payload.facts.authorization).toEqual({ required_before_submission: true, document: null });
+    expect(JSON.stringify(payload.facts)).not.toMatch(/on_file|suggested/);
+    expect(payload.attachments.every((item) => item.role === "invoice" || item.role === "related_invoice")).toBe(true);
     // The attachment list holds stored documents only. The authorization has no file until D3.
     expect(payload.attachments.map((item) => item.role)).not.toContain("authorization");
     for (const customerName of [null, "", "  \n "]) {
