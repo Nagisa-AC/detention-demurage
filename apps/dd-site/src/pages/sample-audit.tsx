@@ -1,14 +1,17 @@
-import { StatusPill } from "ui";
-import { featureHref } from "../../features";
-import { Eye, SitePage } from "../chrome";
+import { features } from "../../features";
+import { siteConfig } from "../config";
+import { ComingSoon, Eye, Pill, SitePage, sampleAuditLink, scope } from "../chrome";
 import s from "../site.module.css";
 
 export const config = { unstable_runtimeJS: false };
 
-/** The drawn files. The upload is a placeholder: see `features.sampleAudit`. */
-const files = ["SL-88213.pdf", "SL-88240.pdf", "CB-55102.pdf", "NB-30911.pdf", "SL-88301.pdf", "SL-88377.pdf"];
-
+/**
+ * The offer. The upload itself is a page on the customer portal (PORTAL_URL + /sample-audit): once
+ * `features.sampleAudit` is on, the one button here goes there. Until then this page shows the offer with
+ * a Coming soon badge and the early-access link. Nothing is uploaded to this site.
+ */
 export default function SampleAudit() {
+  const on = features.sampleAudit.on;
   return (
     <SitePage path="/sample-audit">
       <section className={s.saHero}>
@@ -16,33 +19,20 @@ export default function SampleAudit() {
         <h1 className={`${s.pageTitle} ${s.t56}`} style={{ marginTop: 14 }}>Send us 5–10 invoices. We’ll show you what you overpaid.</h1>
         <p style={{ color: "var(--site-on-navy)", fontSize: 18, marginTop: 14 }}>A person reviews every one. Results in 3 business days.</p>
       </section>
-      <form className={s.formCard} action={featureHref("sampleAudit")} method="get" aria-label="Free sample audit">
-        <div className={s.drop}>
-          <h2 className={s.serif} style={{ fontSize: 22, fontWeight: 400 }}>Drop demurrage and detention invoices here</h2>
-          <p className={s.sub} style={{ marginTop: 6 }}>
-            PDFs, any carrier · or <input id="invoices" type="file" accept="application/pdf" multiple className={s.skip} /><label htmlFor="invoices" className={s.choose}>choose files</label>
-          </p>
-        </div>
-        <ul className={s.files} aria-label="Files">
-          {files.map((file) => (
-            <li key={file}><span>PDF</span><span>{file}</span><StatusPill tone="good">Ready</StatusPill></li>
-          ))}
-        </ul>
-        <div className={s.fields}>
-          <div>
-            <label className={s.label} htmlFor="email">Work email</label>
-            <input className={s.input} id="email" type="email" autoComplete="email" placeholder="dana@harborhome.com" />
-          </div>
-          <div>
-            <label className={s.label} htmlFor="company">Company</label>
-            <input className={s.input} id="company" autoComplete="organization" placeholder="Harbor Home Goods" />
-          </div>
-        </div>
+      <div className={s.formCard} {...scope("sampleAudit")}>
+        <h2 className={s.serif} style={{ fontSize: 22, fontWeight: 400 }}>
+          Send demurrage and detention invoices<ComingSoon feature="sampleAudit" />
+        </h2>
+        <p className={s.ink2} style={{ marginTop: 8 }}>PDFs, any carrier. Fewer than five is fine. The 3 business days start when we have enough documents to review.</p>
         <div className={s.formFoot}>
           <p className={s.sub}>We keep these files 30 days unless you become a customer.</p>
-          <button type="submit" className={`${s.pill} ${s.navy}`}>Send 6 invoices for review</button>
+          {on ? (
+            <Pill href={sampleAuditLink()} tone="navy" size="tall">Send your invoices</Pill>
+          ) : (
+            <Pill href={siteConfig().bookCallUrl} tone="navy" size="tall">Get early access</Pill>
+          )}
         </div>
-      </form>
+      </div>
     </SitePage>
   );
 }

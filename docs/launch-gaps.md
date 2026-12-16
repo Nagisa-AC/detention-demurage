@@ -215,5 +215,6 @@ These are what a reviewer should be able to check in each PR, each with a test u
 - **Automated carrier delivery**: a carrier-facing letter or package sent from the app (workstream 22; Dispute package 59 and Cases 58 are After attorney).
 - **Check-before-pay pricing** (22). The PDF says it is still open. "Dispute before paying" is also advice on whether to pay a bill, which is worth a legal read when it is built.
 - **Sample-audit automation** (6, 7, 51): terms for a prospect's files, the 30-day deletion promise, and whether the result shows amounts.
+- **Sample-audit row purge** (follow-up to E2): the public upload keeps submission details (contact, company, file names) in `SampleSubmission` and `SampleFile`. The promise is 12 months. Nothing deletes those rows yet. Build the purge before the first submission is 12 months old. The PDFs themselves are deleted by the bucket's lifecycle rules.
 - **The cost report** (24): most of its drawn numbers come from Protect (Later). Decide what a version without Protect shows, or move it to Later.
 - **The forwarding inbox** (13, 21): the domain for customer addresses (`harbor@in.tidemark.example` in the design) and inbound email handling.

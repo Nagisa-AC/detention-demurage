@@ -1,7 +1,7 @@
 import Head from "next/head";
 import type { ReactNode } from "react";
 import { Eyebrow, Logo } from "ui";
-import { features, type FeatureId } from "../features";
+import { features, sampleAuditHref, type FeatureId } from "../features";
 import { siteConfig } from "./config";
 import { organizationJsonLd, routeFor, type RoutePath } from "./seo";
 import s from "./site.module.css";
@@ -72,7 +72,7 @@ function SiteHeader({ current }: { current: RoutePath }) {
         {links}
       </nav>
       <a className={s.signIn} href={portalUrl}>Sign in</a>
-      <a className={s.headerCta} href="/sample-audit">Free sample audit</a>
+      <a className={s.headerCta} href={sampleAuditHref(portalUrl)}>Free sample audit</a>
       <details className={s.menu}>
         <summary>Menu</summary>
         <nav aria-label="Main, small screens">
@@ -119,6 +119,11 @@ export function Hero({ eyebrow, title, lede, dark }: { eyebrow: string; title: s
       <p className={s.heroLede}>{lede}</p>
     </section>
   );
+}
+
+/** Where a "Free sample audit" button goes: the portal's upload page once the feature is on. */
+export function sampleAuditLink(): string {
+  return sampleAuditHref(siteConfig().portalUrl);
 }
 
 /**

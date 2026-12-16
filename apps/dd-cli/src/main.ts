@@ -6,6 +6,7 @@ import { runReport } from "./report-command.js";
 import { runReread } from "./reread-command.js";
 import { runReview } from "./review-command.js";
 import { runRulesCommand } from "./rules-command.js";
+import { runSamples } from "./samples-command.js";
 
 const command = process.argv[2];
 const argv = process.argv.slice(3);
@@ -25,8 +26,10 @@ if (command === "ingest") {
   process.exitCode = await runReread({ ...io, stdin: process.stdin });
 } else if (command === "portal-user") {
   process.exitCode = await runPortalUser(io);
+} else if (command === "samples") {
+  process.exitCode = await runSamples(io);
 } else {
-  process.stderr.write("Usage: dd ingest | extract | review | rules | report <customer> --run <id> | reread --dry-run | portal-user add --customer <id> --email <email>\n");
+  process.stderr.write("Usage: dd ingest | extract | review | rules | report <customer> --run <id> | reread --dry-run | portal-user add --customer <id> --email <email> | samples [notify <id>]\n");
   process.exitCode = 1;
 }
 

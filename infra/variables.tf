@@ -65,3 +65,13 @@ variable "portal_host" {
     error_message = "portal_host must be a lowercase hostname, with no scheme and no wildcard."
   }
 }
+
+variable "sample_audit_from" {
+  type        = string
+  description = "The one address sample audit emails are sent from, such as audits@example.com. Its domain must be a verified SES domain identity in us-east-2 (verified by hand, not by Terraform). dd-portal may send only as this address. No display name."
+
+  validation {
+    condition     = can(regex("^[^@[:space:]]+@[a-z0-9.-]+\\.[a-z]{2,}$", var.sample_audit_from))
+    error_message = "sample_audit_from must be one email address with a lowercase domain."
+  }
+}

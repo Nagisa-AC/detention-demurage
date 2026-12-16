@@ -12,3 +12,12 @@ export function unsignedRedirect(pathname: string, hasIdToken: boolean): string 
 export function isApiPath(pathname: string): boolean {
   return pathname === "/api" || pathname.startsWith("/api/");
 }
+
+/**
+ * The public sample audit: its page and its API. No sign-in, and the middleware does not read, refresh or
+ * clear session cookies for these. Exact matches, plus the API prefix with its slash: /sample-audit-x,
+ * /sample-audit/x and /api/sample-auditx still need a session.
+ */
+export function isPublicPath(pathname: string): boolean {
+  return pathname === "/sample-audit" || pathname === "/api/sample-audit" || pathname.startsWith("/api/sample-audit/");
+}

@@ -102,19 +102,19 @@ function present(value: string | undefined): boolean {
   return value !== undefined && value !== "";
 }
 
-function isMissing(error: unknown): boolean {
+export function isMissing(error: unknown): boolean {
   if (typeof error !== "object" || error === null) return false;
   const record = error as { name?: unknown };
   return record.name === "NoSuchKey" || record.name === "NotFound" || statusOf(error) === 404;
 }
 
-function statusOf(error: unknown): number | null {
+export function statusOf(error: unknown): number | null {
   if (typeof error !== "object" || error === null) return null;
   const status = (error as { $metadata?: { httpStatusCode?: unknown } }).$metadata?.httpStatusCode;
   return typeof status === "number" ? status : null;
 }
 
-function codeOf(error: unknown): string | null {
+export function codeOf(error: unknown): string | null {
   if (typeof error !== "object" || error === null) return null;
   const record = error as { Code?: unknown; name?: unknown };
   if (typeof record.Code === "string") return record.Code;

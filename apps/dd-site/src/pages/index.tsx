@@ -1,5 +1,5 @@
 import type { FeatureId } from "../../features";
-import { ComingSoon, Eye, Pill, SitePage, scope } from "../chrome";
+import { ComingSoon, Eye, Pill, SitePage, sampleAuditLink, scope } from "../chrome";
 import s from "../site.module.css";
 
 export const config = { unstable_runtimeJS: false };
@@ -24,7 +24,7 @@ export default function Home() {
         <h1 className={s.homeTitle}>Pay what you owe.<br />Not a dollar more.</h1>
         <p className={s.homeLede}>We check every demurrage and detention invoice against federal billing rules and your contract, recover what you were overbilled back to 2022, then check new bills before you pay them.</p>
         <div className={s.ctaRow}>
-          <Pill href="/sample-audit" tone="teal" size="lg">Get a free sample audit</Pill>
+          <Pill href={sampleAuditLink()} tone="teal" size="lg">Get a free sample audit</Pill>
           <Pill href="/how-it-works" tone="outline" size="lg">How it works</Pill>
         </div>
         <p className={s.homeNote}>No upfront fees. Pay only from money we recover or stop.</p>
@@ -72,7 +72,7 @@ export default function Home() {
         <h2 className={s.bandTitle}>Send us 5–10 invoices. We’ll show you what you overpaid.</h2>
         <p className={s.bandNote}>A person reviews every one. Results in 3 business days.</p>
         <div style={{ marginTop: 22 }}>
-          <Pill href="/sample-audit" tone="teal" size="lg">Get a free sample audit</Pill>
+          <Pill href={sampleAuditLink()} tone="teal" size="lg">Get a free sample audit</Pill>
         </div>
       </section>
     </SitePage>

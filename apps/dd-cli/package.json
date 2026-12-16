@@ -12,7 +12,8 @@
     "@aws-sdk/client-cognito-identity-provider": "^3.1169.0",
     "dd-core": "workspace:*",
     "dd-extract": "workspace:*",
-    "pg": "^8.23.1"
+    "pg": "^8.23.1",
+    "portal": "workspace:*"
   },
   "devDependencies": {
     "@types/pg": "^8.23.1"

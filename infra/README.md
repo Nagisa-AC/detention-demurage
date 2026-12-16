@@ -95,4 +95,29 @@ On the portal's Vercel project only (not the staff app's), set these. Mark each 
 
 Until these are set, the download links answer "not found" and the Reports page still lists reports. Rotate the key every 90 days the same way as `dd-web`.
 
+### Public sample audit
+
+`/sample-audit` on the portal takes 1 to 10 invoice PDFs from someone with no account. `dd-portal` gets `s3:PutObject` on `samples/incoming/*` and `samples/kept/*`, `s3:GetObject` and `s3:GetObjectVersion` on `samples/incoming/*`, and `ses:SendEmail` as `sample_audit_from` only. It cannot read `samples/kept/`.
+
+The browser posts each file to `samples/incoming/<submission>/<file>.pdf` with a presigned POST (exact key, PDF type, AES256, five minutes, capped at the file's declared size). A presigned POST can be used again until it expires, so finalize checks one S3 version, copies that exact version to `samples/kept/<submission>/<file>.pdf`, and stores the copy's version id in `SampleFile.kept_version`. Read a sample file by that key and version id, never the latest object. The bucket policy refuses any write to `samples/kept/` that is not a server-side copy.
+
+Lifecycle: `samples/incoming/` is deleted after 1 day. `samples/kept/` is deleted after 30 days; with versioning the data goes one day after that, so a file is gone about 31 days after it was sent. E3 moves a converted prospect's files out of `samples/` so they are kept.
+
+Before applying, verify the sender's domain in SES (us-east-2) by hand and set `sample_audit_from`. Terraform does not create the SES identity. While SES is in the sandbox, only verified recipients get mail, so verify the notify address too.
+
+On the portal's Vercel project, set:
+
+- `SAMPLE_AUDIT_INTAKE`: `on` to take submissions. Anything else and the page says the form is not available. Leave it off until staff can process a submission (E3, or a tested manual procedure).
+- `SAMPLE_AUDIT_IP_SALT` (Sensitive): a random secret of 32 characters or more, for example `openssl rand -hex 32`. Client addresses are stored only as an HMAC with it. Without it every submission is refused.
+- `SAMPLE_AUDIT_NOTIFY`: the staff address that hears about each received submission.
+- `SAMPLE_AUDIT_FROM`: the same address as `sample_audit_from`.
+- `SAMPLE_AUDIT_CONFIRM_EMAILS`: `on` to email the submitter a confirmation. Leave it unset until SES has production access.
+- `SAMPLE_AUDIT_DAILY_LIMIT`: the most submissions accepted in any 24 hours, 1 to 1000. Defaults to 30.
+
+A production deployment also refuses submissions while the confidentiality statement in `apps/dd-portal/src/sample-text.ts` is still the placeholder (`final: false`).
+
+If a notification email fails, the submission is still received. Find those with `pnpm dd samples` and send one again with `pnpm dd samples notify <id>` (needs `DATABASE_URL`, `SAMPLE_AUDIT_NOTIFY`, `SAMPLE_AUDIT_FROM`, and your own AWS credentials with `ses:SendEmail`).
+
+The files are untrusted. Nothing in the portal reads more than their first five bytes. Open them only through the extraction worker.
+
 Set the `dd_portal` password in Neon after the role exists. Do not put it in the repo. The portal app reads `PORTAL_DATABASE_URL`, `PORTAL_COGNITO_USER_POOL_ID`, and `PORTAL_COGNITO_CLIENT_ID`. `PORTAL_COGNITO_REGION` defaults to us-east-2. The pool id and client id are the `portal_user_pool_id` and `portal_client_id` outputs.

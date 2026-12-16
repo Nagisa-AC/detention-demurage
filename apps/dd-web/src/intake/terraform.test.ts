@@ -54,6 +54,7 @@ beforeAll(async () => {
         "-var=ami_id=ami-0123456789abcdef0",
         "-var=portal_host=portal.example.com",
         "-var=portal_email_from=codes@example.com",
+        "-var=sample_audit_from=audits@example.com",
       ],
       env,
     );
@@ -79,7 +80,7 @@ describe("terraform plan", () => {
   it("expires portal uploads after seven days", () => {
     const lifecycle = resource("aws_s3_bucket_lifecycle_configuration", "documents");
     const rules = lifecycle.rule as Record<string, unknown>[];
-    expect(rules.map((rule) => rule.id).sort()).toEqual(["incoming-expire", "uploads-expire"]);
+    expect(rules.map((rule) => rule.id).sort()).toEqual(["incoming-expire", "samples-incoming-expire", "samples-kept-expire", "uploads-expire"]);
     const rule = rules.find((item) => item.id === "uploads-expire") ?? {};
     expect(block(rule, "filter").prefix).toBe("uploads/");
     expect(block(rule, "expiration").days).toBe(7);
@@ -203,13 +204,72 @@ describe("terraform plan", () => {
     expect(policyResource.user).toBe("dd-portal");
     expect(policyResource.name).toBe("dd-portal-reports");
     const portal = statements(String(policyResource.policy));
-    expect(portal.flatMap((statement) => statement.actions).sort()).toEqual(["s3:GetObject", "s3:GetObject", "s3:PutObject"]);
+    expect(portal.flatMap((statement) => statement.actions).sort()).toEqual([
+      "s3:GetObject",
+      "s3:GetObject",
+      "s3:GetObject",
+      "s3:GetObjectVersion",
+      "s3:PutObject",
+      "s3:PutObject",
+      "ses:SendEmail",
+    ]);
     expect(actions(portal, "s3:GetObject").sort()).toEqual([
       "arn:aws:s3:::dd-recovery-plan-test/reports/*",
+      "arn:aws:s3:::dd-recovery-plan-test/samples/incoming/*",
       "arn:aws:s3:::dd-recovery-plan-test/uploads/*",
     ]);
-    expect(actions(portal, "s3:PutObject")).toEqual(["arn:aws:s3:::dd-recovery-plan-test/uploads/*"]);
+    expect(actions(portal, "s3:PutObject").sort()).toEqual([
+      "arn:aws:s3:::dd-recovery-plan-test/samples/incoming/*",
+      "arn:aws:s3:::dd-recovery-plan-test/samples/kept/*",
+      "arn:aws:s3:::dd-recovery-plan-test/uploads/*",
+    ]);
     expect(String(policyResource.policy)).not.toContain("documents/");
+  });
+
+  it("lets dd-portal put sample audit files, read only the incoming ones by version, and nothing else under samples/", () => {
+    const portal = statements(String(resource("aws_iam_user_policy", "dd_portal").policy));
+    expect(actions(portal, "s3:GetObjectVersion")).toEqual(["arn:aws:s3:::dd-recovery-plan-test/samples/incoming/*"]);
+    // No read of the kept copies, no delete, no list, and no bare samples/* grant.
+    const all = portal.flatMap((statement) => statement.resources);
+    expect(all).not.toContain("arn:aws:s3:::dd-recovery-plan-test/samples/*");
+    expect(actions(portal, "s3:GetObject")).not.toContain("arn:aws:s3:::dd-recovery-plan-test/samples/kept/*");
+    expect(portal.flatMap((statement) => statement.actions).filter((action) => /Delete|List|\*/.test(action))).toEqual([]);
+  });
+
+  it("lets dd-portal send email only as the one sample audit sender, through the hand-verified domain identity", () => {
+    const raw = JSON.parse(String(resource("aws_iam_user_policy", "dd_portal").policy)) as {
+      Statement: { Sid?: string; Action: string | string[]; Resource: string | string[]; Condition?: Record<string, Record<string, string | string[]>> }[];
+    };
+    const ses = raw.Statement.filter((statement) => [statement.Action].flat().some((action) => action.startsWith("ses:")));
+    expect(ses).toHaveLength(1);
+    expect([ses[0]?.Action].flat()).toEqual(["ses:SendEmail"]);
+    expect([ses[0]?.Resource].flat()).toEqual([`arn:aws:ses:us-east-2:${portalAccountId}:identity/example.com`]);
+    expect(ses[0]?.Condition).toEqual({ StringEquals: { "ses:FromAddress": "audits@example.com" } });
+    // Terraform does not create or verify the domain identity.
+    expect((plan.resource_changes ?? []).filter((change) => change.type.startsWith("aws_ses") && change.type.includes("domain"))).toEqual([]);
+  });
+
+  it("expires sample uploads after a day and the checked copies after 30, and keeps the copies unwritable", () => {
+    const lifecycle = resource("aws_s3_bucket_lifecycle_configuration", "documents");
+    const rules = lifecycle.rule as Record<string, unknown>[];
+    const incoming = rules.find((item) => item.id === "samples-incoming-expire") ?? {};
+    expect(incoming.status).toBe("Enabled");
+    expect(block(incoming, "filter").prefix).toBe("samples/incoming/");
+    expect(block(incoming, "expiration").days).toBe(1);
+    expect(block(incoming, "noncurrent_version_expiration").noncurrent_days).toBe(1);
+    const kept = rules.find((item) => item.id === "samples-kept-expire") ?? {};
+    expect(kept.status).toBe("Enabled");
+    expect(block(kept, "filter").prefix).toBe("samples/kept/");
+    expect(block(kept, "expiration").days).toBe(30);
+    expect(block(kept, "noncurrent_version_expiration").noncurrent_days).toBe(1);
+    const policy = JSON.parse(String(resource("aws_s3_bucket_policy", "documents").policy)) as {
+      Statement: { Sid: string; Effect: string; Action: string | string[]; Resource: string | string[]; Condition: Record<string, Record<string, string>> }[];
+    };
+    const copyOnly = policy.Statement.find((statement) => statement.Sid === "DenyKeptSamplePutWithoutCopySource");
+    expect(copyOnly).toMatchObject({ Effect: "Deny", Action: "s3:PutObject", Resource: "arn:aws:s3:::dd-recovery-plan-test/samples/kept/*" });
+    expect(copyOnly?.Condition).toEqual({ Null: { "s3:x-amz-copy-source": "true" } });
+    const aes = policy.Statement.find((statement) => statement.Sid === "DenyUploadWithoutAes256");
+    expect([aes?.Resource].flat().sort()).toEqual(["arn:aws:s3:::dd-recovery-plan-test/samples/*", "arn:aws:s3:::dd-recovery-plan-test/uploads/*"]);
   });
 
   it("gives the worker a public address, no inbound rule, and no secret in user data", () => {
