@@ -109,6 +109,26 @@ export function limitLines(limit: FindingLimitView, today: string): string[] {
   return lines;
 }
 
+/**
+ * limitLines worded as a status for the customer findings table: "Dispute window open" rather than a bare
+ * "Open" that reads as an action. Same result as limitLines, only the status line is reworded.
+ */
+export function windowLines(limit: FindingLimitView, today: string): string[] {
+  const lines = limitLines(limit, today);
+  const at = limit.defenseOnly ? 1 : 0;
+  const status = lines[at];
+  if (status !== undefined) lines[at] = windowStatusText(status);
+  return lines;
+}
+
+function windowStatusText(line: string): string {
+  if (line === "Open") return "Dispute window open";
+  if (line === "Expired") return "Dispute window closed";
+  if (line === NOT_CHECKED_LABEL) return "Dispute window not checked";
+  if (line === CONTRACT_REVIEW_LABEL) return line;
+  return `Dispute window unknown · ${line}`;
+}
+
 const RULE_LABELS: Record<string, string> = {
   R1: "Missing info",
   R2: "Late invoice",
@@ -131,7 +151,8 @@ export function findingReason(finding: Pick<StoredFindingView, "rule" | "expecte
   return finding.rule;
 }
 
-export type CheckCell = { label: string; reason: string };
+/** One rule's findings on an invoice. findingIds lists each finding, in stored order, so each can be opened. */
+export type CheckCell = { label: string; reason: string; findingIds: string[] };
 
 export function checkCells(findings: readonly StoredFindingView[]): CheckCell[] {
   const groups: { rule: string; rows: StoredFindingView[] }[] = [];
@@ -143,6 +164,7 @@ export function checkCells(findings: readonly StoredFindingView[]): CheckCell[] 
   return groups.map((group) => ({
     label: checkLabel(group.rule, group.rows),
     reason: joinReasons(group.rows),
+    findingIds: group.rows.map((row) => row.id),
   }));
 }
 
