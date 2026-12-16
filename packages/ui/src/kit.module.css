@@ -1835,3 +1835,10 @@ a.buttonLink.buttonPrimary:focus-visible {
     margin-left: 0;
   }
 }
+
+/* Added for the portal 360px check: Logo, Upload and the menu button stay on one line on a 360px phone. */
+@media (max-width: 380px) {
+  .header.headerFolds:has(> .headerPinned) {
+    column-gap: 6px;
+  }
+}

@@ -82,15 +82,23 @@ export function ReportViewer({ reportNumber }: { reportNumber: string }) {
   useEffect(() => {
     const frame = frameRef.current;
     if (frame === null) return;
+    const coarse = window.matchMedia("(pointer: coarse)");
     const measure = (): void => {
       const style = getComputedStyle(frame);
+      const canvas = canvasRef.current;
+      // The page's side borders take width too, so a fitted page never scrolls sideways.
+      const sides = canvas === null ? null : getComputedStyle(canvas);
       const next: ViewerBox = {
         viewportWidth: window.innerWidth,
         viewportHeight: window.innerHeight,
         frameTop: Math.round(frame.getBoundingClientRect().top + window.scrollY),
         frameWidth: frame.clientWidth,
-        padX: parseFloat(style.paddingLeft) + parseFloat(style.paddingRight),
+        padX:
+          parseFloat(style.paddingLeft) +
+          parseFloat(style.paddingRight) +
+          (sides === null ? 0 : parseFloat(sides.borderLeftWidth) + parseFloat(sides.borderRightWidth)),
         padY: parseFloat(style.paddingTop) + parseFloat(style.paddingBottom),
+        touch: coarse.matches,
       };
       setBox((current) => (current !== null && sameBox(current, next) ? current : next));
     };
@@ -98,9 +106,11 @@ export function ReportViewer({ reportNumber }: { reportNumber: string }) {
     const observer = new ResizeObserver(measure);
     observer.observe(frame);
     window.addEventListener("resize", measure);
+    coarse.addEventListener("change", measure);
     return () => {
       observer.disconnect();
       window.removeEventListener("resize", measure);
+      coarse.removeEventListener("change", measure);
     };
   }, [failed]);
 
@@ -276,6 +286,7 @@ function sameBox(left: ViewerBox, right: ViewerBox): boolean {
     Math.abs(left.frameTop - right.frameTop) < 1 &&
     Math.abs(left.frameWidth - right.frameWidth) < 1 &&
     left.padX === right.padX &&
-    left.padY === right.padY
+    left.padY === right.padY &&
+    left.touch === right.touch
   );
 }

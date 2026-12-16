@@ -5,7 +5,7 @@ import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { reportHref, reportPageHref, reportViewHref } from "./reports";
-import { arrowStep, pageUrl, parsePage, scaleFor, stepPage, stepZoom } from "./viewer";
+import { arrowStep, FIT_WIDTH_AT_MOST, fitsWidth, pageUrl, parsePage, scaleFor, stepPage, stepZoom } from "./viewer";
 
 vi.mock("./report-viewer", async (actual) => ({
   ...(await actual<typeof import("./report-viewer")>()),
@@ -23,8 +23,10 @@ function html(node: ReactElement): string {
 
 /** A US letter page in points, and the viewer's box as measured in Chromium on the report page. */
 const LETTER = { width: 612, height: 792 };
-const DESKTOP = { viewportWidth: 1440, viewportHeight: 900, frameTop: 263, frameWidth: 1322, padX: 40, padY: 40 };
-const PHONE = { viewportWidth: 390, viewportHeight: 844, frameTop: 435, frameWidth: 356, padX: 20, padY: 20 };
+const DESKTOP = { viewportWidth: 1440, viewportHeight: 900, frameTop: 263, frameWidth: 1322, padX: 40, padY: 40, touch: false };
+// The phone frame runs edge to edge with no side padding and no page side borders (globals.css, max-width: 760px).
+const PHONE = { viewportWidth: 390, viewportHeight: 844, frameTop: 435, frameWidth: 390, padX: 0, padY: 20, touch: true };
+const PHONE_360 = { ...PHONE, viewportWidth: 360, viewportHeight: 800, frameWidth: 360 };
 
 const report = { reportNumber: "TMR-2026-007", issuedOn: "2026-11-30", totalAmount: "1550.00", currency: "USD" };
 
@@ -100,11 +102,34 @@ describe("report viewer pages", () => {
     expect(scaleFor("fit", { width: 1584, height: 612 }, DESKTOP)).toBeCloseTo((DESKTOP.frameWidth - DESKTOP.padX) / 1584, 6);
   });
 
-  it("fits the width on a 390px phone, and switches at 700px", () => {
-    expect(scaleFor("fit", LETTER, PHONE)).toBeCloseTo((PHONE.frameWidth - PHONE.padX) / 612, 6);
-    expect(Math.round(scaleFor("fit", LETTER, PHONE) * 100)).toBe(55); // what the browser showed
-    expect(scaleFor("fit", LETTER, { ...DESKTOP, viewportWidth: 700 })).toBeCloseTo((DESKTOP.frameWidth - DESKTOP.padX) / 612, 6);
-    expect(scaleFor("fit", LETTER, { ...DESKTOP, viewportWidth: 701 })).toBe(scaleFor("fit", LETTER, DESKTOP));
+  it("fits the width on a phone: the page is exactly the screen's width, so nothing scrolls sideways", () => {
+    for (const phone of [PHONE, PHONE_360]) {
+      const scale = scaleFor("fit", LETTER, phone);
+      expect(scale).toBeCloseTo(phone.viewportWidth / 612, 6);
+      expect(Math.floor(LETTER.width * scale)).toBeLessThanOrEqual(phone.frameWidth - phone.padX);
+    }
+    expect(Math.round(scaleFor("fit", LETTER, PHONE) * 100)).toBe(64);
+    expect(Math.round(scaleFor("fit", LETTER, PHONE_360) * 100)).toBe(59);
+    // The page's side borders count as padding wherever they are drawn.
+    expect(Math.floor(LETTER.width * scaleFor("fit", LETTER, { ...DESKTOP, viewportWidth: 700, padX: 42 }))).toBeLessThanOrEqual(DESKTOP.frameWidth - 42);
+  });
+
+  it("switches from fit-width to fit-page above 760px, the phone layout's edge", () => {
+    expect(FIT_WIDTH_AT_MOST).toBe(760);
+    expect(scaleFor("fit", LETTER, { ...DESKTOP, viewportWidth: 760 })).toBeCloseTo((DESKTOP.frameWidth - DESKTOP.padX) / 612, 6);
+    expect(scaleFor("fit", LETTER, { ...DESKTOP, viewportWidth: 761 })).toBe(scaleFor("fit", LETTER, DESKTOP));
+  });
+
+  it("re-fits a phone turned on its side by width, but never a short desktop window", () => {
+    const sideways = { viewportWidth: 844, viewportHeight: 390, frameTop: 300, frameWidth: 812, padX: 42, padY: 40, touch: true };
+    expect(fitsWidth(sideways)).toBe(true);
+    expect(scaleFor("fit", LETTER, sideways)).toBeCloseTo((812 - 42) / 612, 6);
+    expect(fitsWidth({ ...sideways, touch: false })).toBe(false);
+    expect(fitsWidth({ ...sideways, viewportHeight: 501 })).toBe(false);
+    // Turning back upright fits the new width.
+    expect(scaleFor("fit", LETTER, PHONE)).toBeCloseTo(390 / 612, 6);
+    // A desktop with a mouse is unchanged at any height.
+    expect(fitsWidth({ ...DESKTOP, viewportHeight: 400 })).toBe(false);
   });
 
   it("steps zoom in and out from the shown percent, and a chosen zoom ignores the window", () => {
