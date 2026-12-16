@@ -1,0 +1,286 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+import type { DraftPreview, PreviewVersion } from "../../../dispute-draft-preview";
+import type { DraftState } from "../../../dispute-drafts";
+
+vi.mock("./dispute-drafts-actions", () => ({ generateDraftsNow: async () => undefined }));
+
+const { DisputeDraftPreviewView, amountText, evidenceLines, evidenceText, previewStatus } = await import("./dispute-draft-preview-view");
+
+const BODY = "Hello,\n\nWe are writing about invoice EXL-1.\n\n1. Free time\nPlease review <this> & that.\n\nThank you.";
+
+function state(over: Partial<DraftState> = {}): DraftState {
+  return { invoiceId: "inv-1", invoiceNumber: "EXL-1", state: "available", reason: null, detail: null, versionId: "v-2", failure: null, newerTemplate: false, work: false, ...over };
+}
+
+function version(over: Partial<PreviewVersion> = {}): PreviewVersion {
+  return {
+    id: "v-2",
+    number: 2,
+    createdAt: "2026-12-16T15:00:00Z",
+    templateVersion: "dispute-email-v1",
+    trigger: "publish",
+    subject: "Invoice EXL-1 (B/L EXLN4471029): request for review",
+    body: BODY,
+    contact: {
+      channel: "email",
+      recipientEmail: "disputes@sample-line.example",
+      portalUrl: null,
+      source: "directory",
+      invoiceContact: "none",
+      invoiceEmails: [],
+      invoiceInstructions: null,
+      invoicePage: null,
+      instructionsLink: null,
+      needsConfirmation: false,
+      notes: ["limited_scope_candidates"],
+      chosen: { channel: "email", destination: "disputes@sample-line.example", scope: "all_invoices", scopeNote: null, verifiedAt: "2026-12-10T15:00:00Z", verifiedBy: "Ada", sourceRef: "Carrier website, disputes page" },
+      others: [{ channel: "email", destination: "west@sample-line.example", scope: "limited", scopeNote: "West coast offices", verifiedAt: null, verifiedBy: null, sourceRef: null }],
+    },
+    deadline: { state: "printed", text: "Within 30 days of the invoice date", page: 2, values: [] },
+    originalTotal: "500.00",
+    originalTotalState: "complete",
+    requestedAmount: "500.00",
+    currency: "USD",
+    amountState: "established",
+    amountReason: null,
+    authorizationRequired: true,
+    findings: [
+      { findingId: "f-3", findingStatusId: "s-3", position: 1, rule: "R3", status: "validated", amount: "500.00", currency: "USD", role: "counted" },
+      { findingId: "f-5", findingStatusId: "s-5", position: 2, rule: "R5", status: "approved", amount: "250.00", currency: "USD", role: "counted" },
+    ],
+    evidence: [
+      { findingStatusId: "s-3", position: 1, kind: "invoice_page", invoiceNumber: "EXL-1", page: 1, elementKey: null, section: null, sectionPage: null },
+      { findingStatusId: "s-3", position: 2, kind: "contract_term", invoiceNumber: null, page: null, elementKey: null, section: "Clause 7.2", sectionPage: 4 },
+      { findingStatusId: "s-5", position: 1, kind: "related_invoice", invoiceNumber: "EXL-A", page: 1, elementKey: null, section: null, sectionPage: null },
+    ],
+    attachments: [
+      { role: "invoice", suggested: true, reason: "disputed_invoice", invoiceNumber: "EXL-1", findings: [1, 2] },
+      { role: "related_invoice", suggested: false, reason: "may_disclose_other_charges", invoiceNumber: "EXL-A", findings: [2] },
+    ],
+    ...over,
+  };
+}
+
+function preview(over: Partial<DraftPreview> = {}): DraftPreview {
+  return {
+    customerId: "c-1",
+    invoiceId: "inv-1",
+    invoiceNumber: "EXL-1",
+    state: state(),
+    version: version(),
+    history: [
+      { number: 2, createdAt: "2026-12-16T15:00:00Z", trigger: "publish", summary: "Findings were added.", templateVersion: "dispute-email-v1" },
+      { number: 1, createdAt: "2026-12-15T15:00:00Z", trigger: "reconcile", summary: "First draft for this invoice.", templateVersion: "dispute-email-v1" },
+    ],
+    events: [],
+    excluded: [],
+    ...over,
+  };
+}
+
+function render(value: DraftPreview): string {
+  return renderToStaticMarkup(createElement(DisputeDraftPreviewView, { customerName: "Harbor Home Goods", preview: value }));
+}
+
+function textOf(html: string): string {
+  return html.replace(/<[^>]+>/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&#x27;/g, "'").replace(/\s+/g, " ");
+}
+
+describe("Dispute email preview", () => {
+  it("shows the whole stored email, who it goes to, the findings, the amounts, the evidence and the attachments", () => {
+    const html = render(preview());
+    const text = textOf(html);
+    // The body is printed whole, with its line breaks, and escaped.
+    expect(html).toContain(`>${BODY.replace("&", "&amp;").replace("<this>", "&lt;this&gt;")}</pre>`);
+    expect(html.match(/<pre\b/g)).toHaveLength(1);
+    expect(text).toContain("Subject Invoice EXL-1 (B/L EXLN4471029): request for review");
+    expect(text).toContain("Invoice EXL-1 · Open invoice · Version 2, written");
+    expect(text).toContain("Draft ready");
+    expect(text).toContain("Submission method Email");
+    expect(text).toContain("Recipient disputes@sample-line.example");
+    expect(text).toContain("Dispute contact on file. Verified");
+    expect(text).toContain("by Ada. Source: Carrier website, disputes page");
+    expect(text).toContain("A dispute contact with a limited scope is on file. It was not used as the recipient.");
+    expect(text).toContain("Not used as the recipient. Email: west@sample-line.example. Limited scope: West coast offices.");
+    expect(text).toContain("1. R3 · Free time · USD 500.00");
+    // R5 is named by what it found. The page never calls the charges a duplicate.
+    expect(text).toContain("2. R5 · Overlapping dates · USD 250.00");
+    expect(text).not.toMatch(/duplicate/i);
+    expect(text).toContain("Approved when the draft was written. Counted once in the total.");
+    expect(text).toContain("Requested adjustment USD 500.00");
+    expect(text).toContain("Original calculated total USD 500.00");
+    expect(text).toContain("Finding amounts can cover the same dollars, so they are not added together.");
+    expect(text).not.toContain("750.00");
+    expect(text).toContain("Dispute deadline Within 30 days of the invoice date (invoice page 2)");
+    expect(text).toContain("Invoice EXL-1, page 1");
+    expect(text).toContain("Contract term, Clause 7.2, page 4");
+    expect(text).toContain("Earlier invoice EXL-A, page 1");
+    expect(text).toContain("Invoice EXL-1 The disputed invoice. Suggested. Supports finding 1, 2.");
+    expect(text).toContain("Invoice EXL-A An earlier invoice named in a finding. Not suggested: it may disclose other charges. Supports finding 2.");
+    expect(text).toContain("Customer authorization Required before submission. No document is stored yet, so nothing is attached.");
+    expect(html).toContain('href="/customers/c-1/findings/f-3"');
+    expect(html).toContain('href="/customers/c-1/dispute-drafts"');
+    expect(html).toContain('href="/review/inv-1"');
+  });
+
+  it("says it is a draft and offers nothing to edit, approve or send", () => {
+    const html = render(preview({ state: state({ state: "stale", reason: "inputs_changed", work: true }) }));
+    expect(textOf(html)).toContain("This is a draft. It has not been approved or sent.");
+    expect(html).not.toMatch(/<(form|button|input|textarea|select)\b/);
+    expect(textOf(html)).not.toMatch(/\b(Approve|Send|Edit|Save)\b/);
+  });
+
+  it("never shows a draft that is not current as ready", () => {
+    const stale = preview({ state: state({ state: "stale", reason: "inputs_changed", work: true }) });
+    expect(previewStatus(stale)).toMatchObject({ label: "Out of date", tone: "warn", current: false });
+    const text = textOf(render(stale));
+    expect(text).toContain("The invoice, its findings or the contact changed. The draft needs to be written again. The draft below is the last one written. It is not current and can't be used.");
+    expect(text).toContain("Write it again from Dispute drafts.");
+    expect(text).toContain("Draft email (not current)");
+    expect(text).not.toContain("Draft ready");
+
+    const failed = preview({ state: state({ state: "stale", reason: "template_changed", work: true, failure: { reason: "facts_unavailable", detail: "The invoice date is not reviewed.", at: "2026-12-16T16:00:00Z" } }) });
+    expect(previewStatus(failed)).toMatchObject({ label: "Generation failed", tone: "bad", current: false });
+    expect(textOf(render(failed))).toContain("A fact for the email could not be confirmed from the reviewed invoice. The invoice date is not reviewed.");
+
+    expect(previewStatus(preview({ state: state({ state: "stale", reason: "checks_stale" }) }))).toMatchObject({ label: "Waiting for checks", current: false });
+    expect(previewStatus(preview({ state: state({ newerTemplate: true }) }))).toMatchObject({ label: "Written by a newer version", current: false });
+    expect(previewStatus(preview({ state: state({ state: "none", reason: "invoice_set_aside" }) }))).toEqual({
+      tone: "neutral",
+      label: "Withdrawn",
+      note: "The invoice is set aside. The draft below is kept for the record and can't be used.",
+      current: false,
+    });
+    expect(previewStatus(preview({ state: state({ state: "awaiting", versionId: null, work: true }), version: null }))).toMatchObject({ label: "No draft yet", current: false });
+    expect(previewStatus(preview({ state: null, version: null }))).toMatchObject({ label: "No draft", current: false });
+  });
+
+  it("keeps an unknown amount unknown, never 0.00, and says why no amount is requested", () => {
+    expect(amountText(null, "USD")).toBe("Not known");
+    expect(amountText("1175.00", "USD")).toBe("USD 1,175.00");
+    const text = textOf(
+      render(
+        preview({
+          version: version({
+            originalTotal: null,
+            originalTotalState: "not_calculable",
+            requestedAmount: null,
+            amountState: "not_established",
+            amountReason: "manual_finding_not_combined",
+            findings: [{ findingId: "f-m", findingStatusId: "s-m", position: 1, rule: "manual", status: "validated", amount: null, currency: "USD", role: "manual_not_combined" }],
+            evidence: [],
+          }),
+        }),
+      ),
+    );
+    expect(text).toContain("1. manual · Manual · Not known");
+    expect(text).toContain("Manual finding. Not combined with the others.");
+    expect(text).toContain("Requested adjustment No amount is requested. A manual finding can't be combined with the other findings.");
+    expect(text).toContain("Original calculated total Not calculable");
+    expect(text).not.toContain("0.00");
+
+    const partial = textOf(render(preview({ version: version({ originalTotalState: "excludes_manual", requestedAmount: null, amountState: "not_established", amountReason: "whole_invoice_only" }) })));
+    expect(partial).toContain("Original calculated total USD 500.00. This leaves out manual findings; it is not the complete total.");
+    expect(partial).toContain("No amount is requested. A finding concerns the whole invoice, so the email asks for a review and names no amount.");
+  });
+
+  it("shows an unknown recipient and deadline as unknown, with the uncertainty", () => {
+    const text = textOf(
+      render(
+        preview({
+          version: version({
+            contact: {
+              channel: "unknown",
+              recipientEmail: null,
+              portalUrl: null,
+              source: "none",
+              invoiceContact: "ambiguous",
+              invoiceEmails: ["a@sample-line.example", "b@sample-line.example"],
+              invoiceInstructions: null,
+              invoicePage: 1,
+              instructionsLink: null,
+              needsConfirmation: true,
+              notes: ["invoice_contact_ambiguous", "conflicting"],
+              chosen: null,
+              others: [],
+            },
+            deadline: { state: "conflicting", text: null, page: null, values: ["30 days", "45 days"] },
+          }),
+        }),
+      ),
+    );
+    expect(text).toContain("Submission method Not known");
+    expect(text).toContain("Recipient Not known");
+    expect(text).toContain("Contact source None. No recipient was selected.");
+    expect(text).toContain("Addresses on the invoice a@sample-line.example, b@sample-line.example");
+    expect(text).toContain("The invoice names more than one address. A person must confirm the recipient.");
+    expect(text).toContain("The dispute contacts on file disagree. None was used.");
+    expect(text).toContain("Dispute deadline The invoice's pages disagree: 30 days; 45 days. No deadline is stated.");
+    const none = textOf(render(preview({ version: version({ deadline: { state: "unknown", text: null, page: null, values: [] } }) })));
+    expect(none).toContain("Dispute deadline Not known. The reviewed invoice states no deadline.");
+    const portal = textOf(render(preview({ version: version({ contact: { ...version().contact, channel: "carrier_portal", recipientEmail: null, portalUrl: "https://portal.sample-line.example/disputes" } }) })));
+    expect(portal).toContain("Submission method Carrier portal");
+    expect(portal).toContain("Recipient https://portal.sample-line.example/disputes");
+  });
+
+  it("lists earlier versions with why each was replaced, withdrawals, failures and the findings left out", () => {
+    const text = textOf(
+      render(
+        preview({
+          state: state({ state: "none", reason: "no_eligible_findings" }),
+          events: [
+            { outcome: "withdrawn", reason: "no_eligible_findings", detail: null, trigger: "finding_status", at: "2026-12-16T18:00:00Z" },
+            { outcome: "failed", reason: "store_refused", detail: "The requested amount is above the checks' figure.", trigger: "publish", at: "2026-12-15T16:00:00Z" },
+          ],
+          excluded: [
+            { findingId: "f-9", reason: "already_sent" },
+            { findingId: "f-8", reason: "status_dropped" },
+            { findingId: "f-7", reason: "authorization_stale" },
+          ],
+        }),
+      ),
+    );
+    expect(text).toContain("History 2 versions");
+    expect(text).toMatch(/Withdrawn Dec 16.* No finding on this invoice can be disputed now\./);
+    expect(text).toMatch(/Version 2 written Dec 16.*, after results were published Findings were added\./);
+    expect(text).toMatch(/Version 1 written Dec 15.*, by the reconcile command First draft for this invoice\. Replaced by version 2: Findings were added\./);
+    expect(text).toMatch(/Generation failed Dec 15.* The draft was refused when it was saved\. The requested amount is above the checks' figure\./);
+    expect(text.indexOf("Withdrawn Dec 16")).toBeLessThan(text.indexOf("Version 2 written"));
+    expect(text).toContain("Findings left out 3");
+    expect(text).toContain("Open finding Already sent.");
+    expect(text).toContain("Open finding Its status is dropped.");
+    expect(text).toContain("Open finding Approved, but the approval is not current.");
+  });
+
+  it("describes evidence by where it is, for every kind", () => {
+    const base = { findingStatusId: "s", position: 1, invoiceNumber: "EXL-1", page: null, elementKey: null, section: null, sectionPage: null };
+    expect(evidenceText({ ...base, kind: "charge_line" })).toBe("A charge line on invoice EXL-1");
+    expect(evidenceText({ ...base, kind: "element", elementKey: "container_number" })).toBe("Container number, as reviewed on invoice EXL-1");
+    expect(evidenceText({ ...base, kind: "related_line", invoiceNumber: "EXL-A" })).toBe("A charge line on earlier invoice EXL-A");
+    expect(evidenceText({ ...base, kind: "contract_term", invoiceNumber: null })).toBe("Contract term");
+    expect(evidenceText({ ...base, kind: "contract_term", invoiceNumber: null, section: "demurrage.free_days" })).toBe("Contract term, from the customer's settings");
+    expect(evidenceLines([{ ...base, kind: "charge_line" }, { ...base, kind: "invoice_page", page: 1 }, { ...base, kind: "charge_line" }])).toEqual([
+      "A charge line on invoice EXL-1 (2 references)",
+      "Invoice EXL-1, page 1",
+    ]);
+  });
+
+  it("with no draft, shows the status and an empty history, and no email", () => {
+    const html = render(preview({ state: state({ state: "awaiting", versionId: null, work: true }), version: null, history: [] }));
+    const text = textOf(html);
+    expect(text).toContain("No draft yet");
+    expect(text).toContain("No draft has been written for this invoice.");
+    expect(html).not.toContain("<pre");
+  });
+
+  it("is linked from every finding page, by the finding's invoice", () => {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const page = readFileSync(path.join(here, "[customerId]/findings/[findingId]/page.tsx"), "utf8");
+    expect(page).toContain("<a href={`/customers/${customerId}/dispute-drafts/${finding.invoiceId}`}>Dispute email</a>");
+  });
+});

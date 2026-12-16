@@ -45,7 +45,7 @@ transaction:
 A failed draft never undoes the action. The failure is recorded on the invoice (`DisputeDraftEvent`, outcome
 `failed`) and shown on the customer's **Dispute drafts** page (`/customers/<id>/dispute-drafts`), where staff
 can ask again. That page lists invoices whose draft is missing, out of date, waiting for checks or failed. It
-only reads. The draft itself is shown in D1c.
+only reads. Each invoice on it links to the draft's preview (D1c, below).
 
 **One invoice at a time.** The basis and the reviewed rows are read in one read-only snapshot. The store
 function re-derives the basis under its locks; if it moved, the invoice is read and built once more, and a
@@ -253,3 +253,34 @@ A subject holds no line feed and no carriage return.
 Run freshness is customer-wide. Any approval or review change for a customer makes every draft for that customer
 stale until the next published run, even when the change was on an unrelated invoice. D3 has to handle this before
 customers see drafts.
+
+## D1c: staff preview
+
+**Where it is.** `/customers/<id>/dispute-drafts/<invoice id>`, titled "Dispute email". Every finding page
+links to it ("Dispute email", beside "Open invoice"), and so does every invoice on the Dispute drafts page,
+which now also lists ready drafts. Staff only: it sits under the signed-in staff app like the other customer
+pages. The portal has no route to it.
+
+**It only reads.** The page runs SELECTs and nothing else (`apps/dd-web/src/dispute-draft-preview.ts`). Opening
+or refreshing it never writes a draft or an event. It has no form and no button. Staff cannot edit, approve or
+send from it. To write a draft again, staff use the Dispute drafts page.
+
+**What is stored and what is live.** The email, recipient, findings, amounts, evidence, attachments and
+deadline are the stored version's own rows, exactly as written, not the invoice or contact as they are now.
+Only the status is live: it is `dispute_draft_status()` with the template in use, through the same
+`draftStates` and `draftRow` the Dispute drafts list uses. A draft whose inputs moved shows as out of date at
+once, with the last written version kept below it and marked not current.
+
+**What it shows.** Status; version and when it was written; subject and the whole email; submission method,
+recipient, where the contact came from and any uncertainty (several addresses, instructions only, contacts on
+file that disagree or have a limited scope); each finding with its own amount; the requested adjustment and
+the original calculated total, kept apart and never added up from the findings; evidence under each finding;
+suggested attachments, with the authorization shown as required and not stored; the deadline as the invoice
+states it, or unknown or conflicting; findings left out and why; and the history: every version with why it
+was written and what replaced it, withdrawals and failed attempts.
+
+**Not in D1c.** Earlier versions are listed with their reasons; only the latest version's full text is shown.
+
+## Rollout for D1c
+
+No migration and no worker change. Merge only. It needs D1a's migration, like D1b.

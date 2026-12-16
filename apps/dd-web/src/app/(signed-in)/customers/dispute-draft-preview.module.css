@@ -1,0 +1,34 @@
+/* Dispute email preview in the INTERNAL theme. Every color is a --tm-* variable from packages/ui/src/tokens.ts. */
+
+.notice { margin: 0 0 16px; }
+
+.grid { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 20px; align-items: start; }
+.below { margin-top: 20px; }
+.stack { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+
+.subject { margin: 0; padding: 14px 20px; border-bottom: 1px solid var(--tm-line-2); font-size: 14.5px; font-weight: 600; overflow-wrap: anywhere; }
+.subject span { display: block; margin-bottom: 2px; color: var(--tm-mute); font-size: 12px; font-weight: 500; }
+.email { margin: 0; padding: 18px 20px; color: var(--tm-ink); font: 400 14px/1.6 var(--tm-font-sans), Inter, sans-serif; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.pad { padding: 6px 20px 10px; }
+.text { margin: 0; padding: 12px 20px; color: var(--tm-ink-2); font-size: 13.5px; line-height: 1.55; overflow-wrap: anywhere; }
+.text + .text { padding-top: 0; }
+.mute { color: var(--tm-mute); }
+.wrap { overflow-wrap: anywhere; }
+
+.rows { margin: 0; padding: 0; list-style: none; }
+.rows > li { padding: 12px 20px; border-bottom: 1px solid var(--tm-line-2); font-size: 13.5px; line-height: 1.55; overflow-wrap: anywhere; }
+.rows > li:last-child { border-bottom: 0; }
+.rows strong { display: block; font-weight: 600; color: var(--tm-ink); }
+.rows span { color: var(--tm-mute); }
+.rows a { color: inherit; }
+.rows a:focus-visible { outline: 2px solid var(--tm-focus); outline-offset: 2px; }
+.rows ul { margin: 4px 0 0; padding-left: 18px; color: var(--tm-ink-2); }
+
+@media (max-width: 900px) {
+  .grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 760px) {
+  .subject, .email, .text, .rows > li { padding-left: 16px; padding-right: 16px; }
+  .pad { padding-left: 16px; padding-right: 16px; }
+}

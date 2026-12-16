@@ -5,6 +5,8 @@
 .title a:focus-visible { outline: 2px solid var(--tm-focus); outline-offset: 2px; }
 
 .intro { margin: 0 0 20px; }
+.sub { margin: 28px 0 12px; font: 600 15px/1.3 var(--tm-font-sans), Inter, sans-serif; }
+.wrap:focus-visible { outline: 2px solid var(--tm-focus); outline-offset: 2px; }
 
 .carrier {
   min-width: 0;

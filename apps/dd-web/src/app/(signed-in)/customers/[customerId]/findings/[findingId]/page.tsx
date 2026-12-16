@@ -58,6 +58,8 @@ export default async function FindingDetailPage({ params }: { params: Promise<{ 
                 {finding.rule} · {finding.invoiceNumber}
               </span>{" "}
               · <a href={`/review/${finding.invoiceId}`}>Open invoice</a>
+              {" "}
+              · <a href={`/customers/${customerId}/dispute-drafts/${finding.invoiceId}`}>Dispute email</a>
               {finding.party === undefined || finding.party === null ? null : (
                 <>
                   {" "}

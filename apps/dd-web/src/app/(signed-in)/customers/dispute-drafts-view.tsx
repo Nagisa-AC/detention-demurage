@@ -16,7 +16,7 @@ export type DraftRow = {
   attention: boolean;
 };
 
-const FAILURES: Readonly<Record<string, string>> = {
+export const FAILURES: Readonly<Record<string, string>> = {
   facts_unavailable: "A fact for the email could not be confirmed from the reviewed invoice.",
   unknown_rule_version: "A finding came from a version of a check the email wording does not cover yet.",
   inputs_changed: "The invoice or its findings changed while the draft was being written.",
@@ -68,7 +68,7 @@ export function draftRow(state: DraftState): DraftRow | null {
 /**
  * Dispute drafts that are missing, out of date or failed, per customer. Drafts are written automatically after
  * a publish, a finding step and a contact change; this list is where staff see what did not get written and
- * ask again. The draft itself is shown in D1c.
+ * ask again. Each invoice links to its read-only Dispute email preview.
  */
 export function DisputeDraftsView({ customerId, customerName, rows }: { customerId: string; customerName: string; rows: readonly DraftState[] }) {
   const shown = rows.map(draftRow).filter((row): row is DraftRow => row !== null);
@@ -76,7 +76,15 @@ export function DisputeDraftsView({ customerId, customerName, rows }: { customer
   const ready = rows.filter((row) => row.state === "available" && row.failure === null).length;
   const work = rows.filter((row) => row.work).length;
   const columns: readonly Column<DraftRow>[] = [
-    { key: "invoice", header: "Invoice", cell: (row) => <span className={styles.wrap}>{row.invoiceNumber}</span> },
+    {
+      key: "invoice",
+      header: "Invoice",
+      cell: (row) => (
+        <a className={styles.wrap} href={`/customers/${customerId}/dispute-drafts/${row.invoiceId}`} aria-label={`Dispute email for invoice ${row.invoiceNumber}`}>
+          {row.invoiceNumber}
+        </a>
+      ),
+    },
     { key: "status", header: "Draft", stackLead: true, cell: (row) => <StatusPill tone={row.tone}>{row.label}</StatusPill> },
     { key: "note", header: "Why", cell: (row) => <span className={styles.wrap}>{row.note}</span> },
     {
@@ -95,6 +103,19 @@ export function DisputeDraftsView({ customerId, customerName, rows }: { customer
           </form>
         ),
     },
+  ];
+  const readyRows = rows.filter((row) => row.state === "available" && row.failure === null && !row.newerTemplate);
+  const readyColumns: readonly Column<DraftState>[] = [
+    {
+      key: "invoice",
+      header: "Invoice",
+      cell: (row) => (
+        <a className={styles.wrap} href={`/customers/${customerId}/dispute-drafts/${row.invoiceId}`} aria-label={`Dispute email for invoice ${row.invoiceNumber}`}>
+          {row.invoiceNumber}
+        </a>
+      ),
+    },
+    { key: "status", header: "Draft", stackLead: true, cell: () => <StatusPill tone="good">Draft ready</StatusPill> },
   ];
   const crumb = (
     <>
@@ -132,6 +153,12 @@ export function DisputeDraftsView({ customerId, customerName, rows }: { customer
         rowKey={(row) => row.invoiceId}
         empty="Every draft is up to date."
       />
+      {readyRows.length === 0 ? null : (
+        <>
+          <h2 className={styles.sub}>Ready drafts</h2>
+          <Table stack="beside" label="Drafts that are ready" columns={readyColumns} rows={readyRows} rowKey={(row) => row.invoiceId} empty="No draft is ready." />
+        </>
+      )}
     </>
   );
 }
