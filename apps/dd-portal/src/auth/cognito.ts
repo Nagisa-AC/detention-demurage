@@ -72,13 +72,49 @@ export async function finishPasskeyRegistration(accessToken: string, credential:
   return body !== null;
 }
 
-/** True when the user has a passkey, false when the list is empty, null when the check failed. */
-export async function hasPasskey(accessToken: string): Promise<boolean | null> {
-  const body = await call("ListWebAuthnCredentials", { AccessToken: accessToken, MaxResults: 20 });
-  if (body === null) return null;
-  const credentials = body.Credentials;
-  if (!Array.isArray(credentials)) return null;
-  return credentials.length > 0;
+/** ListWebAuthnCredentials returns at most 20 per page. 50 pages is far past any real user; more is treated as a failed check. */
+const PASSKEY_PAGE_SIZE = 20;
+const PASSKEY_PAGE_LIMIT = 50;
+
+/**
+ * True when the user has a passkey this address can use, false when they have none for it, null when the check
+ * failed or the answer was malformed. A passkey is usable only when its RelyingPartyId is `host` (the host the
+ * request came in on), compared case-insensitively and without a port. A credential saved under another relying
+ * party (the old portal address) cannot be used here, so it does not count. Follows NextToken across pages.
+ */
+export async function hasPasskey(accessToken: string, host: string | null): Promise<boolean | null> {
+  const relyingPartyId = hostName(host);
+  if (relyingPartyId === null) return null;
+  let nextToken: string | null = null;
+  for (let page = 0; page < PASSKEY_PAGE_LIMIT; page += 1) {
+    const body = await call("ListWebAuthnCredentials", {
+      AccessToken: accessToken,
+      MaxResults: PASSKEY_PAGE_SIZE,
+      ...(nextToken === null ? {} : { NextToken: nextToken }),
+    });
+    if (body === null) return null;
+    const credentials = body.Credentials;
+    if (!Array.isArray(credentials)) return null;
+    if (credentials.some((credential) => credentialHost(credential) === relyingPartyId)) return true;
+    if (body.NextToken === undefined || body.NextToken === null) return false;
+    nextToken = stringField(body.NextToken);
+    if (nextToken === null) return null;
+  }
+  return null;
+}
+
+/** A host without its port, lower case. Null when there is no host. Handles a bracketed IPv6 literal. */
+function hostName(host: string | null | undefined): string | null {
+  if (typeof host !== "string") return null;
+  const value = host.trim().toLowerCase();
+  const name = value.startsWith("[") ? value.slice(0, value.indexOf("]") + 1) : (value.split(":")[0] ?? "");
+  return name === "" ? null : name;
+}
+
+function credentialHost(credential: unknown): string | null {
+  if (typeof credential !== "object" || credential === null) return null;
+  const relyingPartyId = (credential as Record<string, unknown>).RelyingPartyId;
+  return typeof relyingPartyId === "string" ? hostName(relyingPartyId) : null;
 }
 
 type Step =
