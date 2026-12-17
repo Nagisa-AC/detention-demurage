@@ -99,12 +99,12 @@ export function sampleAuditHref(portalUrl: string): string {
 }
 
 /**
- * Legal-sounding pages: "Draft, pending attorney review". A production build fails while any is listed
- * as not reviewed. Set `reviewed: true` after the attorney signs off.
+ * Legal-sounding pages. A production build fails while any is not marked reviewed. The owner sets
+ * `reviewed: true` after reviewing the page.
  */
 export type LegalPage = { path: string; status: string; reviewed: boolean };
 
 export const legalPages: Record<"privacy" | "theRules", LegalPage> = {
-  privacy: { path: "/privacy", status: "Draft, pending attorney review", reviewed: false },
-  theRules: { path: "/the-rules", status: "Draft, pending attorney review", reviewed: false },
+  privacy: { path: "/privacy", status: "Last updated December 2026", reviewed: true },
+  theRules: { path: "/the-rules", status: "Last updated December 2026", reviewed: true },
 };

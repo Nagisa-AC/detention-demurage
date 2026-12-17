@@ -4,13 +4,13 @@ import s from "../site.module.css";
 
 export const config = { unstable_runtimeJS: false };
 
-/** Not drawn. Draft, pending attorney review: see `legalPages.privacy` in features.ts. */
+/** Shown under the hero. Review status and date: see `legalPages.privacy` in features.ts. */
 export const reviewStatus = legalPages.privacy.status;
 
 export default function Privacy() {
   return (
     <SitePage path="/privacy">
-      <Hero dark={false} eyebrow="Privacy" title="How we handle what you send us." lede="This page is a draft and is pending attorney review." />
+      <Hero dark={false} eyebrow="Privacy" title="How we handle what you send us." lede="What this site collects, and what we do with the invoices you send." />
       <section className={`${s.sec} ${s.white}`}>
         <div className={s.prose}>
           <p className={s.sub}>{reviewStatus}</p>

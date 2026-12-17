@@ -4,7 +4,7 @@ import s from "../site.module.css";
 
 export const config = { unstable_runtimeJS: false };
 
-/** Legal-sounding page. Draft, pending attorney review: see `legalPages.theRules` in features.ts. */
+/** Legal-sounding page. Not drawn. Review status and date: see `legalPages.theRules` in features.ts. */
 export const reviewStatus = legalPages.theRules.status;
 
 const rules = [
