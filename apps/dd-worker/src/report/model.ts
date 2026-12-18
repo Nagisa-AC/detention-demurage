@@ -2,6 +2,7 @@ import { formatAmount, minusAmount, ruleLabel, sumAmounts } from "./format.js";
 import {
   REPORT_SERIES,
   amberNote,
+  AMOUNT_LABEL,
   approvalParagraph,
   attentionLine,
   billedNote,
@@ -37,6 +38,13 @@ import {
   otherwisePart,
   reLine,
   reviewedParagraph,
+  SAMPLE_AMOUNT_LABEL,
+  sampleCloseParagraph,
+  sampleEnclosureLine,
+  sampleLimitationsParagraph,
+  sampleNextSteps,
+  sampleNoAmountTag,
+  sampleNotice,
   scopeNote,
   summarySub,
   supersededTag,
@@ -98,6 +106,14 @@ export type ReportBuild = {
   signerTitle: string;
   customerName: string;
   reportNumber: string;
+  /** A sample audit report: potential overcharges, nothing disputed or recovered. */
+  sample: boolean;
+  /** "In dispute", or "Potential overcharge" in a sample audit report. */
+  amountLabel: string;
+  /** The report's name on the cover and the summary page. */
+  kicker: string;
+  /** Set on a sample audit report: says plainly that nothing has been disputed or recovered. */
+  notice: string | null;
   runId: string;
   finishedAt: Date;
   issuedLong: string;
@@ -170,6 +186,11 @@ export function buildReport(input: {
   signerTitle: string;
   customerName: string;
   reportNumber: string;
+  /**
+   * A sample audit prospect's report. Every carrier of a prospect is listed for checking only, so its findings are
+   * potential overcharges: shown with their amounts, labelled as such, and never called disputed or recovered.
+   */
+  sample?: boolean;
   runId: string;
   finishedAt: string;
   feeLabel: string;
@@ -192,6 +213,8 @@ export function buildReport(input: {
   coveredAt: string;
 }): ReportBuild {
   const coverage = coverageLine(new Date(input.coveredAt));
+  const sample = input.sample === true;
+  const amountLabel = sample ? SAMPLE_AMOUNT_LABEL : AMOUNT_LABEL;
   const notAudited = [...(input.notAudited ?? [])].sort((left, right) => left.invoice.localeCompare(right.invoice));
   const day0 = policyFindings(input.day0, input.timeLimitPolicy);
   const day1 = policyFindings(input.day1, input.timeLimitPolicy);
@@ -282,14 +305,14 @@ export function buildReport(input: {
   const letter = [
     `${reviewedParagraph(input.invoices.length, carrier, span)} ${containSentence(cards.length)}`,
     cards.length === 0 ? noFindingsParagraph() : largestParagraph(largestText),
-    approvalParagraph(carrier),
+    sample ? sampleCloseParagraph(carrier) : approvalParagraph(carrier),
   ];
 
   const headline = [...chosen.total];
   const otherTotal = [...other.total];
   const primary = headline[0];
   const otherPrimary = otherTotal[0];
-  const scopeRows = scopeOf(input.invoices, chosenAmount, cards);
+  const scopeRows = scopeOf(input.invoices, chosenAmount, cards, sample);
   const differing = cards.filter((card) => card.amber);
   const otherwise = differing.length === 0 || otherPrimary === undefined
     ? null
@@ -344,6 +367,10 @@ export function buildReport(input: {
     signerTitle: input.signerTitle,
     customerName: input.customerName,
     reportNumber: input.reportNumber,
+    sample,
+    amountLabel,
+    kicker: sample ? "Sample demurrage and detention audit" : "Demurrage and detention audit",
+    notice: sample ? sampleNotice() : null,
     runId: input.runId,
     finishedAt,
     issuedLong,
@@ -353,17 +380,17 @@ export function buildReport(input: {
     other: otherTotal,
     letter,
     callout: [
-      { label: "In dispute", value: primary === undefined ? "0.00" : formatAmount(primary.amount), unit: primary?.currency ?? "" },
+      { label: amountLabel, value: primary === undefined ? "0.00" : formatAmount(primary.amount), unit: primary?.currency ?? "" },
       { label: "Invoices with findings", value: String(cards.length), unit: `of ${input.invoices.length}` },
       { label: "Our fee", value: input.feeLabel, unit: "of recovered" },
     ],
     re: reLine(input.reportNumber),
     attention: attentionLine(input.customerName),
-    enclosure: enclosureLine(input.reportNumber),
+    enclosure: sample ? sampleEnclosureLine(input.reportNumber) : enclosureLine(input.reportNumber),
     summarySub: summarySub(carrier, span, issuedLong),
     stats: [
       {
-        label: "In dispute",
+        label: amountLabel,
         value: primary === undefined ? "0.00" : formatAmount(primary.amount),
         unit: primary?.currency ?? "",
         note: otherPrimary === undefined
@@ -400,7 +427,7 @@ export function buildReport(input: {
     rows,
     total: totalRow(rows),
     amberNote: rows.some((row) => row.amber) ? amberNote() : null,
-    steps: nextSteps(carrier, input.feeLabel),
+    steps: sample ? sampleNextSteps(carrier, input.feeLabel) : nextSteps(carrier, input.feeLabel),
     cards,
     footnotes,
     exhibits,
@@ -416,7 +443,7 @@ export function buildReport(input: {
     methodTitle: "Method",
     method: methodParagraph(),
     limitsTitle: "Limitations",
-    limits: limitationsParagraph(),
+    limits: sample ? sampleLimitationsParagraph() : limitationsParagraph(),
     notAudited,
     notAuditedTitle: NOT_AUDITED_TITLE,
     notAuditedNote: NOT_AUDITED_NOTE,
@@ -509,6 +536,7 @@ function scopeOf(
   invoices: readonly SourceInvoice[],
   chosen: ReadonlyMap<string, ReportInvoiceAmount>,
   cards: readonly { number: string; invoice: string }[],
+  sample: boolean,
 ): ReportBuild["scope"] {
   const cardOf = new Map(cards.map((card) => [card.invoice, card.number]));
   return [...invoices]
@@ -522,7 +550,7 @@ function scopeOf(
       if (amount !== undefined && cents(amount.disputable) === 0) {
         return { invoice: invoice.number, date: invoice.invoiceDate ?? "", billed: formatAmount(invoice.billed), result: noFindingsTag(), tag: true };
       }
-      return { invoice: invoice.number, date: invoice.invoiceDate ?? "", billed: formatAmount(invoice.billed), result: noAmountTag(), tag: true };
+      return { invoice: invoice.number, date: invoice.invoiceDate ?? "", billed: formatAmount(invoice.billed), result: sample ? sampleNoAmountTag() : noAmountTag(), tag: true };
     });
 }
 

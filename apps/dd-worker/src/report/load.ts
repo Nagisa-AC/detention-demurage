@@ -34,8 +34,12 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MONEY = /^\d+\.\d{2}$/;
 const ISO = /^\d{4}-\d{2}-\d{2}$/;
 
-export function reportObjectKey(customerId: string, exportId: string, ext: "pdf" | "csv"): string {
-  return `reports/${customerId}/${exportId}.${ext}`;
+/**
+ * Where a report's files are stored. A sample audit prospect's go under samples/reports/, which the bucket
+ * lifecycle deletes after 14 days; the database refuses any other key for a prospect, and samples/ for a customer.
+ */
+export function reportObjectKey(customerId: string, exportId: string, ext: "pdf" | "csv", sample = false): string {
+  return `${sample ? "samples/reports" : "reports"}/${customerId}/${exportId}.${ext}`;
 }
 
 export function parseReportRequest(value: unknown): ReportRequest | null {
@@ -56,6 +60,8 @@ export function parseReportRequest(value: unknown): ReportRequest | null {
 export type PreparedReport = {
   request: ReportRequest;
   customerName: string;
+  /** A sample audit prospect: its report says potential overcharges and is stored under samples/reports/. */
+  sample: boolean;
   runId: string;
   finishedAt: Date;
   settingsVersion: number | null;
@@ -70,6 +76,7 @@ export type PreparedReport = {
     signerName: string;
     signerTitle: string;
     customerName: string;
+    sample: boolean;
     runId: string;
     finishedAt: string;
     feeLabel: string;
@@ -112,6 +119,7 @@ type LoadedInvoice = {
   invoiceDate: string | null;
   partyId: string | null;
   storageKey: string | null;
+  storageVersion: string | null;
   lines: SourceInvoice["lines"];
   pdf: Uint8Array | null;
 };
@@ -120,11 +128,12 @@ export async function prepareReport(
   sql: Sql,
   customerId: string,
   request: ReportRequest,
-  download: (key: string) => Promise<Uint8Array>,
+  download: (key: string, version: string | null) => Promise<Uint8Array>,
   maxPdfBytes: number = REPORT_PDF_BYTE_CAP,
 ): Promise<PreparedReport> {
-  const customer = await sql.query<{ display_name: string }>(`SELECT display_name FROM "Customer" WHERE id = $1::uuid`, [customerId]);
+  const customer = await sql.query<{ display_name: string; kind: string }>(`SELECT display_name, kind FROM "Customer" WHERE id = $1::uuid`, [customerId]);
   const customerName = customer.rows[0]?.display_name;
+  const sample = customer.rows[0]?.kind === "prospect";
   if (customerName === undefined) throw new ReportJobError("build");
   const run = await rulesRun(sql, customerId, request.rulesRunId);
   const firm = await firmAt(sql, request.firmVersion);
@@ -138,8 +147,13 @@ export async function prepareReport(
   for (const invoice of invoices) {
     if (!audited.has(invoice.id)) continue;
     const key = invoice.storageKey;
-    if (key === null || !key.startsWith("documents/")) continue;
-    const pdf = await download(key);
+    if (key === null) continue;
+    // A customer's file is read as stored. A sample audit file only at the exact version its Document names.
+    let version: string | null;
+    if (key.startsWith("documents/")) version = null;
+    else if (key.startsWith("samples/kept/") && invoice.storageVersion !== null) version = invoice.storageVersion;
+    else continue;
+    const pdf = await download(key, version);
     pdfBytes += pdf.byteLength;
     if (pdfBytes > maxPdfBytes) throw new ReportJobError("large");
     invoice.pdf = pdf;
@@ -152,6 +166,7 @@ export async function prepareReport(
   return {
     request,
     customerName,
+    sample,
     runId: run.id,
     finishedAt: run.finishedAt,
     settingsVersion: settings?.version ?? null,
@@ -166,6 +181,7 @@ export async function prepareReport(
       signerName: firm.signerName,
       signerTitle: firm.signerTitle,
       customerName,
+      sample,
       runId: run.id,
       finishedAt: run.finishedAt.toISOString(),
       feeLabel: settings === null ? "—" : feePercent(settings.config.fee_pct),
@@ -283,9 +299,10 @@ async function loadInvoices(sql: Sql, customerId: string): Promise<LoadedInvoice
     sha256: string;
     invoice_date: string | null;
     storage_key: string | null;
+    storage_version: string | null;
     party_id: string | null;
   }>(
-    `SELECT i.id, i.invoice_number, i.billing_party, i.currency, d.sha256, i.invoice_date::text AS invoice_date, d.storage_key,
+    `SELECT i.id, i.invoice_number, i.billing_party, i.currency, d.sha256, i.invoice_date::text AS invoice_date, d.storage_key, d.storage_version,
             current_approval(i.customer_id, i.id)->>'party_id' AS party_id
      FROM "Invoice" i
      JOIN "Document" d ON d.id = i.document_id
@@ -331,6 +348,7 @@ async function loadInvoices(sql: Sql, customerId: string): Promise<LoadedInvoice
       invoiceDate: isoOf(textOf(stored, "invoice_date")) ?? isoOf(header.invoice_date),
       partyId,
       storageKey: header.storage_key,
+      storageVersion: header.storage_version,
       pdf: null,
       lines: chargeLines.map((line) => ({
         id: line.line_id,

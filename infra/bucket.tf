@@ -107,6 +107,25 @@ resource "aws_s3_bucket_lifecycle_configuration" "documents" {
   # The one-day noncurrent rule cannot remove a checked copy early: nothing is ever signed for this
   # prefix and the bucket policy refuses any write here that is not a server-side copy, so a kept key
   # has one version until it expires.
+  # Sample audit reports (E3b). A private link opens one for at most 13 days after it was built, so the
+  # files are deleted after 14. Overwrites leave noncurrent versions, which go a day later.
+  rule {
+    id     = "samples-reports-expire"
+    status = "Enabled"
+
+    filter {
+      prefix = "samples/reports/"
+    }
+
+    expiration {
+      days = 14
+    }
+
+    noncurrent_version_expiration {
+      noncurrent_days = 1
+    }
+  }
+
   rule {
     id     = "samples-kept-expire"
     status = "Enabled"

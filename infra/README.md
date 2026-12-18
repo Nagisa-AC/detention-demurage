@@ -20,6 +20,7 @@ On the Vercel project, set these variables. Mark each one Sensitive and Producti
 - `AWS_SECRET_ACCESS_KEY`
 - `DD_BUCKET` (the `bucket_name` output)
 - `DATABASE_URL`
+- `PORTAL_URL`: the portal's address, `https://…`, not secret. Staff sample report links point to `PORTAL_URL/sample-report`. Without it the Sample report panel says a link cannot be made.
 
 Rotate the key every 90 days. A user can hold two keys, so create the new one, swap it in Vercel, then delete the old one:
 
@@ -105,7 +106,7 @@ The browser posts each file to `samples/incoming/<submission>/<file>.pdf` with a
 
 Kept copies are write-once. Every copy attempt gets its own key and is sent with `If-None-Match: *`, and the bucket policy refuses any write to `samples/kept/` that is not a server-side copy or does not carry `If-None-Match`. So a slow copy from a request that lost its place can never add a version on top of the recorded one, and the 1-day noncurrent expiry never touches a recorded copy. A copy that lost is left at its own key, which no row names, and expires with the prefix.
 
-Lifecycle: `samples/incoming/` is deleted after 1 day. `samples/kept/` is deleted after 30 days; with versioning the data goes one day after that, and S3 runs lifecycle rules in a daily pass, so a file is gone roughly a month after it was sent. The page says "about 30 days" and promises no exact time. E3 moves a converted prospect's files out of `samples/` so they are kept.
+Lifecycle: `samples/incoming/` is deleted after 1 day. `samples/kept/` is deleted after 30 days; with versioning the data goes one day after that, and S3 runs lifecycle rules in a daily pass, so a file is gone roughly a month after it was sent. The page says "about 30 days" and promises no exact time. E3 moves a converted prospect's files out of `samples/` so they are kept. `samples/reports/` (a prospect's sample report) is deleted after 14 days, noncurrent versions a day later; a report link stops opening at day 29 or 13 days after the report was built, whichever is sooner, so the file always outlives the link.
 
 Before applying, verify the sender's domain in SES (us-east-2) by hand and set `sample_audit_from`. Terraform does not create the SES identity. While SES is in the sandbox, only verified recipients get mail, so verify the notify address too.
 

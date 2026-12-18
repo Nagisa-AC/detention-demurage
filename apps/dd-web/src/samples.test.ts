@@ -259,6 +259,7 @@ describe("sample audit pages", () => {
       { id: "f2", position: 2, fileName: "notes.docx", byteSize: null, check: "rejected", checkReason: "malformed", read: null, readReason: null },
     ],
     decision: null,
+    report: null,
     deadlines: { processBy: "2026-12-24T15:00:00Z", exportBy: "2026-12-30T15:00:00Z", expiresAt: "2027-01-13T15:00:00Z" },
     matches: {
       personalEmail: false,

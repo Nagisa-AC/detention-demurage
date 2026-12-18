@@ -317,6 +317,29 @@ describe("not audited", () => {
     expect(notAudited.map((row) => row.slice(4, 9))).toEqual(reasons.map(() => ["", "", "", "", ""]));
   });
 
+  it("a sample audit report says potential overcharge and never in dispute; a customer's report is unchanged", async () => {
+    const regular = buildReport(base);
+    const sample = buildReport({ ...base, sample: true });
+    expect(regular).toMatchObject({ sample: false, amountLabel: "In dispute", notice: null, kicker: "Demurrage and detention audit" });
+    expect(sample).toMatchObject({ sample: true, amountLabel: "Potential overcharge", kicker: "Sample demurrage and detention audit" });
+    expect(sample.notice).toContain("Nothing has been disputed with the carrier and nothing has been recovered.");
+    // The same findings and amounts; only the words around them change.
+    expect(sample.cards.map((card) => [card.invoice, card.dispute])).toEqual(regular.cards.map((card) => [card.invoice, card.dispute]));
+    expect(sample.headline).toEqual(regular.headline);
+    expect(sample.callout[0]).toEqual({ ...regular.callout[0], label: "Potential overcharge" });
+    expect(sample.letter[2]).not.toContain("With your approval");
+    expect(sample.letter[2]).toContain("no amount has been disputed or recovered");
+    expect(sample.steps[0]).toContain("You sign our service agreement");
+    expect(sample.limits).toContain("No dispute has been filed.");
+    expect(sample.csv).toBe(regular.csv);
+    const text = (await pdfText(await renderReport(sample))).replace(/\s+/g, " ");
+    expect(text.toUpperCase()).not.toContain("IN DISPUTE");
+    expect(text).toContain("POTENTIAL OVERCHARGE");
+    const plain = (await pdfText(await renderReport(regular))).replace(/\s+/g, " ");
+    expect(plain).not.toContain("POTENTIAL OVERCHARGE");
+    expect(plain).not.toContain("Free sample audit");
+  });
+
   it("states the queue time on the cover and atop the CSV", async () => {
     const report = buildReport(base);
     expect(report.coverage).toBe(COVERAGE);

@@ -146,6 +146,10 @@ describe("review approval", () => {
       "prospect_publish_refused",
       "prospect_report_run_refused",
       "document_sample_guard",
+      // E3b-1a: report export guard and the sample report link helpers, called only from other definer functions.
+      "sample_report_export_guard",
+      "sample_report_link_until",
+      "sample_report_prospect",
     ];
     const functions = await owner.query<{
       name: string;

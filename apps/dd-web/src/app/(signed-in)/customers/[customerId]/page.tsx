@@ -66,6 +66,7 @@ export default async function CustomerPage({ params }: { params: Promise<{ custo
         exported={exported}
         publication={publication}
         duplicate={duplicate}
+        sample={prospect}
         trips={<TripTable customerId={customer.id} trips={trips} />}
         upload={
           prospect ? (

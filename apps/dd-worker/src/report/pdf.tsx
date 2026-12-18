@@ -40,6 +40,7 @@ const styles = StyleSheet.create({
   h2: { fontFamily: "Inter", fontWeight: 600, fontSize: 11.5, marginBottom: 8 },
   h3: { fontFamily: "Inter", fontWeight: 600, fontSize: 10, marginTop: 10, marginBottom: 4 },
   sub: { color: mute, fontSize: 9, lineHeight: 1.3, marginBottom: 8 },
+  notice: { fontFamily: "Inter", fontWeight: 600, color: ink, fontSize: 9, lineHeight: 1.35, marginTop: 6, marginBottom: 8, padding: 8, backgroundColor: panel, borderLeftWidth: 2, borderLeftColor: accent },
   stats: { flexDirection: "row", borderTopWidth: 0.75, borderTopColor: line, borderBottomWidth: 0.75, borderBottomColor: line, marginTop: 10, marginBottom: 12 },
   stat: { flex: 1, paddingTop: 8, paddingBottom: 8, paddingRight: 8 },
   statBorder: { borderLeftWidth: 0.75, borderLeftColor: line, paddingLeft: 10 },
@@ -130,9 +131,10 @@ function Front({ model }: { model: ReportBuild }) {
         <Text style={styles.letter}>{model.issuedLong}</Text>
         <Text style={styles.letter}>{model.attention}</Text>
         <Text style={styles.re}>
-          Re: Demurrage and detention audit · report <Text style={styles.mono}>{model.reportNumber}</Text>
+          Re: {model.kicker} · report <Text style={styles.mono}>{model.reportNumber}</Text>
         </Text>
         <Text style={styles.muted}>{model.coverage}</Text>
+        {model.notice === null ? null : <Text style={styles.notice}>{model.notice}</Text>}
         <Text style={styles.letter}>{headline}</Text>
         <View style={styles.callout}>
           {model.callout.map((item, index) => (
@@ -155,9 +157,10 @@ function Front({ model }: { model: ReportBuild }) {
       </Page>
       <Page size="LETTER" style={styles.page}>
         <Head model={model} />
-        <Text style={styles.kicker}>Demurrage and detention audit</Text>
+        <Text style={styles.kicker}>{model.kicker}</Text>
         <Text style={styles.h1}>{model.customerName}</Text>
         <Text style={styles.sub}>{model.summarySub}</Text>
+        {model.notice === null ? null : <Text style={styles.notice}>{model.notice}</Text>}
         <View style={styles.stats}>
           {model.stats.map((stat, index) => (
             <View key={stat.label} style={index === 0 ? styles.stat : [styles.stat, styles.statBorder]}>
@@ -174,7 +177,7 @@ function Front({ model }: { model: ReportBuild }) {
           <View style={styles.cellInv}><Text style={styles.th}>Invoice</Text></View>
           <View style={{ flex: 1 }}><Text style={styles.th}>Finding</Text></View>
           <View style={styles.cellMoney}><Text style={[styles.th, { textAlign: "right" }]}>Billed → correct</Text></View>
-          <View style={styles.cellDispute}><Text style={[styles.th, { textAlign: "right" }]}>In dispute</Text></View>
+          <View style={styles.cellDispute}><Text style={[styles.th, { textAlign: "right" }]}>{model.amountLabel}</Text></View>
         </View>
         {model.rows.map((row) => (
           <View key={row.invoice} style={styles.row}>
@@ -237,7 +240,7 @@ function Front({ model }: { model: ReportBuild }) {
                     <Text style={styles.moneyValue}>{card.correct}</Text>
                   </View>
                   <View style={[styles.moneyCell, styles.moneyBorder]}>
-                    <Text style={styles.label}>In dispute</Text>
+                    <Text style={styles.label}>{model.amountLabel}</Text>
                     <Text style={styles.moneyValue}>{card.dispute}</Text>
                   </View>
                 </View>

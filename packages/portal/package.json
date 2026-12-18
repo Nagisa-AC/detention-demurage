@@ -11,7 +11,8 @@
     "./sample-store": "./src/sample-store.ts",
     "./sample-db": "./src/sample-db.ts",
     "./sample-mail": "./src/sample-mail.ts",
-    "./sample-limits": "./src/sample-limits.ts"
+    "./sample-limits": "./src/sample-limits.ts",
+    "./sample-report": "./src/sample-report.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"

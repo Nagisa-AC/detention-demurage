@@ -52,6 +52,7 @@ model Customer {
   documentConflicts DocumentConflict[]
   sampleSubmissions SampleSubmission[]
   sampleProspect    SampleProspect?
+  sampleReportLinks SampleReportLink[]
   sampleIntakes     SampleIntake[]
 
   @@map("Customer")
@@ -752,6 +753,7 @@ model ReportExport {
   customer      Customer            @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   processingRun ProcessingRun       @relation(fields: [processingRunId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   firmProfile   FirmProfileVersion  @relation(fields: [firmProfileId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  sampleLinks   SampleReportLink[]
 
   @@unique([series, year, sequence])
   @@index([customerId])
@@ -1392,6 +1394,7 @@ model SampleProspect {
   submission SampleSubmission @relation(fields: [submissionId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   customer   Customer         @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   intakes    SampleIntake[]
+  reportLinks SampleReportLink[]
 
   @@map("SampleProspect")
 }
@@ -1418,4 +1421,50 @@ model SampleIntake {
   @@index([customerId])
   @@index([state, createdAt], map: "SampleIntake_queue_idx")
   @@map("SampleIntake")
+}
+
+// A private link to one prospect report (E3b-1a). Only the token's sha256 is stored. Append-only, except that
+// sent and revoked are each set once. At most one live link per prospect (partial unique index in the migration).
+model SampleReportLink {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId     String    @map("customer_id") @db.Uuid
+  submissionId   String    @map("submission_id") @db.Uuid
+  reportExportId String    @map("report_export_id") @db.Uuid
+  tokenHash      Bytes     @unique @map("token_hash")
+  recipient      String
+  createdBy      String    @map("created_by")
+  createdByName  String    @map("created_by_name")
+  createdAt      DateTime  @default(dbgenerated("clock_timestamp()")) @map("created_at") @db.Timestamptz(6)
+  expiresAt      DateTime  @map("expires_at") @db.Timestamptz(6)
+  sentBy         String?   @map("sent_by")
+  sentByName     String?   @map("sent_by_name")
+  sentAt         DateTime? @map("sent_at") @db.Timestamptz(6)
+  revokedBy      String?   @map("revoked_by")
+  revokedByName  String?   @map("revoked_by_name")
+  revokedAt      DateTime? @map("revoked_at") @db.Timestamptz(6)
+  revokeReason   String?   @map("revoke_reason")
+
+  customer     Customer           @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  prospect     SampleProspect     @relation(fields: [submissionId], references: [submissionId], map: "SampleReportLink_prospect_fkey", onDelete: Restrict, onUpdate: Restrict)
+  reportExport ReportExport       @relation(fields: [reportExportId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  opens        SampleReportOpen[]
+
+  @@index([submissionId], map: "SampleReportLink_submission_idx")
+  @@map("SampleReportLink")
+}
+
+// Every request to the public sample report route (E3b-1a): the link (null when no token matched), the salted
+// IP hash and the outcome. Append-only.
+model SampleReportOpen {
+  id      String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  linkId  String?  @map("link_id") @db.Uuid
+  ipHash  String   @map("ip_hash")
+  outcome String
+  at      DateTime @default(dbgenerated("clock_timestamp()")) @db.Timestamptz(6)
+
+  link SampleReportLink? @relation(fields: [linkId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@index([ipHash, at], map: "SampleReportOpen_ip_idx")
+  @@index([linkId, at], map: "SampleReportOpen_link_idx")
+  @@map("SampleReportOpen")
 }

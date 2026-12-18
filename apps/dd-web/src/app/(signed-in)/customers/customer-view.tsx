@@ -25,6 +25,8 @@ export type CustomerViewProps = {
   exported: ExportView;
   publication: PublishState;
   duplicate: { number: string; settingsVersion: number } | null;
+  /** A sample audit prospect. */
+  sample?: boolean;
   /** The trips table, the upload form and the refused uploads, drawn by the page. */
   trips: ReactNode;
   upload: ReactNode;
@@ -41,7 +43,7 @@ const TONE: Record<WaitingItem["status"], PillTone> = {
 
 /** The staff customer page, drawn as I03 in the INTERNAL theme. */
 export function CustomerView(props: CustomerViewProps) {
-  const { customer, meta, hasSettings, checksFailed, board, recovered, waiting, exported, publication, duplicate } = props;
+  const { customer, meta, hasSettings, checksFailed, board, recovered, waiting, exported, publication, duplicate, sample } = props;
   return (
     <div className={styles.page}>
       <div className={styles.crumb}>
@@ -97,7 +99,7 @@ export function CustomerView(props: CustomerViewProps) {
         />
       )}
       <div className={styles.lower}>
-        <ReportFlow customerId={customer.id} exported={exported} publication={publication} duplicate={duplicate} />
+        <ReportFlow customerId={customer.id} exported={exported} publication={publication} duplicate={duplicate} sample={sample === true} />
         <ListPanel title="Container trips" aria-label="Container trips" className={styles.tablePanel}>
           {props.trips}
         </ListPanel>

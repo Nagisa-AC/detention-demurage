@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { withReviewDb } from "../../../review-data";
-import { declineSample, processSample } from "../../../samples";
+import { createSampleReportLink, declineSample, portalOrigin, processSample, updateSampleReportLink } from "../../../samples";
 import { requireSession, reviewerOf, ReviewerRequired, type Reviewer } from "../../../session";
 
 export type SampleFormState = { message: string; ok: boolean };
@@ -52,6 +52,54 @@ export async function declineSampleRequest(_previous: SampleFormState, formData:
   revalidatePath("/samples");
   revalidatePath(`/samples/${submissionId}`);
   return { message: "Declined. Nothing was sent.", ok: true };
+}
+
+export type LinkFormState = { message: string; ok: boolean; url: string | null };
+
+/**
+ * A private link to the prospect's latest report. Staff must tick that they will send it only to the requester's
+ * email; the form sends that address back and the database checks it is the submission's. The URL comes back once,
+ * in this state, to be copied. It is not stored and not logged.
+ */
+export async function createReportLink(_previous: LinkFormState, formData: FormData): Promise<LinkFormState> {
+  const reviewer = await reviewerOrNull("/samples/link");
+  if (reviewer === null) return { message: "Sign in again to share a sample report.", ok: false, url: null };
+  const submissionId = text(formData, "submissionId");
+  if (text(formData, "confirm") !== "yes") return { message: "Tick the box to confirm who you will send it to.", ok: false, url: null };
+  const made = await withReviewDb((sql) =>
+    createSampleReportLink(sql, {
+      submissionId,
+      reviewerSub: reviewer.sub,
+      actor: reviewer.name,
+      recipient: text(formData, "recipient"),
+      origin: portalOrigin(),
+    }),
+  );
+  revalidatePath(`/samples/${submissionId}`);
+  if (made === null) return { message: "The database is not configured.", ok: false, url: null };
+  if (!made.ok) return { message: made.message, ok: false, url: null };
+  return { message: "Link made. Copy it now: it is shown only once.", ok: true, url: made.url };
+}
+
+export async function markReportLinkSent(_previous: SampleFormState, formData: FormData): Promise<SampleFormState> {
+  return updateLink(formData, "sent", "Marked sent.");
+}
+
+export async function revokeReportLink(_previous: SampleFormState, formData: FormData): Promise<SampleFormState> {
+  return updateLink(formData, "revoke", "Revoked. The link no longer opens.");
+}
+
+async function updateLink(formData: FormData, step: "sent" | "revoke", done: string): Promise<SampleFormState> {
+  const reviewer = await reviewerOrNull("/samples/link");
+  if (reviewer === null) return { message: "Sign in again to share a sample report.", ok: false };
+  const submissionId = text(formData, "submissionId");
+  const saved = await withReviewDb((sql) =>
+    updateSampleReportLink(sql, { linkId: text(formData, "linkId"), step, reviewerSub: reviewer.sub, actor: reviewer.name }),
+  );
+  revalidatePath(`/samples/${submissionId}`);
+  if (saved === null) return { message: "The database is not configured.", ok: false };
+  if (!saved.ok) return { message: saved.message, ok: false };
+  return { message: done, ok: true };
 }
 
 /** A decision is recorded under the staff member's sign-in id, so a session without one cannot decide. */

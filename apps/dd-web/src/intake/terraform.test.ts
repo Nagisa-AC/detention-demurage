@@ -80,7 +80,7 @@ describe("terraform plan", () => {
   it("expires portal uploads after seven days", () => {
     const lifecycle = resource("aws_s3_bucket_lifecycle_configuration", "documents");
     const rules = lifecycle.rule as Record<string, unknown>[];
-    expect(rules.map((rule) => rule.id).sort()).toEqual(["incoming-expire", "samples-incoming-expire", "samples-kept-expire", "uploads-expire"]);
+    expect(rules.map((rule) => rule.id).sort()).toEqual(["incoming-expire", "samples-incoming-expire", "samples-kept-expire", "samples-reports-expire", "uploads-expire"]);
     const rule = rules.find((item) => item.id === "uploads-expire") ?? {};
     expect(block(rule, "filter").prefix).toBe("uploads/");
     expect(block(rule, "expiration").days).toBe(7);
@@ -138,11 +138,13 @@ describe("terraform plan", () => {
       "arn:aws:s3:::dd-recovery-plan-test/deploy/*",
       "arn:aws:s3:::dd-recovery-plan-test/documents/*",
       "arn:aws:s3:::dd-recovery-plan-test/reports/*",
+      "arn:aws:s3:::dd-recovery-plan-test/samples/reports/*",
       "arn:aws:s3:::dd-recovery-plan-test/uploads/*",
     ]);
     expect(actions(worker, "s3:PutObject").sort()).toEqual([
       "arn:aws:s3:::dd-recovery-plan-test/documents/*",
       "arn:aws:s3:::dd-recovery-plan-test/reports/*",
+      "arn:aws:s3:::dd-recovery-plan-test/samples/reports/*",
     ]);
     expect(actions(worker, "ssm:GetParameter").some((arn) => arn.endsWith("parameter/dd/worker/database-url"))).toBe(true);
     expect(actions(worker, "ssm:GetParameter").some((arn) => arn.endsWith("parameter/dd/worker/anthropic-api-key"))).toBe(true);
@@ -177,6 +179,7 @@ describe("terraform plan", () => {
       "s3:GetObject",
       "s3:GetObject",
       "s3:GetObject",
+      "s3:GetObject",
       "s3:GetObjectVersion",
       "s3:PutObject",
     ]);
@@ -185,6 +188,7 @@ describe("terraform plan", () => {
       "arn:aws:s3:::dd-recovery-plan-test/evidence/*",
       "arn:aws:s3:::dd-recovery-plan-test/incoming/*",
       "arn:aws:s3:::dd-recovery-plan-test/reports/*",
+      "arn:aws:s3:::dd-recovery-plan-test/samples/reports/*",
     ]);
     expect(actions(web, "s3:PutObject").sort()).toEqual([
       "arn:aws:s3:::dd-recovery-plan-test/documents/*",
@@ -197,17 +201,24 @@ describe("terraform plan", () => {
     expect(policy).toContain("DenyEvidencePutWithoutIfNoneMatch");
   });
 
-  it("lets dd-web and the worker read kept sample audit files only by version, and write nothing under samples/", () => {
+  it("lets dd-web and the worker read kept sample audit files only by version, and write nothing under samples/ but sample reports", () => {
     const web = statements(String(resource("aws_iam_user_policy", "dd_web").policy));
     const worker = statements(String(resource("aws_iam_role_policy", "worker").policy));
     for (const policy of [web, worker]) {
       expect(actions(policy, "s3:GetObjectVersion")).toEqual(["arn:aws:s3:::dd-recovery-plan-test/samples/kept/*"]);
-      // No read that names no version, no write, and nothing on samples/incoming/ or a bare samples/*.
-      expect(actions(policy, "s3:GetObject").filter((arn) => arn.includes("/samples/"))).toEqual([]);
-      expect(actions(policy, "s3:PutObject").filter((arn) => arn.includes("/samples/"))).toEqual([]);
+      // No read of the kept files that names no version, and nothing on samples/incoming/ or a bare samples/*.
+      // The only plain read under samples/ is the sample reports (E3b-1a).
+      expect(actions(policy, "s3:GetObject").filter((arn) => arn.includes("/samples/"))).toEqual(["arn:aws:s3:::dd-recovery-plan-test/samples/reports/*"]);
       const sampleArns = policy.flatMap((statement) => statement.resources).filter((arn) => arn.includes("/samples/"));
-      expect(sampleArns).toEqual(["arn:aws:s3:::dd-recovery-plan-test/samples/kept/*"]);
+      expect([...new Set(sampleArns)].sort()).toEqual([
+        "arn:aws:s3:::dd-recovery-plan-test/samples/kept/*",
+        "arn:aws:s3:::dd-recovery-plan-test/samples/reports/*",
+      ]);
+      expect(policy.flatMap((statement) => statement.actions).filter((action) => /Delete|\*/.test(action))).toEqual([]);
     }
+    // dd-web only reads. The worker writes the sample reports and nothing else under samples/.
+    expect(actions(web, "s3:PutObject").filter((arn) => arn.includes("/samples/"))).toEqual([]);
+    expect(actions(worker, "s3:PutObject").filter((arn) => arn.includes("/samples/"))).toEqual(["arn:aws:s3:::dd-recovery-plan-test/samples/reports/*"]);
   });
 
   it("gives dd-portal a read of reports and a put and read of uploads only, with no other policy and no login", () => {
@@ -222,6 +233,7 @@ describe("terraform plan", () => {
       "s3:GetObject",
       "s3:GetObject",
       "s3:GetObject",
+      "s3:GetObject",
       "s3:GetObjectVersion",
       "s3:ListBucket",
       "s3:PutObject",
@@ -232,6 +244,7 @@ describe("terraform plan", () => {
     expect(actions(portal, "s3:GetObject").sort()).toEqual([
       "arn:aws:s3:::dd-recovery-plan-test/reports/*",
       "arn:aws:s3:::dd-recovery-plan-test/samples/incoming/*",
+      "arn:aws:s3:::dd-recovery-plan-test/samples/reports/*",
       "arn:aws:s3:::dd-recovery-plan-test/uploads/*",
     ]);
     expect(actions(portal, "s3:PutObject").sort()).toEqual([
@@ -283,6 +296,21 @@ describe("terraform plan", () => {
     expect(ses[0]?.Condition).toEqual({ StringEquals: { "ses:FromAddress": "audits@example.com" } });
     // Terraform does not create or verify the domain identity.
     expect((plan.resource_changes ?? []).filter((change) => change.type.startsWith("aws_ses") && change.type.includes("domain"))).toEqual([]);
+  });
+
+  it("expires sample audit reports after 14 days, and lets the portal read them and nothing else new", () => {
+    const rules = resource("aws_s3_bucket_lifecycle_configuration", "documents").rule as Record<string, unknown>[];
+    const reports = rules.find((item) => item.id === "samples-reports-expire") ?? {};
+    expect(reports.status).toBe("Enabled");
+    expect(block(reports, "filter").prefix).toBe("samples/reports/");
+    expect(block(reports, "expiration").days).toBe(14);
+    expect(block(reports, "noncurrent_version_expiration").noncurrent_days).toBe(1);
+    const portal = statements(String(resource("aws_iam_user_policy", "dd_portal").policy));
+    const reportArns = portal.filter((statement) => statement.resources.includes("arn:aws:s3:::dd-recovery-plan-test/samples/reports/*"));
+    expect(reportArns.flatMap((statement) => statement.actions)).toEqual(["s3:GetObject"]);
+    // Writes under samples/ (the reports too) must ask for AES256.
+    const policy = String(resource("aws_s3_bucket_policy", "documents").policy);
+    expect(policy).toContain("arn:aws:s3:::dd-recovery-plan-test/samples/*");
   });
 
   it("expires sample uploads after a day and the checked copies after 30, and keeps the copies unwritable", () => {

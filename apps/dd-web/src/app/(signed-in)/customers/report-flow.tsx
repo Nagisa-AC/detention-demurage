@@ -25,12 +25,15 @@ export function ReportFlow({
   exported,
   publication,
   duplicate,
+  sample = false,
 }: {
   customerId: string;
   exported: ExportView;
   publication: PublishState;
   /** A report already built from the latest checks and the current settings version. */
   duplicate: { number: string; settingsVersion: number } | null;
+  /** A sample audit prospect: no portal to publish to. Its report is shared by a private link from Sample audits. */
+  sample?: boolean;
 }) {
   const router = useRouter();
   const [state, action, pending] = useActionState(exportReport, initial);
@@ -50,7 +53,9 @@ export function ReportFlow({
   const published = publication.state === "published";
   const steps: Step[] = [
     { label: "Build the report", state: built ? "done" : "current", sub: built ? `${duplicate.number} · settings v${duplicate.settingsVersion}` : buildSub(exported, generating) },
-    { label: "Publish to the customer", state: published ? "done" : built ? "current" : "todo", sub: publishSub(publication) },
+    sample
+      ? { label: "Share a private link", state: built ? "current" : "todo", sub: "From Sample audits" }
+      : { label: "Publish to the customer", state: published ? "done" : built ? "current" : "todo", sub: publishSub(publication) },
   ];
 
   return (
@@ -113,6 +118,16 @@ export function ReportFlow({
             </ButtonLink>
           </p>
         )}
+        {sample ? (
+          <div className={styles.flowRow}>
+            <span className={styles.flowNum}>2</span>
+            <span className={styles.flowText}>
+              Share the report with the requester from <a href="/samples">Sample audits</a>. A sample report can be built
+              until day 16.
+            </span>
+          </div>
+        ) : null}
+        {sample ? null : (
         <div className={styles.flowRow}>
           <span className={styles.flowNum}>2</span>
           <span className={styles.flowText}>
@@ -133,7 +148,8 @@ export function ReportFlow({
             </Button>
           )}
         </div>
-        {askPublish && !published ? (
+        )}
+        {askPublish && !published && !sample ? (
           <form action={publishResults}>
             <input type="hidden" name="customerId" value={customerId} />
             <Notice

@@ -22,7 +22,8 @@
 .sample-done-title { margin: 0; font-family: var(--tm-font-serif), Fraunces, serif; font-weight: 400; font-size: 26px; }
 .sample-done-text { margin: 10px 0 0; font-size: 15px; color: var(--site-ink-2); }
 .sample-home { display: inline-flex; text-decoration: none; }
-.sample-page .sample-card a { color: var(--site-navy); text-decoration: underline; }
+/* Text links only: the kit's ButtonLink keeps its own colors (the sample report page). */
+.sample-page .sample-card a:not(.sample-button) { color: var(--site-navy); text-decoration: underline; }
 .sample-contact { margin: 8px 0 0; font-size: 14px; color: var(--site-ink-2); overflow-wrap: anywhere; }
 .sample-reassure { margin: 18px 0 0; font-size: 13.5px; color: var(--site-ink-2); }
 @media (max-width: 760px) {

@@ -59,6 +59,14 @@ data "aws_iam_policy_document" "web" {
     actions   = ["s3:GetObject"]
     resources = ["${local.bucket_arn}/reports/*"]
   }
+
+  # Sample audit reports (E3b): staff download a prospect's report. Read only.
+  statement {
+    sid       = "ReadSampleReports"
+    effect    = "Allow"
+    actions   = ["s3:GetObject"]
+    resources = ["${local.bucket_arn}/samples/reports/*"]
+  }
 }
 
 # No login profile, so this user cannot open the console.
@@ -83,6 +91,15 @@ data "aws_iam_policy_document" "portal" {
     effect    = "Allow"
     actions   = ["s3:GetObject"]
     resources = ["${local.bucket_arn}/reports/*"]
+  }
+
+  # The private sample report link (E3b) streams one prospect report. Which one is decided by
+  # portal_sample_report_open, not by this policy. Read only.
+  statement {
+    sid       = "ReadSampleReports"
+    effect    = "Allow"
+    actions   = ["s3:GetObject"]
+    resources = ["${local.bucket_arn}/samples/reports/*"]
   }
 
   statement {
@@ -235,6 +252,15 @@ data "aws_iam_policy_document" "worker" {
     actions = ["s3:GetObject", "s3:PutObject"]
 
     resources = ["${local.bucket_arn}/reports/*"]
+  }
+
+  # Sample audit reports (E3b): a prospect's PDF and CSV go under samples/reports/ (AES256, deleted by lifecycle).
+  statement {
+    sid     = "ReadAndWriteSampleReports"
+    effect  = "Allow"
+    actions = ["s3:GetObject", "s3:PutObject"]
+
+    resources = ["${local.bucket_arn}/samples/reports/*"]
   }
 
   statement {

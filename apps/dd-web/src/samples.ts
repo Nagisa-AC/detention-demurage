@@ -68,6 +68,32 @@ export type SampleDetail = SampleRow & {
   decision: { decision: string; reason: string | null; note: string | null; by: string; at: string } | null;
   deadlines: { processBy: string; exportBy: string; expiresAt: string } | null;
   matches: SampleMatches;
+  /** The prospect's sample report and its private links (E3b-1a). Null before the sample was accepted. */
+  report: SampleReportShare | null;
+};
+
+/** A private link to the prospect's report. The token is shown once when it is made and never stored. */
+export type SampleReportLinkRow = {
+  id: string;
+  reportNumber: string;
+  recipient: string;
+  createdBy: string;
+  createdAt: string;
+  expiresAt: string;
+  sentBy: string | null;
+  sentAt: string | null;
+  revokedBy: string | null;
+  revokedAt: string | null;
+  revokeReason: string | null;
+  opens: number;
+  firstOpen: string | null;
+  live: boolean;
+};
+
+export type SampleReportShare = {
+  /** The latest report built for the prospect, if any. */
+  latest: { id: string; number: string; createdAt: string } | null;
+  links: SampleReportLinkRow[];
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -164,7 +190,114 @@ export async function readSampleDetail(sql: ReviewSql, id: string): Promise<Samp
         ? null
         : { processBy: String(deadlines.process_by), exportBy: String(deadlines.export_by), expiresAt: String(deadlines.expires_at) },
     matches: matchesOf(extra.rows[0]?.matches, extra.rows[0]?.seen ?? ""),
+    report: head.customer_id === null || head.prospect_state === "expired" ? null : await readReportShare(sql, head.customer_id, id),
   };
+}
+
+async function readReportShare(sql: ReviewSql, customerId: string, submissionId: string): Promise<SampleReportShare> {
+  const latest = await sql.query<{ id: string; report_number: string; created_at: Date }>(
+    `SELECT id, report_number, created_at FROM "ReportExport" WHERE customer_id = $1::uuid ORDER BY created_at DESC, sequence DESC LIMIT 1`,
+    [customerId],
+  );
+  const links = await sql.query<{
+    id: string;
+    report_number: string;
+    recipient: string;
+    created_by_name: string;
+    created_at: Date;
+    expires_at: Date;
+    sent_by_name: string | null;
+    sent_at: Date | null;
+    revoked_by_name: string | null;
+    revoked_at: Date | null;
+    revoke_reason: string | null;
+    opens: number;
+    first_open: Date | null;
+    live: boolean;
+  }>(`SELECT * FROM staff_sample_report_links($1::uuid)`, [submissionId]);
+  const row = latest.rows[0];
+  return {
+    latest: row === undefined ? null : { id: row.id, number: row.report_number, createdAt: row.created_at.toISOString() },
+    links: links.rows.map((link) => ({
+      id: link.id,
+      reportNumber: link.report_number,
+      recipient: link.recipient,
+      createdBy: link.created_by_name,
+      createdAt: link.created_at.toISOString(),
+      expiresAt: link.expires_at.toISOString(),
+      sentBy: link.sent_by_name,
+      sentAt: link.sent_at?.toISOString() ?? null,
+      revokedBy: link.revoked_by_name,
+      revokedAt: link.revoked_at?.toISOString() ?? null,
+      revokeReason: link.revoke_reason,
+      opens: link.opens,
+      firstOpen: link.first_open?.toISOString() ?? null,
+      live: link.live === true,
+    })),
+  };
+}
+
+/**
+ * The portal origin a private link points at: PORTAL_URL, the same value the public site uses. Null unless it is
+ * a plain https URL (http is allowed for a local development server only).
+ */
+export function portalOrigin(env: Record<string, string | undefined> = process.env): string | null {
+  const value = env.PORTAL_URL;
+  if (value === undefined || !URL.canParse(value)) return null;
+  const url = new URL(value);
+  const local = env.NODE_ENV === "development" && url.protocol === "http:" && ["localhost", "127.0.0.1"].includes(url.hostname);
+  if ((url.protocol !== "https:" && !local) || url.username !== "" || url.password !== "") return null;
+  return url.origin;
+}
+
+/** The link staff send: the token is in the fragment, so the browser never sends it to a server or a log. */
+export function sampleReportUrl(origin: string, token: string): string {
+  return `${origin}/sample-report#${token}`;
+}
+
+export type SampleLinkMade = { ok: true; url: string } | { ok: false; message: string };
+
+/**
+ * A new private link to the prospect's latest report. The token is 32 random bytes; only its sha256 goes to the
+ * database. The URL is returned once, to be copied, and is not kept anywhere.
+ */
+export async function createSampleReportLink(
+  sql: ReviewSql,
+  input: { submissionId: string; reviewerSub: string; actor: string; recipient: string; origin: string | null },
+  // Web Crypto, not node:crypto: this module is also imported by client components (for its labels).
+  newToken: () => string = () => Buffer.from(globalThis.crypto.getRandomValues(new Uint8Array(32))).toString("base64url"),
+): Promise<SampleLinkMade> {
+  if (!UUID.test(input.submissionId)) return { ok: false, message: "That sample audit request was not found." };
+  if (input.origin === null) return { ok: false, message: "PORTAL_URL is not set, so a link cannot be made." };
+  const token = newToken();
+  const tokenHash = Buffer.from(await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)));
+  try {
+    await sql.query(`SELECT staff_sample_report_link($1::uuid, $2, $3, $4, $5::bytea)`, [
+      input.submissionId,
+      input.reviewerSub,
+      input.actor,
+      input.recipient,
+      tokenHash,
+    ]);
+  } catch (error) {
+    return { ok: false, message: plainMessage(error) };
+  }
+  return { ok: true, url: sampleReportUrl(input.origin, token) };
+}
+
+/** Mark sent (the staff attestation that they sent it to the requester's email) or Revoke. */
+export async function updateSampleReportLink(
+  sql: ReviewSql,
+  input: { linkId: string; step: "sent" | "revoke"; reviewerSub: string; actor: string },
+): Promise<SampleWrite> {
+  if (!UUID.test(input.linkId)) return { ok: false, message: "That link was not found." };
+  const fn = input.step === "sent" ? "staff_sample_report_link_sent" : "staff_sample_report_link_revoke";
+  try {
+    await sql.query(`SELECT ${fn}($1::uuid, $2, $3)`, [input.linkId, input.reviewerSub, input.actor]);
+    return { ok: true, customerId: null };
+  } catch (error) {
+    return { ok: false, message: plainMessage(error) };
+  }
 }
 
 export type SampleWrite = { ok: true; customerId: string | null } | { ok: false; message: string };
