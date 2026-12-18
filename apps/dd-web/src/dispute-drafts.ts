@@ -1,3 +1,4 @@
+import { recipientState, type RoutingCandidate } from "./contact-routing";
 import {
   buildDisputeDraft,
   DISPUTE_TEMPLATE_VERSION,
@@ -139,6 +140,13 @@ export type DraftState = {
   newerTemplate: boolean;
   /** Generation has something to do for this invoice. */
   work: boolean;
+  /**
+   * The draft is current (its email text is ready) and its stored contact has no recipient: a person must
+   * confirm one, or nothing on file fits. E7 shows why and the candidates; choosing comes with sending (D3).
+   * Null when the recipient is set, and for every draft that is not current: out of date, failed, withdrawn,
+   * waiting or written by a newer version. Those are listed for what they are, and are written again first.
+   */
+  recipient: { kind: "confirm" | "missing"; why: string; candidates: RoutingCandidate[] } | null;
 };
 
 /**
@@ -152,6 +160,7 @@ export async function draftStates(sql: ReviewSql, customerId: string, writer: Dr
     invoice_number: string;
     status: { state: string; reason: string | null; detail?: string | null; version_id: string | null; basis_sha256?: string | null };
     template: string | null;
+    contact: unknown;
     event: LatestEvent | null;
   }>(
     `WITH wanted AS (
@@ -167,6 +176,11 @@ export async function draftStates(sql: ReviewSql, customerId: string, writer: Dr
              JOIN "DisputeCommunication" c ON c.id = v.communication_id
              WHERE v.customer_id = i.customer_id AND v.invoice_id = i.id AND c.purpose = 'initial_dispute' AND v.author_type = 'tidemark'
              ORDER BY v.version_number DESC LIMIT 1) AS template,
+            (SELECT v.contact
+             FROM "DisputeDraftVersion" v
+             JOIN "DisputeCommunication" c ON c.id = v.communication_id
+             WHERE v.customer_id = i.customer_id AND v.invoice_id = i.id AND c.purpose = 'initial_dispute' AND v.author_type = 'tidemark'
+             ORDER BY v.version_number DESC LIMIT 1) AS contact,
             (SELECT jsonb_build_object('outcome', e.outcome, 'reason_code', e.reason_code, 'detail', e.detail,
                                        'basis_sha256', e.basis_sha256,
                                        'at', to_char(e.at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'))
@@ -180,6 +194,7 @@ export async function draftStates(sql: ReviewSql, customerId: string, writer: Dr
     [customerId, writer.templateVersion],
   );
   return rows.rows.map((row) => {
+    const stored = recipientState(row.contact);
     const { state, reason } = row.status;
     const sha = row.status.basis_sha256 ?? null;
     const event = row.event;
@@ -205,6 +220,10 @@ export async function draftStates(sql: ReviewSql, customerId: string, writer: Dr
       failure: state === "available" || state === "none" || newerTemplate ? null : failure,
       newerTemplate,
       work,
+      recipient:
+        state === "available" && hasVersion && !newerTemplate && stored.kind !== "set"
+          ? { kind: stored.kind, why: stored.why, candidates: stored.candidates }
+          : null,
     };
   });
 }

@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { scheduleDisputeDrafts } from "../../../dispute-drafts-hook";
-import { addDisputeContact, retireDisputeContact, type ContactField } from "../../../dispute-contacts";
+import { addDisputeContact, retireDisputeContact, type ContactChargeType, type ContactField } from "../../../dispute-contacts";
 import { withReviewDb } from "../../../review-data";
 import { ReviewerRequired, SIGN_IN_AGAIN, requireSession, reviewerOf, type Reviewer } from "../../../session";
 
@@ -21,6 +21,8 @@ export async function saveDisputeContact(_previous: ContactFormState, formData: 
   const scope = text(formData, "scope") === "limited" ? "limited" : "all_invoices";
   const destination = text(formData, "destination");
   const replaces = text(formData, "replaces");
+  const chargeType = chargeTypeOf(text(formData, "chargeType"));
+  if (chargeType === null) return { message: "Choose demurrage, detention or both." };
   try {
     const saved = await withReviewDb((sql) =>
       addDisputeContact(sql, {
@@ -32,6 +34,8 @@ export async function saveDisputeContact(_previous: ContactFormState, formData: 
         portalUrl: channel === "carrier_portal" ? destination : null,
         scope,
         scopeNote: scope === "limited" ? text(formData, "scopeNote") : null,
+        chargeType,
+        office: text(formData, "office"),
         sourceRef: text(formData, "sourceRef"),
         staff,
       }),
@@ -74,6 +78,11 @@ async function staffFor(path: string): Promise<Reviewer | null> {
     if (error instanceof ReviewerRequired) return null;
     throw error;
   }
+}
+
+/** Null for anything but the three choices, so a missing or altered field is refused, never read as "both". */
+function chargeTypeOf(value: string): ContactChargeType | null {
+  return value === "demurrage" || value === "detention" || value === "both" ? value : null;
 }
 
 function text(formData: FormData, name: string): string {

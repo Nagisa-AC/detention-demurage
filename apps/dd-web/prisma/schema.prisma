@@ -1124,6 +1124,10 @@ model CarrierDisputeContact {
   scope          String
   scopeNote      String?  @map("scope_note")
   sourceRef      String   @map("source_ref")
+  /// demurrage, detention or both (E7). A limited contact is picked only when every active reviewed line is that type.
+  chargeType     String   @default("both") @map("charge_type")
+  /// Office or desk (E7), free text. Null means any office. No reviewed data names an office, so a contact with one is never picked automatically.
+  office         String?
   verifiedAt     DateTime @default(dbgenerated("clock_timestamp()")) @map("verified_at") @db.Timestamptz(6)
   verifiedBySub  String   @map("verified_by_sub")
   verifiedByName String   @map("verified_by_name")

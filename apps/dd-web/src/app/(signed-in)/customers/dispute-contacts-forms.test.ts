@@ -36,6 +36,8 @@ const limitedPortal: ContactRow = {
   portalUrl: "https://portal.example-line.test/disputes",
   scope: "limited",
   scopeNote: "Gulf Coast office only",
+  chargeType: "detention",
+  office: "Rail",
   sourceRef: "Carrier tariff rule 12",
   verifiedAt: "2026-12-14T15:00:00.000Z",
   verifiedBy: "Ada",
@@ -61,6 +63,30 @@ describe("Dispute contact forms", () => {
     expect(fieldOf(replace, "scopeNote")).toContain(">Where it applies</label>");
     expect(fieldOf(replace, "scopeNote")).toContain('value="Gulf Coast office only"');
     expect(replace).toContain("Save replacement");
+  });
+
+  it("offers the charge type and an optional office or desk, and keeps a replaced contact's limits (E7)", () => {
+    const add = render(createElement(ContactForm, { customerId: "cust", billerId: "b1" }));
+    expect(fieldOf(add, "chargeType")).toContain(">Charges</label>");
+    expect(fieldOf(add, "chargeType")).toMatch(/<option value="both" selected="">Demurrage and detention<\/option>/);
+    expect(fieldOf(add, "chargeType")).toContain(">Demurrage only</option>");
+    expect(fieldOf(add, "chargeType")).toContain(">Detention only</option>");
+    expect(add).not.toMatch(/direction|import|export/i);
+    expect(fieldOf(add, "office")).toContain(">Office or desk</label>");
+    expect(fieldOf(add, "office")).toContain("&quot;Rail&quot; or &quot;New York&quot;");
+    expect(fieldOf(add, "office")).not.toContain("required");
+    // Review round 1: the two limits say what each is for.
+    expect(fieldOf(add, "office")).toContain("The carrier office or desk that takes these disputes");
+    expect(fieldOf(add, "scope")).toContain("Only some invoices (another limit)");
+    expect(fieldOf(add, "scope")).toContain("a limit that is not a charge type or an office, such as one trade lane or one account");
+
+    const replace = render(createElement(ContactForm, { customerId: "cust", billerId: "b1", replaces: limitedPortal }));
+    expect(fieldOf(replace, "chargeType")).toMatch(/<option value="detention" selected="">/);
+    expect(fieldOf(replace, "office")).toContain('value="Rail"');
+
+    state = { message: "Keep the office or desk between 2 and 200 characters.", field: "office" };
+    const refused = render(createElement(ContactForm, { customerId: "cust", billerId: "b1" }));
+    expect(fieldOf(refused, "office")).toMatch(/<p class="error"[^>]*>Keep the office or desk between 2 and 200 characters\.<\/p>/);
   });
 
   it("shows a field's error under that field, not under the button", () => {
