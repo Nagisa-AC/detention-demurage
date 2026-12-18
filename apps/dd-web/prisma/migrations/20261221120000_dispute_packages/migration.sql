@@ -1826,3 +1826,30 @@ GRANT EXECUTE ON FUNCTION portal_approve_dispute_package(text, uuid, text, boole
 GRANT EXECUTE ON FUNCTION portal_request_dispute_changes(text, uuid, text, text) TO dd_portal;
 GRANT EXECUTE ON FUNCTION portal_decline_dispute_package(text, uuid, text, text) TO dd_portal;
 GRANT EXECUTE ON FUNCTION portal_withdraw_dispute_approval(text, uuid, text) TO dd_portal;
+
+-- ---------------------------------------------------------------------------
+-- 15. Sample data purge (20261220120000_sample_purge). Every table above refuses a prospect
+--     (prospect_refused), so a prospect never has rows in them: the purge checks they are empty, as it does for
+--     the D1 and D3a-1 tables. CREATE OR REPLACE keeps the function's grants (none).
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION sample_purge_empty_tables() RETURNS text[]
+LANGUAGE sql
+IMMUTABLE
+SET search_path = pg_catalog, public
+AS $fn$
+  SELECT ARRAY[
+    'PortalUser', 'PortalUpload', 'LedgerEntry', 'FeeInvoice', 'Case', 'CaseLine', 'Submission',
+    'FindingAuthorization', 'FindingSubmission', 'FindingDelivery', 'CarrierDisputeContact', 'DisputeCommunication',
+    'DisputeDraftVersion', 'DisputeDraftFinding', 'DisputeDraftEvidence', 'DisputeDraftAttachment',
+    'DisputeDraftAttachmentFinding', 'DisputeDraftEvent', 'Evidence', 'EvidenceTrip', 'InvoiceUnpaid', 'ReportExport',
+    -- D3a-1 (20261219120000_dispute_representation): its writers lock a kind = 'customer' row, and prospect_refused
+    -- guards every table. CarrierRepresentationEvidence.audit_customer_id is not counted here; its RESTRICT key
+    -- stops the Customer delete, so a prospect with such a row fails its purge step and nothing is deleted.
+    'CustomerLegalName', 'CustomerAuthorization', 'CustomerAuthorizationRevocation', 'DisputeApprover',
+    'DisputeApproverRemoval', 'CarrierRepresentationEvidence', 'CarrierRepresentation',
+    -- D3a-2 (this migration).
+    'DisputeRecipientSelection', 'DisputePackage', 'DisputePackageFinding', 'DisputePackageAttachment',
+    'DisputePackageApproval', 'DisputePackageChangeRequest', 'DisputePackageDecline', 'DisputePackageWithdrawal',
+    'DisputePackageLapse', 'DisputeCustomerNotice'
+  ]::text[]
+$fn$;
