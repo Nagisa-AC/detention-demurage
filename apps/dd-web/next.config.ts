@@ -1,4 +1,5 @@
 import type { NextConfig } from "next";
+import { PHASE_DEVELOPMENT_SERVER } from "next/constants";
 
 /**
  * Staff uploads (invoice PDFs and trip evidence) PUT straight from the browser to a presigned S3 URL,
@@ -11,8 +12,11 @@ export function uploadOrigin(bucket: string | undefined): string | null {
   return `https://${bucket}.s3.us-east-2.amazonaws.com`;
 }
 
-/** Read at build time: next build bakes these headers into the deployment. */
-export function securityHeaders(bucket: string | undefined): { key: string; value: string }[] {
+/**
+ * Read at build time: next build bakes these headers into the deployment.
+ * dev is true only under `next dev`, whose React and webpack runtime need eval. Builds never set it.
+ */
+export function securityHeaders(bucket: string | undefined, options: { dev: boolean } = { dev: false }): { key: string; value: string }[] {
   const bucketOrigin = uploadOrigin(bucket);
   return [
     {
@@ -23,7 +27,7 @@ export function securityHeaders(bucket: string | undefined): { key: string; valu
         "form-action 'self'",
         "frame-ancestors 'none'",
         "object-src 'none'",
-        "script-src 'self' 'unsafe-inline'",
+        options.dev ? "script-src 'self' 'unsafe-inline' 'unsafe-eval'" : "script-src 'self' 'unsafe-inline'",
         "style-src 'self' 'unsafe-inline'",
         "img-src 'self' data:",
         "font-src 'self'",
@@ -39,26 +43,31 @@ export function securityHeaders(bucket: string | undefined): { key: string; valu
   ];
 }
 
-const nextConfig: NextConfig = {
-  transpilePackages: ["dd-core", "ui"],
-  // dd-core imports its TypeScript sources with .js specifiers. Turbopack does
-  // not rewrite those, so dev and build run with --webpack, which honors this.
-  experimental: {
-    extensionAlias: {
-      ".js": [".ts", ".tsx", ".js", ".jsx"],
+function config(dev: boolean): NextConfig {
+  return {
+    transpilePackages: ["dd-core", "ui"],
+    // dd-core imports its TypeScript sources with .js specifiers. Turbopack does
+    // not rewrite those, so dev and build run with --webpack, which honors this.
+    experimental: {
+      extensionAlias: {
+        ".js": [".ts", ".tsx", ".js", ".jsx"],
+      },
     },
-  },
-  serverExternalPackages: ["pdfjs-dist"],
-  outputFileTracingIncludes: {
-    "/api/pdf-worker": [
-      "./node_modules/pdfjs-dist/build/pdf.worker.min.mjs",
-      "../../node_modules/pdfjs-dist/build/pdf.worker.min.mjs",
-    ],
-  },
-  poweredByHeader: false,
-  async headers() {
-    return [{ source: "/:path*", headers: securityHeaders(process.env.DD_BUCKET) }];
-  },
-};
+    serverExternalPackages: ["pdfjs-dist"],
+    outputFileTracingIncludes: {
+      "/api/pdf-worker": [
+        "./node_modules/pdfjs-dist/build/pdf.worker.min.mjs",
+        "../../node_modules/pdfjs-dist/build/pdf.worker.min.mjs",
+      ],
+    },
+    poweredByHeader: false,
+    async headers() {
+      return [{ source: "/:path*", headers: securityHeaders(process.env.DD_BUCKET, { dev }) }];
+    },
+  };
+}
 
-export default nextConfig;
+/** Keyed on Next's phase, not NODE_ENV: only the dev server gets 'unsafe-eval'. */
+export default function nextConfig(phase: string): NextConfig {
+  return config(phase === PHASE_DEVELOPMENT_SERVER);
+}
