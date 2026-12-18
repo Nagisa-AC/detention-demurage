@@ -8,6 +8,12 @@ import type { DraftPreview, PreviewVersion } from "../../../dispute-draft-previe
 import type { DraftState } from "../../../dispute-drafts";
 
 vi.mock("./dispute-drafts-actions", () => ({ generateDraftsNow: async () => undefined }));
+vi.mock("./dispute-package-actions", () => ({
+  preparePackageAction: async () => ({ message: "" }),
+  selectRecipientAction: async () => ({ message: "" }),
+  recordWithdrawalAction: async () => ({ message: "" }),
+  resendNoticeAction: async () => ({ message: "" }),
+}));
 
 const { DisputeDraftPreviewView, amountText, evidenceLines, evidenceText, previewStatus } = await import("./dispute-draft-preview-view");
 
@@ -60,8 +66,8 @@ function version(over: Partial<PreviewVersion> = {}): PreviewVersion {
       { findingStatusId: "s-5", position: 1, kind: "related_invoice", invoiceNumber: "EXL-A", page: 1, elementKey: null, section: null, sectionPage: null },
     ],
     attachments: [
-      { role: "invoice", suggested: true, reason: "disputed_invoice", invoiceNumber: "EXL-1", findings: [1, 2] },
-      { role: "related_invoice", suggested: false, reason: "may_disclose_other_charges", invoiceNumber: "EXL-A", findings: [2] },
+      { documentId: "d-1", role: "invoice", suggested: true, reason: "disputed_invoice", invoiceNumber: "EXL-1", findings: [1, 2] },
+      { documentId: "d-a", role: "related_invoice", suggested: false, reason: "may_disclose_other_charges", invoiceNumber: "EXL-A", findings: [2] },
     ],
     ...over,
   };
@@ -80,6 +86,7 @@ function preview(over: Partial<DraftPreview> = {}): DraftPreview {
     ],
     events: [],
     excluded: [],
+    packages: { selection: null, packages: [] },
     ...over,
   };
 }
