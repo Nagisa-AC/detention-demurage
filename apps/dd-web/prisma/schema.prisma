@@ -1536,20 +1536,23 @@ model CarrierRepresentationEvidence {
 
 /// The customer's representation with one carrier on one channel (D3a-1). Append-only with retirement.
 model CarrierRepresentation {
-  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  customerId     String   @map("customer_id") @db.Uuid
-  billerId       String   @map("biller_id") @db.Uuid
-  channel        String
-  requirement    String
-  evidenceId     String   @map("evidence_id") @db.Uuid
-  acceptedOn     DateTime @map("accepted_on") @db.Date
-  recordedBySub  String   @map("recorded_by_sub")
-  recordedByName String   @map("recorded_by_name")
-  recordedAt     DateTime @default(dbgenerated("clock_timestamp()")) @map("recorded_at") @db.Timestamptz(6)
-  supersedesId   String?  @unique @map("supersedes_id") @db.Uuid
-  retired        Boolean  @default(false)
-  retireReason   String?  @map("retire_reason")
-  auditEventId   String   @map("audit_event_id") @db.Uuid
+  id                      String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId              String   @map("customer_id") @db.Uuid
+  billerId                String   @map("biller_id") @db.Uuid
+  channel                 String
+  requirement             String
+  evidenceId              String   @map("evidence_id") @db.Uuid
+  acceptedOn              DateTime @map("accepted_on") @db.Date
+  recordedBySub           String   @map("recorded_by_sub")
+  recordedByName          String   @map("recorded_by_name")
+  recordedAt              DateTime @default(dbgenerated("clock_timestamp()")) @map("recorded_at") @db.Timestamptz(6)
+  evidenceConfirmedBySub  String   @map("evidence_confirmed_by_sub")
+  evidenceConfirmedByName String   @map("evidence_confirmed_by_name")
+  evidenceConfirmedAt     DateTime @map("evidence_confirmed_at") @db.Timestamptz(6)
+  supersedesId            String?  @unique @map("supersedes_id") @db.Uuid
+  retired                 Boolean  @default(false)
+  retireReason            String?  @map("retire_reason")
+  auditEventId            String   @map("audit_event_id") @db.Uuid
 
   @@unique([id, customerId], map: "CarrierRepresentation_id_customer_key")
   @@index([customerId])

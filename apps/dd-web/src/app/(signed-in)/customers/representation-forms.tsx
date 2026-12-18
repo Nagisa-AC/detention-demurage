@@ -151,27 +151,45 @@ const REQUIREMENTS = [
   { value: "customer_registration", label: "A registration for this customer" },
 ] as const;
 
+/**
+ * Records one carrier's acceptance on one channel. There is no shared carrier identity, so nothing can check that
+ * the chosen confirmation is really from this biller: the form shows the confirmation's own carrier label beside
+ * the biller and asks staff to confirm the pairing. The database refuses the write without that confirmation.
+ */
 export function RepresentationForm({
   customerId,
   billerId,
+  billerLabel,
   channel,
   replaces,
   evidence,
 }: {
   customerId: string;
   billerId: string;
+  billerLabel: string;
   channel?: "email" | "carrier_portal";
   replaces?: string;
-  evidence: readonly { id: string; label: string }[];
+  evidence: readonly { id: string; label: string; carrierLabel: string }[];
 }) {
   const [state, form, pending] = useKeptForm(saveRepresentation, initial, saved);
+  const [chosenChannel, setChosenChannel] = useState<string>(channel ?? "email");
+  const [evidenceId, setEvidenceId] = useState("");
+  const chosen = evidence.find((item) => item.id === evidenceId) ?? null;
+  const channelLabel = CHANNELS.find((item) => item.value === chosenChannel)?.label.toLowerCase() ?? chosenChannel;
   return (
     <form className={styles.form} {...form}>
       <input type="hidden" name="customerId" value={customerId} />
       <input type="hidden" name="billerId" value={billerId} />
       <input type="hidden" name="replaces" value={replaces ?? ""} />
       {channel === undefined ? (
-        <Field kind="select" label="Channel" name="channel" options={CHANNELS} defaultValue="email" />
+        <Field
+          kind="select"
+          label="Channel"
+          name="channel"
+          options={CHANNELS}
+          value={chosenChannel}
+          onChange={(event) => setChosenChannel(event.target.value)}
+        />
       ) : (
         <input type="hidden" name="channel" value={channel} />
       )}
@@ -188,8 +206,24 @@ export function RepresentationForm({
         label="Carrier's confirmation"
         name="evidenceId"
         options={[{ value: "", label: "Choose a stored confirmation" }, ...evidence.map((item) => ({ value: item.id, label: item.label }))]}
-        defaultValue=""
+        value={evidenceId}
+        onChange={(event) => setEvidenceId(event.target.value)}
         {...errorFor(state, "evidence")}
+      />
+      <dl className={styles.pairing} aria-label="Carrier and confirmation">
+        <dt>Carrier</dt>
+        <dd>{billerLabel}</dd>
+        <dt>Confirmation names</dt>
+        <dd>{chosen === null ? "Choose a confirmation" : chosen.carrierLabel}</dd>
+      </dl>
+      <Field
+        kind="checkbox"
+        label={`This confirmation is from ${billerLabel} for ${channelLabel}`}
+        name="evidenceConfirmed"
+        value="yes"
+        required
+        hint="Check the file. The confirmation's carrier is not matched to this carrier automatically."
+        {...errorFor(state, "evidenceConfirmed")}
       />
       <Field kind="text" type="date" label="Accepted on" name="acceptedOn" required {...errorFor(state, "acceptedOn")} />
       <div className={styles.actions}>

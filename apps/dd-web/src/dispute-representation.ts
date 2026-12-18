@@ -55,7 +55,12 @@ export type ApproverRow = {
   removed_at: string | null;
   removed_reason: string | null;
   removed_by_name: string | null;
+  /** Not removed and listed under the latest authorization. */
+  named: boolean;
+  /** Named, and the latest authorization is current now (dispute_approver_active). */
   active: boolean;
+  /** Why the row is not active: removed, superseded (an earlier authorization), or the latest authorization's state. */
+  inactive_reason: "removed" | "superseded" | Exclude<AuthorizationState, "current"> | null;
 };
 
 export type EvidenceScope = "general" | "customer_specific";
@@ -87,6 +92,8 @@ export type RepresentationRow = {
   retire_reason: string | null;
   recorded_by_name: string;
   recorded_at: string;
+  evidence_confirmed_by_name: string;
+  evidence_confirmed_at: string;
   current: boolean;
 };
 
@@ -113,6 +120,7 @@ export type RepresentationField =
   | "reason"
   | "portalUser"
   | "evidence"
+  | "evidenceConfirmed"
   | "acceptedOn";
 
 export type RepresentationResult = { ok: true; id: string } | { ok: false; message: string; field?: RepresentationField };
@@ -251,6 +259,8 @@ export async function recordRepresentation(
     requirement: string;
     evidenceId: string;
     acceptedOn: string;
+    /** Staff ticked "This confirmation is from {biller} for {channel}". The database refuses the write without it. */
+    evidenceConfirmed: boolean;
     staff: Reviewer;
   },
 ): Promise<RepresentationResult> {
@@ -262,10 +272,24 @@ export async function recordRepresentation(
   }
   if (!isUuid(input.evidenceId)) return { ok: false, message: "Choose the carrier's confirmation.", field: "evidence" };
   if (!ISO_DAY.test(input.acceptedOn)) return { ok: false, message: "Enter the date the carrier accepted.", field: "acceptedOn" };
+  if (!input.evidenceConfirmed) {
+    return { ok: false, message: "Confirm that this confirmation is from this carrier for this channel.", field: "evidenceConfirmed" };
+  }
   return write(() =>
     sql.query<{ id: string }>(
-      `SELECT record_carrier_representation($1::uuid, $2::uuid, $3, $4::uuid, $5, $6::uuid, $7::date, $8, $9) AS id`,
-      [input.customerId, input.billerId, input.channel, input.replaces, input.requirement, input.evidenceId, input.acceptedOn, input.staff.sub, input.staff.name],
+      `SELECT record_carrier_representation($1::uuid, $2::uuid, $3, $4::uuid, $5, $6::uuid, $7::date, $8, $9, $10) AS id`,
+      [
+        input.customerId,
+        input.billerId,
+        input.channel,
+        input.replaces,
+        input.requirement,
+        input.evidenceId,
+        input.acceptedOn,
+        input.evidenceConfirmed,
+        input.staff.sub,
+        input.staff.name,
+      ],
     ),
   );
 }

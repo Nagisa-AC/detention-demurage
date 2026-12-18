@@ -1802,11 +1802,11 @@ describe("dispute drafts (D1a)", () => {
         [[
           "record_customer_legal_name", "record_customer_authorization", "revoke_customer_authorization", "add_dispute_approver",
           "remove_dispute_approver", "record_carrier_representation_evidence", "record_carrier_representation", "retire_carrier_representation",
-          "customer_authorization_state", "dispute_authorization_state", "dispute_approver_active", "carrier_representation_state",
+          "customer_authorization_state", "dispute_authorization_state", "dispute_approver_active", "dispute_approver_named", "carrier_representation_state",
           "staff_dispute_representation", "customer_legal_name_text", "customer_legal_name_id", "customer_authorization_id",
         ]],
       );
-      expect(fns.rows).toHaveLength(16);
+      expect(fns.rows).toHaveLength(17);
       for (const fn of fns.rows) expect(fn, fn.name).toMatchObject({ app: true, portal: false, reader: false });
       const w = await world("rep-perm");
       await expectDenied(app.query(`SELECT * FROM "CustomerLegalName"`));
@@ -1828,7 +1828,7 @@ describe("dispute drafts (D1a)", () => {
       const ev = await evidence(w, "general", SHA_B);
       const rep = await recordRepresentation(sqlOf(app), {
         customerId: w.customerId, billerId: await billerOf(w), channel: "email", replaces: null, requirement: "general_confirmation",
-        evidenceId: ev, acceptedOn: "2026-02-02", staff: ADA,
+        evidenceId: ev, acceptedOn: "2026-02-02", evidenceConfirmed: true, staff: ADA,
       });
       expect(rep.ok).toBe(true);
       for (const table of REP_TABLES.filter((name) => !name.endsWith("Revocation") && !name.endsWith("Removal"))) {
@@ -1952,7 +1952,7 @@ describe("dispute drafts (D1a)", () => {
       expect(added.ok).toBe(true);
       expect(await addApprover(sqlOf(app), { customerId: w.customerId, portalUserId: mine, authorizationId, staff: ADA })).toMatchObject({ ok: false, message: "That person is already an approver." });
       const active = async (user: string) =>
-        (await app.query<{ a: boolean }>(`SELECT dispute_approver_active($1, $2) AS a`, [w.customerId, user])).rows[0]?.a;
+        (await app.query<{ a: boolean }>(`SELECT dispute_approver_active($1, $2, clock_timestamp()) AS a`, [w.customerId, user])).rows[0]?.a;
       expect(await active(mine)).toBe(true);
       // A renewed authorization names its approvers again.
       const renewed = await authorize(w, legalNameId, { replaces: authorizationId, sha: SHA_B });
@@ -1993,7 +1993,9 @@ describe("dispute drafts (D1a)", () => {
         ).rejects.toThrow(/CarrierRepresentationEvidence_scope_check/);
       }
       const record = (w: World, biller: string, evidenceId: string, requirement: string, replaces: string | null = null) =>
-        recordRepresentation(sqlOf(app), { customerId: w.customerId, billerId: biller, channel: "email", replaces, requirement, evidenceId, acceptedOn: "2026-02-02", staff: ADA });
+        recordRepresentation(sqlOf(app), {
+          customerId: w.customerId, billerId: biller, channel: "email", replaces, requirement, evidenceId, acceptedOn: "2026-02-02", evidenceConfirmed: true, staff: ADA,
+        });
       const billerA = await billerOf(a);
       const billerB = await billerOf(b);
       // A's own registration is refused on B's record, by the writer and by the trigger for any writer.
@@ -2025,11 +2027,125 @@ describe("dispute drafts (D1a)", () => {
       // The trigger refuses another customer's specific evidence for any writer, not only the function.
       await expect(
         owner.query(
-          `INSERT INTO "CarrierRepresentation" (customer_id, biller_id, channel, requirement, evidence_id, accepted_on, recorded_by_sub, recorded_by_name, audit_event_id)
-           VALUES ($1, $2, 'carrier_portal', 'general_confirmation', $3, '2026-02-02', 's', 'n', (SELECT id FROM "AuditEvent" WHERE customer_id = $1 LIMIT 1))`,
+          `INSERT INTO "CarrierRepresentation" (customer_id, biller_id, channel, requirement, evidence_id, accepted_on, recorded_by_sub, recorded_by_name,
+             evidence_confirmed_by_sub, evidence_confirmed_by_name, evidence_confirmed_at, audit_event_id)
+           VALUES ($1, $2, 'carrier_portal', 'general_confirmation', $3, '2026-02-02', 's', 'n', 's', 'n', now(),
+             (SELECT id FROM "AuditEvent" WHERE customer_id = $1 LIMIT 1))`,
           [b.customerId, billerB, specificA],
         ),
       ).rejects.toThrow(/another customer/);
+    });
+
+    it("lets a named approver act only while the latest authorization is current: revoked, expired, not yet valid and legal name changed are not", async () => {
+      const w = await world("rep-approver-states");
+      const { authorizationId } = await authorized(w);
+      const user = await portalUser(w, `rep-states-${seq}`);
+      const added = await addApprover(sqlOf(app), { customerId: w.customerId, portalUserId: user, authorizationId, staff: ADA });
+      expect(added.ok).toBe(true);
+      const activeAt = async (at: string) =>
+        (await app.query<{ a: boolean }>(`SELECT dispute_approver_active($1, $2, $3::timestamptz) AS a`, [w.customerId, user, at])).rows[0]?.a;
+      const approverAt = async (at: string) => {
+        const row = await app.query<{ v: { approvers: { id: string; named: boolean; active: boolean; inactive_reason: string | null }[] } }>(
+          `SELECT staff_dispute_representation($1, $2::timestamptz) AS v`,
+          [w.customerId, at],
+        );
+        const found = required(row.rows[0]?.v.approvers.find((item) => item.id === (added.ok ? added.id : "")));
+        return { named: found.named, active: found.active, inactive_reason: found.inactive_reason };
+      };
+      // Valid 2026-01-05 through 2026-12-31, New York days.
+      // current
+      expect(await activeAt("2026-06-01T12:00:00Z")).toBe(true);
+      expect(await approverAt("2026-06-01T12:00:00Z")).toEqual({ named: true, active: true, inactive_reason: null });
+      // not yet valid
+      expect(await activeAt("2026-01-05T04:59:59Z")).toBe(false);
+      expect(await approverAt("2026-01-05T04:59:59Z")).toEqual({ named: true, active: false, inactive_reason: "not_yet_valid" });
+      // expired
+      expect(await activeAt("2027-01-01T05:00:00Z")).toBe(false);
+      expect(await approverAt("2027-01-01T05:00:00Z")).toEqual({ named: true, active: false, inactive_reason: "expired" });
+      // The page reads now: the approver is listed as named, not active, with the reason.
+      const view = required(await readRepresentation(sqlOf(app), w.customerId));
+      expect(view.approvers.find((row) => row.portal_user_id === user)).toMatchObject({ named: true, active: true, inactive_reason: null });
+      // revoked
+      const revoked = await revokeAuthorization(sqlOf(app), { customerId: w.customerId, authorizationId, reason: "Customer withdrew it", staff: ADA });
+      expect(revoked.ok).toBe(true);
+      const now = required((await owner.query<{ t: string }>(`SELECT clock_timestamp()::text AS t`)).rows[0]?.t);
+      expect(await activeAt(now)).toBe(false);
+      expect(await approverAt(now)).toEqual({ named: true, active: false, inactive_reason: "revoked" });
+      expect(required(await readRepresentation(sqlOf(app), w.customerId)).approvers.find((row) => row.portal_user_id === user)).toMatchObject({
+        named: true, active: false, inactive_reason: "revoked",
+      });
+      // No authorization at all, or another customer's user: never active. A NULL moment raises.
+      const bare = await world("rep-approver-none");
+      expect((await app.query<{ a: boolean }>(`SELECT dispute_approver_active($1, $2, clock_timestamp()) AS a`, [bare.customerId, user])).rows[0]?.a).toBe(false);
+      await expect(app.query(`SELECT dispute_approver_active($1, $2, NULL)`, [w.customerId, user])).rejects.toThrow(/needs a moment/);
+
+      // legal name changed: a separate customer, so the earlier revocation does not decide the state.
+      const r = await world("rep-approver-renamed");
+      const auth = await authorized(r);
+      const renamedUser = await portalUser(r, `rep-renamed-${seq}`);
+      const named = await addApprover(sqlOf(app), { customerId: r.customerId, portalUserId: renamedUser, authorizationId: auth.authorizationId, staff: ADA });
+      expect(named.ok).toBe(true);
+      const renamedActive = async () =>
+        (await app.query<{ a: boolean }>(`SELECT dispute_approver_active($1, $2, '2026-06-01T12:00:00Z') AS a`, [r.customerId, renamedUser])).rows[0]?.a;
+      expect(await renamedActive()).toBe(true);
+      await legalName(r, "Renamed Approvers LLC", auth.legalNameId);
+      expect(await renamedActive()).toBe(false);
+      expect(required(await readRepresentation(sqlOf(app), r.customerId)).approvers.find((row) => row.portal_user_id === renamedUser)).toMatchObject({
+        named: true, active: false, inactive_reason: "legal_name_changed",
+      });
+      // Still named, so adding the same person again under that authorization is refused as a duplicate, not added twice.
+      expect(await addApprover(sqlOf(app), { customerId: w.customerId, portalUserId: user, authorizationId, staff: ADA })).toMatchObject({ ok: false });
+      const rows = await owner.query<{ n: number }>(`SELECT count(*)::int AS n FROM "DisputeApprover" WHERE customer_id = $1`, [w.customerId]);
+      expect(rows.rows[0]?.n).toBe(1);
+    });
+
+    it("refuses a carrier representation unless staff confirm the evidence is from that carrier for that channel, and saves who and when", async () => {
+      const w = await world("rep-confirm");
+      const other = await world("rep-confirm-other");
+      const general = await evidence(w, "general", SHA_A);
+      const biller = await billerOf(w);
+      const input = {
+        customerId: w.customerId, billerId: biller, channel: "email", replaces: null, requirement: "general_confirmation", evidenceId: general, acceptedOn: "2026-02-02", staff: ADA,
+      };
+      expect(await recordRepresentation(sqlOf(app), { ...input, evidenceConfirmed: false })).toEqual({
+        ok: false, message: "Confirm that this confirmation is from this carrier for this channel.", field: "evidenceConfirmed",
+      });
+      // The database refuses too, for false and for NULL.
+      for (const confirmed of [false, null]) {
+        await expect(
+          app.query(`SELECT record_carrier_representation($1, $2, 'email', NULL, 'general_confirmation', $3, '2026-02-02', $4, $5, $6)`, [
+            w.customerId, biller, general, confirmed, ADA.sub, ADA.name,
+          ]),
+        ).rejects.toThrow(/Confirm that this confirmation is from this carrier/);
+      }
+      expect(await auditCount(w, "carrier_representation_recorded")).toBe(0);
+      const saved = await recordRepresentation(sqlOf(app), { ...input, evidenceConfirmed: true });
+      expect(saved.ok).toBe(true);
+      const row = await owner.query<{ by_sub: string; by_name: string; at_set: boolean }>(
+        `SELECT evidence_confirmed_by_sub AS by_sub, evidence_confirmed_by_name AS by_name, evidence_confirmed_at IS NOT NULL AS at_set
+         FROM "CarrierRepresentation" WHERE id = $1`,
+        [saved.ok ? saved.id : ""],
+      );
+      expect(row.rows[0]).toEqual({ by_sub: ADA.sub, by_name: ADA.name, at_set: true });
+      const audit = await owner.query<{ p: Record<string, unknown> }>(
+        `SELECT payload->'evidence_confirmed' AS p FROM "AuditEvent" WHERE customer_id = $1 AND action = 'carrier_representation_recorded'`,
+        [w.customerId],
+      );
+      expect(audit.rows[0]?.p).toEqual({ party_id: "sample_line", evidence_carrier_label: "Sample Line", channel: "email" });
+      const view = required(await readRepresentation(sqlOf(app), w.customerId));
+      expect(view.representations[0]).toMatchObject({ evidence_confirmed_by_name: ADA.name });
+      // A retired row keeps the confirmation of the record it retires.
+      const retired = await retireRepresentation(sqlOf(app), { customerId: w.customerId, representationId: saved.ok ? saved.id : "", reason: "Carrier withdrew", staff: ADA });
+      expect(retired.ok).toBe(true);
+      const kept = await owner.query<{ same: boolean }>(
+        `SELECT r.evidence_confirmed_at = o.evidence_confirmed_at AND r.evidence_confirmed_by_sub = o.evidence_confirmed_by_sub AS same
+         FROM "CarrierRepresentation" r JOIN "CarrierRepresentation" o ON o.id = r.supersedes_id WHERE r.id = $1`,
+        [retired.ok ? retired.id : ""],
+      );
+      expect(kept.rows[0]?.same).toBe(true);
+      // General evidence stays reusable across customers.
+      const reused = await recordRepresentation(sqlOf(app), { ...input, customerId: other.customerId, billerId: await billerOf(other), evidenceConfirmed: true });
+      expect(reused.ok).toBe(true);
     });
 
     it("changes the draft basis with a new legal name or authorization, and old drafts read inputs_changed, not template_changed", async () => {

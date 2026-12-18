@@ -43,7 +43,7 @@ export function RepresentationPage({ view, names }: { view: RepresentationView; 
   );
   const carrierLabel = (partyId: string) => carrierText(partyId, names[partyId] ?? null);
   const evidenceLabel = (row: RepresentationEvidenceRow) => `${row.carrier_label} · ${SCOPE[row.scope] ?? row.scope} · received ${row.received_on}`;
-  const evidenceOptions = view.evidence.map((row) => ({ id: row.id, label: evidenceLabel(row) }));
+  const evidenceOptions = view.evidence.map((row) => ({ id: row.id, label: evidenceLabel(row), carrierLabel: row.carrier_label }));
 
   return (
     <>
@@ -143,7 +143,7 @@ export function RepresentationPage({ view, names }: { view: RepresentationView; 
           <h2>Approvers</h2>
           <span>Portal users who may approve dispute emails</span>
         </div>
-        <ApproverList customerId={view.customerId} approvers={view.approvers.filter((row) => row.active)} users={view.portalUsers} />
+        <ApproverList customerId={view.customerId} approvers={view.approvers.filter((row) => row.named)} users={view.portalUsers} />
         {latest === null || latest.revoked_at !== null ? (
           <p className={styles.empty}>Approvers are added under an authorization that is in force.</p>
         ) : (
@@ -189,6 +189,7 @@ export function RepresentationPage({ view, names }: { view: RepresentationView; 
                 key={channel}
                 customerId={view.customerId}
                 billerId={carrier.billerId}
+                billerLabel={carrierLabel(carrier.partyId)}
                 channel={channel}
                 current={current}
                 evidence={view.evidence}
@@ -227,13 +228,27 @@ function AuthorizationSummary({ customerId, row, carrierLabel }: { customerId: s
   );
 }
 
+/** Why a named approver may not act: the latest authorization's state. */
+const NOT_ACTIVE: Record<string, string> = {
+  none: "No authorization on file.",
+  revoked: "The authorization was revoked.",
+  expired: "The authorization has expired.",
+  not_yet_valid: "The authorization is not in force yet.",
+  legal_name_changed: "The authorization was signed under an earlier legal name. A new one is needed.",
+  superseded: "The authorization was replaced.",
+};
+
 function ApproverList({ customerId, approvers, users }: { customerId: string; approvers: ApproverRow[]; users: readonly { id: string; email: string }[] }) {
-  if (approvers.length === 0) return <p className={styles.empty}>No approvers under the current authorization.</p>;
+  if (approvers.length === 0) return <p className={styles.empty}>No approvers under the latest authorization.</p>;
   return (
     <ul className={styles.rows}>
       {approvers.map((row) => (
         <li key={row.id} className={styles.row}>
-          <p className={styles.dest}>{users.find((user) => user.id === row.portal_user_id)?.email ?? "Unknown portal user"}</p>
+          <p className={styles.dest}>
+            {users.find((user) => user.id === row.portal_user_id)?.email ?? "Unknown portal user"}{" "}
+            {row.active ? <StatusPill tone="good">Active</StatusPill> : <StatusPill tone="warn">Named, not active</StatusPill>}
+          </p>
+          {row.active ? null : <p className={styles.meta}>{NOT_ACTIVE[row.inactive_reason ?? ""] ?? "The authorization is not in force."}</p>}
           <p className={styles.meta}>
             Added by {row.added_by_name} · {formatSavedAt(row.added_at)}
           </p>
@@ -250,6 +265,7 @@ function ApproverList({ customerId, approvers, users }: { customerId: string; ap
 function ChannelRecord({
   customerId,
   billerId,
+  billerLabel,
   channel,
   current,
   evidence,
@@ -257,10 +273,11 @@ function ChannelRecord({
 }: {
   customerId: string;
   billerId: string;
+  billerLabel: string;
   channel: "email" | "carrier_portal";
   current: RepresentationRow | null;
   evidence: readonly RepresentationEvidenceRow[];
-  evidenceOptions: readonly { id: string; label: string }[];
+  evidenceOptions: readonly { id: string; label: string; carrierLabel: string }[];
 }) {
   const used = current === null ? undefined : evidence.find((row) => row.id === current.evidence_id);
   return (
@@ -274,6 +291,9 @@ function ChannelRecord({
           <p className={styles.meta}>
             {REQUIREMENT[current.requirement]} · accepted {current.accepted_on}
             {used === undefined ? "" : ` · ${used.carrier_label} (${SCOPE[used.scope]})`}
+          </p>
+          <p className={styles.meta}>
+            Confirmed from this carrier by {current.evidence_confirmed_by_name} · {formatSavedAt(current.evidence_confirmed_at)}
           </p>
           {current.retired ? <p className={styles.meta}>Retired: {current.retire_reason}</p> : null}
         </>
@@ -289,7 +309,14 @@ function ChannelRecord({
         {evidenceOptions.length === 0 ? (
           <p className={styles.note}>Upload the carrier's confirmation first.</p>
         ) : (
-          <RepresentationForm customerId={customerId} billerId={billerId} channel={channel} evidence={evidenceOptions} {...(current === null ? {} : { replaces: current.id })} />
+          <RepresentationForm
+            customerId={customerId}
+            billerId={billerId}
+            billerLabel={billerLabel}
+            channel={channel}
+            evidence={evidenceOptions}
+            {...(current === null ? {} : { replaces: current.id })}
+          />
         )}
       </details>
     </div>

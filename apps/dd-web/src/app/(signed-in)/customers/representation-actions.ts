@@ -78,6 +78,7 @@ export async function saveRepresentation(_previous: RepresentationFormState, for
       requirement: text(formData, "requirement"),
       evidenceId: text(formData, "evidenceId"),
       acceptedOn: text(formData, "acceptedOn"),
+      evidenceConfirmed: text(formData, "evidenceConfirmed") === "yes",
       staff,
     }),
   );

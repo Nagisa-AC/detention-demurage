@@ -215,6 +215,12 @@ CREATE TABLE "CarrierRepresentation" (
     "recorded_by_sub" TEXT NOT NULL,
     "recorded_by_name" TEXT NOT NULL,
     "recorded_at" TIMESTAMPTZ(6) NOT NULL DEFAULT clock_timestamp(),
+    -- There is no shared carrier identity, so the database cannot match the evidence to the biller. Staff
+    -- confirm it ("This confirmation is from {biller} for {channel}") and the writer refuses without it. A
+    -- retired row keeps the confirmation of the row it retires.
+    "evidence_confirmed_by_sub" TEXT NOT NULL,
+    "evidence_confirmed_by_name" TEXT NOT NULL,
+    "evidence_confirmed_at" TIMESTAMPTZ(6) NOT NULL,
     "supersedes_id" UUID,
     "retired" BOOLEAN NOT NULL DEFAULT false,
     "retire_reason" TEXT,
@@ -386,9 +392,9 @@ AS $$
   SELECT dispute_authorization_state(customer_authorization_id(p_customer), p_at)
 $$;
 
--- An approver may act only while not removed and named in the customer's latest authorization. A renewed
+-- An approver is named while not removed and listed under the customer's latest authorization. A renewed
 -- authorization needs its approvers added again: the new document names them.
-CREATE FUNCTION dispute_approver_active(p_customer uuid, p_portal_user uuid) RETURNS boolean
+CREATE FUNCTION dispute_approver_named(p_customer uuid, p_portal_user uuid) RETURNS boolean
 LANGUAGE sql
 STABLE
 SECURITY DEFINER
@@ -399,6 +405,22 @@ AS $$
     WHERE a.customer_id = p_customer AND a.portal_user_id = p_portal_user
       AND a.authorization_id = customer_authorization_id(p_customer)
       AND NOT EXISTS (SELECT 1 FROM "DisputeApproverRemoval" r WHERE r.approver_id = a.id)
+  )
+$$;
+
+-- An approver may act only while named AND the latest authorization is current at p_at: not revoked, not
+-- expired, not yet valid, or signed under an earlier legal name means nobody may approve. The caller passes the
+-- moment, as for the state readers; a NULL moment raises.
+CREATE FUNCTION dispute_approver_active(p_customer uuid, p_portal_user uuid, p_at timestamptz) RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+  SELECT COALESCE(
+    dispute_approver_named(p_customer, p_portal_user)
+      AND (customer_authorization_state(p_customer, p_at)->>'state') = 'current',
+    false
   )
 $$;
 
@@ -475,7 +497,18 @@ AS $$
         'id', d.id, 'portal_user_id', d.portal_user_id, 'authorization_id', d.authorization_id,
         'added_by_name', d.added_by_name, 'added_at', d.added_at,
         'removed_at', x.removed_at, 'removed_reason', x.reason, 'removed_by_name', x.removed_by_name,
+        -- named: not removed and listed under the latest authorization. active: named and that authorization is
+        -- current at p_at (dispute_approver_active). inactive_reason says why a row is not active: removed,
+        -- superseded (listed under an earlier authorization), or the latest authorization's state.
+        'named', x.id IS NULL AND d.authorization_id IS NOT DISTINCT FROM customer_authorization_id(p_customer),
         'active', x.id IS NULL AND d.authorization_id IS NOT DISTINCT FROM customer_authorization_id(p_customer)
+          AND (customer_authorization_state(p_customer, p_at)->>'state') IS NOT DISTINCT FROM 'current',
+        'inactive_reason', CASE
+          WHEN x.id IS NOT NULL THEN 'removed'
+          WHEN d.authorization_id IS DISTINCT FROM customer_authorization_id(p_customer) THEN 'superseded'
+          WHEN (customer_authorization_state(p_customer, p_at)->>'state') IS DISTINCT FROM 'current'
+            THEN customer_authorization_state(p_customer, p_at)->>'state'
+        END
       ) ORDER BY d.added_at DESC, d.id)
       FROM "DisputeApprover" d
       LEFT JOIN "DisputeApproverRemoval" x ON x.approver_id = d.id
@@ -495,6 +528,7 @@ AS $$
         'id', r.id, 'biller_id', r.biller_id, 'channel', r.channel, 'requirement', r.requirement,
         'evidence_id', r.evidence_id, 'accepted_on', r.accepted_on, 'retired', r.retired,
         'retire_reason', r.retire_reason, 'recorded_by_name', r.recorded_by_name, 'recorded_at', r.recorded_at,
+        'evidence_confirmed_by_name', r.evidence_confirmed_by_name, 'evidence_confirmed_at', r.evidence_confirmed_at,
         'current', NOT EXISTS (SELECT 1 FROM "CarrierRepresentation" n WHERE n.supersedes_id = r.id)
       ) ORDER BY r.recorded_at DESC, r.id)
       FROM "CarrierRepresentation" r WHERE r.customer_id = p_customer
@@ -751,7 +785,7 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM "PortalUser" WHERE id = p_portal_user AND customer_id = p_customer) THEN
     RAISE EXCEPTION 'That portal user was not found for this customer.';
   END IF;
-  IF dispute_approver_active(p_customer, p_portal_user) THEN
+  IF dispute_approver_named(p_customer, p_portal_user) THEN
     RAISE EXCEPTION 'That person is already an approver.';
   END IF;
   INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
@@ -872,6 +906,7 @@ CREATE FUNCTION record_carrier_representation(
   p_requirement text,
   p_evidence uuid,
   p_accepted_on date,
+  p_evidence_confirmed boolean,
   p_sub text,
   p_name text
 ) RETURNS uuid
@@ -881,13 +916,15 @@ SET search_path = pg_catalog, public
 AS $$
 DECLARE
   v_kind text;
+  v_party text;
+  v_label text;
   v_current uuid;
   v_event uuid;
   v_id uuid;
 BEGIN
   PERFORM review_reviewer(p_sub, p_name);
   PERFORM representation_customer_lock(p_customer);
-  SELECT kind INTO v_kind FROM "Biller" WHERE id = p_biller AND customer_id = p_customer;
+  SELECT kind, party_id INTO v_kind, v_party FROM "Biller" WHERE id = p_biller AND customer_id = p_customer;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'That carrier was not found for this customer.';
   END IF;
@@ -907,20 +944,25 @@ BEGIN
   IF v_current IS DISTINCT FROM p_replaces THEN
     RAISE EXCEPTION 'This changed since you opened it. Reload.';
   END IF;
+  IF p_evidence_confirmed IS NOT TRUE THEN
+    RAISE EXCEPTION 'Confirm that this confirmation is from this carrier for this channel.';
+  END IF;
+  SELECT carrier_label INTO v_label FROM "CarrierRepresentationEvidence" WHERE id = p_evidence;
   INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
   VALUES (p_customer, btrim(p_name), 'carrier_representation_recorded', jsonb_build_object(
     'biller_id', p_biller, 'channel', p_channel, 'replaces', p_replaces, 'requirement', p_requirement,
-    'evidence_id', p_evidence, 'accepted_on', p_accepted_on, 'staff_sub', btrim(p_sub)
+    'evidence_id', p_evidence, 'accepted_on', p_accepted_on, 'staff_sub', btrim(p_sub),
+    'evidence_confirmed', jsonb_build_object('party_id', v_party, 'evidence_carrier_label', v_label, 'channel', p_channel)
   ))
   RETURNING id INTO v_event;
   -- carrier_representation_evidence_guard refuses another customer's evidence and a general confirmation
   -- where the carrier requires a registration.
   INSERT INTO "CarrierRepresentation" (
     customer_id, biller_id, channel, requirement, evidence_id, accepted_on, recorded_by_sub, recorded_by_name,
-    supersedes_id, audit_event_id
+    evidence_confirmed_by_sub, evidence_confirmed_by_name, evidence_confirmed_at, supersedes_id, audit_event_id
   ) VALUES (
     p_customer, p_biller, p_channel, p_requirement, p_evidence, p_accepted_on, btrim(p_sub), btrim(p_name),
-    p_replaces, v_event
+    btrim(p_sub), btrim(p_name), clock_timestamp(), p_replaces, v_event
   ) RETURNING id INTO v_id;
   RETURN v_id;
 END;
@@ -961,10 +1003,12 @@ BEGIN
   RETURNING id INTO v_event;
   INSERT INTO "CarrierRepresentation" (
     customer_id, biller_id, channel, requirement, evidence_id, accepted_on, recorded_by_sub, recorded_by_name,
-    supersedes_id, retired, retire_reason, audit_event_id
+    evidence_confirmed_by_sub, evidence_confirmed_by_name, evidence_confirmed_at, supersedes_id, retired,
+    retire_reason, audit_event_id
   ) VALUES (
     p_customer, v_row.biller_id, v_row.channel, v_row.requirement, v_row.evidence_id, v_row.accepted_on,
-    btrim(p_sub), btrim(p_name), v_row.id, true, v_reason, v_event
+    btrim(p_sub), btrim(p_name), v_row.evidence_confirmed_by_sub, v_row.evidence_confirmed_by_name,
+    v_row.evidence_confirmed_at, v_row.id, true, v_reason, v_event
   ) RETURNING id INTO v_id;
   RETURN v_id;
 END;
@@ -1248,7 +1292,8 @@ REVOKE ALL ON FUNCTION customer_legal_name_id(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION customer_authorization_id(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION dispute_authorization_state(uuid, timestamptz) FROM PUBLIC;
 REVOKE ALL ON FUNCTION customer_authorization_state(uuid, timestamptz) FROM PUBLIC;
-REVOKE ALL ON FUNCTION dispute_approver_active(uuid, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION dispute_approver_named(uuid, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION dispute_approver_active(uuid, uuid, timestamptz) FROM PUBLIC;
 REVOKE ALL ON FUNCTION carrier_representation_state(uuid, uuid, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION staff_dispute_representation(uuid, timestamptz) FROM PUBLIC;
 REVOKE ALL ON FUNCTION customer_legal_name_text(uuid, uuid) FROM PUBLIC;
@@ -1260,14 +1305,15 @@ REVOKE ALL ON FUNCTION revoke_customer_authorization(uuid, uuid, text, text, tex
 REVOKE ALL ON FUNCTION add_dispute_approver(uuid, uuid, uuid, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION remove_dispute_approver(uuid, uuid, text, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION record_carrier_representation_evidence(uuid, text, text, text, text, text, integer, text, date, text, text) FROM PUBLIC;
-REVOKE ALL ON FUNCTION record_carrier_representation(uuid, uuid, text, uuid, text, uuid, date, text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION record_carrier_representation(uuid, uuid, text, uuid, text, uuid, date, boolean, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION retire_carrier_representation(uuid, uuid, text, text, text) FROM PUBLIC;
 
 GRANT EXECUTE ON FUNCTION customer_legal_name_id(uuid) TO dd_app;
 GRANT EXECUTE ON FUNCTION customer_authorization_id(uuid) TO dd_app;
 GRANT EXECUTE ON FUNCTION dispute_authorization_state(uuid, timestamptz) TO dd_app;
 GRANT EXECUTE ON FUNCTION customer_authorization_state(uuid, timestamptz) TO dd_app;
-GRANT EXECUTE ON FUNCTION dispute_approver_active(uuid, uuid) TO dd_app;
+GRANT EXECUTE ON FUNCTION dispute_approver_named(uuid, uuid) TO dd_app;
+GRANT EXECUTE ON FUNCTION dispute_approver_active(uuid, uuid, timestamptz) TO dd_app;
 GRANT EXECUTE ON FUNCTION carrier_representation_state(uuid, uuid, text) TO dd_app;
 GRANT EXECUTE ON FUNCTION staff_dispute_representation(uuid, timestamptz) TO dd_app;
 GRANT EXECUTE ON FUNCTION customer_legal_name_text(uuid, uuid) TO dd_app;
@@ -1277,5 +1323,5 @@ GRANT EXECUTE ON FUNCTION revoke_customer_authorization(uuid, uuid, text, text, 
 GRANT EXECUTE ON FUNCTION add_dispute_approver(uuid, uuid, uuid, text, text) TO dd_app;
 GRANT EXECUTE ON FUNCTION remove_dispute_approver(uuid, uuid, text, text, text) TO dd_app;
 GRANT EXECUTE ON FUNCTION record_carrier_representation_evidence(uuid, text, text, text, text, text, integer, text, date, text, text) TO dd_app;
-GRANT EXECUTE ON FUNCTION record_carrier_representation(uuid, uuid, text, uuid, text, uuid, date, text, text) TO dd_app;
+GRANT EXECUTE ON FUNCTION record_carrier_representation(uuid, uuid, text, uuid, text, uuid, date, boolean, text, text) TO dd_app;
 GRANT EXECUTE ON FUNCTION retire_carrier_representation(uuid, uuid, text, text, text) TO dd_app;
