@@ -52,13 +52,17 @@ export function portalOrigin(value: string | undefined): string | null {
   }
 }
 
-/** Approval requested: a link to the package page and nothing about the dispute. */
-export function approvalRequestedNotice(origin: string, packageId: string, to: string): DisputeNotice {
+/**
+ * Approval requested: a link to the package page and, when the package has a deadline, the time by which it must
+ * be sent ("Jan 6, 2027, 11:59 PM ET"). Nothing else about the dispute.
+ */
+export function approvalRequestedNotice(origin: string, packageId: string, to: string, sendBy: string | null = null): DisputeNotice {
   return {
     to,
     subject: "A dispute email is ready for your approval",
     text: [
       "Tidemark has prepared a dispute email for your approval.",
+      ...(sendBy === null ? [] : ["", `It must be sent to the carrier by ${sendBy}, so please review it before then.`]),
       "",
       "Sign in to review it, preview its attachments, and approve, ask for changes or decline:",
       `${origin}/disputes/${packageId}`,

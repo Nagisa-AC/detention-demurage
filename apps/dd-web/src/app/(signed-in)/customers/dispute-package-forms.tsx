@@ -42,12 +42,15 @@ export function RecipientForm({
       <input type="hidden" name="invoiceId" value={invoiceId} />
       <input type="hidden" name="versionId" value={versionId} />
       <input type="hidden" name="replaces" value={replaces ?? ""} />
-      <fieldset className={styles.plain}>
-        <legend className={styles.note}>Recipient</legend>
+      <fieldset className={styles.picker}>
+        <legend>Recipient</legend>
         {choices.map((choice) => (
-          <label key={choice.value} className={styles.note}>
-            <input type="radio" name="choice" value={choice.value} required /> {choice.label}
-            {choice.note === "" ? null : <> · {choice.note}</>}
+          <label key={choice.value} className={styles.option}>
+            <input type="radio" name="choice" value={choice.value} required />
+            <span>
+              <span className={styles.optionLabel}>{choice.label}</span>
+              {choice.note === "" ? null : <span className={styles.optionNote}>{choice.note}</span>}
+            </span>
           </label>
         ))}
       </fieldset>

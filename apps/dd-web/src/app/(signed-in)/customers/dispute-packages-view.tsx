@@ -2,6 +2,7 @@ import { FactList, ListPanel, StatusPill, type PillTone } from "ui";
 import { candidateLimits } from "../../../contact-routing";
 import type { DraftPreview } from "../../../dispute-draft-preview";
 import type { PackageStateName, StaffPackage } from "../../../dispute-packages";
+import { cutoffBasis, mustBeSentBy } from "portal/dispute-deadline";
 import { formatSavedAt } from "../../../settings";
 import { amountText } from "./dispute-draft-preview-view";
 import { PrepareForm, RecipientForm, ResendNoticeForm, WithdrawalForm, type RecipientChoice } from "./dispute-package-forms";
@@ -60,16 +61,17 @@ export function packageNotes(item: StaffPackage): string[] {
 
 function deadlineText(item: StaffPackage): string {
   const kind = DEADLINES[item.deadline.kind] ?? item.deadline.kind;
-  if (item.deadline.lastDay === null) return kind;
-  const zone = item.deadline.timeZone === null ? "start of that day, New York time" : `end of that day, ${item.deadline.timeZone}`;
-  return `${kind}. Last day ${item.deadline.lastDay} (${zone}).`;
+  const by = mustBeSentBy(item.deadline);
+  if (by === null) return `${kind}.`;
+  return [`${by}.`, `${kind}.`, cutoffBasis(item.deadline)].filter((part) => part !== null).join(" ");
 }
 
 function Package({ customerId, invoiceId, item }: { customerId: string; invoiceId: string; item: StaffPackage }) {
   const state = PACKAGE_STATES[item.state];
   const withdrawable = item.approval !== null && item.withdrawal === null;
-  const failed = item.notices.filter((notice) => notice.state === "failed" && !item.notices.some((later) => later.state === "sent" && later.portalUserId === notice.portalUserId && later.at > notice.at));
-  const retry = [...new Map(failed.map((notice) => [notice.portalUserId, notice])).values()];
+  // Send again only for a person's outstanding failed notice on a package still awaiting approval, to an active
+  // approver: the reader decides (resend), and the send checks again.
+  const retry = item.notices.filter((notice) => notice.resend);
   return (
     <li>
       <strong>
@@ -117,7 +119,7 @@ export function recipientChoices(preview: DraftPreview): RecipientChoice[] {
   }
   return [...(contact.chosen === null ? [] : [contact.chosen]), ...contact.others]
     .filter((item) => item.channel === "email" && item.id !== null)
-    .map((item) => ({ value: `contact:${item.id ?? ""}`, label: item.destination, note: `${candidateLimits(item)}${item.scopeNote === null ? "" : ` · ${item.scopeNote}`}` }));
+    .map((item) => ({ value: `contact:${item.id ?? ""}`, label: item.destination, note: `Dispute contact on file · ${candidateLimits(item)}${item.scopeNote === null ? "" : ` · ${item.scopeNote}`}` }));
 }
 
 /**

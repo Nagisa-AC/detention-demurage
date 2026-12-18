@@ -1,6 +1,7 @@
 import { GetObjectCommand, type S3Client } from "@aws-sdk/client-s3";
 import { SendEmailCommand, type SESv2Client } from "@aws-sdk/client-sesv2";
 import { describe, expect, it } from "vitest";
+import { cutoffBasis, formatDeadlineDay, mustBeSentBy, sendByText } from "./dispute-deadline";
 import { approvalRequestedNotice, portalOrigin, sesDisputeMailer } from "./dispute-mail";
 import { s3DisputeStore } from "./dispute-store";
 import { isMaterialSha, isPackageId, parsePackageDetail, parsePackageList } from "./disputes";
@@ -105,6 +106,32 @@ describe("dispute customer notices", () => {
     expect(notice.to).toBe("grace@harbor.test");
     expect(notice.text).toContain(`https://portal.tidemark.test/disputes/${ID}`);
     expect(notice.subject + notice.text).not.toMatch(/\$|USD|SL-1|sample_line|invoice number/i);
+  });
+
+  it("tells the approver the send-by time when the package has a deadline, and nothing else about it", () => {
+    // No carrier time zone: the cutoff is the start of Jan 7 in New York, so the send-by time is Jan 6, 11:59 PM ET.
+    const notice = approvalRequestedNotice("https://portal.tidemark.test", ID, "grace@harbor.test", sendByText("2027-01-07T05:00:00Z"));
+    expect(notice.text).toContain("It must be sent to the carrier by Jan 6, 2027, 11:59 PM ET");
+    expect(notice.subject + notice.text).not.toMatch(/\$|USD|SL-1|sample_line|invoice number|2027-01/i);
+    expect(approvalRequestedNotice("https://portal.tidemark.test", ID, "grace@harbor.test", null).text).not.toContain("must be sent");
+  });
+
+  it("words the deadline as the actual send-by time, with dates like Jan 7, 2027", () => {
+    expect(formatDeadlineDay("2027-01-07")).toBe("Jan 7, 2027");
+    expect(formatDeadlineDay("not a day")).toBe("not a day");
+    // No zone entered: stored cutoff = start of the last day in New York (EST in January, EDT in July).
+    const ny = { kind: "printed_open", lastDay: "2027-01-07", timeZone: null, cutoffAt: "2027-01-07T05:00:00.000Z" };
+    expect(mustBeSentBy(ny)).toBe("Must be sent by Jan 6, 2027, 11:59 PM ET");
+    expect(cutoffBasis(ny)).toBe("Last day to dispute: Jan 7, 2027. No carrier time zone was entered, so the cutoff is the start of that day in New York.");
+    expect(mustBeSentBy({ ...ny, lastDay: "2027-07-07", cutoffAt: "2027-07-07T04:00:00Z" })).toBe("Must be sent by Jul 6, 2027, 11:59 PM ET");
+    // A carrier zone: the cutoff is the end of the last day there, shown in Eastern time.
+    const berlin = { kind: "conflicting_resolved", lastDay: "2027-01-07", timeZone: "Europe/Berlin", cutoffAt: "2027-01-07T23:00:00Z" };
+    expect(mustBeSentBy(berlin)).toBe("Must be sent by Jan 7, 2027, 5:59 PM ET");
+    expect(cutoffBasis(berlin)).toBe("Last day to dispute: Jan 7, 2027, until the end of that day in Europe/Berlin.");
+    // No deadline found: no cutoff, nothing to say.
+    expect(mustBeSentBy({ kind: "no_deadline_found", lastDay: null, timeZone: null, cutoffAt: null })).toBeNull();
+    expect(cutoffBasis({ kind: "no_deadline_found", lastDay: null, timeZone: null, cutoffAt: null })).toBeNull();
+    for (const text of [mustBeSentBy(ny), cutoffBasis(ny), mustBeSentBy(berlin), cutoffBasis(berlin)]) expect(text).not.toMatch(/\d{4}-\d{2}-\d{2}/);
   });
 
   it("accepts only a plain https origin for the link", () => {

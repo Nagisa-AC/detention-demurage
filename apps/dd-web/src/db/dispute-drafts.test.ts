@@ -2997,6 +2997,68 @@ describe("dispute drafts (D1a)", () => {
         app.query(`SELECT record_dispute_notice($1, $2, 'approval_requested', $3, 'sent', 'x', NULL, 'Ada')`, [r.w.customerId, id, plain]),
       ).rejects.toThrow(/not an approver/);
     });
+    it("sends no notice for a closed package or a mismatched customer and package, and offers Send again only while eligible", async () => {
+      const calls: string[] = [];
+      const mailer = async (message: { to: string }) => {
+        calls.push(message.to);
+        return `ses-${calls.length}`;
+      };
+      const send = (customerId: string, packageId: string, only?: string) =>
+        sendApprovalNotices(sqlOf(app), {
+          customerId, packageId, actor: ADA.name, mailer: mailer as never, origin: "https://portal.example.test", ...(only === undefined ? {} : { only }),
+        });
+      const resendFlags = async (r: Ready) => (await readStaffPackages(sqlOf(app), r.w.customerId, inv(r.w, 0))).packages.map((p) => p.notices.map((n) => n.resend));
+
+      const a = await ready("notice-gate-a");
+      const b = await ready("notice-gate-b");
+      const aPkg = await prepared(a);
+      const bPkg = await prepared(b);
+      // A failed first notice on a package awaiting approval: Send again is offered.
+      expect(await sendApprovalNotices(sqlOf(app), { customerId: a.w.customerId, packageId: aPkg, actor: ADA.name, mailer: null, origin: null })).toEqual({ sent: 0, failed: 1 });
+      expect(await resendFlags(a)).toEqual([[true]]);
+
+      // Mismatched customer and package ids, both ways: nobody is told and nothing is recorded.
+      expect(await send(b.w.customerId, aPkg)).toEqual({ sent: 0, failed: 0 });
+      expect(await send(a.w.customerId, bPkg)).toEqual({ sent: 0, failed: 0 });
+      expect(await send(b.w.customerId, aPkg, b.userId)).toEqual({ sent: 0, failed: 0 });
+      expect(await send(a.w.customerId, bPkg, a.userId)).toEqual({ sent: 0, failed: 0 });
+      expect(calls).toEqual([]);
+      const recorded = await owner.query<{ n: number }>(`SELECT count(*)::int AS n FROM "DisputeCustomerNotice" WHERE package_id = ANY($1::uuid[])`, [[aPkg, bPkg]]);
+      expect(recorded.rows[0]?.n).toBe(1);
+
+      // Once the failure is followed by a sent notice, it is no longer outstanding.
+      expect(await send(a.w.customerId, aPkg, a.userId)).toEqual({ sent: 1, failed: 0 });
+      expect(await resendFlags(a)).toEqual([[false, false]]);
+
+      // A closed package: a new failure recorded while it was open stops being offered once it closes, and a send
+      // after closing reaches nobody. Approved, declined and lapsed all count as closed for notices.
+      await sendApprovalNotices(sqlOf(app), { customerId: b.w.customerId, packageId: bPkg, actor: ADA.name, mailer: null, origin: null });
+      expect(await resendFlags(b)).toEqual([[true]]);
+      const sha = (await pkgRow(bPkg)).material_sha256;
+      await asPortal(b.account, (d) => d.decline(bPkg, sha, null));
+      expect((await pkgState(bPkg)).state).toBe("declined");
+      expect(await resendFlags(b)).toEqual([[false]]);
+      expect(await send(b.w.customerId, bPkg, b.userId)).toEqual({ sent: 0, failed: 0 });
+      expect(await send(b.w.customerId, bPkg)).toEqual({ sent: 0, failed: 0 });
+      const c = await ready("notice-gate-c");
+      const cPkg = await prepared(c);
+      await sendApprovalNotices(sqlOf(app), { customerId: c.w.customerId, packageId: cPkg, actor: ADA.name, mailer: null, origin: null });
+      await approveInPortal(c, cPkg);
+      expect((await pkgState(cPkg)).state).toBe("approved");
+      expect(await resendFlags(c)).toEqual([[false]]);
+      expect(await send(c.w.customerId, cPkg, c.userId)).toEqual({ sent: 0, failed: 0 });
+      expect(calls).toHaveLength(1);
+
+      // An approver who is no longer active: no Send again, and no notice.
+      const d = await ready("notice-gate-d");
+      const dPkg = await prepared(d);
+      await sendApprovalNotices(sqlOf(app), { customerId: d.w.customerId, packageId: dPkg, actor: ADA.name, mailer: null, origin: null });
+      expect((await removeApprover(sqlOf(app), { customerId: d.w.customerId, approverId: d.approverId, reason: "Left the company", staff: ADA })).ok).toBe(true);
+      expect((await pkgState(dPkg)).state).toBe("awaiting_approval");
+      expect(await resendFlags(d)).toEqual([[false]]);
+      expect(await send(d.w.customerId, dPkg, d.userId)).toEqual({ sent: 0, failed: 0 });
+      expect(calls).toHaveLength(1);
+    }, 120_000);
   });
 
   // -------------------------------------------------------------------------

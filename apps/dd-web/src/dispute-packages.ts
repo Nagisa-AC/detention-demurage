@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { sendByText } from "portal/dispute-deadline";
 import { approvalRequestedNotice, type DisputeMailer } from "portal/dispute-mail";
 import { isUuid } from "./intake/limits";
 import { reviewMessage } from "./review-actions";
@@ -23,7 +24,7 @@ export type PackageStateName =
   | "declined"
   | "withdrawn";
 
-export type StaffNotice = { id: string; portalUserId: string; email: string; state: "sent" | "failed"; error: string | null; at: string };
+export type StaffNotice = { id: string; portalUserId: string; email: string; state: "sent" | "failed"; error: string | null; at: string; resend: boolean };
 
 export type StaffPackage = {
   id: string;
@@ -162,7 +163,7 @@ function packageOf(item: unknown): StaffPackage | null {
       const noticeId = text(row, "id");
       const noticeState = text(row, "state");
       if (noticeId === null || (noticeState !== "sent" && noticeState !== "failed")) return [];
-      return [{ id: noticeId, portalUserId: text(row, "portal_user_id") ?? "", email: text(row, "email") ?? "", state: noticeState, error: text(row, "error"), at: text(row, "at") ?? "" }];
+      return [{ id: noticeId, portalUserId: text(row, "portal_user_id") ?? "", email: text(row, "email") ?? "", state: noticeState, error: text(row, "error"), at: text(row, "at") ?? "", resend: field(row, "resend") === true }];
     }),
   };
 }
@@ -343,13 +344,17 @@ export const NOTICES_NOT_SET_UP = "Customer emails are not set up.";
 /**
  * Tells each active approver that a package is ready, or one approver again after a failure. One row per try,
  * sent or failed; a failed notice can be sent again, a carrier email never can. Returns how many were sent.
+ * Nobody is told unless the package belongs to this customer and is still awaiting approval, and only active
+ * approvers are told (staff_dispute_notice_recipients checks both at the moment of reading).
  */
 export async function sendApprovalNotices(
   sql: ReviewSql,
   input: { customerId: string; packageId: string; actor: string; mailer: DisputeMailer | null; origin: string | null; only?: string },
 ): Promise<{ sent: number; failed: number }> {
-  const recipients = await sql.query<{ v: unknown }>(`SELECT staff_dispute_notice_recipients($1::uuid, clock_timestamp()) AS v`, [input.customerId]);
-  const people = list(recipients.rows[0]?.v).flatMap((item) => {
+  const recipients = await sql.query<{ v: unknown }>(`SELECT staff_dispute_notice_recipients($1::uuid, $2::uuid, clock_timestamp()) AS v`, [input.customerId, input.packageId]);
+  const found = recipients.rows[0]?.v;
+  const sendBy = sendByText(text(found, "cutoff_at"));
+  const people = list(field(found, "approvers")).flatMap((item) => {
     const id = text(item, "portal_user_id");
     const email = text(item, "email");
     return id === null || email === null || (input.only !== undefined && id !== input.only) ? [] : [{ id, email }];
@@ -363,7 +368,7 @@ export async function sendApprovalNotices(
       error = NOTICES_NOT_SET_UP;
     } else {
       try {
-        messageId = await input.mailer(approvalRequestedNotice(input.origin, input.packageId, person.email));
+        messageId = await input.mailer(approvalRequestedNotice(input.origin, input.packageId, person.email, sendBy));
       } catch (caught) {
         error = sesError(caught);
       }

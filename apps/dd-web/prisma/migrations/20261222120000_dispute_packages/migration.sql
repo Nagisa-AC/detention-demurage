@@ -1657,16 +1657,26 @@ AS $$
   ) x
 $$;
 
--- Active approvers to tell that a package is ready (customer notices, 3.12).
-CREATE FUNCTION staff_dispute_notice_recipients(p_customer uuid, p_at timestamptz) RETURNS jsonb
+-- Active approvers to tell that a package is ready (customer notices, 3.12). Empty unless the package belongs to
+-- this customer and is still awaiting approval at p_at, so a notice (first or again) is never sent for a closed,
+-- lapsed, expired or held package, or for another customer's package.
+CREATE FUNCTION staff_dispute_notice_recipients(p_customer uuid, p_package uuid, p_at timestamptz) RETURNS jsonb
 LANGUAGE sql
 STABLE
 SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $$
-  SELECT COALESCE(jsonb_agg(jsonb_build_object('portal_user_id', u.id, 'email', u.email) ORDER BY u.email, u.id), '[]'::jsonb)
-  FROM "PortalUser" u
-  WHERE u.customer_id = p_customer AND dispute_approver_active(p_customer, u.id, p_at)
+  SELECT jsonb_build_object(
+    'cutoff_at', (SELECT p.deadline_cutoff_at FROM "DisputePackage" p WHERE p.id = p_package AND p.customer_id = p_customer),
+    'approvers', COALESCE((
+      SELECT jsonb_agg(jsonb_build_object('portal_user_id', u.id, 'email', u.email) ORDER BY u.email, u.id)
+      FROM "PortalUser" u
+      WHERE u.customer_id = p_customer
+        AND dispute_approver_active(p_customer, u.id, p_at) IS TRUE
+        AND EXISTS (SELECT 1 FROM "DisputePackage" p WHERE p.id = p_package AND p.customer_id = p_customer)
+        AND (dispute_package_state(p_package, p_at)->>'state') IS NOT DISTINCT FROM 'awaiting_approval'
+    ), '[]'::jsonb)
+  )
 $$;
 
 -- One row per notice attempt, sent or failed. A failed notice may be sent again; each try is its own row.
@@ -1739,8 +1749,16 @@ AS $$
         'prepared_by', p.prepared_by_name,
         'withdrawal_ref', (SELECT w.instruction_ref FROM "DisputePackageWithdrawal" w WHERE w.package_id = p.id),
         'notices', COALESCE((
+          -- resend: this is the person's latest notice for the package, it failed, the package is still awaiting
+          -- approval and the person is still an active approver. Only then does the page offer Send again.
           SELECT jsonb_agg(jsonb_build_object('id', n.id, 'portal_user_id', n.portal_user_id, 'email', n.email, 'state', n.state,
-                                              'error', n.error, 'at', n.at) ORDER BY n.at, n.id)
+                                              'error', n.error, 'at', n.at,
+                                              'resend', n.state = 'failed'
+                                                AND NOT EXISTS (SELECT 1 FROM "DisputeCustomerNotice" later
+                                                                WHERE later.package_id = n.package_id AND later.portal_user_id = n.portal_user_id
+                                                                  AND (later.at, later.id) > (n.at, n.id))
+                                                AND (dispute_package_state(p.id, p_at)->>'state') IS NOT DISTINCT FROM 'awaiting_approval'
+                                                AND dispute_approver_active(p_customer, n.portal_user_id, p_at) IS TRUE) ORDER BY n.at, n.id)
           FROM "DisputeCustomerNotice" n WHERE n.package_id = p.id
         ), '[]'::jsonb)
       ) ORDER BY p.prepared_at DESC, p.id DESC)
@@ -1806,7 +1824,7 @@ REVOKE ALL ON FUNCTION dispute_withdrawable(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION portal_withdraw_dispute_approval(text, uuid, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION staff_record_dispute_withdrawal(uuid, uuid, text, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION staff_dispute_package_sources(uuid, uuid, uuid, uuid[]) FROM PUBLIC;
-REVOKE ALL ON FUNCTION staff_dispute_notice_recipients(uuid, timestamptz) FROM PUBLIC;
+REVOKE ALL ON FUNCTION staff_dispute_notice_recipients(uuid, uuid, timestamptz) FROM PUBLIC;
 REVOKE ALL ON FUNCTION record_dispute_notice(uuid, uuid, text, uuid, text, text, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION staff_dispute_packages(uuid, uuid, timestamptz) FROM PUBLIC;
 
@@ -1815,7 +1833,7 @@ GRANT EXECUTE ON FUNCTION select_dispute_recipient(uuid, uuid, uuid, text, uuid,
 GRANT EXECUTE ON FUNCTION prepare_dispute_package(uuid, uuid, uuid, uuid, text, uuid[], jsonb, jsonb, text, text, text) TO dd_app;
 GRANT EXECUTE ON FUNCTION staff_record_dispute_withdrawal(uuid, uuid, text, text, text) TO dd_app;
 GRANT EXECUTE ON FUNCTION staff_dispute_package_sources(uuid, uuid, uuid, uuid[]) TO dd_app;
-GRANT EXECUTE ON FUNCTION staff_dispute_notice_recipients(uuid, timestamptz) TO dd_app;
+GRANT EXECUTE ON FUNCTION staff_dispute_notice_recipients(uuid, uuid, timestamptz) TO dd_app;
 GRANT EXECUTE ON FUNCTION record_dispute_notice(uuid, uuid, text, uuid, text, text, text, text) TO dd_app;
 GRANT EXECUTE ON FUNCTION staff_dispute_packages(uuid, uuid, timestamptz) TO dd_app;
 

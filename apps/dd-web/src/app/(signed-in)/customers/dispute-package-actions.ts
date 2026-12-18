@@ -111,7 +111,7 @@ export async function resendNoticeAction(_previous: PackageFormState, formData: 
   revalidatePath(`/customers/${customerId}/dispute-drafts/${invoiceId}`);
   if (outcome.sent > 0) return { ok: true, message: "Sent." };
   if (outcome.failed > 0) return { message: "It failed again. The failure is recorded." };
-  return { message: "That person is no longer an active approver." };
+  return { message: "Nothing was sent. The package is no longer waiting for approval, or that person is no longer an active approver." };
 }
 
 async function notify(sql: ReviewSql, customerId: string, packageId: string, actor: string, only?: string): Promise<{ sent: number; failed: number }> {

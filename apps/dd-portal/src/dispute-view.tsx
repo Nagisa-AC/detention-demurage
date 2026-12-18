@@ -1,4 +1,5 @@
 import type { DisputePackageDetail, DisputePackageList, DisputePackageSummary } from "portal";
+import { cutoffBasis, mustBeSentBy } from "portal/dispute-deadline";
 import { PageTitle } from "ui";
 import { DecisionForms, WithdrawForm } from "./dispute-forms";
 import { attachmentHref, PACKAGE_STATE_LABELS, ROLE_LABELS } from "./disputes";
@@ -9,6 +10,14 @@ const DEADLINES: Readonly<Record<string, string>> = {
   conflicting_resolved: "From the sources Tidemark checked",
   no_deadline_found: "No deadline was found",
 };
+
+/** "Must be sent by Jan 6, 2027, 11:59 PM ET. As printed on the invoice. Last day to dispute: Jan 7, 2027. …" */
+function deadlineText(detail: DisputePackageDetail): string {
+  const kind = DEADLINES[detail.deadline.kind] ?? detail.deadline.kind;
+  const by = mustBeSentBy(detail.deadline);
+  if (by === null) return `${kind}.`;
+  return [`${by}.`, `${kind}.`, cutoffBasis(detail.deadline)].filter((part) => part !== null).join(" ");
+}
 
 function amount(item: DisputePackageSummary): string {
   return item.amountState === "established" && item.requestedAmount !== null ? formatMoney(item.requestedAmount, item.currency) : "No dollar amount is requested";
@@ -83,8 +92,7 @@ export function DisputeDetailView({ detail }: { detail: DisputePackageDetail }) 
           <strong>Sent on behalf of:</strong> {detail.legalName}
         </p>
         <p>
-          <strong>Deadline:</strong> {DEADLINES[detail.deadline.kind] ?? detail.deadline.kind}
-          {detail.deadline.lastDay === null ? "" : `, last day ${detail.deadline.lastDay}`}
+          <strong>Deadline:</strong> {deadlineText(detail)}
         </p>
         <p>
           <strong>Attachments</strong>
