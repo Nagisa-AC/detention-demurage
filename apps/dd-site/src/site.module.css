@@ -71,6 +71,8 @@
 .band{background:var(--site-navy);color:var(--site-white);text-align:center}
 .bandTitle{font:300 44px var(--tm-font-serif),Fraunces,serif}
 .bandNote{color:var(--site-on-navy);margin-top:12px}
+.bandLink{margin-top:18px}
+.bandLink a{color:var(--site-white);text-decoration:underline;text-underline-offset:3px}
 .titleLink:hover,.more a:hover{text-decoration:underline;text-underline-offset:3px}
 .more{margin-top:12px;font-weight:500;color:var(--site-teal)}
 
@@ -154,6 +156,8 @@
 .input::placeholder{color:var(--site-mute)}
 .formFoot{display:flex;align-items:center;gap:16px;margin-top:20px;flex-wrap:wrap}
 .formFoot a{margin-left:auto}
+.saLinks{max-width:820px;margin:-36px auto 60px;padding:0 4px}
+.saLinks.links a{color:var(--site-navy)} /* teal on cream is under 4.5:1 */
 
 /* Sample result */
 .table{width:100%;border-collapse:collapse}
@@ -171,6 +175,8 @@
 .photo{position:relative;aspect-ratio:3/2;align-self:start;border-radius:12px;overflow:hidden;background:var(--site-panel-2)}
 .photo img{object-fit:cover;object-position:52% 60%}
 .story{color:var(--site-ink-2);font-size:17px;margin-top:18px;line-height:1.7}
+.team{max-width:760px}
+.links a{color:var(--site-teal);font-weight:500;text-decoration:underline;text-underline-offset:3px}
 
 /* Book a call */
 .bookCard{padding:26px;margin-top:28px}
@@ -224,6 +230,9 @@
 /* Privacy */
 .prose{max-width:720px;display:grid;gap:14px;font-size:16px;color:var(--site-ink-2)}
 .draft{display:inline-block;margin-bottom:16px}
+.handling{gap:24px}
+.handling dt{font-weight:600;color:var(--site-navy)}
+.handling dd{margin:4px 0 0}
 
 @media (max-width:1380px){
   .header{padding-left:40px;padding-right:40px;gap:20px}
@@ -277,6 +286,7 @@
   .t56,.t52,.t48,.t46{font-size:36px}
   .fields{gap:0}
   .formCard{margin-left:12px;margin-right:12px;padding:18px}
+  .saLinks{margin-left:16px;margin-right:16px}
   .drop{padding:28px 16px}
   .wrap{padding:40px 20px}
   .footer{padding:32px 20px;gap:18px 24px}

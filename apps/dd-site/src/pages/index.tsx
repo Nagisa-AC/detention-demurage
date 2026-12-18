@@ -74,6 +74,7 @@ export default function Home() {
         <div style={{ marginTop: 22 }}>
           <Pill href={sampleAuditLink()} tone="teal" size="lg">Get a free sample audit</Pill>
         </div>
+        <p className={s.bandLink}><a href="/sample-result">See an example result.</a></p>
       </section>
     </SitePage>
   );
