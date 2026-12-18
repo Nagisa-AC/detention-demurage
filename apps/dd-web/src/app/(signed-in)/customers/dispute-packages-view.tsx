@@ -2,7 +2,7 @@ import { FactList, ListPanel, StatusPill, type PillTone } from "ui";
 import { candidateLimits } from "../../../contact-routing";
 import type { DraftPreview } from "../../../dispute-draft-preview";
 import type { PackageStateName, StaffPackage } from "../../../dispute-packages";
-import { cutoffBasis, mustBeSentBy } from "portal/dispute-deadline";
+import { cutoffBasis, mustBeSentBy, sendByText } from "portal/dispute-deadline";
 import { formatSavedAt } from "../../../settings";
 import { amountText } from "./dispute-draft-preview-view";
 import { PrepareForm, RecipientForm, ResendNoticeForm, WithdrawalForm, type RecipientChoice } from "./dispute-package-forms";
@@ -55,7 +55,7 @@ export function packageNotes(item: StaffPackage): string[] {
         : `Withdrawn by ${item.withdrawal.email ?? "the customer"}, ${formatSavedAt(item.withdrawal.at)}.`,
     );
   }
-  if (item.expiresAt !== null && (item.state === "awaiting_approval" || item.state === "approved")) notes.push(`Expires ${formatSavedAt(item.expiresAt)} unless sent.`);
+  if (item.expiresAt !== null && (item.state === "awaiting_approval" || item.state === "approved")) notes.push(`Expires unless sent by ${sendByText(item.expiresAt) ?? formatSavedAt(item.expiresAt)}.`);
   return notes;
 }
 

@@ -91,9 +91,9 @@
   .history { padding-left: 16px; padding-right: 16px; }
 }
 
-/* Recipient picker (dispute packages): a labelled list, one option per row with its source, no box. */
-.picker { display: flex; flex-direction: column; gap: 0; min-width: 0; margin: 0; padding: 0; border: 0; }
-.picker legend { display: block; margin: 0 0 6px; padding: 0; font-size: 12.5px; font-weight: 500; color: var(--tm-ink-2); }
+/* Recipient picker (dispute packages): laid out like a Field (panel, label), one option per row with its source. */
+.picker { display: flex; flex-direction: column; gap: 0; min-width: 0; margin: 0; padding: 12px; border: 0; border-radius: 8px; background: var(--tm-panel); }
+.picker legend { float: left; width: 100%; display: block; margin: 0 0 6px; padding: 0; font-size: 12.5px; font-weight: 500; color: var(--tm-ink-2); }
 .option { display: flex; align-items: flex-start; gap: 10px; padding: 10px 0; border-top: 1px solid var(--tm-line); cursor: pointer; }
 .option:last-of-type { border-bottom: 1px solid var(--tm-line); }
 .option input { flex: none; width: 16px; height: 16px; margin: 2px 0 0; accent-color: var(--tm-accent); }
