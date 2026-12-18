@@ -563,7 +563,7 @@ BEGIN
   PERFORM representation_customer_lock(p_customer);
   v_name := representation_text(p_legal_name, 2, 200, 'Enter the legal name, 2 to 200 characters.');
   v_source := representation_text(p_source, 3, 500, 'Say where the legal name was checked, 3 to 500 characters.');
-  SELECT COALESCE(array_agg(DISTINCT a ORDER BY a), '{}') INTO v_aliases
+  SELECT COALESCE(array_agg(DISTINCT a COLLATE "C" ORDER BY a COLLATE "C"), '{}') INTO v_aliases
   FROM (
     SELECT representation_text(x, 2, 200, 'Each other name must be 2 to 200 characters.') AS a
     FROM unnest(COALESCE(p_aliases, '{}')) AS x
@@ -643,7 +643,7 @@ BEGIN
   IF p_valid_until > p_valid_from + 3653 THEN
     RAISE EXCEPTION 'An authorization can run for at most 10 years.';
   END IF;
-  SELECT COALESCE(array_agg(DISTINCT btrim(x) ORDER BY btrim(x)), '{}') INTO v_covers
+  SELECT COALESCE(array_agg(DISTINCT btrim(x) COLLATE "C" ORDER BY btrim(x) COLLATE "C"), '{}') INTO v_covers
   FROM unnest(COALESCE(p_covers, '{}')) AS x WHERE btrim(COALESCE(x, '')) <> '';
   IF cardinality(v_covers) = 0 THEN
     RAISE EXCEPTION 'Choose at least one carrier the authorization covers.';
