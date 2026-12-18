@@ -146,17 +146,19 @@ export async function enqueueReport(sql: ReviewSql, input: { customerId: string;
 
 export async function openReport(sql: ReviewSql, store: ReportStore, customerId: string, exportId: string, ext: "pdf" | "csv"): Promise<{ bytes: Uint8Array; filename: string; contentType: string } | null> {
   if (!isUuid(customerId) || !isUuid(exportId)) return null;
-  // An expired sample audit's report is never read again.
-  const result = await sql.query<{ report_number: string; pdf_key: string; csv_key: string; kind: string; expired: boolean | null }>(
-    `SELECT e.report_number, e.pdf_key, e.csv_key, c.kind, sample_prospect_state(c.id) = 'expired' AS expired
+  // An expired sample audit's report is never read again. The key comes from report_export_file, the one reader of
+  // a report's stored key: after a conversion it is where the file was moved, or NULL when the sample report file
+  // had already expired. A converted report still waiting under samples/converting/ is not served until it is moved.
+  const result = await sql.query<{ report_number: string; file_key: string | null; kind: string; expired: boolean | null }>(
+    `SELECT e.report_number, report_export_file(e.id, $3) AS file_key, c.kind, sample_prospect_state(c.id) = 'expired' AS expired
      FROM "ReportExport" e JOIN "Customer" c ON c.id = e.customer_id
      WHERE e.id = $1::uuid AND e.customer_id = $2::uuid`,
-    [exportId, customerId],
+    [exportId, customerId, ext],
   );
   const row = result.rows[0];
-  if (row === undefined || row.expired !== false) return null;
+  if (row === undefined || row.expired !== false || row.file_key === null) return null;
   const sample = row.kind === "prospect";
-  const key = ext === "pdf" ? row.pdf_key : row.csv_key;
+  const key = row.file_key;
   const expected = reportObjectKey(customerId, exportId, ext, sample);
   if (key !== expected || !isReportObjectKey(customerId, key, sample)) return null;
   const bytes = await store.get(key);

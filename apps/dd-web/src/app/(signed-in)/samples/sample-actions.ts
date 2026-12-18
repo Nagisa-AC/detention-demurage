@@ -2,7 +2,15 @@
 
 import { revalidatePath } from "next/cache";
 import { withReviewDb } from "../../../review-data";
-import { createSampleReportLink, declineSample, portalOrigin, processSample, updateSampleReportLink } from "../../../samples";
+import {
+  createSampleReportLink,
+  declineSample,
+  portalOrigin,
+  processSample,
+  requestConversion,
+  updateConversion,
+  updateSampleReportLink,
+} from "../../../samples";
 import { requireSession, reviewerOf, ReviewerRequired, type Reviewer } from "../../../session";
 
 export type SampleFormState = { message: string; ok: boolean };
@@ -96,6 +104,54 @@ async function updateLink(formData: FormData, step: "sent" | "revoke", done: str
   const saved = await withReviewDb((sql) =>
     updateSampleReportLink(sql, { linkId: text(formData, "linkId"), step, reviewerSub: reviewer.sub, actor: reviewer.name }),
   );
+  revalidatePath(`/samples/${submissionId}`);
+  if (saved === null) return { message: "The database is not configured.", ok: false };
+  if (!saved.ok) return { message: saved.message, ok: false };
+  return { message: done, ok: true };
+}
+
+/**
+ * Make customer (E3b-1b): staff name the customer and its config id, say where the agreement is recorded, and
+ * confirm the prospect agreed. The worker copies the files; the page shows its progress.
+ */
+export async function makeCustomer(_previous: SampleFormState, formData: FormData): Promise<SampleFormState> {
+  const reviewer = await reviewerOrNull("/samples/convert");
+  if (reviewer === null) return { message: "Sign in again to make a customer.", ok: false };
+  const submissionId = text(formData, "submissionId");
+  const saved = await withReviewDb((sql) =>
+    requestConversion(sql, {
+      submissionId,
+      reviewerSub: reviewer.sub,
+      actor: reviewer.name,
+      displayName: text(formData, "displayName"),
+      configId: text(formData, "configId"),
+      agreement: text(formData, "agreement"),
+      agreed: text(formData, "agreed") === "yes",
+    }),
+  );
+  revalidatePath("/samples");
+  revalidatePath(`/samples/${submissionId}`);
+  if (saved === null) return { message: "The database is not configured.", ok: false };
+  if (!saved.ok) return { message: saved.message, ok: false };
+  return { message: "Started. The files are being copied.", ok: true };
+}
+
+export async function cancelConversion(_previous: SampleFormState, formData: FormData): Promise<SampleFormState> {
+  return changeConversion(formData, "cancel", "Cancelled. The sample audit is open again.");
+}
+
+export async function retryConversion(_previous: SampleFormState, formData: FormData): Promise<SampleFormState> {
+  return changeConversion(formData, "retry", "Retrying. The files are being copied.");
+}
+
+async function changeConversion(formData: FormData, step: "cancel" | "retry", done: string): Promise<SampleFormState> {
+  const reviewer = await reviewerOrNull("/samples/convert");
+  if (reviewer === null) return { message: "Sign in again to make a customer.", ok: false };
+  const submissionId = text(formData, "submissionId");
+  const saved = await withReviewDb((sql) =>
+    updateConversion(sql, { conversionId: text(formData, "conversionId"), step, reviewerSub: reviewer.sub, actor: reviewer.name }),
+  );
+  revalidatePath("/samples");
   revalidatePath(`/samples/${submissionId}`);
   if (saved === null) return { message: "The database is not configured.", ok: false };
   if (!saved.ok) return { message: saved.message, ok: false };

@@ -300,6 +300,7 @@ describe("sample audit pages", () => {
     ],
     decision: null,
     report: null,
+    conversions: [],
     deadlines: { processBy: "2026-12-24T15:00:00Z", exportBy: "2026-12-30T15:00:00Z", expiresAt: "2027-01-13T15:00:00Z" },
     matches: {
       personalEmail: false,
