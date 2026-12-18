@@ -8,6 +8,17 @@ import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { addDisputeContact, readDisputeContacts, retireDisputeContact, type ContactChargeType } from "../dispute-contacts";
 import { draftStates } from "../dispute-drafts";
+import {
+  addApprover,
+  readRepresentation,
+  recordAuthorization,
+  recordLegalName,
+  recordRepresentation,
+  recordRepresentationEvidence,
+  removeApprover,
+  retireRepresentation,
+  revokeAuthorization,
+} from "../dispute-representation";
 import { disputeFromSendGate, linkFinding, transitionFinding } from "../finding-status";
 import { recordPublication } from "../publish";
 import { recordApproval, recordBillingParty, type ReviewSql } from "../review-data";
@@ -18,7 +29,8 @@ import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./test-role";
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const ADA = { name: "Ada", sub: "sub-ada" };
-const TEMPLATE = "dispute-email-v1";
+/** The template this build writes with (D3a-1: v2). draftStates() compares stored versions against it. */
+const TEMPLATE = "dispute-email-v2";
 /** The charge of each of an invoice's two lines. Every world is all demurrage unless a test says otherwise. */
 const DEMURRAGE = ["demurrage", "demurrage"] as const;
 const TABLES = [
@@ -869,16 +881,16 @@ describe("dispute drafts (D1a)", () => {
       const draft = await storedDraft(w);
       expect(await draftStatus(w, inv(w, 0))).toMatchObject({ state: "available", version_id: draft.versionId });
       // The app is deployed with a corrected template: the same stored version is no longer current.
-      expect(await draftStatus(w, inv(w, 0), "dispute-email-v2")).toMatchObject({
+      expect(await draftStatus(w, inv(w, 0), "dispute-email-v3")).toMatchObject({
         state: "stale", reason: "template_changed", version_id: draft.versionId,
       });
       expect(await countVersions(inv(w, 0))).toBe(1);
       // Regenerating with the new template writes version 2, which is then the current one for that template only.
       const current = await basis(w, inv(w, 0));
-      const payload = { ...(await payloadFor(w, inv(w, 0), current, { original: "100.00", requested: "100.00" })), template_version: "dispute-email-v2" };
+      const payload = { ...(await payloadFor(w, inv(w, 0), current, { original: "100.00", requested: "100.00" })), template_version: "dispute-email-v3" };
       const next = await store(w, inv(w, 0), required(current.sha256), payload);
       expect(next).toMatchObject({ outcome: "created", version_number: 2 });
-      expect(await draftStatus(w, inv(w, 0), "dispute-email-v2")).toMatchObject({ state: "available", version_id: next.version_id });
+      expect(await draftStatus(w, inv(w, 0), "dispute-email-v3")).toMatchObject({ state: "available", version_id: next.version_id });
       expect(await draftStatus(w, inv(w, 0))).toMatchObject({ state: "stale", reason: "template_changed" });
       // A status cannot be read without naming the template, and the old two-argument form is gone.
       await expect(draftStatus(w, inv(w, 0), null)).rejects.toThrow(/needs the template version/);
@@ -1675,6 +1687,390 @@ describe("dispute drafts (D1a)", () => {
       await storeCurrent(w);
       row = await listed();
       expect(row?.recipient).toMatchObject({ kind: "missing", why: "No contact on file fits this invoice's charges." });
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  describe("legal name, authorization, approvers and carrier representation (D3a-1)", () => {
+    const REP_TABLES = [
+      "CustomerLegalName",
+      "CustomerAuthorization",
+      "CustomerAuthorizationRevocation",
+      "DisputeApprover",
+      "DisputeApproverRemoval",
+      "CarrierRepresentationEvidence",
+      "CarrierRepresentation",
+    ];
+    const SHA_A = "a".repeat(64);
+    const SHA_B = "b".repeat(64);
+    const SHA_C = "c".repeat(64);
+
+    async function legalName(w: World, name: string, replaces: string | null = null): Promise<string> {
+      const saved = await recordLegalName(sqlOf(app), { customerId: w.customerId, replaces, legalName: name, aliases: "", source: "State registry entry", staff: ADA });
+      if (!saved.ok) throw new Error(saved.message);
+      return saved.id;
+    }
+
+    async function authorize(
+      w: World,
+      legalNameId: string | null,
+      options: { replaces?: string | null; sha?: string; from?: string; until?: string; covers?: string[]; key?: string; signedOn?: string } = {},
+    ) {
+      const sha = options.sha ?? SHA_A;
+      return recordAuthorization(sqlOf(app), {
+        customerId: w.customerId,
+        file: { key: options.key ?? `authorizations/${w.customerId}/${sha}.pdf`, versionId: "v-1", sha256: sha, byteSize: 1200, contentType: "application/pdf" },
+        fields: {
+          replaces: options.replaces ?? null,
+          legalNameId,
+          signedOn: options.signedOn ?? "2026-01-02",
+          validFrom: options.from ?? "2026-01-05",
+          validUntil: options.until ?? "2026-12-31",
+          covers: options.covers ?? ["sample_line"],
+          signerName: "Grace Hopper",
+          signerTitle: "Controller",
+        },
+        staff: ADA,
+      });
+    }
+
+    async function authorized(w: World): Promise<{ legalNameId: string; authorizationId: string }> {
+      const legalNameId = await legalName(w, `Legal ${w.configId} LLC`);
+      const saved = await authorize(w, legalNameId);
+      if (!saved.ok) throw new Error(saved.message);
+      return { legalNameId, authorizationId: saved.id };
+    }
+
+    async function stateAt(id: string, at: string): Promise<string> {
+      const row = await app.query<{ s: { state: string } }>(`SELECT dispute_authorization_state($1, $2::timestamptz) AS s`, [id, at]);
+      return required(row.rows[0]?.s.state);
+    }
+
+    async function customerState(w: World): Promise<string> {
+      const row = await app.query<{ s: { state: string } }>(`SELECT customer_authorization_state($1, clock_timestamp()) AS s`, [w.customerId]);
+      return required(row.rows[0]?.s.state);
+    }
+
+    async function billerOf(w: World, partyId = "sample_line"): Promise<string> {
+      const row = await owner.query<{ id: string }>(`SELECT id FROM "Biller" WHERE customer_id = $1 AND party_id = $2`, [w.customerId, partyId]);
+      return required(row.rows[0]?.id);
+    }
+
+    async function portalUser(w: World, sub: string): Promise<string> {
+      const row = await owner.query<{ id: string }>(`INSERT INTO "PortalUser" (customer_id, cognito_sub, email) VALUES ($1, $2, $3) RETURNING id`, [
+        w.customerId,
+        sub,
+        `${sub}@example.com`,
+      ]);
+      return required(row.rows[0]?.id);
+    }
+
+    async function evidence(w: World, scope: "general" | "customer_specific", sha: string): Promise<string> {
+      const saved = await recordRepresentationEvidence(sqlOf(app), {
+        customerId: w.customerId,
+        file: { key: `disputes/representation/${sha}.pdf`, versionId: "v-9", sha256: sha, byteSize: 900, contentType: "application/pdf" },
+        fields: { scope, carrierLabel: "Sample Line", receivedOn: "2026-02-01" },
+        staff: ADA,
+      });
+      if (!saved.ok) throw new Error(saved.message);
+      return saved.id;
+    }
+
+    async function auditCount(w: World, action: string): Promise<number> {
+      const row = await owner.query<{ n: number }>(`SELECT count(*)::int AS n FROM "AuditEvent" WHERE customer_id = $1 AND action = $2`, [w.customerId, action]);
+      return row.rows[0]?.n ?? 0;
+    }
+
+    it("gives dd_app no direct access to the tables and the portal roles nothing; writes go through the functions", async () => {
+      for (const table of REP_TABLES) {
+        for (const privilege of ["SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE"]) {
+          const row = await owner.query<{ app: boolean; portal: boolean; reader: boolean }>(
+            `SELECT has_table_privilege('dd_app', $1, $2) AS app,
+                    has_table_privilege('dd_portal', $1, $2) AS portal,
+                    has_table_privilege('dd_portal_reader', $1, $2) AS reader`,
+            [`"${table}"`, privilege],
+          );
+          expect(row.rows[0], `${table} ${privilege}`).toEqual({ app: false, portal: false, reader: false });
+        }
+      }
+      const fns = await owner.query<{ name: string; app: boolean; portal: boolean; reader: boolean }>(
+        `SELECT p.proname AS name, has_function_privilege('dd_app', p.oid, 'EXECUTE') AS app,
+                has_function_privilege('dd_portal', p.oid, 'EXECUTE') AS portal,
+                has_function_privilege('dd_portal_reader', p.oid, 'EXECUTE') AS reader
+         FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+         WHERE n.nspname = 'public' AND p.proname = ANY($1::text[])`,
+        [[
+          "record_customer_legal_name", "record_customer_authorization", "revoke_customer_authorization", "add_dispute_approver",
+          "remove_dispute_approver", "record_carrier_representation_evidence", "record_carrier_representation", "retire_carrier_representation",
+          "customer_authorization_state", "dispute_authorization_state", "dispute_approver_active", "carrier_representation_state",
+          "staff_dispute_representation", "customer_legal_name_text", "customer_legal_name_id", "customer_authorization_id",
+        ]],
+      );
+      expect(fns.rows).toHaveLength(16);
+      for (const fn of fns.rows) expect(fn, fn.name).toMatchObject({ app: true, portal: false, reader: false });
+      const w = await world("rep-perm");
+      await expectDenied(app.query(`SELECT * FROM "CustomerLegalName"`));
+      await expectDenied(
+        app.query(
+          `INSERT INTO "CustomerLegalName" (customer_id, legal_name, source, verified_by_sub, verified_by_name, audit_event_id)
+           VALUES ($1, 'X Co', 'src', 's', 'n', gen_random_uuid())`,
+          [w.customerId],
+        ),
+      );
+    });
+
+    it("keeps every row as it was and writes an AuditEvent for each write", async () => {
+      const w = await world("rep-immutable");
+      const { legalNameId, authorizationId } = await authorized(w);
+      const user = await portalUser(w, `rep-imm-${seq}`);
+      const approver = await addApprover(sqlOf(app), { customerId: w.customerId, portalUserId: user, authorizationId, staff: ADA });
+      expect(approver.ok).toBe(true);
+      const ev = await evidence(w, "general", SHA_B);
+      const rep = await recordRepresentation(sqlOf(app), {
+        customerId: w.customerId, billerId: await billerOf(w), channel: "email", replaces: null, requirement: "general_confirmation",
+        evidenceId: ev, acceptedOn: "2026-02-02", staff: ADA,
+      });
+      expect(rep.ok).toBe(true);
+      for (const table of REP_TABLES.filter((name) => !name.endsWith("Revocation") && !name.endsWith("Removal"))) {
+        await expect(owner.query(`UPDATE "${table}" SET audit_event_id = audit_event_id`)).rejects.toThrow(/kept as it was/);
+        await expect(owner.query(`DELETE FROM "${table}"`)).rejects.toThrow(/kept as it was/);
+      }
+      expect(await auditCount(w, "legal_name_recorded")).toBe(1);
+      expect(await auditCount(w, "authorization_recorded")).toBe(1);
+      expect(await auditCount(w, "dispute_approver_added")).toBe(1);
+      expect(await auditCount(w, "carrier_representation_evidence_recorded")).toBe(1);
+      expect(await auditCount(w, "carrier_representation_recorded")).toBe(1);
+      const row = await owner.query<{ legal_name_id: string; document_key: string; document_version_id: string; document_sha256: string }>(
+        `SELECT legal_name_id, document_key, document_version_id, document_sha256 FROM "CustomerAuthorization" WHERE id = $1`,
+        [authorizationId],
+      );
+      expect(row.rows[0]).toEqual({ legal_name_id: legalNameId, document_key: `authorizations/${w.customerId}/${SHA_A}.pdf`, document_version_id: "v-1", document_sha256: SHA_A });
+    });
+
+    it("records the legal name as a chain, refuses a stale tab, and refuses a sample audit prospect", async () => {
+      const w = await world("rep-legal");
+      const first = await legalName(w, "  Harbor   Home Goods LLC ");
+      const stale = await recordLegalName(sqlOf(app), { customerId: w.customerId, replaces: null, legalName: "Other LLC", aliases: "", source: "Registry", staff: ADA });
+      expect(stale).toEqual({ ok: false, message: "This changed since you opened it. Reload." });
+      const second = await recordLegalName(sqlOf(app), {
+        customerId: w.customerId, replaces: first, legalName: "Harbor Home Goods, Inc.", aliases: "Harbor Home\nharbor home goods, inc.\nHHG", source: "Registry", staff: ADA,
+      });
+      expect(second.ok).toBe(true);
+      const names = await app.query<{ v: { legal_names: { legal_name: string; aliases: string[] }[]; legal_name_id: string } }>(
+        `SELECT staff_dispute_representation($1, clock_timestamp()) AS v`,
+        [w.customerId],
+      );
+      const v = required(names.rows[0]?.v);
+      expect(v.legal_name_id).toBe(second.ok ? second.id : "");
+      // The legal name itself is never kept as its own alias; aliases are sorted and distinct.
+      expect(v.legal_names.map((row) => row.legal_name)).toEqual(["Harbor Home Goods, Inc.", "Harbor Home Goods LLC"]);
+      expect(v.legal_names[0]?.aliases).toEqual(["HHG", "Harbor Home"]);
+
+      const prospect = await owner.query<{ id: string }>(
+        `INSERT INTO "Customer" (config_id, display_name, kind) VALUES ($1, 'Prospect', 'prospect') RETURNING id`,
+        [`rep_prospect_${seq}`],
+      );
+      const refused = await recordLegalName(sqlOf(app), { customerId: required(prospect.rows[0]?.id), replaces: null, legalName: "Prospect LLC", aliases: "", source: "Registry", staff: ADA });
+      expect(refused).toMatchObject({ ok: false, message: expect.stringMatching(/sample audit prospect/) });
+      expect(await readRepresentation(sqlOf(app), required(prospect.rows[0]?.id))).toBeNull();
+    });
+
+    it("reads each authorization state on New York days, and revocation from its moment", async () => {
+      const w = await world("rep-state");
+      expect(await customerState(w)).toBe("none");
+      const { authorizationId } = await authorized(w);
+      // Valid 2026-01-05 through 2026-12-31, New York days. 05:00Z on Jan 5 is midnight in New York (EST).
+      expect(await stateAt(authorizationId, "2026-01-05T04:59:59Z")).toBe("not_yet_valid");
+      expect(await stateAt(authorizationId, "2026-01-05T05:00:00Z")).toBe("current");
+      expect(await stateAt(authorizationId, "2027-01-01T04:59:59Z")).toBe("current");
+      expect(await stateAt(authorizationId, "2027-01-01T05:00:00Z")).toBe("expired");
+      await expect(app.query(`SELECT dispute_authorization_state($1, NULL)`, [authorizationId])).rejects.toThrow(/needs a moment/);
+      const revoked = await revokeAuthorization(sqlOf(app), { customerId: w.customerId, authorizationId, reason: "Customer withdrew it", staff: ADA });
+      expect(revoked.ok).toBe(true);
+      const at = await owner.query<{ moment: string; before: string }>(
+        `SELECT revoked_at::text AS moment, (revoked_at - interval '1 microsecond')::text AS before
+         FROM "CustomerAuthorizationRevocation" WHERE authorization_id = $1`,
+        [authorizationId],
+      );
+      // The same day, before the revocation it was in force; from the revocation on it is revoked.
+      expect(await stateAt(authorizationId, required(at.rows[0]?.before))).toBe("current");
+      expect(await stateAt(authorizationId, required(at.rows[0]?.moment))).toBe("revoked");
+      expect(await customerState(w)).toBe("revoked");
+      expect(await revokeAuthorization(sqlOf(app), { customerId: w.customerId, authorizationId, reason: "Again", staff: ADA })).toMatchObject({
+        ok: false, message: "This authorization is already revoked.",
+      });
+    });
+
+    it("ties the authorization to one verified legal identity: a new legal name needs a new authorization", async () => {
+      const w = await world("rep-identity");
+      expect(await authorize(w, null)).toMatchObject({ ok: false, message: "Record the verified legal name first." });
+      const { legalNameId, authorizationId } = await authorized(w);
+      expect(await customerState(w)).toBe("current");
+      const renamed = await legalName(w, "Renamed Holdings LLC", legalNameId);
+      // Not revoked or deleted, but nothing may be sent under it.
+      expect(await customerState(w)).toBe("legal_name_changed");
+      expect(await stateAt(authorizationId, "2026-06-01T12:00:00Z")).toBe("legal_name_changed");
+      const user = await portalUser(w, `rep-id-${seq}`);
+      expect(await addApprover(sqlOf(app), { customerId: w.customerId, portalUserId: user, authorizationId, staff: ADA })).toMatchObject({
+        ok: false, message: "Approvers can be added only under an authorization that is in force.",
+      });
+      // An authorization signed under the old name is refused; one under the current name is accepted.
+      expect(await authorize(w, legalNameId, { replaces: authorizationId, sha: SHA_B })).toMatchObject({ ok: false, message: expect.stringMatching(/current legal name/) });
+      const renewed = await authorize(w, renamed, { replaces: authorizationId, sha: SHA_B });
+      expect(renewed.ok).toBe(true);
+      expect(await customerState(w)).toBe("current");
+      expect(await stateAt(authorizationId, "2026-06-01T12:00:00Z")).toBe("superseded");
+    });
+
+    it("checks the authorization's file, dates and carriers", async () => {
+      const w = await world("rep-auth-checks");
+      const other = await world("rep-auth-other");
+      const name = await legalName(w, "Checks LLC");
+      expect(await authorize(w, name, { key: `authorizations/${other.customerId}/${SHA_A}.pdf` })).toMatchObject({ ok: false, message: expect.stringMatching(/not valid/) });
+      expect(await authorize(w, name, { key: `authorizations/${w.customerId}/${SHA_B}.pdf` })).toMatchObject({ ok: false, message: expect.stringMatching(/not valid/) });
+      expect(await authorize(w, name, { covers: ["sample_line", "not_a_carrier"] })).toMatchObject({ ok: false, message: expect.stringMatching(/not_a_carrier is not one/) });
+      expect(await authorize(w, name, { signedOn: "2099-01-01", until: "2099-12-31" })).toMatchObject({ ok: false, message: "The signing date cannot be in the future." });
+      expect(await authorize(w, name, { from: "2026-01-05", until: "2037-01-05" })).toMatchObject({ ok: false, message: "An authorization can run for at most 10 years." });
+      const ok = await authorize(w, name, { covers: ["sample_line", "cobalt_line", "sample_line"] });
+      expect(ok.ok).toBe(true);
+      const covers = await owner.query<{ covers: string[] }>(`SELECT covers FROM "CustomerAuthorization" WHERE customer_id = $1`, [w.customerId]);
+      expect(covers.rows[0]?.covers).toEqual(["cobalt_line", "sample_line"]);
+      // A stale tab: the authorization it would replace is no longer the latest.
+      expect(await authorize(w, name, { replaces: null, sha: SHA_C })).toMatchObject({ ok: false, message: "This changed since you opened it. Reload." });
+    });
+
+    it("adds approvers only from the customer's portal users, under the latest authorization", async () => {
+      const w = await world("rep-approvers");
+      const other = await world("rep-approvers-other");
+      const { legalNameId, authorizationId } = await authorized(w);
+      const mine = await portalUser(w, `rep-mine-${seq}`);
+      const theirs = await portalUser(other, `rep-theirs-${seq}`);
+      expect(await addApprover(sqlOf(app), { customerId: w.customerId, portalUserId: theirs, authorizationId, staff: ADA })).toMatchObject({
+        ok: false, message: "That portal user was not found for this customer.",
+      });
+      const added = await addApprover(sqlOf(app), { customerId: w.customerId, portalUserId: mine, authorizationId, staff: ADA });
+      expect(added.ok).toBe(true);
+      expect(await addApprover(sqlOf(app), { customerId: w.customerId, portalUserId: mine, authorizationId, staff: ADA })).toMatchObject({ ok: false, message: "That person is already an approver." });
+      const active = async (user: string) =>
+        (await app.query<{ a: boolean }>(`SELECT dispute_approver_active($1, $2) AS a`, [w.customerId, user])).rows[0]?.a;
+      expect(await active(mine)).toBe(true);
+      // A renewed authorization names its approvers again.
+      const renewed = await authorize(w, legalNameId, { replaces: authorizationId, sha: SHA_B });
+      expect(renewed.ok).toBe(true);
+      expect(await active(mine)).toBe(false);
+      const again = await addApprover(sqlOf(app), { customerId: w.customerId, portalUserId: mine, authorizationId: renewed.ok ? renewed.id : "", staff: ADA });
+      expect(again.ok).toBe(true);
+      expect(await active(mine)).toBe(true);
+      const removed = await removeApprover(sqlOf(app), { customerId: w.customerId, approverId: again.ok ? again.id : "", reason: "Left the company", staff: ADA });
+      expect(removed.ok).toBe(true);
+      expect(await active(mine)).toBe(false);
+      expect(await auditCount(w, "dispute_approver_removed")).toBe(1);
+    });
+
+    it("keeps general evidence reusable and customer-specific evidence with its own customer", async () => {
+      const a = await world("rep-evidence-a");
+      const b = await world("rep-evidence-b");
+      const general = await evidence(a, "general", SHA_A);
+      const specificA = await evidence(a, "customer_specific", SHA_B);
+      const stored = await owner.query<{ id: string; customer_id: string | null; audit_customer_id: string }>(
+        `SELECT id, customer_id, audit_customer_id FROM "CarrierRepresentationEvidence" WHERE id = ANY($1::uuid[]) ORDER BY scope`,
+        [[general, specificA]],
+      );
+      expect(stored.rows.map((row) => [row.customer_id, row.audit_customer_id])).toEqual([
+        [a.customerId, a.customerId],
+        [null, a.customerId],
+      ]);
+      // The check constraint holds for every row, whoever writes it.
+      for (const [scope, customer] of [["general", a.customerId], ["customer_specific", null]] as const) {
+        await expect(
+          owner.query(
+            `INSERT INTO "CarrierRepresentationEvidence" (scope, customer_id, carrier_label, file_key, file_version_id, file_sha256, file_bytes,
+               content_type, received_on, recorded_by_sub, recorded_by_name, audit_customer_id, audit_event_id)
+             VALUES ($1, $2, 'Sample Line', $3, 'v', $4, 1, 'application/pdf', '2026-02-01', 's', 'n', $5,
+               (SELECT id FROM "AuditEvent" WHERE customer_id = $5 LIMIT 1))`,
+            [scope, customer, `disputes/representation/${SHA_C}.pdf`, SHA_C, a.customerId],
+          ),
+        ).rejects.toThrow(/CarrierRepresentationEvidence_scope_check/);
+      }
+      const record = (w: World, biller: string, evidenceId: string, requirement: string, replaces: string | null = null) =>
+        recordRepresentation(sqlOf(app), { customerId: w.customerId, billerId: biller, channel: "email", replaces, requirement, evidenceId, acceptedOn: "2026-02-02", staff: ADA });
+      const billerA = await billerOf(a);
+      const billerB = await billerOf(b);
+      // A's own registration is refused on B's record, by the writer and by the trigger for any writer.
+      expect(await record(b, billerB, specificA, "customer_registration")).toMatchObject({ ok: false, message: "That evidence is for another customer." });
+      expect(await record(b, billerB, specificA, "general_confirmation")).toMatchObject({ ok: false, message: "That evidence is for another customer." });
+      // A carrier that needs a registration per customer is not satisfied by a general confirmation.
+      expect(await record(a, billerA, general, "customer_registration")).toMatchObject({ ok: false, message: expect.stringMatching(/A general confirmation is not enough/) });
+      // One general confirmation backs both customers' records.
+      const recA = await record(a, billerA, general, "general_confirmation");
+      const recB = await record(b, billerB, general, "general_confirmation");
+      expect([recA.ok, recB.ok]).toEqual([true, true]);
+      const regA = await record(a, billerA, specificA, "customer_registration", recA.ok ? recA.id : null);
+      expect(regA.ok).toBe(true);
+      const state = async (w: World, biller: string) =>
+        required((await app.query<{ s: Record<string, unknown> }>(`SELECT carrier_representation_state($1, $2, 'email') AS s`, [w.customerId, biller])).rows[0]?.s);
+      expect(await state(a, billerA)).toMatchObject({ state: "accepted", requirement: "customer_registration", evidence_scope: "customer_specific" });
+      expect(await state(b, billerB)).toMatchObject({ state: "accepted", requirement: "general_confirmation", evidence_scope: "general" });
+      const retired = await retireRepresentation(sqlOf(app), { customerId: b.customerId, representationId: recB.ok ? recB.id : "", reason: "Carrier withdrew acceptance", staff: ADA });
+      expect(retired.ok).toBe(true);
+      expect(await state(b, billerB)).toMatchObject({ state: "retired" });
+      expect(await app.query<{ s: unknown }>(`SELECT carrier_representation_state($1, $2, 'carrier_portal') AS s`, [b.customerId, billerB])).toMatchObject({ rows: [{ s: { state: "none" } }] });
+      // B's page lists every general confirmation, never A's own registration.
+      const viewB = required(await readRepresentation(sqlOf(app), b.customerId));
+      expect(viewB.evidence.map((row) => row.id)).toContain(general);
+      expect(viewB.evidence.map((row) => row.id)).not.toContain(specificA);
+      expect(viewB.evidence.every((row) => row.scope === "general")).toBe(true);
+      const viewA = required(await readRepresentation(sqlOf(app), a.customerId));
+      expect(viewA.evidence.map((row) => row.id)).toEqual(expect.arrayContaining([general, specificA]));
+      // The trigger refuses another customer's specific evidence for any writer, not only the function.
+      await expect(
+        owner.query(
+          `INSERT INTO "CarrierRepresentation" (customer_id, biller_id, channel, requirement, evidence_id, accepted_on, recorded_by_sub, recorded_by_name, audit_event_id)
+           VALUES ($1, $2, 'carrier_portal', 'general_confirmation', $3, '2026-02-02', 's', 'n', (SELECT id FROM "AuditEvent" WHERE customer_id = $1 LIMIT 1))`,
+          [b.customerId, billerB, specificA],
+        ),
+      ).rejects.toThrow(/another customer/);
+    });
+
+    it("changes the draft basis with a new legal name or authorization, and old drafts read inputs_changed, not template_changed", async () => {
+      const w = await world("rep-basis");
+      // A dispute-email-v1 draft, as written before this release.
+      const statusId = await status(w, inv(w, 0), "ln_1");
+      await validate(w, statusId);
+      await run(w, [{ invoiceId: inv(w, 0), statusId, amount: "100.00" }]);
+      const before = await basis(w, inv(w, 0));
+      expect(before.basis?.representation).toEqual({ legal_name_id: null, authorization_id: null });
+      const v1 = { ...(await payloadFor(w, inv(w, 0), before, { original: "100.00", requested: "100.00" })), template_version: "dispute-email-v1" };
+      const stored1 = await store(w, inv(w, 0), required(before.sha256), v1);
+      expect(stored1.outcome).toBe("created");
+      const draft = { versionId: required(stored1.version_id) };
+      // Template only: the same basis under the v2 template reads template_changed.
+      expect(await draftStatus(w, inv(w, 0), "dispute-email-v2")).toMatchObject({ state: "stale", reason: "template_changed", version_id: draft.versionId });
+      const name = await legalName(w, "Basis Goods LLC");
+      const named = await basis(w, inv(w, 0));
+      expect(named.sha256).not.toBe(before.sha256);
+      expect(named.basis?.representation).toEqual({ legal_name_id: name, authorization_id: null });
+      // Basis and template both changed: dispute_draft_status checks the basis first.
+      expect(await draftStatus(w, inv(w, 0), "dispute-email-v2")).toMatchObject({ state: "stale", reason: "inputs_changed", version_id: draft.versionId });
+      expect(await draftStatus(w, inv(w, 0))).toMatchObject({ state: "stale", reason: "inputs_changed" });
+      const auth = await authorize(w, name);
+      expect(auth.ok).toBe(true);
+      const withAuth = await basis(w, inv(w, 0));
+      expect(withAuth.sha256).not.toBe(named.sha256);
+      // Revocation keeps the latest authorization's id, so it does not change the basis; the send gate reads it.
+      await revokeAuthorization(sqlOf(app), { customerId: w.customerId, authorizationId: auth.ok ? auth.id : "", reason: "Withdrawn", staff: ADA });
+      expect((await basis(w, inv(w, 0))).sha256).toBe(withAuth.sha256);
+      // A new version made now says why.
+      const stored = await storeCurrent(w);
+      expect(stored.outcome).toBe("created");
+      const why = await owner.query<{ change_reasons: string[]; change_summary: string }>(
+        `SELECT change_reasons, change_summary FROM "DisputeDraftVersion" WHERE id = $1`,
+        [stored.version_id],
+      );
+      expect(why.rows[0]).toEqual({
+        change_reasons: ["representation_changed", "template_changed"],
+        change_summary: "The customer's legal name or authorization changed. The email template changed.",
+      });
     });
   });
 

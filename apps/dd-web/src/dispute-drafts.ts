@@ -80,6 +80,8 @@ type Basis = {
   run: { id: string; disputable: string | null };
   findings: BasisFinding[];
   contract_versions: { id: string }[];
+  /** D3a-1. Absent in a basis written before the migration; never read from one. */
+  representation?: { legal_name_id: string | null; authorization_id: string | null };
 };
 type BasisResult = { eligible: boolean; reason: string | null; basis?: Basis; sha256?: string };
 type LatestVersion = { id: string; template_version: string; basis_sha256: string; created_at: string };
@@ -434,6 +436,14 @@ async function readSnapshot(sql: ReviewSql, customerId: string, invoiceId: strin
     relatedIds = related.rows.map((row) => row.id);
   }
   const customer = await sql.query<{ display_name: string | null }>(`SELECT display_name FROM "Customer" WHERE id = $1`, [customerId]);
+  // The verified legal name the basis names, so the hash and the name in the email always agree.
+  const legalNameId = basis.representation?.legal_name_id ?? null;
+  let legalName: { id: string; name: string } | null = null;
+  if (legalNameId !== null) {
+    const legal = await sql.query<{ name: string | null }>(`SELECT customer_legal_name_text($1::uuid, $2::uuid) AS name`, [customerId, legalNameId]);
+    const name = legal.rows[0]?.name ?? null;
+    if (name !== null) legalName = { id: legalNameId, name };
+  }
   const invoices = await readInvoices(sql, customerId, [invoiceId, ...relatedIds]);
   const invoice = invoices.find((candidate) => candidate.id === invoiceId);
   if (invoice === undefined) return { eligible: false, reason: "invoice_not_found", latest };
@@ -449,6 +459,7 @@ async function readSnapshot(sql: ReviewSql, customerId: string, invoiceId: strin
       contracts: await readContracts(sql, customerId, basis.contract_versions.map((version) => version.id)),
       related: invoices.filter((candidate) => candidate.id !== invoiceId),
       customerName: customer.rows[0]?.display_name ?? null,
+      legalName,
       runFigure: basis.run.disputable,
     },
   };

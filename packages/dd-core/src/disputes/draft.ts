@@ -97,8 +97,13 @@ export type DisputeDraftInput = {
   contracts: readonly DraftContract[];
   /** Other invoices approved in the same checks, for the same carrier and currency. R5 names only these. */
   related: readonly DraftInvoice[];
-  /** The customer's name from the customer record. The email is written on their behalf; without it nothing is written. */
+  /** The customer's display name from the customer record. Used only while no legal name is verified. */
   customerName: string | null;
+  /**
+   * The customer's current verified legal name (dispute-email-v2). The email names it; with none, the draft
+   * is still written with the display name and records `legal_name: null`, and no package can be made from it.
+   */
+  legalName: { id: string; name: string } | null;
   /** The run's own money-v1 figure for this invoice, or null when the run recorded none. */
   runFigure: string | null;
 };
@@ -188,7 +193,8 @@ function build(input: DisputeDraftInput): DisputeDraftPayload {
   if (invoice.number.trim() === "" || !/^[A-Z]{3}$/.test(invoice.currency)) {
     throw new FactsError("facts_unavailable", "The invoice number or currency is missing.");
   }
-  const customer = oneLine(input.customerName ?? "");
+  const legal = input.legalName === null ? "" : oneLine(input.legalName.name);
+  const customer = legal !== "" ? legal : oneLine(input.customerName ?? "");
   if (customer === "") throw new FactsError("facts_unavailable", "The customer's legal name is missing from the customer record.");
   const ordered = [...input.findings].sort(byRuleThenLine);
   const items = ordered.map((finding) => itemFor(finding, input));
@@ -225,6 +231,8 @@ function build(input: DisputeDraftInput): DisputeDraftPayload {
       currency: invoice.currency,
       left_out: header.leftOut,
       customer_name: customer,
+      // The verified legal name the email uses, or null when none is on file and the display name stands in.
+      legal_name: legal === "" || input.legalName === null ? null : { id: input.legalName.id, name: legal },
       // The wording says an authorization exists and is attached. Nothing here checks either, so the draft
       // only marks that one is required before it can be submitted. No document is recorded as present.
       authorization: { required_before_submission: true, document: null },
