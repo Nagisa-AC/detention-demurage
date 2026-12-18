@@ -1153,9 +1153,10 @@ describe("sample audit processing database (E3a)", () => {
     );
     expect(tables.rows.length).toBeGreaterThan(40);
     // The only tables left open, and why: AuditEvent records the refusals and intake events themselves
-    // (publishing is refused by its own trigger); the Sample* tables are written only by the database functions.
+    // (publishing is refused by its own trigger); the Sample* tables are written only by the database functions,
+    // SamplePurge included (the purge's proof, written only by sample_purge_finish).
     const open = tables.rows.filter((row) => !row.guarded && !row.refused).map((row) => row.table_name);
-    expect(open).toEqual(["AuditEvent", "SampleIntake", "SampleProspect", "SampleSubmission"]);
+    expect(open).toEqual(["AuditEvent", "SampleIntake", "SampleProspect", "SamplePurge", "SampleSubmission"]);
     // A table added later with a customer_id fails here until it is classified.
     expect(tables.rows.filter((row) => row.guarded && row.refused)).toEqual([]);
   });

@@ -2,6 +2,9 @@
   "name": "dd-worker",
   "private": true,
   "type": "module",
+  "exports": {
+    "./sample-purge": "./src/sample-purge.ts"
+  },
   "scripts": {
     "typecheck": "tsc --noEmit"
   },

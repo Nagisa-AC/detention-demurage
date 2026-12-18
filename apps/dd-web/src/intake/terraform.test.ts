@@ -130,7 +130,7 @@ describe("terraform plan", () => {
     expect(policy).toContain("aws:SecureTransport");
   });
 
-  it("matches the copy flow and does not grant delete", () => {
+  it("matches the copy flow and grants no delete outside kept sample files", () => {
     const types = (plan.resource_changes ?? []).map((change) => change.type);
     expect(types).not.toContain("aws_ssm_parameter");
     const worker = statements(String(resource("aws_iam_role_policy", "worker").policy));
@@ -147,7 +147,10 @@ describe("terraform plan", () => {
     expect(actions(worker, "ssm:GetParameter").some((arn) => arn.endsWith("parameter/dd/worker/database-url"))).toBe(true);
     expect(actions(worker, "ssm:GetParameter").some((arn) => arn.endsWith("parameter/dd/worker/anthropic-api-key"))).toBe(true);
     const all = JSON.stringify(plan);
-    expect(all).not.toContain("s3:DeleteObject");
+    // The only delete anywhere: the worker's sample purge, by version, under samples/kept/ (never documents/ or
+    // reports/, where customer files live).
+    expect([...new Set(all.match(/s3:Delete[A-Za-z]*/g) ?? [])]).toEqual(["s3:DeleteObjectVersion"]);
+    expect(actions(worker, "s3:DeleteObjectVersion")).toEqual(["arn:aws:s3:::dd-recovery-plan-test/samples/kept/*"]);
     expect(all).not.toContain("oidc.vercel.com");
     expect(all).not.toContain("AssumeRoleWithWebIdentity");
     expect((plan.resource_changes ?? []).some((change) => change.type === "aws_iam_role" && change.name === "web")).toBe(false);
@@ -206,8 +209,14 @@ describe("terraform plan", () => {
       expect(actions(policy, "s3:GetObject").filter((arn) => arn.includes("/samples/"))).toEqual([]);
       expect(actions(policy, "s3:PutObject").filter((arn) => arn.includes("/samples/"))).toEqual([]);
       const sampleArns = policy.flatMap((statement) => statement.resources).filter((arn) => arn.includes("/samples/"));
-      expect(sampleArns).toEqual(["arn:aws:s3:::dd-recovery-plan-test/samples/kept/*"]);
+      expect([...new Set(sampleArns)]).toEqual(["arn:aws:s3:::dd-recovery-plan-test/samples/kept/*"]);
     }
+    // dd-web deletes nothing. The worker's purge lists and deletes versions under samples/kept/ only.
+    expect(web.flatMap((statement) => statement.actions).filter((action) => /Delete|ListBucketVersions/.test(action))).toEqual([]);
+    const raw = JSON.parse(String(resource("aws_iam_role_policy", "worker").policy)) as { Statement: RawStatement[] };
+    const listing = raw.Statement.filter((statement) => [statement.Action].flat().includes("s3:ListBucketVersions"));
+    expect(listing).toHaveLength(1);
+    expect(listing[0]).toMatchObject({ Resource: "arn:aws:s3:::dd-recovery-plan-test", Condition: { StringLike: { "s3:prefix": "samples/kept/*" } } });
   });
 
   it("gives dd-portal a read of reports and a put and read of uploads only, with no other policy and no login", () => {

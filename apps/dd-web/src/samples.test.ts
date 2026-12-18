@@ -227,6 +227,8 @@ describe("sample audit pages", () => {
     notifyStatus: "sent",
     stage: "waiting",
     customerId: null,
+    filesDeletedAt: null,
+    detailsDeletedAt: null,
     ...patch,
   });
   const now = new Date("2026-12-16T15:00:00Z");
@@ -244,11 +246,49 @@ describe("sample audit pages", () => {
     expect(open).toContain("1 request waiting");
     expect(open).toContain("Due today");
     expect(open).toContain("3 · 1 refused");
-    expect(open).toContain("Sample data must be purged by Jan 13, 2027");
+    expect(open).toContain("Next sample deletion: Jan 13, 2027");
+    expect(open).not.toContain("overdue");
     expect(open).toContain('href="/samples/11111111-1111-4111-8111-111111111111"');
     const all = renderToStaticMarkup(createElement(SamplesView, { rows, all: true, purgeDeadline: null, now }));
     expect(all).toContain("Declined Co");
-    expect(all).toContain("No sample has been processed yet.");
+    expect(all).toContain("No sample data is waiting to be deleted.");
+  });
+
+  it("says the sample deletion is overdue a day after it was due, and not before", () => {
+    const due = "2026-12-15T14:00:00Z";
+    const late = renderToStaticMarkup(createElement(SamplesView, { rows: [], all: false, purgeDeadline: due, now }));
+    expect(late).toContain("Sample deletion is overdue");
+    expect(late).toContain("pnpm dd samples purge");
+    expect(late).not.toContain("Next sample deletion");
+    const grace = renderToStaticMarkup(
+      createElement(SamplesView, { rows: [], all: false, purgeDeadline: due, now: new Date("2026-12-16T13:00:00Z") }),
+    );
+    expect(grace).not.toContain("overdue");
+    expect(grace).toContain("Next sample deletion: Dec 15, 2026");
+  });
+
+  it("shows when the files were deleted, and stands in for details deleted after 12 months", () => {
+    const html = renderToStaticMarkup(
+      createElement(SampleDetailView, {
+        detail: detail({
+          stage: "expired",
+          company: null,
+          contactName: null,
+          email: null,
+          filesDeletedAt: "2027-01-13T16:00:00Z",
+          detailsDeletedAt: "2027-12-14T16:00:00Z",
+          files: [{ id: "f1", position: 1, fileName: null, byteSize: 1000, check: "passed", checkReason: null, read: null, readReason: null }],
+          decision: { decision: "accepted", reason: null, note: null, by: "Ada", at: "2026-12-15T15:00:00Z" },
+        }),
+        now,
+      }),
+    );
+    expect(html).toContain("Files and data deleted");
+    expect(html).not.toContain("Scheduled deletion");
+    expect(html).toContain("Details deleted");
+    expect(html).toContain("Deleted after 12 months");
+    expect(html).toContain("Its files and the data read from them were deleted.");
+    expect(html).not.toContain("null");
   });
 
   const detail = (patch: Partial<SampleDetail>): SampleDetail => ({

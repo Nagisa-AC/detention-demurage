@@ -1,5 +1,6 @@
 import { Client } from "pg";
 import { isAddress, notificationMessage, sesSampleMailer, type SampleEmailDetails, type SampleMailer } from "portal/sample-mail";
+import { purgeDueSamples, s3PurgeObjectsFor, type PurgeObjects } from "dd-worker/sample-purge";
 import { CliError, fail } from "./cli-error.js";
 
 /** The database calls the command makes. Tests pass a fake. */
@@ -15,6 +16,7 @@ export type SamplesIo = {
   stderr: { write(chunk: string): void };
   connect?: (url: string) => Promise<SamplesDb>;
   mailer?: () => SampleMailer | null;
+  purgeObjects?: (bucket: string) => PurgeObjects;
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -23,11 +25,14 @@ export function samplesUsage(): string {
   return [
     "Usage: dd samples               list sample audit requests whose staff notification did not go out",
     "       dd samples notify <id>   send that notification again",
+    "       dd samples purge         delete the sample files and data that are due now (the worker does this hourly)",
     "",
     "A retry can occasionally send a duplicate: if SES accepted the first email but the answer was lost,",
     "the first try is recorded as failed and the retry sends it again. A duplicate is harmless.",
     "Staff only. Needs DATABASE_URL (the staff role). notify also needs SAMPLE_AUDIT_NOTIFY, SAMPLE_AUDIT_FROM",
     "and your own AWS credentials with ses:SendEmail. The confirmation to the submitter is never sent again.",
+    "purge also needs DD_BUCKET, AWS_REGION and your own AWS credentials with s3:ListBucketVersions and",
+    "s3:DeleteObjectVersion on samples/kept/. It runs the worker's own step: stored files first, then the rows.",
     "",
   ].join("\n");
 }
@@ -44,6 +49,10 @@ export async function runSamples(io: SamplesIo): Promise<number> {
   let claimed = false;
   try {
     const [action, id, ...rest] = io.argv;
+    if (action === "purge") {
+      if (id !== undefined || rest.length > 0) throw new CliError(samplesUsage());
+      return await runPurge(io);
+    }
     if ((action !== undefined && action !== "notify") || rest.length > 0 || (action === undefined && id !== undefined)) throw new CliError(samplesUsage());
     if (action === "notify" && (id === undefined || !UUID.test(id))) throw new CliError("notify needs a submission id.");
     const url = io.env.DATABASE_URL;
@@ -101,6 +110,25 @@ export async function runSamples(io: SamplesIo): Promise<number> {
     return fail(io, new Error(claimed ? "The notification was not sent. It is still listed by dd samples." : "The command could not reach the database."));
   } finally {
     await db?.end().catch(() => undefined);
+  }
+}
+
+/** `dd samples purge`: the worker's hourly sample purge, run once by hand (for when the worker is stopped). */
+async function runPurge(io: SamplesIo): Promise<number> {
+  const url = io.env.DATABASE_URL;
+  if (url === undefined || url === "") throw new CliError("DATABASE_URL is not set.");
+  const bucket = io.env.DD_BUCKET;
+  if (bucket === undefined || bucket === "") throw new CliError("DD_BUCKET is not set.");
+  if (io.purgeObjects === undefined && (io.env.AWS_REGION ?? "") === "") throw new CliError("AWS_REGION is not set.");
+  const objects = (io.purgeObjects ?? ((name: string) => s3PurgeObjectsFor(name, io.env.AWS_REGION ?? "")))(bucket);
+  const db = await (io.connect ?? connectPg)(url);
+  try {
+    const outcome = await purgeDueSamples({ pool: db, objects, log: (line) => io.stdout.write(`${line}\n`) });
+    if (outcome.purged + outcome.failed === 0) io.stdout.write("Nothing is due for deletion.\n");
+    else io.stdout.write(`${outcome.purged} deleted, ${outcome.failed} failed.\n`);
+    return outcome.failed === 0 ? 0 : 1;
+  } finally {
+    await db.end().catch(() => undefined);
   }
 }
 
