@@ -57,7 +57,7 @@ export const CONTACT_NOTES: Readonly<Record<string, string>> = {
   invoice_contact_ambiguous: "The invoice names more than one address. A person must confirm the recipient.",
   invoice_contact_phone_only: "The invoice gives a phone number only.",
   invoice_contact_instructions: "The invoice gives instructions and no address. A person must confirm the recipient.",
-  limited_scope_candidates: "A dispute contact with a limited scope is on file. It was not used as the recipient.",
+  limited_scope_candidates: "A dispute contact with another limit is on file. It was not used as the recipient.",
   directory_differs: "The dispute contact on file differs from the address on the invoice. The invoice's address was used.",
   conflicting: "The dispute contacts on file disagree. None was used.",
   no_contact: "No dispute contact is on file for this carrier.",
@@ -128,13 +128,13 @@ export function recipientState(contact: unknown): RecipientState {
     return { kind: "confirm", why: "More than one contact on file covers this invoice, with different addresses. A person must confirm the recipient.", candidates };
   }
   if (field(contact, "needs_confirmation") === true) return { kind: "confirm", why: "A person must confirm the recipient.", candidates };
-  // A contact for only some invoices is never picked, but it could be the right one: that is a person's choice,
+  // A contact with another limit (scope limited) is never picked, but it could be the right one: that is a person's choice,
   // not a missing recipient. It is checked before no_match, which only says that no all-invoices contact fits.
   // It counts unless its charge type rules it out: the invoice's lines are known to be one other type.
   const single = routing !== null && routing.chargeTypesKnown && routing.chargeTypes.length === 1 ? routing.chargeTypes[0] : undefined;
   const limitedCouldApply = candidates.some((item) => item.scope === "limited" && (item.chargeType === "both" || single === undefined || item.chargeType === single));
   if (limitedCouldApply) {
-    return { kind: "confirm", why: "A contact for only some invoices is on file and could apply. It is never chosen automatically, so a person must confirm the recipient.", candidates };
+    return { kind: "confirm", why: "A contact with another limit is on file and could apply. It is never chosen automatically, so a person must confirm the recipient.", candidates };
   }
   if (routing !== null && routing.reason === "no_match") return { kind: "missing", why: routingText(routing), candidates };
   return { kind: "missing", why: CONTACT_NOTES.no_contact ?? "No dispute contact is on file for this carrier.", candidates };

@@ -5,7 +5,7 @@ import type { DraftState } from "../../../dispute-drafts";
 
 vi.mock("./dispute-drafts-actions", () => ({ generateDraftsNow: async () => undefined }));
 
-const { DisputeDraftsView, draftRow } = await import("./dispute-drafts-view");
+const { DisputeDraftsView, draftRow, draftSections } = await import("./dispute-drafts-view");
 
 function state(over: Partial<DraftState>): DraftState {
   return { invoiceId: "inv-1", invoiceNumber: "EXL-1", state: "awaiting", reason: null, detail: null, versionId: null, failure: null, newerTemplate: false, work: true, recipient: null, ...over };
@@ -144,5 +144,69 @@ describe("Dispute drafts list", () => {
     const quiet = render([state({ invoiceNumber: "EXL-2", state: "available", versionId: "v2", work: false })]);
     expect(quiet).toContain("Every draft is up to date.");
     expect(quiet).not.toContain("Generate missing drafts");
+  });
+
+  it("never counts a draft a newer version wrote as ready, and lists it once", () => {
+    const newer = state({ invoiceId: "inv-9", invoiceNumber: "EXL-9", state: "available", versionId: "v9", newerTemplate: true, work: false });
+    const html = render([newer, state({ invoiceId: "inv-8", invoiceNumber: "EXL-8", state: "available", versionId: "v8", work: false })]);
+    expect(html).toContain("1 draft is ready · 0 need attention");
+    const readyTable = html.slice(html.indexOf("Ready drafts"));
+    expect(readyTable).toContain("EXL-8");
+    expect(readyTable).not.toContain("EXL-9");
+    expect(html.match(/>EXL-9</g)).toHaveLength(1);
+    expect(render([newer])).toContain("0 drafts are ready · 0 need attention");
+    expect(render([newer])).not.toContain("Ready drafts");
+  });
+
+  it("names a contact's older limited scope as another limit, in the form's words", () => {
+    const candidate = { channel: "email", destination: "gulf@msc.example", scope: "limited", scopeNote: "Gulf Coast trade lane", chargeType: "both", office: null };
+    const html = render([
+      state({ state: "available", versionId: "v1", work: false, recipient: { kind: "confirm", why: "A contact with another limit is on file and could apply.", candidates: [candidate] } }),
+    ]);
+    expect(html).toContain("gulf@msc.example · Demurrage and detention · Other limit: Gulf Coast trade lane");
+    expect(html).not.toContain("Only:");
+  });
+
+  it("keeps every header count equal to the rows of its table, for every kind of draft state", () => {
+    const failure = { reason: "generation_error", detail: null, at: "2026-12-15T15:00:00.000Z" };
+    const recipients: DraftState["recipient"][] = [
+      null,
+      { kind: "confirm", why: "The invoice names more than one address. A person must confirm the recipient.", candidates: [] },
+      { kind: "missing", why: "No dispute contact is on file for this carrier.", candidates: [] },
+    ];
+    const all: DraftState[] = [];
+    let n = 0;
+    for (const draftState of ["available", "awaiting", "stale", "failed", "none"])
+      for (const reason of [null, "template_changed", "checks_stale", "no_eligible_findings"])
+        for (const failed of [false, true])
+          for (const newerTemplate of [false, true])
+            for (const recipient of recipients)
+              for (const versionId of [null, "v"])
+                for (const work of [false, true]) {
+                  n += 1;
+                  all.push(state({ invoiceId: `inv-${n}`, invoiceNumber: `EXL-${n}`, state: draftState, reason, failure: failed ? failure : null, newerTemplate, recipient, versionId, work }));
+                }
+    // Each state alone, then every state on one page.
+    for (const rows of [...all.map((row) => [row]), all]) {
+      const html = render(rows);
+      const sections = draftSections(rows);
+      const meta = /(\d+) drafts? (?:is|are) ready(?: · (\d+) with no recipient yet)? · (\d+) needs? attention/.exec(html);
+      expect(meta, JSON.stringify(rows[0])).not.toBeNull();
+      const [ready, unresolved, attention] = [Number(meta?.[1]), Number(meta?.[2] ?? 0), Number(meta?.[3])];
+      // The counts are the tables' lengths...
+      expect(ready).toBe(sections.ready.length);
+      expect(unresolved).toBe(sections.confirm.length + sections.missing.length);
+      expect(attention).toBe(sections.shown.filter((row) => row.attention).length);
+      // ...and the tables on the page hold exactly those rows: one "Draft ready" pill per ready draft, one
+      // "Email ready" pill per draft waiting for a recipient.
+      expect(html.match(/>Draft ready</g)?.length ?? 0).toBe(ready);
+      expect(html.match(/>Email ready</g)?.length ?? 0).toBe(unresolved);
+      expect(html.includes("Ready drafts")).toBe(ready > 0);
+      // No invoice is in two tables.
+      const listed = [...sections.shown.map((row) => row.invoiceId), ...sections.ready, ...sections.confirm, ...sections.missing].map((row) =>
+        typeof row === "string" ? row : row.invoiceId,
+      );
+      expect(new Set(listed).size).toBe(listed.length);
+    }
   });
 });

@@ -1,4 +1,5 @@
 import type { FindingDetail } from "../../../findings-data";
+import { windowLines } from "../../../findings-view";
 import { formatAmount } from "../../../review-format";
 import { recoveredState } from "../../../recovered-state";
 
@@ -26,4 +27,25 @@ export function findingHeader(finding: FindingDetail, differs: boolean): { badge
     };
   }
   return { badge: `${formatAmount(finding.amount)} ${finding.currency} in dispute`, tone: differs ? "warn" : "good", settled };
+}
+
+/**
+ * The finding page's dispute window line, in the findings table's words ("Dispute window open", "Dispute window
+ * closed", "Dispute window not checked", "Dispute window unknown · ..."), with any deadline lines after it.
+ */
+export function findingWindow(
+  finding: Pick<FindingDetail, "id" | "timeLimit" | "fileBy" | "defenseOnly" | "unknownReason" | "partyKind">,
+  today: string,
+): string {
+  return windowLines(
+    {
+      findingId: finding.id,
+      timeLimit: finding.timeLimit,
+      fileBy: finding.fileBy,
+      defenseOnly: finding.defenseOnly,
+      unknownReason: finding.unknownReason,
+      partyKind: finding.partyKind,
+    },
+    today,
+  ).join(" · ");
 }
