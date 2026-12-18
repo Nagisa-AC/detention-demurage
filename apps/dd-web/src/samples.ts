@@ -71,7 +71,8 @@ export type SampleMatches = {
 export type SampleDetail = SampleRow & {
   statementVersion: string;
   files: SampleFileRow[];
-  decision: { decision: string; reason: string | null; note: string | null; by: string; at: string } | null;
+  /** noteDeleted: the day-30 purge cleared the note (the reason stays). */
+  decision: { decision: string; reason: string | null; note: string | null; noteDeleted: boolean; by: string; at: string } | null;
   deadlines: { processBy: string; exportBy: string; expiresAt: string } | null;
   matches: SampleMatches;
 };
@@ -139,8 +140,9 @@ export async function readSampleDetail(sql: ReviewSql, id: string): Promise<Samp
      ORDER BY f.position`,
     [id],
   );
-  const decision = await sql.query<{ decision: string; reason: string | null; note: string | null; decided_by_name: string; decided_at: Date }>(
-    `SELECT decision, reason, note, decided_by_name, decided_at FROM "SampleDecision" WHERE submission_id = $1::uuid`,
+  const decision = await sql.query<{ decision: string; reason: string | null; note: string | null; note_deleted: boolean; decided_by_name: string; decided_at: Date }>(
+    `SELECT decision, reason, note, note_deleted_at IS NOT NULL AS note_deleted, decided_by_name, decided_at
+     FROM "SampleDecision" WHERE submission_id = $1::uuid`,
     [id],
   );
   // One statement, so the warnings and their hash are read from the same snapshot.
@@ -167,7 +169,14 @@ export async function readSampleDetail(sql: ReviewSql, id: string): Promise<Samp
     decision:
       made === undefined
         ? null
-        : { decision: made.decision, reason: made.reason, note: made.note, by: made.decided_by_name, at: made.decided_at.toISOString() },
+        : {
+            decision: made.decision,
+            reason: made.reason,
+            note: made.note,
+            noteDeleted: made.note_deleted,
+            by: made.decided_by_name,
+            at: made.decided_at.toISOString(),
+          },
     deadlines:
       deadlines === null || typeof deadlines.process_by !== "string"
         ? null

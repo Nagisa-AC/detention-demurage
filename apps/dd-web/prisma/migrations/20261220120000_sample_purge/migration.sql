@@ -40,6 +40,20 @@ ALTER TABLE "SampleSubmission" ADD CONSTRAINT "SampleSubmission_redacted_check"
 ALTER TABLE "SampleFile" ALTER COLUMN "file_name" DROP NOT NULL;
 
 -- ---------------------------------------------------------------------------------------------------
+-- The staff decision's note at day 30
+-- ---------------------------------------------------------------------------------------------------
+
+-- The day-30 step clears the free-text note and records when (note_deleted_at). A decline for reason 'other'
+-- still needs a note when staff make it: the constraint now also accepts a note the purge deleted, and the reason
+-- stays. note_deleted_at is set only by the purge (the insert guard below and sample_row_immutable).
+ALTER TABLE "SampleDecision" ADD COLUMN "note_deleted_at" TIMESTAMPTZ(6);
+ALTER TABLE "SampleDecision" DROP CONSTRAINT "SampleDecision_other_note_check";
+ALTER TABLE "SampleDecision" ADD CONSTRAINT "SampleDecision_other_note_check"
+  CHECK (reason IS DISTINCT FROM 'other' OR note IS NOT NULL OR note_deleted_at IS NOT NULL);
+ALTER TABLE "SampleDecision" ADD CONSTRAINT "SampleDecision_note_deleted_check"
+  CHECK (note_deleted_at IS NULL OR note IS NULL);
+
+-- ---------------------------------------------------------------------------------------------------
 -- SamplePurge: the proof of each step
 -- ---------------------------------------------------------------------------------------------------
 
@@ -588,7 +602,8 @@ BEGIN
         RETURN OLD;
       END IF;
     ELSIF public.sample_purging_submission(OLD.submission_id, 'day30') THEN
-      IF NEW.note IS NULL AND (to_jsonb(NEW) - 'note') = (to_jsonb(OLD) - 'note') THEN
+      IF OLD.note IS NOT NULL AND OLD.note_deleted_at IS NULL AND NEW.note IS NULL AND NEW.note_deleted_at IS NOT NULL
+         AND (to_jsonb(NEW) - 'note' - 'note_deleted_at') = (to_jsonb(OLD) - 'note' - 'note_deleted_at') THEN
         RETURN NEW;
       END IF;
     END IF;
@@ -597,6 +612,32 @@ BEGIN
 END
 $fn$;
 
+
+-- ---------------------------------------------------------------------------------------------------
+-- No staff decision once a submission's day-30 step is done
+-- ---------------------------------------------------------------------------------------------------
+
+-- staff_sample_process and staff_sample_decline both lock the SampleSubmission row FOR UPDATE before they insert,
+-- and sample_purge_finish locks it before it writes the proof row, so the two serialize: a decision made first is
+-- purged with the rest (its note cleared), and one made after finds the committed proof row here and is refused.
+-- A new decision never arrives with its note already marked deleted.
+CREATE FUNCTION sample_decision_insert_guard() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public
+AS $fn$
+BEGIN
+  IF NEW.note_deleted_at IS NOT NULL THEN
+    RAISE EXCEPTION 'A new decision cannot have a deleted note.' USING ERRCODE = '42501';
+  END IF;
+  IF EXISTS (SELECT 1 FROM "SamplePurge" g WHERE g.submission_id = NEW.submission_id AND g.stage = 'day30') THEN
+    RAISE EXCEPTION 'This request''s files were deleted after 30 days. It can no longer be decided.' USING ERRCODE = '55000';
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+
+CREATE TRIGGER sample_decision_insert_guard BEFORE INSERT ON "SampleDecision"
+  FOR EACH ROW EXECUTE FUNCTION sample_decision_insert_guard();
 
 -- ---------------------------------------------------------------------------------------------------
 -- A prospect never becomes a customer once its 30 days have passed
@@ -848,7 +889,8 @@ BEGIN
       PERFORM sample_purge_prospect(v_prospect);
     END IF;
     -- Staff may have written about the files in the note. The reason code and the repeat summary stay.
-    UPDATE "SampleDecision" SET note = NULL WHERE submission_id = p_submission AND note IS NOT NULL;
+    UPDATE "SampleDecision" SET note = NULL, note_deleted_at = clock_timestamp()
+    WHERE submission_id = p_submission AND note IS NOT NULL;
     RETURN 'purged';
   END IF;
 
@@ -942,6 +984,7 @@ $fn$;
 -- Grants
 -- ---------------------------------------------------------------------------------------------------
 
+REVOKE ALL ON FUNCTION sample_decision_insert_guard() FROM PUBLIC;
 REVOKE ALL ON FUNCTION sample_purging(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION sample_purging_submission(uuid, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION sample_submission_converted(uuid) FROM PUBLIC;

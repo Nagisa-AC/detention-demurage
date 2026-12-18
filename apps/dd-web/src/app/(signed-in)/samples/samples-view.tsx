@@ -163,7 +163,9 @@ export function SampleDetailView({ detail, now = new Date() }: { detail: SampleD
         <div className={styles.stack}>
           <Panel title="Decision">
             {detail.decision === null ? (
-              detail.stage === "waiting" ? (
+              detail.stage === "waiting" && detail.filesDeletedAt !== null ? (
+                <p className={styles.note}>Its files were deleted after 30 days. It can no longer be decided.</p>
+              ) : detail.stage === "waiting" ? (
                 <>
                   {canProcess ? null : (
                     <p className={styles.warn}>
@@ -183,7 +185,11 @@ export function SampleDetailView({ detail, now = new Date() }: { detail: SampleD
                   {detail.decision.decision === "accepted" ? "Accepted for processing" : `Declined: ${reasonLabel(detail.decision.reason)}`} by{" "}
                   {detail.decision.by}, {formatSavedAt(detail.decision.at)}.
                 </p>
-                {detail.decision.note === null ? null : <p className={styles.note}>Note: {detail.decision.note}</p>}
+                {detail.decision.note !== null ? (
+                  <p className={styles.note}>Note: {detail.decision.note}</p>
+                ) : detail.decision.noteDeleted ? (
+                  <p className={styles.note}>Note: deleted after 30 days.</p>
+                ) : null}
                 {detail.customerId === null ? (
                   detail.stage === "expired" ? <p className={styles.note}>Expired. Its files and the data read from them were deleted.</p> : null
                 ) : detail.stage === "expired" ? (

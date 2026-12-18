@@ -1377,6 +1377,7 @@ model SampleDecision {
   decision      String
   reason        String?
   note          String?
+  noteDeletedAt DateTime? @map("note_deleted_at") @db.Timestamptz(6)
   matches       Json     @default("{}")
   decidedBy     String   @map("decided_by")
   decidedByName String   @map("decided_by_name")

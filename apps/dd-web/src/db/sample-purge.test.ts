@@ -448,6 +448,69 @@ describe("sample audit data purge", () => {
     expect(await readPurgeDeadline(sqlOf(app))).not.toBeNull();
   }, 120_000);
 
+  it("clears the note of a request declined for 'other' and keeps the reason; staff still need a note to decline for 'other'", async () => {
+    const declined = await seedSubmission({ company: "Other Co", email: "o@other.com" });
+    // Staff still need a note: the function refuses, and so does the constraint for any other writer.
+    await expect(
+      app.query(`SELECT staff_sample_decline($1::uuid, $2, 'Ada', 'other', NULL, $3)`, [declined.id, REVIEWER, await seenNow(declined.id)]),
+    ).rejects.toThrow("Say why in the note.");
+    await expect(
+      owner.query(
+        `INSERT INTO "SampleDecision" (submission_id, decision, reason, note, decided_by, decided_by_name) VALUES ($1, 'declined', 'other', NULL, 'x', 'x')`,
+        [declined.id],
+      ),
+    ).rejects.toThrow("SampleDecision_other_note_check");
+    // No decision arrives with its note already marked deleted.
+    await expect(
+      owner.query(
+        `INSERT INTO "SampleDecision" (submission_id, decision, reason, note, note_deleted_at, decided_by, decided_by_name)
+         VALUES ($1, 'declined', 'other', NULL, now(), 'x', 'x')`,
+        [declined.id],
+      ),
+    ).rejects.toThrow("A new decision cannot have a deleted note.");
+    await app.query(`SELECT staff_sample_decline($1::uuid, $2, 'Ada', 'other', 'Asked us to stop.', $3)`, [
+      declined.id,
+      REVIEWER,
+      await seenNow(declined.id),
+    ]);
+    // Outside the purge the note cannot be cleared, even with the deletion time set.
+    await expect(
+      owner.query(`UPDATE "SampleDecision" SET note = NULL, note_deleted_at = now() WHERE submission_id = $1`, [declined.id]),
+    ).rejects.toThrow("SampleDecision rows cannot be changed or deleted.");
+
+    await expire(declined.id);
+    expect(await purge()).toEqual({ purged: 1, done: 0, failed: 0 });
+    const row = (await owner.query<{ reason: string; note: string | null; deleted: boolean }>(
+      `SELECT reason, note, note_deleted_at IS NOT NULL AS deleted FROM "SampleDecision" WHERE submission_id = $1`,
+      [declined.id],
+    )).rows[0];
+    expect(row).toEqual({ reason: "other", note: null, deleted: true });
+    expect(await proofOf(declined.id, "day30")).toMatchObject({ counts: { decision_note: 1 } });
+    const detail = await readSampleDetail(sqlOf(app), declined.id);
+    expect(detail?.decision).toMatchObject({ reason: "other", note: null, noteDeleted: true });
+  });
+
+  it("refuses a staff decision once the request's 30-day step is done", async () => {
+    const waiting = await seedSubmission({ company: "Late Co", email: "l@late.com" });
+    await expire(waiting.id);
+    expect(await purge()).toEqual({ purged: 1, done: 0, failed: 0 });
+    const seen = await seenNow(waiting.id);
+    await expect(app.query(`SELECT staff_sample_decline($1::uuid, $2, 'Ada', 'repeat', NULL, $3)`, [waiting.id, REVIEWER, seen])).rejects.toThrow(
+      "It can no longer be decided.",
+    );
+    // Accept & process refuses on its own day-10 rule first; the insert guard refuses any writer that gets past it.
+    await expect(app.query(`SELECT staff_sample_process($1::uuid, $2, 'Ada', NULL, $3)`, [waiting.id, REVIEWER, seen])).rejects.toThrow();
+    await expect(
+      owner.query(
+        `INSERT INTO "SampleDecision" (submission_id, decision, decided_by, decided_by_name) VALUES ($1, 'accepted', 'x', 'x')`,
+        [waiting.id],
+      ),
+    ).rejects.toThrow("It can no longer be decided.");
+    expect((await owner.query(`SELECT count(*)::int AS n FROM "SampleDecision" WHERE submission_id = $1`, [waiting.id])).rows[0]).toEqual({ n: 0 });
+    const detail = await readSampleDetail(sqlOf(app), waiting.id);
+    expect(detail?.filesDeletedAt).not.toBeNull();
+  });
+
   describe("conversion and the purge", () => {
     it("a prospect cannot become a customer once its 30 days have passed", async () => {
       const seeded = await seedSubmission();
