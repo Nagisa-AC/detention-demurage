@@ -34,6 +34,9 @@ export default function SampleAudit() {
           )}
         </div>
       </div>
+      <p className={`${s.ink2} ${s.links} ${s.saLinks}`}>
+        <a href="/sample-result">See an example result.</a> · <a href="/invoice-handling">How we handle your invoices</a>
+      </p>
     </SitePage>
   );
 }
