@@ -69,7 +69,7 @@ export function SampleReportPanel({
       {share.links.length === 0 ? null : (
         <ul className={styles.list}>
           {share.links.map((link) => (
-            <LinkRow key={link.id} link={link} submissionId={submissionId} />
+            <LinkRow key={link.id} link={link} submissionId={submissionId} email={email} />
           ))}
         </ul>
       )}
@@ -102,7 +102,7 @@ function CopyLink({ url }: { url: string }) {
   );
 }
 
-function LinkRow({ link, submissionId }: { link: SampleReportLinkRow; submissionId: string }) {
+function LinkRow({ link, submissionId, email }: { link: SampleReportLinkRow; submissionId: string; email: string }) {
   const [sent, sentForm, sending] = useKeptForm(markReportLinkSent, initial, done);
   const [revoked, revokeForm, revoking] = useKeptForm(revokeReportLink, initial, done);
   const message = sent.message !== "" ? sent : revoked;
@@ -111,7 +111,7 @@ function LinkRow({ link, submissionId }: { link: SampleReportLinkRow; submission
       Link to <span className={styles.mono}>{link.reportNumber}</span>, made by {link.createdBy} {formatAt(link.createdAt)}
       <span className={styles.sub}>{linkState(link)}</span>
       <span className={styles.sub}>
-        {link.sentAt === null ? "Not marked sent" : `Marked sent to ${link.recipient} by ${link.sentBy ?? ""}, ${formatAt(link.sentAt)}`}
+        {link.sentAt === null ? "Not marked sent" : `Marked sent to ${email} by ${link.sentBy ?? ""}, ${formatAt(link.sentAt)}`}
       </span>
       <span className={styles.sub}>
         {link.opens === 0

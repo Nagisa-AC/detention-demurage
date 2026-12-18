@@ -578,38 +578,39 @@ describe("sample audit data purge", () => {
     }, 120_000);
   });
 
+  // A built sample report for each prospect. The export row is forced in with triggers off (building one needs
+  // the worker's report job, covered in sample-processing.test.ts); its key is the real samples/reports/ key.
+  let reportSequence = 0;
+  const exportFor = async (who: Sample) => {
+    const id = randomUUID();
+    await owner.query(`SET session_replication_role = replica`);
+    await owner.query(
+      `INSERT INTO "ReportExport" (id, customer_id, processing_run_id, firm_profile_id, report_number, series, year, sequence, firm_version,
+                                   convention, pdf_sha256, csv_sha256, pdf_key, csv_key, created_by)
+       SELECT $1, $2, (SELECT id FROM "ProcessingRun" WHERE customer_id = $2 LIMIT 1), gen_random_uuid(), 'TM-2026-' || $3, 'TM', 2026, $3::int,
+              1, 'day0', repeat('a', 64), repeat('b', 64), $4, $5, 'sub-ada'`,
+      [id, who.customer, ++reportSequence, `samples/reports/${who.customer}/${id}.pdf`, `samples/reports/${who.customer}/${id}.csv`],
+    );
+    await owner.query(`SET session_replication_role = DEFAULT`);
+    bucket.add(`samples/reports/${who.customer}/${id}.pdf`, "pdf");
+    bucket.add(`samples/reports/${who.customer}/${id}.pdf`, "pdf again");
+    bucket.add(`samples/reports/${who.customer}/${id}.csv`, "csv");
+    const email = (await owner.query<{ email: string }>(`SELECT email FROM "SampleSubmission" WHERE id = $1`, [who.submission])).rows[0]?.email;
+    const token = randomBytes(32);
+    const hash = createHash("sha256").update(token).digest();
+    await app.query(`SELECT staff_sample_report_link($1::uuid, $2, $3, $4, $5::bytea)`, [who.submission, ADA.sub, ADA.name, email, hash]);
+    return hash;
+  };
+  const open = async (hash: Buffer, ip: string) => {
+    await owner.query("BEGIN");
+    await owner.query("SET LOCAL ROLE dd_portal");
+    const result = await owner.query<{ r: { outcome: string } }>(`SELECT portal_sample_report_open($1::bytea, $2) AS r`, [hash, ip]);
+    await owner.query("COMMIT");
+    return result.rows[0]?.r.outcome;
+  };
   it("deletes a prospect's sample report with it: its files under samples/reports/, its exports, links and open records", async () => {
     const sample = await auditedSample();
     const other = await auditedSample({ company: "Other Co", email: "lee@other.com" });
-    // A built sample report for each prospect. The export row is forced in with triggers off (building one needs
-    // the worker's report job, covered in sample-processing.test.ts); its key is the real samples/reports/ key.
-    const exportFor = async (who: Sample) => {
-      const id = randomUUID();
-      await owner.query(`SET session_replication_role = replica`);
-      await owner.query(
-        `INSERT INTO "ReportExport" (id, customer_id, processing_run_id, firm_profile_id, report_number, series, year, sequence, firm_version,
-                                     convention, pdf_sha256, csv_sha256, pdf_key, csv_key, created_by)
-         SELECT $1, $2, (SELECT id FROM "ProcessingRun" WHERE customer_id = $2 LIMIT 1), gen_random_uuid(), 'TM-2026-' || $3, 'TM', 2026, $3::int,
-                1, 'day0', repeat('a', 64), repeat('b', 64), $4, $5, 'sub-ada'`,
-        [id, who.customer, who === sample ? 1 : 2, `samples/reports/${who.customer}/${id}.pdf`, `samples/reports/${who.customer}/${id}.csv`],
-      );
-      await owner.query(`SET session_replication_role = DEFAULT`);
-      bucket.add(`samples/reports/${who.customer}/${id}.pdf`, "pdf");
-      bucket.add(`samples/reports/${who.customer}/${id}.pdf`, "pdf again");
-      bucket.add(`samples/reports/${who.customer}/${id}.csv`, "csv");
-      const email = (await owner.query<{ email: string }>(`SELECT email FROM "SampleSubmission" WHERE id = $1`, [who.submission])).rows[0]?.email;
-      const token = randomBytes(32);
-      const hash = createHash("sha256").update(token).digest();
-      await app.query(`SELECT staff_sample_report_link($1::uuid, $2, $3, $4, $5::bytea)`, [who.submission, ADA.sub, ADA.name, email, hash]);
-      return hash;
-    };
-    const open = async (hash: Buffer, ip: string) => {
-      await owner.query("BEGIN");
-      await owner.query("SET LOCAL ROLE dd_portal");
-      const result = await owner.query<{ r: { outcome: string } }>(`SELECT portal_sample_report_open($1::bytea, $2) AS r`, [hash, ip]);
-      await owner.query("COMMIT");
-      return result.rows[0]?.r.outcome;
-    };
     const hash = await exportFor(sample);
     const otherHash = await exportFor(other);
     expect(await open(hash, "a".repeat(64))).toBe("opened");
@@ -642,6 +643,67 @@ describe("sample audit data purge", () => {
     // The purged link now opens nothing, like any unknown token.
     expect(await open(hash, "c".repeat(64))).toBe("refused");
     expect(await open(otherHash, "c".repeat(64))).toBe("opened");
+  }, 120_000);
+
+  it("deletes report attempts that matched no link once they are 24 hours old, and keeps the rate limit", async () => {
+    const sample = await auditedSample();
+    const hash = await exportFor(sample);
+    expect(await open(hash, "a".repeat(64))).toBe("opened");
+    const guesser = "b".repeat(64);
+    for (let attempt = 0; attempt < 10; attempt += 1) expect(await open(randomBytes(32), guesser)).toBe("refused");
+    // Older attempts, as the table holds them after a day: unmatched ones and one that matched the link.
+    const linkId = (await owner.query<{ id: string }>(`SELECT id FROM "SampleReportLink"`)).rows[0]?.id ?? "";
+    await owner.query(
+      `INSERT INTO "SampleReportOpen" (link_id, customer_id, ip_hash, outcome, at)
+       VALUES (NULL, NULL, $1, 'refused', now() - interval '25 hours'), (NULL, NULL, $1, 'limited', now() - interval '3 days'),
+              (NULL, NULL, $1, 'refused', now() - interval '23 hours'), ($2, $3, $1, 'opened', now() - interval '3 days')`,
+      ["c".repeat(64), linkId, sample.customer],
+    );
+    // Nobody deletes a recent unmatched attempt, or one that matched a link, outside the purge.
+    await expect(owner.query(`DELETE FROM "SampleReportOpen" WHERE link_id IS NULL AND at > now() - interval '1 hour'`)).rejects.toThrow("cannot be changed or deleted");
+    await expectCode(app.query(`DELETE FROM "SampleReportOpen"`), "42501");
+
+    // The hourly purge step, with no sample due, deletes exactly the two unmatched attempts older than 24 hours.
+    expect(await purge()).toEqual({ purged: 0, done: 0, failed: 0 });
+    const left = await owner.query<{ link: boolean; outcome: string; old: boolean }>(
+      `SELECT link_id IS NOT NULL AS link, outcome, at < now() - interval '24 hours' AS old FROM "SampleReportOpen" ORDER BY at, outcome`,
+    );
+    expect(left.rows.filter((row) => !row.link && row.old)).toEqual([]);
+    expect(left.rows.filter((row) => row.link)).toHaveLength(2);
+    expect(left.rows.filter((row) => !row.link)).toHaveLength(11);
+    // The guesser's last hour is untouched, so the limit still holds; another IP still opens the report.
+    expect(await open(hash, guesser)).toBe("limited");
+    expect(await open(hash, "d".repeat(64))).toBe("opened");
+    expect((await app.query(`SELECT sample_purge_report_attempts() AS n`)).rows[0]).toEqual({ n: 0 });
+  }, 120_000);
+
+  it("keeps no copy of the requester's email after a converted customer's 12-month step", async () => {
+    const sample = await auditedSample({ company: "Converted Co", email: "kim@converted.com" });
+    const hash = await exportFor(sample);
+    expect(await open(hash, "a".repeat(64))).toBe("opened");
+    const linkId = (await owner.query<{ id: string }>(`SELECT id FROM "SampleReportLink"`)).rows[0]?.id ?? "";
+    await app.query(`SELECT staff_sample_report_link_sent($1::uuid, $2, $3)`, [linkId, ADA.sub, ADA.name]);
+    await convert(sample.customer);
+    // Every table, every column, as text: where does the address appear?
+    const holders = async () => {
+      const tables = await owner.query<{ table_name: string }>(
+        `SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' AND table_name <> '_prisma_migrations' ORDER BY table_name`,
+      );
+      const found: string[] = [];
+      for (const { table_name } of tables.rows) {
+        const hit = await owner.query<{ n: number }>(`SELECT count(*)::int AS n FROM "${table_name}" t WHERE to_jsonb(t)::text ILIKE '%kim@converted.com%'`);
+        if ((hit.rows[0]?.n ?? 0) > 0) found.push(table_name);
+      }
+      return found;
+    };
+    // Before 12 months the submission holds it, and nothing else: not the link, not its audit events.
+    expect(await holders()).toEqual(["SampleSubmission"]);
+    await expire(sample.submission, 370);
+    expect(await purge()).toEqual({ purged: 1, done: 0, failed: 0 });
+    expect(await proofOf(sample.submission, "month12")).toMatchObject({ customer_id: sample.customer });
+    expect(await holders()).toEqual([]);
+    // The link and its sent record stay with the customer, without the address.
+    expect((await owner.query(`SELECT sent_at IS NOT NULL AS sent FROM "SampleReportLink" WHERE id = $1`, [linkId])).rows[0]).toEqual({ sent: true });
   }, 120_000);
 
   describe("12 months", () => {

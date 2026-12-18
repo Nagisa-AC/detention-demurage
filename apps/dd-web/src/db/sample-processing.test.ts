@@ -1406,7 +1406,9 @@ describe("sample audit processing database (E3a)", () => {
     // Mark sent is set once. A new link replaces the old one.
     const share = await readSampleDetail(sqlOf(app), sample.submission);
     const linkId = share?.report?.links[0]?.id ?? "";
-    expect(share?.report?.links[0]).toMatchObject({ opens: 1, live: true, sentAt: null, recipient: "dana@acme-imports.com" });
+    expect(share?.report?.links[0]).toMatchObject({ opens: 1, live: true, sentAt: null });
+    // The requester's email is checked when the link is made but never copied: not in the link, not in its audit events.
+    expect(share?.report?.links[0]).not.toHaveProperty("recipient");
     expect(await updateSampleReportLink(sqlOf(app), { linkId, step: "sent", reviewerSub: REVIEWER, actor: "Ada" })).toEqual({ ok: true, customerId: null });
     const sentAt = (await owner.query(`SELECT sent_at FROM "SampleReportLink" WHERE id = $1`, [linkId])).rows[0];
     expect(await updateSampleReportLink(sqlOf(app), { linkId, step: "sent", reviewerSub: REVIEWER, actor: "Bob" })).toEqual({ ok: true, customerId: null });
@@ -1430,7 +1432,14 @@ describe("sample audit processing database (E3a)", () => {
     });
 
     // Rows change only in those two ways, and none is deleted. Neither app role reads the tables.
-    await expectCode(owner.query(`UPDATE "SampleReportLink" SET recipient = 'x@y.com' WHERE id = $1`, [linkId]), "42501");
+    await expectCode(owner.query(`UPDATE "SampleReportLink" SET created_by_name = 'Bob' WHERE id = $1`, [linkId]), "42501");
+    const copies = await owner.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM (
+         SELECT to_jsonb(l)::text AS t FROM "SampleReportLink" l
+         UNION ALL SELECT to_jsonb(a)::text FROM "AuditEvent" a WHERE a.action LIKE 'sample_report_link%'
+       ) x WHERE t ILIKE '%dana@acme-imports.com%'`,
+    );
+    expect(copies.rows[0]).toEqual({ n: 0 });
     await expectCode(owner.query(`UPDATE "SampleReportLink" SET revoked_at = now() WHERE id = $1`, [linkId]), "42501");
     await expectCode(owner.query(`DELETE FROM "SampleReportLink" WHERE id = $1`, [linkId]), "42501");
     await expectCode(owner.query(`DELETE FROM "SampleReportOpen"`), "42501");

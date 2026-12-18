@@ -1437,7 +1437,6 @@ model SampleReportLink {
   submissionId   String    @map("submission_id") @db.Uuid
   reportExportId String    @map("report_export_id") @db.Uuid
   tokenHash      Bytes     @unique @map("token_hash")
-  recipient      String
   createdBy      String    @map("created_by")
   createdByName  String    @map("created_by_name")
   createdAt      DateTime  @default(dbgenerated("clock_timestamp()")) @map("created_at") @db.Timestamptz(6)

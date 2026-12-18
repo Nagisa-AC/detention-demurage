@@ -5,12 +5,17 @@ const SUB = "11111111-1111-4111-8111-111111111111";
 const OTHER = "22222222-2222-4222-8222-222222222222";
 const PREFIX = `samples/kept/${SUB}/`;
 
-function database(targets: { target_submission: string; target_stage: string; target_prefixes: string[] }[], finish: (values: unknown[]) => string = () => "purged") {
+function database(
+  targets: { target_submission: string; target_stage: string; target_prefixes: string[] }[],
+  finish: (values: unknown[]) => string = () => "purged",
+  attempts: () => number = () => 0,
+) {
   const calls: { text: string; values: unknown[] }[] = [];
   const pool: PurgeSql = {
     async query<T extends Record<string, unknown>>(text: string, values?: readonly unknown[]) {
       calls.push({ text, values: [...(values ?? [])] });
       if (text.includes("sample_purge_targets")) return { rows: targets as unknown as T[] };
+      if (text.includes("sample_purge_report_attempts")) return { rows: [{ deleted: attempts() }] as unknown as T[] };
       return { rows: [{ result: finish([...(values ?? [])]) }] as unknown as T[] };
     },
   };
@@ -35,6 +40,20 @@ function store(initial: StoredVersion[]): PurgeObjects & { items: StoredVersion[
 }
 
 describe("sample purge step", () => {
+  it("deletes unmatched report attempts after the steps, every run, and a failure there stops nothing", async () => {
+    const lines: string[] = [];
+    const db = database([], undefined, () => 4);
+    expect(await purgeDueSamples({ pool: db.pool, objects: store([]), log: (line) => lines.push(line) })).toEqual({ purged: 0, done: 0, failed: 0 });
+    expect(db.calls.map((call) => call.text.includes("sample_purge_report_attempts"))).toEqual([false, true]);
+    expect(lines).toEqual(["sample purge: 4 unmatched report attempts deleted"]);
+    const failing = database([], undefined, () => {
+      throw new Error("permission denied");
+    });
+    const said: string[] = [];
+    expect(await purgeDueSamples({ pool: failing.pool, objects: store([]), log: (line) => said.push(line) })).toEqual({ purged: 0, done: 0, failed: 0 });
+    expect(said).toEqual(["sample purge: unmatched report attempts failed, retried next run. permission denied"]);
+  });
+
   it("deletes every stored version, proves the prefix is empty, then finishes in the database", async () => {
     const db = database([{ target_submission: SUB, target_stage: "day30", target_prefixes: [PREFIX] }]);
     const objects = store([

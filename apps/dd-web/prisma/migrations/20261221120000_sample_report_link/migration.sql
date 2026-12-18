@@ -105,7 +105,6 @@ CREATE TABLE "SampleReportLink" (
   "submission_id" UUID NOT NULL,
   "report_export_id" UUID NOT NULL,
   "token_hash" BYTEA NOT NULL,
-  "recipient" TEXT NOT NULL,
   "created_by" TEXT NOT NULL,
   "created_by_name" TEXT NOT NULL,
   "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT clock_timestamp(),
@@ -193,14 +192,19 @@ $fn$;
 
 CREATE TRIGGER sample_report_link_guard BEFORE UPDATE OR DELETE ON "SampleReportLink"
   FOR EACH ROW EXECUTE FUNCTION sample_report_link_guard();
--- Open records never change. Only the purge of this exact prospect deletes them; a record that matched no
--- link names no prospect and is never deleted here.
+-- Open records never change. Only the purge of this exact prospect deletes them, and a record that matched no
+-- link (it names no prospect) may be deleted once it is more than 24 hours old: sample_purge_report_attempts.
+-- The rate limits read at most the last 24 hours, so they are unchanged.
 CREATE FUNCTION sample_report_open_guard() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog, public
 AS $fn$
 BEGIN
   IF TG_OP = 'DELETE' AND public.sample_purging(OLD.customer_id) THEN
+    RETURN OLD;
+  END IF;
+  IF TG_OP = 'DELETE' AND OLD.link_id IS NULL AND OLD.customer_id IS NULL
+     AND (OLD.at < clock_timestamp() - interval '24 hours') IS TRUE THEN
     RETURN OLD;
   END IF;
   RAISE EXCEPTION 'SampleReportOpen rows cannot be changed or deleted.' USING ERRCODE = '42501';
@@ -250,7 +254,8 @@ END
 $fn$;
 
 -- Staff: a new private link to the prospect's latest report. p_recipient is the address staff ticked "I will
--- send this only to"; it must be the submission's email, as the page showed it. Revokes the live link, if any.
+-- send this only to"; it must be the submission's email, as the page showed it. It is checked, not stored: the
+-- email stays only on SampleSubmission, so the 12-month step removes the one copy. Revokes the live link, if any.
 -- The token is made by the app and only its sha256 arrives here.
 CREATE FUNCTION staff_sample_report_link(p_submission uuid, p_sub text, p_name text, p_recipient text, p_token_hash bytea)
 RETURNS uuid
@@ -294,9 +299,9 @@ BEGIN
   UPDATE "SampleReportLink"
   SET revoked_by = p_sub, revoked_by_name = p_name, revoked_at = clock_timestamp(), revoke_reason = 'replaced'
   WHERE customer_id = v_customer AND revoked_at IS NULL;
-  INSERT INTO "SampleReportLink" (customer_id, submission_id, report_export_id, token_hash, recipient,
+  INSERT INTO "SampleReportLink" (customer_id, submission_id, report_export_id, token_hash,
                                   created_by, created_by_name, expires_at)
-  VALUES (v_customer, p_submission, v_export.id, p_token_hash, v_email, p_sub, p_name, v_until)
+  VALUES (v_customer, p_submission, v_export.id, p_token_hash, p_sub, p_name, v_until)
   RETURNING id INTO v_id;
   INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
   VALUES (v_customer, p_name, 'sample_report_link_created',
@@ -306,6 +311,7 @@ END
 $fn$;
 
 -- Staff: the link was sent from their own mailbox to the submission's email. Set once; a second call changes nothing.
+-- The email is not copied into the row or the audit event; readers take it from the submission while it exists.
 CREATE FUNCTION staff_sample_report_link_sent(p_link uuid, p_sub text, p_name text) RETURNS void
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -331,7 +337,7 @@ BEGIN
   END IF;
   UPDATE "SampleReportLink" SET sent_by = p_sub, sent_by_name = p_name, sent_at = clock_timestamp() WHERE id = p_link;
   INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
-  VALUES (v_link.customer_id, p_name, 'sample_report_link_sent', jsonb_build_object('link_id', p_link, 'recipient', v_link.recipient));
+  VALUES (v_link.customer_id, p_name, 'sample_report_link_sent', jsonb_build_object('link_id', p_link));
 END
 $fn$;
 
@@ -435,7 +441,6 @@ RETURNS TABLE (
   id uuid,
   report_export_id uuid,
   report_number text,
-  recipient text,
   created_by_name text,
   created_at timestamptz,
   expires_at timestamptz,
@@ -453,7 +458,7 @@ VOLATILE
 SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $fn$
-  SELECT l.id, l.report_export_id, e.report_number, l.recipient, l.created_by_name, l.created_at, l.expires_at,
+  SELECT l.id, l.report_export_id, e.report_number, l.created_by_name, l.created_at, l.expires_at,
          l.sent_by_name, l.sent_at, l.revoked_by_name, l.revoked_at, l.revoke_reason,
          (SELECT count(*)::int FROM "SampleReportOpen" o WHERE o.link_id = l.id AND o.outcome = 'opened'),
          (SELECT min(o.at) FROM "SampleReportOpen" o WHERE o.link_id = l.id AND o.outcome = 'opened'),
@@ -694,4 +699,25 @@ END
 $fn$;
 
 REVOKE ALL ON FUNCTION sample_purge_prefixes(uuid, uuid) FROM PUBLIC;
+
+-- Attempts whose token matched no link: kept 24 hours for the per-IP limit (it reads the last hour), then deleted
+-- by the worker's hourly purge step. Takes no argument; returns how many went.
+CREATE FUNCTION sample_purge_report_attempts() RETURNS integer
+LANGUAGE plpgsql
+VOLATILE
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $fn$
+DECLARE
+  v_rows integer;
+BEGIN
+  DELETE FROM "SampleReportOpen"
+  WHERE link_id IS NULL AND customer_id IS NULL AND at < clock_timestamp() - interval '24 hours';
+  GET DIAGNOSTICS v_rows = ROW_COUNT;
+  RETURN v_rows;
+END
+$fn$;
+
+REVOKE ALL ON FUNCTION sample_purge_report_attempts() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION sample_purge_report_attempts() TO dd_app;
 REVOKE ALL ON FUNCTION sample_report_open_guard() FROM PUBLIC;

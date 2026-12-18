@@ -83,7 +83,6 @@ export type SampleDetail = SampleRow & {
 export type SampleReportLinkRow = {
   id: string;
   reportNumber: string;
-  recipient: string;
   createdBy: string;
   createdAt: string;
   expiresAt: string;
@@ -220,7 +219,6 @@ async function readReportShare(sql: ReviewSql, customerId: string, submissionId:
   const links = await sql.query<{
     id: string;
     report_number: string;
-    recipient: string;
     created_by_name: string;
     created_at: Date;
     expires_at: Date;
@@ -239,7 +237,6 @@ async function readReportShare(sql: ReviewSql, customerId: string, submissionId:
     links: links.rows.map((link) => ({
       id: link.id,
       reportNumber: link.report_number,
-      recipient: link.recipient,
       createdBy: link.created_by_name,
       createdAt: link.created_at.toISOString(),
       expiresAt: link.expires_at.toISOString(),

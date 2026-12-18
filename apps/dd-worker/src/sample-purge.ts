@@ -66,6 +66,15 @@ export async function purgeDueSamples(input: { pool: PurgeSql; objects: PurgeObj
       input.log(`${label}: failed, retried next run. ${error instanceof Error ? error.message : String(error)}`);
     }
   }
+  // Sample report attempts whose token matched no link (E3b-1a): kept 24 hours for the rate limit, then deleted.
+  // A failure here is logged and retried next run; it never stops the steps above.
+  try {
+    const attempts = await input.pool.query<{ deleted: number }>(`SELECT sample_purge_report_attempts() AS deleted`);
+    const deleted = Number(attempts.rows[0]?.deleted ?? 0);
+    if (deleted > 0) input.log(`sample purge: ${deleted} unmatched report attempts deleted`);
+  } catch (error) {
+    input.log(`sample purge: unmatched report attempts failed, retried next run. ${error instanceof Error ? error.message : String(error)}`);
+  }
   return outcome;
 }
 
