@@ -236,7 +236,7 @@ export function SampleDetailView({ detail, now = new Date() }: { detail: SampleD
 }
 
 const STATE_SIDE: Record<SampleDetail["conversions"][number]["state"], string> = {
-  queued: "Copying files",
+  queued: "Queued",
   copying: "Copying files",
   done: "Customer",
   failed: "Failed",
