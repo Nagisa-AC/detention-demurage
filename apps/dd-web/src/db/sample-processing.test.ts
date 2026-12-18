@@ -725,6 +725,7 @@ describe("sample audit processing database (E3a)", () => {
       runId: sample.run,
       allow: new Set(),
       load: (id) => loadRunDocument(worker, id),
+      stillLive: (customerId) => runCustomerLive(worker, customerId),
       download: async () => {
         downloads += 1;
         return sample.file.bytes;
@@ -1005,6 +1006,27 @@ describe("sample audit processing database (E3a)", () => {
       expect(await w.run()).toEqual(w.before);
       expect((await owner.query(`SELECT count(*)::int AS n FROM "Invoice" WHERE customer_id = $1`, [w.customer])).rows[0]).toEqual({ n: 0 });
       await expectNeverReclaimed(w.claimed.id);
+    }, 15_000);
+
+    it("dd diagnose: a download that ends after day 30 is never processed", async () => {
+      const w = await claimedExtractExpiringIn(1500);
+      // Loaded while still active, so the load-time flag alone would let it through.
+      expect(await loadRunDocument(worker, w.claimed.id)).toMatchObject({ expired: false });
+      const lines: string[] = [];
+      let processed = 0;
+      const code = await diagnoseRun({
+        runId: w.claimed.id,
+        allow: new Set([w.claimed.sha256]),
+        load: (id) => loadRunDocument(worker, id),
+        stillLive: (customerId) => runCustomerLive(worker, customerId),
+        download: async () => sleep(2000).then(() => MISSING_PDF),
+        process: async () => {
+          processed += 1;
+          throw new Error("not reached");
+        },
+        write: (line) => lines.push(line),
+      });
+      expect({ code, processed, lines }).toEqual({ code: 1, processed: 0, lines: ["This sample audit has expired. Its files are no longer read."] });
     }, 15_000);
 
     it("an active prospect's and a regular customer's extract runs are processed as before", async () => {

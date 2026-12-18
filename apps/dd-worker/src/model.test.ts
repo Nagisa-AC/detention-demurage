@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { ExtractedPage } from "dd-extract";
+import { extract, RequestStopped, type ExtractedPage } from "dd-extract";
+import { PDFDocument } from "pdf-lib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readModelPages } from "./model.js";
 
@@ -37,6 +38,42 @@ describe("readModelPages", () => {
     const error = await rejection(run);
     expect(error).toMatchObject({ name: "ModelOutputError", message: "The model output is invalid." });
     expect(error.stack ?? "").not.toContain(secret);
+    expect(fs.existsSync(dir)).toBe(false);
+  });
+
+  it("a gate stop between pages throws RequestStopped, sends nothing more and still removes the directory", async () => {
+    const doc = await PDFDocument.create();
+    doc.addPage();
+    doc.addPage();
+    const pdf = await doc.save();
+    let dir = "";
+    let live = true;
+    const sent: number[] = [];
+    const error = await rejection(
+      readModelPages(
+        pdf,
+        [1, 2],
+        (file, pages, outDir, beforeRequest) => {
+          dir = outDir;
+          return extract({
+            pdf: file,
+            outDir,
+            provider: "fake",
+            onlyPages: pages,
+            fake: (input) => {
+              sent.push(input.pageNumber);
+              live = false;
+              return { text: "{}", stopReason: "end_turn", usage: { input_tokens: 1, output_tokens: 1, cache_5m_tokens: 0, cache_1h_tokens: 0, cache_read_tokens: 0 }, inferenceGeo: "us" };
+            },
+            ...(beforeRequest === undefined ? {} : { beforeRequest }),
+          });
+        },
+        async () => live,
+      ),
+    );
+    expect(error).toBeInstanceOf(RequestStopped);
+    expect(sent).toEqual([1]);
+    expect(dir).not.toBe("");
     expect(fs.existsSync(dir)).toBe(false);
   });
 

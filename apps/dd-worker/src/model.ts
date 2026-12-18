@@ -2,21 +2,26 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { PageExtraction } from "dd-core";
-import { extract, tempDirError, type ExtractedPage, type ExtractResult } from "dd-extract";
+import { extract, tempDirError, type ExtractedPage, type ExtractResult, type RequestGate } from "dd-extract";
 import { InferenceGeoError, ModelOutputError } from "./errors.js";
 import type { GroundPage } from "./process.js";
 
 const CHARGE_FIELDS = ["container", "charge", "charged_from", "charged_to", "days", "rate", "amount"] as const;
 const HEADERS = ["invoice_number", "billing_party", "billed_party", "currency"] as const;
 
+/**
+ * `beforeRequest` is asked right before every model request (see dd-extract). A stop throws RequestStopped,
+ * and the temp directory is removed as on any other error.
+ */
 export async function readModelPages(
   pdf: Uint8Array,
   pages: readonly number[],
-  run: (pdf: Uint8Array, pages: readonly number[], outDir: string) => Promise<ExtractResult> = runAnthropic,
+  run: (pdf: Uint8Array, pages: readonly number[], outDir: string, beforeRequest?: RequestGate) => Promise<ExtractResult> = runAnthropic,
+  beforeRequest?: RequestGate,
 ): Promise<GroundPage[]> {
   const outDir = makeTempDir();
   try {
-    const result = await run(pdf, pages, outDir);
+    const result = await run(pdf, pages, outDir, beforeRequest);
     const grounded = result.pages.map(toGround);
     removeTempDir(outDir);
     return grounded;
@@ -52,8 +57,12 @@ function makeTempDir(): string {
   return resolved;
 }
 
-async function runAnthropic(pdf: Uint8Array, pages: readonly number[], outDir: string): Promise<ExtractResult> {
-  return extract({ pdf, outDir, provider: "anthropic", onlyPages: pages });
+async function runAnthropic(pdf: Uint8Array, pages: readonly number[], outDir: string, beforeRequest?: RequestGate): Promise<ExtractResult> {
+  return extract(
+    beforeRequest === undefined
+      ? { pdf, outDir, provider: "anthropic", onlyPages: pages }
+      : { pdf, outDir, provider: "anthropic", onlyPages: pages, beforeRequest },
+  );
 }
 
 function toGround(page: ExtractedPage): GroundPage {

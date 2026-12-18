@@ -1,4 +1,6 @@
-import { PageLimitError, TempDirError } from "dd-extract";
+import { extract, PageLimitError, TempDirError } from "dd-extract";
+import { PDFDocument } from "pdf-lib";
+import { readModelPages } from "./model.js";
 import { describe, expect, it } from "vitest";
 import { GroundingError, InferenceGeoError, ModelOutputError, NormalizeError, StitchFailure } from "./errors.js";
 import { runOnce } from "./loop.js";
@@ -80,6 +82,63 @@ describe("runOnce", () => {
     expect(outcome).toBe("finished");
     expect(calls).toEqual(["live", "download", "live"]);
     expect(logs).toEqual(["run run-late expired"]);
+  });
+
+  it("stops before any model request when the customer expires during PDF preprocessing", async () => {
+    const doc = await PDFDocument.create();
+    doc.addPage();
+    const pdf = await doc.save();
+    const hash = sha256Hex(pdf);
+    let alive = true;
+    let modelRequests = 0;
+    const calls: string[] = [];
+    const logs: string[] = [];
+    const isLive = async (customerId: string) => customerId === "cust" && alive;
+    const outcome = await runOnce({
+      claim: async () => ({ ...claimedRun("run-pre", 1), sha256: hash }),
+      download: async () => pdf,
+      process: (bytes, declaredHash, log, customerId) =>
+        processDocument({
+          pdf: bytes,
+          declaredHash,
+          allow: new Set([hash]),
+          readPages: async () => {
+            calls.push("preprocess");
+            alive = false; // day 30 passes while the text layer is read
+            return ["Invoice SYN-1"];
+          },
+          // As main.ts wires it: the gate is the same stillLive, asked before every model request.
+          extract: (file, pages) =>
+            readModelPages(
+              file,
+              pages,
+              (input, only, outDir, beforeRequest) =>
+                extract({
+                  pdf: input,
+                  outDir,
+                  provider: "fake",
+                  onlyPages: only,
+                  fake: () => {
+                    modelRequests += 1;
+                    throw new Error("no model request may start");
+                  },
+                  ...(beforeRequest === undefined ? {} : { beforeRequest }),
+                }),
+              () => isLive(customerId),
+            ),
+          log,
+        }),
+      finish: async () => {
+        calls.push("finish");
+      },
+      report: ignoreReport,
+      stillLive: isLive,
+      log: (line) => logs.push(line),
+    });
+    expect(outcome).toBe("finished");
+    expect(modelRequests).toBe(0);
+    expect(calls).toEqual(["preprocess"]);
+    expect(logs).toEqual(["run run-pre expired"]);
   });
 
   it("asks before the download and before the model, and otherwise runs as before", async () => {

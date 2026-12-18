@@ -1,3 +1,4 @@
+import { RequestStopped } from "dd-extract";
 import { NormalizeError, StitchFailure } from "./errors.js";
 import type { ClaimedExtract, ClaimedReport, ClaimedRun } from "./queue.js";
 import type { ProcessResult, StoredPage } from "./process.js";
@@ -53,6 +54,12 @@ export async function runOnce(deps: {
     stage = "process";
     result = await deps.process(pdf, claimed.sha256, log, claimed.customerId);
   } catch (error) {
+    // The model-request gate (stillLive, asked before every request) said no during processing: the same
+    // clean stop as above, with no finish write and no retry.
+    if (error instanceof RequestStopped) {
+      log("expired");
+      return "finished";
+    }
     terminal = error instanceof StitchFailure || error instanceof NormalizeError;
     result = failedResult(stage, error, log);
   }

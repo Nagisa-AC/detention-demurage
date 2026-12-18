@@ -1,3 +1,4 @@
+import { RequestStopped, type RequestGate } from "dd-extract";
 import { sha256Hex, type ProcessResult } from "./process.js";
 
 const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -22,8 +23,11 @@ export async function diagnoseRun(input: {
   allow: ReadonlySet<string>;
   acceptsReal?: (customerId: string) => Promise<boolean>;
   load: (runId: string) => Promise<DiagnoseDocument | null>;
+  /** False once the run's customer is an expired sample prospect (wall clock). Regular customers are always live. */
+  stillLive: (customerId: string) => Promise<boolean>;
   download: (key: string, version: string | null) => Promise<Uint8Array>;
-  process: (pdf: Uint8Array, declaredHash: string) => Promise<ProcessResult>;
+  /** `beforeRequest` must be asked before every model request. */
+  process: (pdf: Uint8Array, declaredHash: string, beforeRequest: RequestGate) => Promise<ProcessResult>;
   write: (line: string) => void;
   secrets?: readonly string[];
 }): Promise<number> {
@@ -44,7 +48,7 @@ export async function diagnoseRun(input: {
     return 1;
   }
   if (document.expired === true) {
-    input.write("This sample audit has expired. Its files are no longer read.");
+    input.write(EXPIRED);
     return 1;
   }
   if (!input.allow.has(document.sha256)) {
@@ -57,6 +61,13 @@ export async function diagnoseRun(input: {
       return 1;
     }
   }
+  // load's expired flag is read once. Day 30 can pass after it, during the download, or between model requests.
+  const customerId = document.customerId;
+  const live: RequestGate = () => (customerId === undefined ? Promise.resolve(true) : input.stillLive(customerId));
+  if (!(await live())) {
+    input.write(EXPIRED);
+    return 1;
+  }
   let pdf: Uint8Array;
   try {
     pdf = await input.download(document.storageKey, document.storageVersion ?? null);
@@ -64,12 +75,16 @@ export async function diagnoseRun(input: {
     input.write(formatFailure(error, secrets));
     return 1;
   }
+  if (!(await live())) {
+    input.write(EXPIRED);
+    return 1;
+  }
   if (sha256Hex(pdf) !== document.sha256) {
     input.write("refused checksum");
     return 1;
   }
   try {
-    const result = await input.process(pdf, document.sha256);
+    const result = await input.process(pdf, document.sha256, live);
     if (result.finish === "failed") {
       input.write("finish failed");
       for (const page of result.pages) {
@@ -80,10 +95,16 @@ export async function diagnoseRun(input: {
     input.write("diagnose ok");
     return 0;
   } catch (error) {
+    if (error instanceof RequestStopped) {
+      input.write(EXPIRED);
+      return 1;
+    }
     input.write(formatFailure(error, secrets));
     return 1;
   }
 }
+
+const EXPIRED = "This sample audit has expired. Its files are no longer read.";
 
 /** Message and stack, with the supplied secret values removed. */
 export function formatFailure(error: unknown, secrets: readonly string[]): string {

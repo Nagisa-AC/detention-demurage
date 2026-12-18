@@ -79,7 +79,8 @@ export async function main(): Promise<void> {
               limits: realPdfLimits(),
               inspect: inspectPdf,
               readPages: readPdfPages,
-              extract: (file, pages) => readModelPages(file, pages),
+              // Asked before every model request, SDK retries included: an expired sample sends nothing more.
+              extract: (file, pages) => readModelPages(file, pages, undefined, () => runCustomerLive(pool, customerId)),
               log,
             }),
           finish: (claimed, result) => finishRun(pool, claimed, result),
@@ -349,8 +350,9 @@ async function diagnose(runId: string): Promise<void> {
       },
       secrets: hidden,
       load: (id) => loadRunDocument(pool, id),
+      stillLive: (customerId) => runCustomerLive(pool, customerId),
       download: documentReader(s3, bucket),
-      process: (pdf, declaredHash) =>
+      process: (pdf, declaredHash, beforeRequest) =>
         processDocument({
           pdf,
           declaredHash,
@@ -359,7 +361,7 @@ async function diagnose(runId: string): Promise<void> {
           limits: realPdfLimits(),
           inspect: inspectPdf,
           readPages: readPdfPages,
-          extract: (file, pages) => readModelPages(file, pages),
+          extract: (file, pages) => readModelPages(file, pages, undefined, beforeRequest),
         }),
       write: (line) => console.log(line),
     });
