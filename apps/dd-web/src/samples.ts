@@ -7,7 +7,7 @@ import type { ReviewSql } from "./review-data";
  *   waiting     received, no staff decision yet
  *   processing  accepted: its prospect is reading and reviewing the files (until day 30)
  *   declined    staff declined it
- *   expired     accepted, and its 30 days have passed
+ *   expired     accepted, and its 30 days have passed (its prospect and files are then deleted by the purge)
  *   rejected    every file failed the upload check
  *
  * Unfinished uploads (open or finalizing) are not staff work and are not listed.
@@ -16,21 +16,27 @@ export type SampleStage = "waiting" | "processing" | "declined" | "expired" | "r
 
 export type SampleRow = {
   id: string;
-  company: string;
-  contactName: string;
-  email: string;
+  /** Null once a converted customer's submission details are deleted at 12 months. */
+  company: string | null;
+  contactName: string | null;
+  email: string | null;
   receivedAt: string;
   filesPassed: number;
   filesRejected: number;
   notifyStatus: string;
   stage: SampleStage;
   customerId: string | null;
+  /** When the purge deleted the files and the data read from them (day 30). Null until then. */
+  filesDeletedAt: string | null;
+  /** When a converted customer's submission details were deleted (12 months). Null until then. */
+  detailsDeletedAt: string | null;
 };
 
 export type SampleFileRow = {
   id: string;
   position: number;
-  fileName: string;
+  /** Null once the submission details are deleted at 12 months. */
+  fileName: string | null;
   byteSize: number | null;
   /** passed or rejected at the form. */
   check: string;
@@ -42,8 +48,8 @@ export type SampleFileRow = {
 
 export type SampleMatch = {
   id: string;
-  company: string;
-  email: string;
+  company: string | null;
+  email: string | null;
   receivedAt: string | null;
   createdAt: string;
   history: string;
@@ -65,7 +71,8 @@ export type SampleMatches = {
 export type SampleDetail = SampleRow & {
   statementVersion: string;
   files: SampleFileRow[];
-  decision: { decision: string; reason: string | null; note: string | null; by: string; at: string } | null;
+  /** noteDeleted: the day-30 purge cleared the note (the reason stays). */
+  decision: { decision: string; reason: string | null; note: string | null; noteDeleted: boolean; by: string; at: string } | null;
   deadlines: { processBy: string; exportBy: string; expiresAt: string } | null;
   matches: SampleMatches;
   /** The prospect's sample report and its private links (E3b-1a). Null before the sample was accepted. */
@@ -99,8 +106,9 @@ export type SampleReportShare = {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 const LIST_SQL = `
-  SELECT s.id, s.company, s.contact_name, s.email, s.finalized_at, s.notify_status, s.status,
+  SELECT s.id, s.company, s.contact_name, s.email, s.finalized_at, s.notify_status, s.status, s.redacted_at,
          d.decision, p.customer_id,
+         (SELECT g.purged_at FROM "SamplePurge" g WHERE g.submission_id = s.id AND g.stage = 'day30') AS files_deleted_at,
          CASE WHEN p.customer_id IS NULL THEN NULL ELSE sample_prospect_state(p.customer_id) END AS prospect_state,
          (SELECT count(*)::int FROM "SampleFile" f WHERE f.submission_id = s.id AND f.state = 'passed') AS passed,
          (SELECT count(*)::int FROM "SampleFile" f WHERE f.submission_id = s.id AND f.state = 'rejected') AS rejected
@@ -111,12 +119,14 @@ const LIST_SQL = `
 
 type ListRow = {
   id: string;
-  company: string;
-  contact_name: string;
-  email: string;
+  company: string | null;
+  contact_name: string | null;
+  email: string | null;
   finalized_at: Date;
   notify_status: string;
   status: string;
+  redacted_at: Date | null;
+  files_deleted_at: Date | null;
   decision: string | null;
   customer_id: string | null;
   prospect_state: string | null;
@@ -142,7 +152,7 @@ export async function readSampleDetail(sql: ReviewSql, id: string): Promise<Samp
   const files = await sql.query<{
     id: string;
     position: number;
-    file_name: string;
+    file_name: string | null;
     byte_size: number | null;
     state: string;
     reason: string | null;
@@ -156,8 +166,9 @@ export async function readSampleDetail(sql: ReviewSql, id: string): Promise<Samp
      ORDER BY f.position`,
     [id],
   );
-  const decision = await sql.query<{ decision: string; reason: string | null; note: string | null; decided_by_name: string; decided_at: Date }>(
-    `SELECT decision, reason, note, decided_by_name, decided_at FROM "SampleDecision" WHERE submission_id = $1::uuid`,
+  const decision = await sql.query<{ decision: string; reason: string | null; note: string | null; note_deleted: boolean; decided_by_name: string; decided_at: Date }>(
+    `SELECT decision, reason, note, note_deleted_at IS NOT NULL AS note_deleted, decided_by_name, decided_at
+     FROM "SampleDecision" WHERE submission_id = $1::uuid`,
     [id],
   );
   // One statement, so the warnings and their hash are read from the same snapshot.
@@ -184,7 +195,14 @@ export async function readSampleDetail(sql: ReviewSql, id: string): Promise<Samp
     decision:
       made === undefined
         ? null
-        : { decision: made.decision, reason: made.reason, note: made.note, by: made.decided_by_name, at: made.decided_at.toISOString() },
+        : {
+            decision: made.decision,
+            reason: made.reason,
+            note: made.note,
+            noteDeleted: made.note_deleted,
+            by: made.decided_by_name,
+            at: made.decided_at.toISOString(),
+          },
     deadlines:
       deadlines === null || typeof deadlines.process_by !== "string"
         ? null
@@ -348,7 +366,10 @@ export async function declineSample(
   }
 }
 
-/** The purge deadline the activation checklist tracks. Null until the first sample is processed. */
+/**
+ * The earliest sample deletion not yet done (day 30 or 12 months): the purge deadline the activation checklist
+ * tracks. Null when nothing is waiting to be deleted. The page calls it overdue a day after it passes.
+ */
 export async function readPurgeDeadline(sql: ReviewSql): Promise<string | null> {
   const row = await sql.query<{ deadline: Date | null }>(`SELECT sample_purge_deadline() AS deadline`);
   const deadline = row.rows[0]?.deadline ?? null;
@@ -374,20 +395,23 @@ function rowOf(row: ListRow): SampleRow {
     notifyStatus: row.notify_status,
     stage: stageOf(row),
     customerId: row.customer_id,
+    filesDeletedAt: row.files_deleted_at === null ? null : row.files_deleted_at.toISOString(),
+    detailsDeletedAt: row.redacted_at === null ? null : row.redacted_at.toISOString(),
   };
 }
 
 function stageOf(row: ListRow): SampleStage {
   if (row.status === "rejected") return "rejected";
   if (row.decision === "declined") return "declined";
-  if (row.decision === "accepted") return row.prospect_state === "expired" ? "expired" : "processing";
+  // After day 30 the purge deletes the prospect: no state is left, and the purge record says it expired.
+  if (row.decision === "accepted") return row.prospect_state === "expired" || (row.customer_id === null && row.files_deleted_at !== null) ? "expired" : "processing";
   return "waiting";
 }
 
 type RawMatches = {
   personal_email?: boolean;
   domain?: string | null;
-  submissions?: { id: string; company: string; email: string; received_at: string | null; created_at: string; history: string; by: string[] }[];
+  submissions?: { id: string; company: string | null; email: string | null; received_at: string | null; created_at: string; history: string; by: string[] }[];
   customers?: { id: string; name: string; by: string[] }[];
 };
 
@@ -465,3 +489,11 @@ export const HISTORY_LABELS: Record<string, string> = {
   unfinished: "still sending",
   waiting: "waiting for a decision",
 };
+
+/** A day after the earliest deletion passes, it is overdue: the worker's hourly purge is not running. */
+export function purgeOverdue(deadline: string | null, now: Date = new Date()): boolean {
+  return deadline !== null && new Date(deadline).getTime() + 86_400_000 < now.getTime();
+}
+
+/** What the page shows in place of details the 12-month deletion removed. */
+export const DETAILS_DELETED = "Deleted after 12 months";

@@ -53,6 +53,7 @@ model Customer {
   sampleSubmissions SampleSubmission[]
   sampleProspect    SampleProspect?
   sampleReportLinks SampleReportLink[]
+  sampleReportOpens SampleReportOpen[]
   sampleIntakes     SampleIntake[]
 
   @@map("Customer")
@@ -1315,13 +1316,15 @@ model DisputeDraftEvent {
 
 /// A public sample audit request (E2). Written only through the sample_* database functions.
 /// `customerId` stays null until E3 converts the submission into a customer.
+/// The sample purge deletes the row at 12 months; a converted customer's row is kept with its contact fields,
+/// IP hash and file names set to null (`redactedAt`).
 model SampleSubmission {
   id                  String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   tokenHash           Bytes     @unique @map("token_hash")
-  email               String
-  contactName         String    @map("contact_name")
-  company             String
-  ipHash              String    @map("ip_hash")
+  email               String?
+  contactName         String?   @map("contact_name")
+  company             String?
+  ipHash              String?   @map("ip_hash")
   status              String    @default("open")
   statementVersion    String    @map("statement_version")
   statementAcceptedAt DateTime  @default(now()) @map("statement_accepted_at") @db.Timestamptz(6)
@@ -1334,6 +1337,7 @@ model SampleSubmission {
   confirmStatus       String    @default("none") @map("confirm_status")
   confirmAttemptedAt  DateTime? @map("confirm_attempted_at") @db.Timestamptz(6)
   customerId          String?   @map("customer_id") @db.Uuid
+  redactedAt          DateTime? @map("redacted_at") @db.Timestamptz(6)
 
   customer Customer?    @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   files    SampleFile[]
@@ -1352,7 +1356,7 @@ model SampleFile {
   id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   submissionId    String    @map("submission_id") @db.Uuid
   position        Int
-  fileName        String    @map("file_name")
+  fileName        String?   @map("file_name")
   declaredSize    Int       @map("declared_size")
   state           String    @default("open")
   reason          String?
@@ -1376,6 +1380,7 @@ model SampleDecision {
   decision      String
   reason        String?
   note          String?
+  noteDeletedAt DateTime? @map("note_deleted_at") @db.Timestamptz(6)
   matches       Json     @default("{}")
   decidedBy     String   @map("decided_by")
   decidedByName String   @map("decided_by_name")
@@ -1458,16 +1463,35 @@ model SampleReportLink {
 // IP hash and the outcome. Append-only.
 model SampleReportOpen {
   id      String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  linkId  String?  @map("link_id") @db.Uuid
+  linkId     String?  @map("link_id") @db.Uuid
+  customerId String?  @map("customer_id") @db.Uuid
   ipHash  String   @map("ip_hash")
   outcome String
   at      DateTime @default(dbgenerated("clock_timestamp()")) @db.Timestamptz(6)
 
-  link SampleReportLink? @relation(fields: [linkId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  link     SampleReportLink? @relation(fields: [linkId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  customer Customer?         @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
 
   @@index([ipHash, at], map: "SampleReportOpen_ip_idx")
+  @@index([customerId])
   @@index([linkId, at], map: "SampleReportOpen_link_idx")
   @@map("SampleReportOpen")
+}
+
+/// Proof of each sample purge step (day30: files and the data read from them; month12: submission details).
+/// Ids, a time and row counts only. Written only by sample_purge_finish; never changed or deleted.
+model SamplePurge {
+  id           String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  stage        String
+  submissionId String              @map("submission_id") @db.Uuid
+  customerId   String?             @map("customer_id") @db.Uuid
+  purgedAt     DateTime            @default(dbgenerated("clock_timestamp()")) @map("purged_at") @db.Timestamptz(6)
+  counts       Json
+  purgeXid     Unsupported("xid8") @default(dbgenerated("pg_current_xact_id()")) @map("purge_xid")
+
+  @@unique([stage, submissionId], map: "SamplePurge_stage_submission_key")
+  @@index([customerId])
+  @@map("SamplePurge")
 }
 
 /// The customer's verified legal name (D3a-1). Append-only chain; the row nothing supersedes is current.

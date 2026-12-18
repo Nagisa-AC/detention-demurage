@@ -9,7 +9,10 @@
 -- route looks the link up by that hash and returns one PDF key, or a refusal that is the same for every reason.
 -- Every attempt is recorded and rate limited by the same salted IP hash the sample audit form uses.
 --
--- This migration sorts after 20261219120000_dispute_representation and does not depend on it.
+-- This migration sorts after 20261219120000_dispute_representation (it does not depend on it) and after
+-- 20261220120000_sample_purge, which it extends: an expired prospect's report exports, links and open records
+-- are deleted with the rest of its rows at day 30, and samples/reports/<customer>/ is emptied with
+-- samples/kept/<submission>/ before that.
 
 -- ---------------------------------------------------------------------------------------------------
 -- The day-16 report window
@@ -138,26 +141,32 @@ ALTER TABLE "SampleReportLink" ADD CONSTRAINT "SampleReportLink_prospect_fkey"
 ALTER TABLE "SampleReportLink" ADD CONSTRAINT "SampleReportLink_report_export_id_fkey"
   FOREIGN KEY ("report_export_id") REFERENCES "ReportExport"("id") ON DELETE RESTRICT ON UPDATE RESTRICT;
 
--- Every request to the public route: which link (null when the token matched none), the salted IP hash,
--- and what happened. Nothing else about the request is kept. Append-only.
+-- Every request to the public route: which link and prospect (both null when the token matched none), the
+-- salted IP hash, and what happened. Nothing else about the request is kept. Append-only, except for the purge.
 CREATE TABLE "SampleReportOpen" (
   "id" UUID NOT NULL DEFAULT gen_random_uuid(),
   "link_id" UUID,
+  "customer_id" UUID,
   "ip_hash" TEXT NOT NULL,
   "outcome" TEXT NOT NULL,
   "at" TIMESTAMPTZ(6) NOT NULL DEFAULT clock_timestamp(),
   CONSTRAINT "SampleReportOpen_pkey" PRIMARY KEY ("id"),
   CONSTRAINT "SampleReportOpen_ip_hash_check" CHECK ("ip_hash" ~ '^[0-9a-f]{64}$'),
-  CONSTRAINT "SampleReportOpen_outcome_check" CHECK ("outcome" IN ('opened', 'refused', 'limited'))
+  CONSTRAINT "SampleReportOpen_outcome_check" CHECK ("outcome" IN ('opened', 'refused', 'limited')),
+  CONSTRAINT "SampleReportOpen_link_customer_check" CHECK (("link_id" IS NULL) = ("customer_id" IS NULL))
 );
 
 CREATE INDEX "SampleReportOpen_ip_idx" ON "SampleReportOpen"("ip_hash", "at");
 CREATE INDEX "SampleReportOpen_link_idx" ON "SampleReportOpen"("link_id", "at");
+CREATE INDEX "SampleReportOpen_customer_id_idx" ON "SampleReportOpen"("customer_id");
 
 ALTER TABLE "SampleReportOpen" ADD CONSTRAINT "SampleReportOpen_link_id_fkey"
   FOREIGN KEY ("link_id") REFERENCES "SampleReportLink"("id") ON DELETE RESTRICT ON UPDATE RESTRICT;
+ALTER TABLE "SampleReportOpen" ADD CONSTRAINT "SampleReportOpen_customer_id_fkey"
+  FOREIGN KEY ("customer_id") REFERENCES "Customer"("id") ON DELETE RESTRICT ON UPDATE RESTRICT;
 
--- sent and revoked are set once each. Nothing else ever changes, and no row is deleted.
+-- sent and revoked are set once each. Nothing else ever changes, and no row is deleted, except by the sample
+-- data purge of this exact prospect, in its own transaction (sample_purging).
 CREATE FUNCTION sample_report_link_guard() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog, public
@@ -166,6 +175,9 @@ DECLARE
   v_once text[] := ARRAY['sent_by', 'sent_by_name', 'sent_at', 'revoked_by', 'revoked_by_name', 'revoked_at', 'revoke_reason'];
 BEGIN
   IF TG_OP = 'DELETE' THEN
+    IF public.sample_purging(OLD.customer_id) THEN
+      RETURN OLD;
+    END IF;
     RAISE EXCEPTION 'SampleReportLink rows cannot be deleted.' USING ERRCODE = '42501';
   END IF;
   IF (to_jsonb(NEW) - v_once) IS DISTINCT FROM (to_jsonb(OLD) - v_once)
@@ -181,8 +193,22 @@ $fn$;
 
 CREATE TRIGGER sample_report_link_guard BEFORE UPDATE OR DELETE ON "SampleReportLink"
   FOR EACH ROW EXECUTE FUNCTION sample_report_link_guard();
-CREATE TRIGGER sample_report_open_immutable BEFORE UPDATE OR DELETE ON "SampleReportOpen"
-  FOR EACH ROW EXECUTE FUNCTION sample_row_immutable();
+-- Open records never change. Only the purge of this exact prospect deletes them; a record that matched no
+-- link names no prospect and is never deleted here.
+CREATE FUNCTION sample_report_open_guard() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public
+AS $fn$
+BEGIN
+  IF TG_OP = 'DELETE' AND public.sample_purging(OLD.customer_id) THEN
+    RETURN OLD;
+  END IF;
+  RAISE EXCEPTION 'SampleReportOpen rows cannot be changed or deleted.' USING ERRCODE = '42501';
+END
+$fn$;
+
+CREATE TRIGGER sample_report_open_guard BEFORE UPDATE OR DELETE ON "SampleReportOpen"
+  FOR EACH ROW EXECUTE FUNCTION sample_report_open_guard();
 
 -- When a link to this export may be opened until: day 29 after the submission was received, and 13 days after
 -- the report was built, whichever is first. Both come before the files' lifecycle (day 30 for the kept files,
@@ -359,14 +385,20 @@ BEGIN
       WHERE ip_hash = p_ip_hash AND outcome = 'refused' AND at > v_now - interval '1 hour') >= 10
      OR (SELECT count(*) FROM "SampleReportOpen"
          WHERE ip_hash = p_ip_hash AND outcome = 'opened' AND at > v_now - interval '1 hour') >= 60 THEN
-    INSERT INTO "SampleReportOpen" (link_id, ip_hash, outcome) VALUES (NULL, p_ip_hash, 'limited');
+    INSERT INTO "SampleReportOpen" (link_id, customer_id, ip_hash, outcome) VALUES (NULL, NULL, p_ip_hash, 'limited');
     RETURN jsonb_build_object('outcome', 'limited');
   END IF;
 
   -- A NULL or malformed hash matches no row (token_hash is always 32 bytes).
   SELECT * INTO v_link FROM "SampleReportLink" WHERE token_hash = p_token_hash;
+  IF v_link.id IS NOT NULL THEN
+    -- The purge holds the Customer row while it deletes a prospect. Wait for it, then read the link again: a
+    -- purged link is gone, and the attempt is recorded like any unknown token.
+    PERFORM 1 FROM "Customer" WHERE id = v_link.customer_id FOR SHARE;
+    SELECT * INTO v_link FROM "SampleReportLink" WHERE token_hash = p_token_hash;
+  END IF;
   IF v_link.id IS NULL THEN
-    INSERT INTO "SampleReportOpen" (link_id, ip_hash, outcome) VALUES (NULL, p_ip_hash, 'refused');
+    INSERT INTO "SampleReportOpen" (link_id, customer_id, ip_hash, outcome) VALUES (NULL, NULL, p_ip_hash, 'refused');
     RETURN jsonb_build_object('outcome', 'refused');
   END IF;
 
@@ -382,17 +414,17 @@ BEGIN
      OR (v_export.customer_id = v_link.customer_id) IS NOT TRUE
      OR (v_export.pdf_key = 'samples/reports/' || v_link.customer_id::text || '/' || v_export.id::text || '.pdf') IS NOT TRUE
      OR (v_company IS NOT NULL) IS NOT TRUE THEN
-    INSERT INTO "SampleReportOpen" (link_id, ip_hash, outcome) VALUES (v_link.id, p_ip_hash, 'refused');
+    INSERT INTO "SampleReportOpen" (link_id, customer_id, ip_hash, outcome) VALUES (v_link.id, v_link.customer_id, p_ip_hash, 'refused');
     RETURN jsonb_build_object('outcome', 'refused');
   END IF;
 
   PERFORM pg_advisory_xact_lock(hashtext('dd-sample-report-link'), hashtext(v_link.id::text));
   IF (SELECT count(*) FROM "SampleReportOpen"
       WHERE link_id = v_link.id AND outcome = 'opened' AND at > v_now - interval '24 hours') >= 100 THEN
-    INSERT INTO "SampleReportOpen" (link_id, ip_hash, outcome) VALUES (v_link.id, p_ip_hash, 'limited');
+    INSERT INTO "SampleReportOpen" (link_id, customer_id, ip_hash, outcome) VALUES (v_link.id, v_link.customer_id, p_ip_hash, 'limited');
     RETURN jsonb_build_object('outcome', 'limited');
   END IF;
-  INSERT INTO "SampleReportOpen" (link_id, ip_hash, outcome) VALUES (v_link.id, p_ip_hash, 'opened');
+  INSERT INTO "SampleReportOpen" (link_id, customer_id, ip_hash, outcome) VALUES (v_link.id, v_link.customer_id, p_ip_hash, 'opened');
   RETURN jsonb_build_object('outcome', 'opened', 'key', v_export.pdf_key, 'company', v_company, 'report_number', v_export.report_number);
 END
 $fn$;
@@ -452,3 +484,214 @@ GRANT EXECUTE ON FUNCTION staff_sample_report_link_sent(uuid, text, text) TO dd_
 GRANT EXECUTE ON FUNCTION staff_sample_report_link_revoke(uuid, text, text) TO dd_app;
 GRANT EXECUTE ON FUNCTION staff_sample_report_links(uuid) TO dd_app;
 GRANT EXECUTE ON FUNCTION portal_sample_report_open(bytea, text) TO dd_portal;
+
+-- ---------------------------------------------------------------------------------------------------
+-- The sample data purge (20261220120000_sample_purge) now also deletes the sample report
+-- ---------------------------------------------------------------------------------------------------
+
+-- The S3 prefixes the worker empties at day 30 before the rows go: the submission's kept files and, for a
+-- prospect, its sample reports. Fixed order; sample_purge_finish requires exactly this list back.
+CREATE FUNCTION sample_purge_prefixes(p_submission uuid, p_prospect uuid) RETURNS text[]
+LANGUAGE sql
+IMMUTABLE
+SET search_path = pg_catalog, public
+AS $fn$
+  SELECT CASE
+    WHEN p_prospect IS NULL THEN ARRAY['samples/kept/' || p_submission::text || '/']
+    ELSE ARRAY['samples/kept/' || p_submission::text || '/', 'samples/reports/' || p_prospect::text || '/']
+  END
+$fn$;
+
+-- As before, plus a prospect's report open records, report links and report exports (leaves first: an open
+-- record points at a link, a link at an export, an export at a report run). ReportExport leaves the list of
+-- tables that must be empty: a prospect may now have sample reports.
+CREATE OR REPLACE FUNCTION sample_purge_tables() RETURNS text[]
+LANGUAGE sql
+IMMUTABLE
+SET search_path = pg_catalog, public
+AS $fn$
+  SELECT ARRAY[
+    'SampleReportOpen', 'SampleReportLink', 'ReportExport',
+    'SampleIntake', 'DocumentConflict', 'ManualEntry', 'InvoiceReread', 'Finding', 'FindingStatus',
+    'ChargeLineLink', 'ChargeAllocation', 'ContainerEvent', 'ContainerTrip', 'Shipment',
+    'ChargeLineOrigin', 'ChargeLineVersion', 'ChargeLine', 'ElementValueOrigin', 'ElementValueVersion', 'ElementValue',
+    'ElementConflictPick', 'HeaderFieldEvent', 'PageAcknowledgement', 'ReviewTime', 'InvoiceSetAside', 'InvoiceReissue',
+    'ProcessingRun', 'Invoice', 'ContractTerm', 'ContractVersion', 'Contract', 'Biller', 'Document',
+    'CustomerConfigVersion', 'AuditEvent', 'SampleProspect'
+  ]::text[]
+$fn$;
+
+CREATE OR REPLACE FUNCTION sample_purge_empty_tables() RETURNS text[]
+LANGUAGE sql
+IMMUTABLE
+SET search_path = pg_catalog, public
+AS $fn$
+  SELECT ARRAY[
+    'PortalUser', 'PortalUpload', 'LedgerEntry', 'FeeInvoice', 'Case', 'CaseLine', 'Submission',
+    'FindingAuthorization', 'FindingSubmission', 'FindingDelivery', 'CarrierDisputeContact', 'DisputeCommunication',
+    'DisputeDraftVersion', 'DisputeDraftFinding', 'DisputeDraftEvidence', 'DisputeDraftAttachment',
+    'DisputeDraftAttachmentFinding', 'DisputeDraftEvent', 'Evidence', 'EvidenceTrip', 'InvoiceUnpaid',
+    -- D3a-1 (20261219120000_dispute_representation): its writers lock a kind = 'customer' row, and prospect_refused
+    -- guards every table. CarrierRepresentationEvidence.audit_customer_id is not counted here; its RESTRICT key
+    -- stops the Customer delete, so a prospect with such a row fails its purge step and nothing is deleted.
+    'CustomerLegalName', 'CustomerAuthorization', 'CustomerAuthorizationRevocation', 'DisputeApprover',
+    'DisputeApproverRemoval', 'CarrierRepresentationEvidence', 'CarrierRepresentation'
+  ]::text[]
+$fn$;
+
+-- As before; the day-30 prefixes come from sample_purge_prefixes.
+CREATE OR REPLACE FUNCTION sample_purge_targets() RETURNS TABLE (target_submission uuid, target_stage text, target_prefixes text[])
+LANGUAGE plpgsql
+VOLATILE
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $fn$
+DECLARE
+  r record;
+BEGIN
+  FOR r IN
+    SELECT s.id, p.customer_id, COALESCE(s.finalized_at, s.created_at) + interval '30 days' AS due
+    FROM "SampleSubmission" s
+    LEFT JOIN "SampleProspect" p ON p.submission_id = s.id
+    WHERE COALESCE(s.finalized_at, s.created_at) + interval '30 days' <= clock_timestamp()
+      AND NOT EXISTS (SELECT 1 FROM "SamplePurge" g WHERE g.submission_id = s.id AND g.stage = 'day30')
+      AND sample_submission_converted(s.id) IS FALSE
+    ORDER BY due, s.id
+  LOOP
+    IF r.customer_id IS NOT NULL THEN
+      PERFORM 1 FROM "Customer" c WHERE c.id = r.customer_id FOR SHARE SKIP LOCKED;
+      IF NOT FOUND THEN
+        CONTINUE;
+      END IF;
+      IF (SELECT kind FROM "Customer" WHERE id = r.customer_id) IS DISTINCT FROM 'prospect'
+         OR sample_prospect_state(r.customer_id) IS DISTINCT FROM 'expired' THEN
+        CONTINUE;
+      END IF;
+    END IF;
+    target_submission := r.id;
+    target_stage := 'day30';
+    target_prefixes := sample_purge_prefixes(r.id, r.customer_id);
+    RETURN NEXT;
+  END LOOP;
+
+  RETURN QUERY
+  SELECT s.id, 'month12'::text, ARRAY[]::text[]
+  FROM "SampleSubmission" s
+  WHERE s.created_at + interval '12 months' <= clock_timestamp()
+    AND NOT EXISTS (SELECT 1 FROM "SamplePurge" g WHERE g.submission_id = s.id AND g.stage = 'month12')
+    AND (
+      EXISTS (SELECT 1 FROM "SamplePurge" g WHERE g.submission_id = s.id AND g.stage = 'day30')
+      OR sample_submission_converted(s.id) IS TRUE
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM "SampleProspect" p JOIN "Customer" c ON c.id = p.customer_id
+      WHERE p.submission_id = s.id AND c.kind = 'prospect'
+    )
+  ORDER BY s.created_at, s.id;
+END
+$fn$;
+
+-- As before; at day 30 the cleared prefixes must be exactly sample_purge_prefixes for the submission.
+CREATE OR REPLACE FUNCTION sample_purge_finish(p_submission uuid, p_stage text, p_cleared text[], p_versions integer) RETURNS text
+LANGUAGE plpgsql
+VOLATILE
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+SET lock_timeout = '5s'
+AS $fn$
+DECLARE
+  v_prospect uuid;
+  v_kind text;
+  v_counts jsonb := '{}'::jsonb;
+  v_table text;
+  v_rows bigint;
+  v_expected text[];
+  v_converted boolean;
+BEGIN
+  IF p_stage IS NULL OR p_stage NOT IN ('day30', 'month12') THEN
+    RAISE EXCEPTION 'Unknown purge step.' USING ERRCODE = '22023';
+  END IF;
+  IF p_versions IS NULL OR p_versions < 0 THEN
+    RAISE EXCEPTION 'Say how many stored versions were deleted.' USING ERRCODE = '22023';
+  END IF;
+  SELECT customer_id INTO v_prospect FROM "SampleProspect" WHERE submission_id = p_submission;
+  IF v_prospect IS NOT NULL THEN
+    SELECT kind INTO v_kind FROM "Customer" WHERE id = v_prospect FOR UPDATE;
+  END IF;
+  PERFORM 1 FROM "SampleSubmission" WHERE id = p_submission FOR UPDATE;
+  IF EXISTS (SELECT 1 FROM "SamplePurge" g WHERE g.submission_id = p_submission AND g.stage = p_stage) THEN
+    RETURN 'done';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM "SampleSubmission" WHERE id = p_submission) THEN
+    RAISE EXCEPTION 'That sample audit request was not found.' USING ERRCODE = 'P0002';
+  END IF;
+  v_converted := sample_submission_converted(p_submission);
+
+  IF p_stage = 'day30' THEN
+    v_expected := sample_purge_prefixes(p_submission, v_prospect);
+    IF p_cleared IS NULL OR p_cleared IS DISTINCT FROM v_expected THEN
+      RAISE EXCEPTION 'Delete the stored files first.' USING ERRCODE = '22023';
+    END IF;
+    IF v_converted IS NOT FALSE THEN
+      RAISE EXCEPTION 'A converted customer''s sample is not deleted at day 30.' USING ERRCODE = '42501';
+    END IF;
+    IF v_prospect IS NOT NULL THEN
+      FOREACH v_table IN ARRAY sample_purge_tables() LOOP
+        EXECUTE format('SELECT count(*) FROM %I WHERE customer_id = $1', v_table) INTO v_rows USING v_prospect;
+        v_counts := v_counts || jsonb_build_object(v_table, v_rows);
+      END LOOP;
+      v_counts := v_counts || jsonb_build_object('Customer', 1);
+    END IF;
+    v_counts := v_counts || jsonb_build_object(
+      's3_versions', p_versions,
+      'decision_note', (SELECT count(*) FROM "SampleDecision" d WHERE d.submission_id = p_submission AND d.note IS NOT NULL)
+    );
+    -- The insert guard checks again that this step is due and names the right prospect.
+    INSERT INTO "SamplePurge" (stage, submission_id, customer_id, counts)
+    VALUES ('day30', p_submission, v_prospect, v_counts);
+    IF v_prospect IS NOT NULL THEN
+      PERFORM sample_purge_prospect(v_prospect);
+    END IF;
+    -- Staff may have written about the files in the note. The reason code and the repeat summary stay.
+    UPDATE "SampleDecision" SET note = NULL, note_deleted_at = clock_timestamp()
+    WHERE submission_id = p_submission AND note IS NOT NULL;
+    RETURN 'purged';
+  END IF;
+
+  -- 12 months: the submission's personal details go.
+  IF p_cleared IS NULL OR cardinality(p_cleared) <> 0 THEN
+    RAISE EXCEPTION 'The 12-month step deletes no stored files.' USING ERRCODE = '22023';
+  END IF;
+  IF v_converted IS TRUE THEN
+    v_counts := jsonb_build_object(
+      'SampleSubmission_redacted', 1,
+      'SampleFile_redacted', (SELECT count(*) FROM "SampleFile" WHERE submission_id = p_submission),
+      'SampleDecision', (SELECT count(*) FROM "SampleDecision" WHERE submission_id = p_submission),
+      's3_versions', p_versions
+    );
+    INSERT INTO "SamplePurge" (stage, submission_id, customer_id, counts)
+    VALUES ('month12', p_submission, v_prospect, v_counts);
+    UPDATE "SampleSubmission"
+    SET email = NULL, contact_name = NULL, company = NULL, ip_hash = NULL, redacted_at = clock_timestamp()
+    WHERE id = p_submission;
+    UPDATE "SampleFile" SET file_name = NULL WHERE submission_id = p_submission;
+    DELETE FROM "SampleDecision" WHERE submission_id = p_submission;
+    RETURN 'purged';
+  END IF;
+  v_counts := jsonb_build_object(
+    'SampleFile', (SELECT count(*) FROM "SampleFile" WHERE submission_id = p_submission),
+    'SampleDecision', (SELECT count(*) FROM "SampleDecision" WHERE submission_id = p_submission),
+    'SampleSubmission', 1,
+    's3_versions', p_versions
+  );
+  INSERT INTO "SamplePurge" (stage, submission_id, customer_id, counts)
+  VALUES ('month12', p_submission, NULL, v_counts);
+  DELETE FROM "SampleFile" WHERE submission_id = p_submission;
+  DELETE FROM "SampleDecision" WHERE submission_id = p_submission;
+  DELETE FROM "SampleSubmission" WHERE id = p_submission;
+  RETURN 'purged';
+END
+$fn$;
+
+REVOKE ALL ON FUNCTION sample_purge_prefixes(uuid, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION sample_report_open_guard() FROM PUBLIC;

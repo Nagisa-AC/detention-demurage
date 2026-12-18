@@ -29,7 +29,7 @@ if (command === "ingest") {
 } else if (command === "samples") {
   process.exitCode = await runSamples(io);
 } else {
-  process.stderr.write("Usage: dd ingest | extract | review | rules | report <customer> --run <id> | reread --dry-run | portal-user add --customer <id> --email <email> | samples [notify <id>]\n");
+  process.stderr.write("Usage: dd ingest | extract | review | rules | report <customer> --run <id> | reread --dry-run | portal-user add --customer <id> --email <email> | samples [notify <id> | purge]\n");
   process.exitCode = 1;
 }
 

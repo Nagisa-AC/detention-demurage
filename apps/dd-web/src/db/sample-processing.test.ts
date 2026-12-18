@@ -1158,10 +1158,11 @@ describe("sample audit processing database (E3a)", () => {
     );
     expect(tables.rows.length).toBeGreaterThan(40);
     // The only tables left open, and why: AuditEvent records the refusals and intake events themselves
-    // (publishing is refused by its own trigger); the Sample* tables are written only by the database functions
-    // (SampleReportLink: the staff link functions, which lock the prospect and refuse unless it is active).
+    // (publishing is refused by its own trigger); the Sample* tables are written only by the database functions,
+    // SamplePurge included (the purge's proof, written only by sample_purge_finish), and SampleReportLink (the staff
+    // link functions, which lock the prospect and refuse unless it is active).
     const open = tables.rows.filter((row) => !row.guarded && !row.refused).map((row) => row.table_name);
-    expect(open).toEqual(["AuditEvent", "SampleIntake", "SampleProspect", "SampleReportLink", "SampleSubmission"]);
+    expect(open).toEqual(["AuditEvent", "SampleIntake", "SampleProspect", "SamplePurge", "SampleReportLink", "SampleReportOpen", "SampleSubmission"]);
     // A table added later with a customer_id fails here until it is classified.
     expect(tables.rows.filter((row) => row.guarded && row.refused)).toEqual([]);
   });
@@ -1487,19 +1488,19 @@ describe("sample audit processing database (E3a)", () => {
     expect(await portalOpen(good, guesser)).toEqual({ outcome: "limited" });
     expect(await portalOpen(good, "c".repeat(64))).toMatchObject({ outcome: "opened" });
     // An hour later the guesser may try again.
-    await owner.query(`ALTER TABLE "SampleReportOpen" DISABLE TRIGGER sample_report_open_immutable`);
+    await owner.query(`ALTER TABLE "SampleReportOpen" DISABLE TRIGGER sample_report_open_guard`);
     await owner.query(`UPDATE "SampleReportOpen" SET at = at - interval '61 minutes' WHERE ip_hash = $1`, [guesser]);
-    await owner.query(`ALTER TABLE "SampleReportOpen" ENABLE TRIGGER sample_report_open_immutable`);
+    await owner.query(`ALTER TABLE "SampleReportOpen" ENABLE TRIGGER sample_report_open_guard`);
     expect(await portalOpen(good, guesser)).toMatchObject({ outcome: "opened" });
 
     // 60 opens an hour per IP.
     const linkId = (await owner.query<{ id: string }>(`SELECT id FROM "SampleReportLink"`)).rows[0]?.id ?? "";
     const busy = "d".repeat(64);
-    await owner.query(`INSERT INTO "SampleReportOpen" (link_id, ip_hash, outcome) SELECT $1, $2, 'opened' FROM generate_series(1, 60)`, [linkId, busy]);
+    await owner.query(`INSERT INTO "SampleReportOpen" (link_id, customer_id, ip_hash, outcome) SELECT $1, (SELECT customer_id FROM "SampleReportLink" WHERE id = $1), $2, 'opened' FROM generate_series(1, 60)`, [linkId, busy]);
     expect(await portalOpen(good, busy)).toEqual({ outcome: "limited" });
     // 100 opens a day per link, from any IPs (62 so far plus these 38).
     await owner.query(
-      `INSERT INTO "SampleReportOpen" (link_id, ip_hash, outcome) SELECT $1, lpad(to_hex(g), 64, '0'), 'opened' FROM generate_series(1, 38) g`,
+      `INSERT INTO "SampleReportOpen" (link_id, customer_id, ip_hash, outcome) SELECT $1, (SELECT customer_id FROM "SampleReportLink" WHERE id = $1), lpad(to_hex(g), 64, '0'), 'opened' FROM generate_series(1, 38) g`,
       [linkId],
     );
     expect(await portalOpen(good, "e".repeat(64))).toEqual({ outcome: "limited" });

@@ -150,6 +150,12 @@ describe("review approval", () => {
       "sample_report_export_guard",
       "sample_report_link_until",
       "sample_report_prospect",
+      // Sample data purge: the insert guard of its proof table, its helpers, and the per-prospect delete that
+      // only sample_purge_finish calls.
+      "sample_submission_converted",
+      "sample_purge_due_at",
+      "sample_purge_insert_guard",
+      "sample_purge_prospect",
     ];
     const functions = await owner.query<{
       name: string;

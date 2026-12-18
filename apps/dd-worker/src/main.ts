@@ -18,6 +18,7 @@ import { intakeNext, serveOnce, type UploadObjects } from "./portal-intake.js";
 import { processDocument, sha256Hex } from "./process.js";
 import { documentReader, versionedGet } from "./object-read.js";
 import { sampleIntakeNext, type SampleObjects } from "./sample-intake.js";
+import { hourlyPurge, purgeDueSamples, s3PurgeObjects } from "./sample-purge.js";
 import { acceptsRealDocuments } from "./real-documents.js";
 import { alternatingClaim, finishRun, loadRunDocument, requeueRun, REREAD_PAUSED, REREAD_RUN, runCustomerLive } from "./queue.js";
 import { renderProbePage } from "./report/check.js";
@@ -46,7 +47,13 @@ export async function main(): Promise<void> {
   const allow = syntheticAllowlist();
   const uploads = uploadObjects(s3, bucket);
   const claim = alternatingClaim(pool, 900);
+  // Sample audit files and the data read from them go at day 30, submission details at 12 months.
+  const purge = hourlyPurge(
+    () => purgeDueSamples({ pool, objects: s3PurgeObjects(s3, bucket), log: (line) => console.info(line) }),
+    (line) => console.info(line),
+  );
   for (;;) {
+    await purge();
     const outcome = await serveOnce({
       intake: () =>
         intakeNext({

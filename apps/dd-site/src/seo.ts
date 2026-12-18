@@ -13,6 +13,7 @@ export const routes = [
   { path: "/about", title: "About · Tidemark", description: "Tidemark is an independent New York company that audits container shipping charges for importers.", sitemap: true },
   { path: "/book-a-call", title: "Book a call · Tidemark", description: "20 minutes. Bring one invoice. We check it live and tell you whether your backlog is worth auditing.", sitemap: true },
   { path: "/privacy", title: "Privacy · Tidemark", description: "How Tidemark handles the files and details you send us.", sitemap: true },
+  { path: "/invoice-handling", title: "How we handle your invoices · Tidemark", description: "What Tidemark does with the invoices you send: how we use them, who sees them, where they are stored and when we delete them.", sitemap: true },
 ] as const satisfies readonly Route[];
 
 export type RoutePath = (typeof routes)[number]["path"];
