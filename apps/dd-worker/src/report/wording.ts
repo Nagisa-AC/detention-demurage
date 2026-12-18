@@ -241,6 +241,39 @@ export function nextSteps(carrier: string, fee: string): string[] {
   ];
 }
 
+/** What a sample audit report calls an amount: never "in dispute", because nothing has been disputed. */
+export const AMOUNT_LABEL = "In dispute";
+export const SAMPLE_AMOUNT_LABEL = "Potential overcharge";
+
+/** Under the coverage line on the cover and atop the summary of a sample audit report. */
+export function sampleNotice(): string {
+  return "Free sample audit. The amounts in this report are potential overcharges our checks found on the invoices you sent. Nothing has been disputed with the carrier and nothing has been recovered.";
+}
+
+export function sampleCloseParagraph(carrier: string): string {
+  return `We have not contacted ${carrier}, and no amount has been disputed or recovered. If you would like us to dispute these charges for you, reply to this letter and we will send our service agreement. If nothing is recovered, there is no fee.`;
+}
+
+export function sampleEnclosureLine(reportNumber: string): string {
+  return `Enclosure: Sample demurrage and detention audit, report ${reportNumber}`;
+}
+
+export function sampleNextSteps(carrier: string, fee: string): string[] {
+  return [
+    `You sign our service agreement and authorize us to dispute these charges with ${carrier} for you.`,
+    `We send each dispute to the carrier's dispute contact with the invoice pages attached. The carrier has ${CARRIER_RESPONSE_DAYS} days to respond.`,
+    `We report each outcome. Our ${fee} fee applies only to amounts refunded or credited.`,
+  ];
+}
+
+export function sampleLimitationsParagraph(): string {
+  return "These amounts are potential overcharges, not money recovered. No dispute has been filed. If one is, the carrier may accept, reduce or reject it, and the amount recovered may differ. This report is not legal advice.";
+}
+
+export function sampleNoAmountTag(): string {
+  return "No potential overcharge";
+}
+
 export function exhibitIntro(): string {
   return "Each exhibit is part of the invoice as received. Outlines mark the items discussed.";
 }

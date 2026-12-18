@@ -37,6 +37,26 @@
 }
 .textarea:focus-visible { outline: 2px solid var(--tm-focus); outline-offset: 2px; }
 .actions { display: flex; justify-content: flex-end; }
+.share { display: flex; flex-direction: column; gap: 16px; }
+.share .list { padding-top: 16px; border-top: 1px solid var(--tm-line); }
+.share .actions { justify-content: flex-start; gap: 8px; margin-top: 8px; }
+.mono { font-family: ui-monospace, monospace; }
+.check { display: flex; gap: 10px; align-items: flex-start; color: var(--tm-ink); font-size: 13.5px; line-height: 1.5; }
+.check input { margin-top: 3px; width: 16px; height: 16px; accent-color: var(--tm-accent); }
+.copy { display: flex; flex-direction: column; gap: 8px; }
+.linkInput {
+  width: 100%;
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--tm-control-border);
+  border-radius: 8px;
+  background: var(--tm-panel);
+  color: var(--tm-ink);
+  font-family: ui-monospace, monospace;
+  font-size: 12.5px;
+  box-sizing: border-box;
+}
+.linkInput:focus-visible { outline: 2px solid var(--tm-focus); outline-offset: 2px; }
 .crumb { margin: 0 0 12px; color: var(--tm-mute); font-size: 13px; }
 .crumb a { color: var(--tm-accent-ink); }
 

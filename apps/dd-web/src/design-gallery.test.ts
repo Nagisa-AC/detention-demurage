@@ -48,6 +48,7 @@ describe("design gallery", () => {
       "app/(signed-in)/review/review-forms.tsx",
       "app/(signed-in)/review/review-screen.tsx",
       "app/(signed-in)/samples/sample-decision-form.tsx",
+      "app/(signed-in)/samples/sample-report-share.tsx",
       "app/(signed-in)/samples/samples-view.tsx",
       "app/layout.tsx",
       "app/sign-in/form.tsx",

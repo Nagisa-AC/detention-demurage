@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import type { ClaimedReport } from "../queue.js";
 import { renderReport, sha256 } from "./assemble.js";
-import { nextSequence, parseReportRequest, prepareReport, reportObjectKey, REPORT_PDF_BYTE_CAP, type ReportRequest } from "./load.js";
+import { nextSequence, parseReportRequest, prepareReport, reportObjectKey, REPORT_PDF_BYTE_CAP, type ReportRequest, type Sql } from "./load.js";
 import { buildReport, issuedYear, reportNumber } from "./model.js";
 import { LeaseLost, REPORT_FAILURES, ReportJobError, type ReportFailure } from "./reasons.js";
 import { REPORT_SERIES } from "./wording.js";
@@ -10,7 +10,7 @@ import { REPORT_SERIES } from "./wording.js";
 export async function runReport(input: {
   pool: Pool;
   claimed: ClaimedReport;
-  download: (key: string) => Promise<Uint8Array>;
+  download: (key: string, version: string | null) => Promise<Uint8Array>;
   put: (key: string, body: Uint8Array, contentType: string) => Promise<void>;
   maxPdfBytes?: number;
 }): Promise<"finished" | "retry"> {
@@ -25,7 +25,14 @@ export async function runReport(input: {
       await releaseLease(input.pool, input.claimed);
       return "retry";
     }
-    await failReport(input.pool, input.claimed, reason);
+    try {
+      await failReport(input.pool, input.claimed, reason);
+    } catch (failed) {
+      // A sample audit that expired while its report was building: the database refuses every write for it,
+      // this one too. Nothing is stored and the run is not claimed again (the queue skips an expired prospect).
+      if (sqlState(failed) === "55000") return "finished";
+      throw failed;
+    }
     return "finished";
   }
 }
@@ -33,11 +40,13 @@ export async function runReport(input: {
 async function finishReport(input: {
   pool: Pool;
   claimed: ClaimedReport;
-  download: (key: string) => Promise<Uint8Array>;
+  download: (key: string, version: string | null) => Promise<Uint8Array>;
   put: (key: string, body: Uint8Array, contentType: string) => Promise<void>;
   maxPdfBytes?: number;
 }): Promise<void> {
   const request = await readRequest(input.pool, input.claimed);
+  // A sample audit prospect's report is built only in its first 16 days: nothing is downloaded after that.
+  await assertReportAllowed(input.pool, input.claimed.customerId);
   const prepared = await prepareReport(
     input.pool,
     input.claimed.customerId,
@@ -81,6 +90,9 @@ async function finishReport(input: {
       throw new LeaseLost();
     }
     await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`dd-report-${REPORT_SERIES}`]);
+    // Again just before anything is stored: a run claimed before day 16 and written after it stores nothing.
+    // The ReportExport insert checks it a last time on the database's clock.
+    await assertReportAllowed(client, input.claimed.customerId);
     const year = issuedYear(prepared.finishedAt);
     const sequence = await nextSequence(client, year);
     const number = reportNumber(year, sequence);
@@ -90,8 +102,8 @@ async function finishReport(input: {
     const pdfSha = sha256(pdf);
     const csvSha = sha256(csv);
     const id = randomUUID();
-    const pdfKey = reportObjectKey(input.claimed.customerId, id, "pdf");
-    const csvKey = reportObjectKey(input.claimed.customerId, id, "csv");
+    const pdfKey = reportObjectKey(input.claimed.customerId, id, "pdf", prepared.sample);
+    const csvKey = reportObjectKey(input.claimed.customerId, id, "csv", prepared.sample);
     try {
       await input.put(pdfKey, pdf, "application/pdf");
       await input.put(csvKey, csv, "text/csv; charset=utf-8");
@@ -180,6 +192,11 @@ async function finishReport(input: {
   }
 }
 
+async function assertReportAllowed(sql: Sql, customerId: string): Promise<void> {
+  const allowed = await sql.query<{ allowed: boolean | null }>(`SELECT sample_report_allowed($1::uuid) AS allowed`, [customerId]);
+  if (allowed.rows[0]?.allowed !== true) throw new ReportJobError("closed");
+}
+
 async function readRequest(pool: Pool, claimed: ClaimedReport): Promise<ReportRequest> {
   const result = await pool.query<{ page_records: unknown; started_at: Date | null }>(
     `SELECT page_records, started_at FROM "ProcessingRun" WHERE id = $1::uuid AND lease_token = $2::uuid AND kind = 'report'`,
@@ -226,11 +243,17 @@ async function failReport(pool: Pool, claimed: ClaimedReport, reason: ReportFail
 
 function failureOf(error: unknown): ReportFailure {
   if (error instanceof ReportJobError) return error.reason;
+  // The ReportExport insert's own check of the day-16 window, on the database's clock.
+  if (sqlState(error) === "55000") return "closed";
   const status = httpStatus(error);
   if (status !== undefined && (status >= 500 || status === 429)) return "store";
   const name = error instanceof Error ? error.name : "";
   if (name === "TimeoutError" || name === "NetworkingError") return "store";
   return "build";
+}
+
+function sqlState(error: unknown): string {
+  return typeof error === "object" && error !== null && "code" in error ? String((error as { code: unknown }).code) : "";
 }
 
 function httpStatus(error: unknown): number | undefined {

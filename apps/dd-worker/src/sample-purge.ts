@@ -29,10 +29,10 @@ export type PurgeSql = {
 export type PurgeOutcome = { purged: number; done: number; failed: number };
 
 /**
- * The only prefixes the purge may empty: one submission's kept sample files. Checked here as well as in the
- * database, so a wrong target can never reach documents/ or reports/. E3b adds its own sample prefixes here.
+ * The only prefixes the purge may empty: one submission's kept sample files, and one prospect's sample reports
+ * (E3b-1a). Checked here as well as in the database, so a wrong target can never reach documents/ or reports/.
  */
-const PURGE_PREFIX = /^samples\/kept\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/$/;
+const PURGE_PREFIX = /^samples\/(kept|reports)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/$/;
 
 export function purgePrefixAllowed(prefix: string): boolean {
   return PURGE_PREFIX.test(prefix);
@@ -49,7 +49,7 @@ export async function purgeDueSamples(input: { pool: PurgeSql; objects: PurgeObj
     try {
       let versions = 0;
       for (const prefix of target.target_prefixes) {
-        if (!purgePrefixAllowed(prefix)) throw new Error("The purge was given a prefix outside one sample's kept files.");
+        if (!purgePrefixAllowed(prefix)) throw new Error("The purge was given a prefix outside one sample's files.");
         versions += await emptyPrefix(input.objects, prefix);
       }
       const result = await input.pool.query<{ result: string }>(
@@ -65,6 +65,15 @@ export async function purgeDueSamples(input: { pool: PurgeSql; objects: PurgeObj
       // The message only: database and S3 errors name ids, never file contents or contact details.
       input.log(`${label}: failed, retried next run. ${error instanceof Error ? error.message : String(error)}`);
     }
+  }
+  // Sample report attempts whose token matched no link (E3b-1a): kept 24 hours for the rate limit, then deleted.
+  // A failure here is logged and retried next run; it never stops the steps above.
+  try {
+    const attempts = await input.pool.query<{ deleted: number }>(`SELECT sample_purge_report_attempts() AS deleted`);
+    const deleted = Number(attempts.rows[0]?.deleted ?? 0);
+    if (deleted > 0) input.log(`sample purge: ${deleted} unmatched report attempts deleted`);
+  } catch (error) {
+    input.log(`sample purge: unmatched report attempts failed, retried next run. ${error instanceof Error ? error.message : String(error)}`);
   }
   return outcome;
 }

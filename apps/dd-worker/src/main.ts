@@ -96,14 +96,13 @@ export async function main(): Promise<void> {
             runReport({
               pool,
               claimed,
-              download: async (key) => {
-                const out = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
-                const bytes = await out.Body?.transformToByteArray();
-                if (bytes === undefined) throw new Error("The document object is empty.");
-                return bytes;
-              },
+              // A sample audit file is read only at the version its Document names, like the extract run.
+              download: documentReader(s3, bucket),
+              // AES256 like every other write: the bucket refuses a write under samples/ without it.
               put: async (key, body, contentType) => {
-                await s3.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: body, ContentType: contentType }));
+                await s3.send(
+                  new PutObjectCommand({ Bucket: bucket, Key: key, Body: body, ContentType: contentType, ServerSideEncryption: "AES256" }),
+                );
               },
             }),
           log: (line) => console.info(line),

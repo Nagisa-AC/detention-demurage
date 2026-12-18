@@ -20,20 +20,25 @@ export type ExportView = {
   latest: { id: string; number: string } | null;
 };
 
+/** The worker's and the database's sentence for a sample audit report past day 16. */
+export const SAMPLE_REPORT_CLOSED = "A sample audit report can only be built in the first 16 days.";
+
 const FAILURES = new Set([
   "The report could not be built.",
   "The report could not be stored.",
   "This report is too large to build at once.",
   "An invoice was approved, set aside or replaced after the export was queued. Export again.",
   RUN_CHECKS_FOR_MONEY,
+  SAMPLE_REPORT_CLOSED,
 ]);
 
-export function reportObjectKey(customerId: string, exportId: string, ext: "pdf" | "csv"): string {
-  return `reports/${customerId}/${exportId}.${ext}`;
+/** The worker's key for a report file. A sample audit prospect's report is under samples/reports/. */
+export function reportObjectKey(customerId: string, exportId: string, ext: "pdf" | "csv", sample = false): string {
+  return `${sample ? "samples/reports" : "reports"}/${customerId}/${exportId}.${ext}`;
 }
 
-export function isReportObjectKey(customerId: string, key: string): boolean {
-  const prefix = `reports/${customerId}/`;
+export function isReportObjectKey(customerId: string, key: string, sample = false): boolean {
+  const prefix = `${sample ? "samples/reports" : "reports"}/${customerId}/`;
   return key.startsWith(prefix) && !key.includes("..") && key.length > prefix.length;
 }
 
@@ -75,7 +80,7 @@ export async function readExportView(sql: ReviewSql, customerId: string): Promis
   if (job !== null && job.finishedAt === null) return { phase: "generating", reason: null, latest };
   const loaded = await loadGate(sql, customerId);
   if (loaded.kind === "missing") return { phase: "blocked", reason: "This customer was not found.", latest };
-  const reason = exportRefusal(loaded.gate);
+  const reason = exportRefusal(loaded.gate) ?? (await sampleWindowRefusal(sql, customerId));
   if (reason !== null) return { phase: "blocked", reason, latest };
   if (job?.failed === true) return { phase: "failed", reason: job.reason, latest };
   return { phase: "ready", reason: null, latest };
@@ -102,6 +107,12 @@ export async function enqueueReport(sql: ReviewSql, input: { customerId: string;
     if (loaded.kind === "blocked") {
       await sql.query("ROLLBACK");
       return { ok: false, reason: exportRefusal(loaded.gate) ?? "The report could not be built." };
+    }
+    // Under the customer lock taken above. The run insert checks it again (prospect_report_run_refused).
+    const closed = await sampleWindowRefusal(sql, input.customerId);
+    if (closed !== null) {
+      await sql.query("ROLLBACK");
+      return { ok: false, reason: closed };
     }
     const open = await sql.query<{ id: string }>(
       `SELECT id FROM "ProcessingRun"
@@ -135,15 +146,19 @@ export async function enqueueReport(sql: ReviewSql, input: { customerId: string;
 
 export async function openReport(sql: ReviewSql, store: ReportStore, customerId: string, exportId: string, ext: "pdf" | "csv"): Promise<{ bytes: Uint8Array; filename: string; contentType: string } | null> {
   if (!isUuid(customerId) || !isUuid(exportId)) return null;
-  const result = await sql.query<{ report_number: string; pdf_key: string; csv_key: string }>(
-    `SELECT report_number, pdf_key, csv_key FROM "ReportExport" WHERE id = $1::uuid AND customer_id = $2::uuid`,
+  // An expired sample audit's report is never read again.
+  const result = await sql.query<{ report_number: string; pdf_key: string; csv_key: string; kind: string; expired: boolean | null }>(
+    `SELECT e.report_number, e.pdf_key, e.csv_key, c.kind, sample_prospect_state(c.id) = 'expired' AS expired
+     FROM "ReportExport" e JOIN "Customer" c ON c.id = e.customer_id
+     WHERE e.id = $1::uuid AND e.customer_id = $2::uuid`,
     [exportId, customerId],
   );
   const row = result.rows[0];
-  if (row === undefined) return null;
+  if (row === undefined || row.expired !== false) return null;
+  const sample = row.kind === "prospect";
   const key = ext === "pdf" ? row.pdf_key : row.csv_key;
-  const expected = reportObjectKey(customerId, exportId, ext);
-  if (key !== expected || !isReportObjectKey(customerId, key)) return null;
+  const expected = reportObjectKey(customerId, exportId, ext, sample);
+  if (key !== expected || !isReportObjectKey(customerId, key, sample)) return null;
   const bytes = await store.get(key);
   if (bytes === null) return null;
   return {
@@ -151,6 +166,12 @@ export async function openReport(sql: ReviewSql, store: ReportStore, customerId:
     filename: `${row.report_number}.${ext}`,
     contentType: ext === "pdf" ? "application/pdf" : "text/csv; charset=utf-8",
   };
+}
+
+/** Null unless this is a sample audit prospect past its report window (day 16, or expired). */
+async function sampleWindowRefusal(sql: ReviewSql, customerId: string): Promise<string | null> {
+  const result = await sql.query<{ allowed: boolean | null }>(`SELECT sample_report_allowed($1::uuid) AS allowed`, [customerId]);
+  return result.rows[0]?.allowed === true ? null : SAMPLE_REPORT_CLOSED;
 }
 
 type Loaded =

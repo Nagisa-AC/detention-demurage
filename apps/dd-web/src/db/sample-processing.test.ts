@@ -16,7 +16,8 @@ import { transitionFinding } from "../finding-status";
 import { readManualFile } from "../manual-entry";
 import { readInvoice, readQueue, recordApproval, recordBillingParty } from "../review-data";
 import { runCustomerChecks } from "../rules-run";
-import { declineSample, processSample, readSampleDetail, readSampleList } from "../samples";
+import { createSampleReportLink, declineSample, processSample, readSampleDetail, readSampleList, updateSampleReportLink } from "../samples";
+import { enqueueReport, openReport, readExportView, SAMPLE_REPORT_CLOSED } from "../report/export";
 import { listInvoices } from "../screen-data";
 import { insertSettingsVersion, listedCustomers, readCustomerSettings } from "../settings";
 import { carrierMarkProblems, CHOOSE_MARK, draftFromConfig, recordAuthorization, settingsYaml } from "../settings-draft";
@@ -24,6 +25,7 @@ import { diagnoseRun } from "../../../dd-worker/src/diagnose";
 import { claimSampleFile, intakeSampleFile, recoverStuckSamples, sampleIntakeNext, type SampleObjects } from "../../../dd-worker/src/sample-intake";
 import { claimNext, finishRun, loadRunDocument, runCustomerLive } from "../../../dd-worker/src/queue";
 import { runOnce } from "../../../dd-worker/src/loop";
+import { runReport } from "../../../dd-worker/src/report/run";
 import { versionedGet } from "../../../dd-worker/src/object-read";
 import { assembleRead } from "../../../dd-worker/src/read";
 import { pagesFromFixture, textOf } from "../../../dd-worker/src/synthetic-pages";
@@ -344,7 +346,10 @@ describe("sample audit processing database (E3a)", () => {
       app.query(`INSERT INTO "AuditEvent" (customer_id, actor, action, payload) VALUES ($1, 'Ada', 'results_published', '{}'::jsonb)`, [prospect]),
       "42501",
     );
-    await expectCode(app.query(`INSERT INTO "ProcessingRun" (customer_id, kind) VALUES ($1, 'report')`, [prospect]), "42501");
+    // Report runs are allowed until day 16 (E3b-1a); after that the database refuses them.
+    await owner.query(`UPDATE "SampleSubmission" SET finalized_at = now() - interval '16 days 1 minute' WHERE id = $1`, [seeded.id]);
+    await expectCode(app.query(`INSERT INTO "ProcessingRun" (customer_id, kind) VALUES ($1, 'report')`, [prospect]), "55000");
+    await owner.query(`UPDATE "SampleSubmission" SET finalized_at = now() WHERE id = $1`, [seeded.id]);
     // A staff upload under documents/ is refused for a prospect; so is another submission's file.
     await expectCode(
       app.query(`INSERT INTO "Document" (customer_id, sha256, byte_size, storage_key) VALUES ($1, $2, 10, $3)`, [prospect, "c".repeat(64), `documents/${prospect}/x.pdf`]),
@@ -1154,9 +1159,10 @@ describe("sample audit processing database (E3a)", () => {
     expect(tables.rows.length).toBeGreaterThan(40);
     // The only tables left open, and why: AuditEvent records the refusals and intake events themselves
     // (publishing is refused by its own trigger); the Sample* tables are written only by the database functions,
-    // SamplePurge included (the purge's proof, written only by sample_purge_finish).
+    // SamplePurge included (the purge's proof, written only by sample_purge_finish), and SampleReportLink (the staff
+    // link functions, which lock the prospect and refuse unless it is active).
     const open = tables.rows.filter((row) => !row.guarded && !row.refused).map((row) => row.table_name);
-    expect(open).toEqual(["AuditEvent", "SampleIntake", "SampleProspect", "SamplePurge", "SampleSubmission"]);
+    expect(open).toEqual(["AuditEvent", "SampleIntake", "SampleProspect", "SamplePurge", "SampleReportLink", "SampleReportOpen", "SampleSubmission"]);
     // A table added later with a customer_id fails here until it is classified.
     expect(tables.rows.filter((row) => row.guarded && row.refused)).toEqual([]);
   });
@@ -1181,6 +1187,335 @@ describe("sample audit processing database (E3a)", () => {
     expect(detail?.files[0]).toMatchObject({ read: "queued" });
     expect(await readSampleDetail(sql, randomUUID())).toBeNull();
   });
+
+  // ------------------------------------------------------------------------------------------------
+  // E3b-1a: the sample report and its private link
+  // ------------------------------------------------------------------------------------------------
+
+  /** The worker's report job for the prospect's queued run, with a versioned bucket and a put that records. */
+  async function buildSampleReport(sample: Sample) {
+    const queued = await enqueueReport(sqlOf(app), { customerId: sample.customer, actor: "Ada" });
+    expect(queued).toEqual({ ok: true });
+    const claimed = await claimNext(worker, 900);
+    if (claimed === null || claimed.kind !== "report") throw new Error("no report run");
+    const downloads: { key: string; version: string | null }[] = [];
+    const puts: { key: string; body: Uint8Array; type: string }[] = [];
+    const outcome = await runReport({
+      pool: worker,
+      claimed,
+      download: async (key, version) => {
+        downloads.push({ key, version });
+        return sample.file.bytes;
+      },
+      put: async (key, body, type) => {
+        puts.push({ key, body, type });
+      },
+    });
+    return { outcome, downloads, puts, run: claimed.id };
+  }
+
+  /** portal_sample_report_open as dd_portal, the role the public route connects as. */
+  async function portalOpen(tokenHash: Buffer, ip = "a".repeat(64)): Promise<Record<string, unknown>> {
+    await owner.query("BEGIN");
+    try {
+      await owner.query("SET LOCAL ROLE dd_portal");
+      const opened = await owner.query<{ opened: Record<string, unknown> }>(`SELECT portal_sample_report_open($1::bytea, $2) AS opened`, [tokenHash, ip]);
+      await owner.query("COMMIT");
+      return opened.rows[0]?.opened ?? {};
+    } catch (error) {
+      await owner.query("ROLLBACK");
+      throw error;
+    }
+  }
+
+  const tokenOf = (url: string) => url.slice(url.indexOf("#") + 1);
+  const hashOf = (token: string) => createHash("sha256").update(token, "utf8").digest();
+  const ORIGIN = "https://portal.example.com";
+
+  async function makeLink(sample: Sample, recipient = "dana@acme-imports.com") {
+    return createSampleReportLink(sqlOf(app), { submissionId: sample.submission, reviewerSub: REVIEWER, actor: "Ada", recipient, origin: ORIGIN });
+  }
+
+  it("a prospect's report is built under samples/reports/ from the kept versions, and shows check-only findings as potential overcharges", async () => {
+    const sample = await auditedSample();
+    const built = await buildSampleReport(sample);
+    expect(built.outcome).toBe("finished");
+    // The source PDF is read at its kept version, never the latest object at the key.
+    expect(built.downloads).toEqual([{ key: sample.file.key, version: sample.file.version }]);
+    const stored = await owner.query<{ id: string; pdf_key: string; csv_key: string }>(`SELECT id, pdf_key, csv_key FROM "ReportExport" WHERE customer_id = $1`, [sample.customer]);
+    expect(stored.rows).toHaveLength(1);
+    const exportId = stored.rows[0]?.id ?? "";
+    expect(stored.rows[0]).toMatchObject({
+      pdf_key: `samples/reports/${sample.customer}/${exportId}.pdf`,
+      csv_key: `samples/reports/${sample.customer}/${exportId}.csv`,
+    });
+    expect(built.puts.map((put) => put.key).sort()).toEqual([`samples/reports/${sample.customer}/${exportId}.csv`, `samples/reports/${sample.customer}/${exportId}.pdf`]);
+
+    // The carrier is check-only (audit_parties, no authorization), yet its finding is in the report with its amount,
+    // called a potential overcharge, and the report says nothing was disputed or recovered.
+    const pdf = built.puts.find((put) => put.type === "application/pdf")?.body ?? new Uint8Array();
+    const text = (await pdfText(pdf)).replace(/\s+/g, " ");
+    // Labels print in capitals.
+    expect(text).toContain("POTENTIAL OVERCHARGE 300.00 USD");
+    expect(text).toContain("POTENTIAL OVERCHARGE SYN-1002 Required information missing");
+    expect(text).toContain("Nothing has been disputed with the carrier and nothing has been recovered.");
+    expect(text).toContain("Re: Sample demurrage and detention audit");
+    expect(text).toContain("Enclosure: Sample demurrage and detention audit");
+    expect(text.toUpperCase()).not.toContain("IN DISPUTE");
+    expect(text).not.toContain("With your approval, we will submit these disputes");
+    const csv = new TextDecoder().decode(built.puts.find((put) => put.type.startsWith("text/csv"))?.body);
+    expect(csv).toContain("300.00");
+
+    // No portal total counts it: a prospect cannot publish, so no portal reader sees its run or its findings.
+    const findings = await owner.query<{ id: string }>(`SELECT id FROM "Finding" WHERE customer_id = $1`, [sample.customer]);
+    expect(findings.rows.length).toBeGreaterThan(0);
+    for (const finding of findings.rows) {
+      expect((await owner.query(`SELECT portal_finding_counts($1::uuid, $2::uuid) AS counts`, [sample.customer, finding.id])).rows[0]).toEqual({ counts: false });
+    }
+    expect((await owner.query(`SELECT * FROM portal_published_run($1::uuid)`, [sample.customer])).rows).toEqual([]);
+    expect((await owner.query(`SELECT * FROM portal_finding_view($1::uuid)`, [sample.customer])).rows).toEqual([]);
+    // The invoice view would only say it is being checked, with nothing recovered.
+    const invoices = await owner.query<{ status: string; recovered: unknown }>(`SELECT status, recovered FROM portal_invoice_view($1::uuid)`, [sample.customer]);
+    expect(invoices.rows).toEqual([{ status: "Being checked", recovered: [] }]);
+
+    // Staff download it from samples/reports/ until day 30, never after.
+    const reads: string[] = [];
+    const store = {
+      get: async (key: string) => {
+        reads.push(key);
+        return new Uint8Array([0x25]);
+      },
+    };
+    expect(await openReport(sqlOf(app), store, sample.customer, exportId, "pdf")).toMatchObject({ contentType: "application/pdf" });
+    expect(reads).toEqual([`samples/reports/${sample.customer}/${exportId}.pdf`]);
+    await expireSubmission(sample.submission);
+    expect(await openReport(sqlOf(app), store, sample.customer, exportId, "pdf")).toBeNull();
+    expect(reads).toHaveLength(1);
+  }, 60_000);
+
+  it("a sample report is refused after day 16: when staff queue it, and when the worker would write it", async () => {
+    const sample = await auditedSample();
+    // Queued on day 15, the worker writes nothing once day 16 has passed: no download, no file, no export.
+    await owner.query(`UPDATE "SampleSubmission" SET finalized_at = now() - interval '15 days' WHERE id = $1`, [sample.submission]);
+    expect(await enqueueReport(sqlOf(app), { customerId: sample.customer, actor: "Ada" })).toEqual({ ok: true });
+    const claimed = await claimNext(worker, 900);
+    if (claimed === null || claimed.kind !== "report") throw new Error("no report run");
+    await owner.query(`UPDATE "SampleSubmission" SET finalized_at = now() - interval '16 days 1 minute' WHERE id = $1`, [sample.submission]);
+    let downloads = 0;
+    let puts = 0;
+    const outcome = await runReport({
+      pool: worker,
+      claimed,
+      download: async () => {
+        downloads += 1;
+        return sample.file.bytes;
+      },
+      put: async () => {
+        puts += 1;
+      },
+    });
+    expect({ outcome, downloads, puts }).toEqual({ outcome: "finished", downloads: 0, puts: 0 });
+    expect((await owner.query(`SELECT count(*)::int AS n FROM "ReportExport" WHERE customer_id = $1`, [sample.customer])).rows[0]).toEqual({ n: 0 });
+    const run = await owner.query<{ page_records: Record<string, unknown> }>(`SELECT page_records FROM "ProcessingRun" WHERE id = $1`, [claimed.id]);
+    expect(run.rows[0]?.page_records).toMatchObject({ failed: true, reason: SAMPLE_REPORT_CLOSED });
+
+    // Staff see why, and a new run is refused by the page and by the database.
+    expect(await readExportView(sqlOf(app), sample.customer)).toMatchObject({ phase: "blocked", reason: SAMPLE_REPORT_CLOSED });
+    expect(await enqueueReport(sqlOf(app), { customerId: sample.customer, actor: "Ada" })).toEqual({ ok: false, reason: SAMPLE_REPORT_CLOSED });
+    await expectCode(app.query(`INSERT INTO "ProcessingRun" (customer_id, kind) VALUES ($1, 'report')`, [sample.customer]), "55000");
+  }, 60_000);
+
+  it("a run whose day 16 passes between the worker's last check and its write stores no export", async () => {
+    const sample = await auditedSample();
+    expect(await enqueueReport(sqlOf(app), { customerId: sample.customer, actor: "Ada" })).toEqual({ ok: true });
+    const claimed = await claimNext(worker, 900);
+    if (claimed === null || claimed.kind !== "report") throw new Error("no report run");
+    let puts = 0;
+    const outcome = await runReport({
+      pool: worker,
+      claimed,
+      download: async () => sample.file.bytes,
+      // The files are being stored when day 16 passes: the export insert, on the database's clock, refuses.
+      put: async () => {
+        puts += 1;
+        if (puts === 1) await owner.query(`UPDATE "SampleSubmission" SET finalized_at = now() - interval '16 days 1 minute' WHERE id = $1`, [sample.submission]);
+      },
+    });
+    expect({ outcome, puts }).toEqual({ outcome: "finished", puts: 2 });
+    expect((await owner.query(`SELECT count(*)::int AS n FROM "ReportExport" WHERE customer_id = $1`, [sample.customer])).rows[0]).toEqual({ n: 0 });
+    const run = await owner.query<{ page_records: Record<string, unknown> }>(`SELECT page_records FROM "ProcessingRun" WHERE id = $1`, [claimed.id]);
+    expect(run.rows[0]?.page_records).toMatchObject({ failed: true, reason: SAMPLE_REPORT_CLOSED });
+  }, 60_000);
+
+  it("the export insert itself checks day 16 and the samples/reports/ key, and keeps customers' reports out of samples/", async () => {
+    const sample = await auditedSample();
+    const built = await buildSampleReport(sample);
+    expect(built.outcome).toBe("finished");
+    const row = (await owner.query<Record<string, unknown>>(`SELECT * FROM "ReportExport" WHERE customer_id = $1`, [sample.customer])).rows[0] ?? {};
+    const copy = async (patch: Record<string, unknown>) => {
+      const next: Record<string, unknown> = { ...row, report_number: `TMR-T-${randomUUID().slice(0, 6)}`, sequence: Number(row.sequence) + 50, ...patch };
+      const columns = Object.keys(next);
+      return owner.query(
+        `INSERT INTO "ReportExport" (${columns.map((column) => `"${column}"`).join(", ")}) VALUES (${columns.map((_, i) => `$${i + 1}`).join(", ")})`,
+        columns.map((column) => (column === "not_audited" ? JSON.stringify(next[column]) : next[column])),
+      );
+    };
+    // A prospect's export under reports/, or under another export's name, is refused.
+    const id = randomUUID();
+    await expectCode(copy({ id, pdf_key: `reports/${sample.customer}/${id}.pdf`, csv_key: `reports/${sample.customer}/${id}.csv` }), "42501");
+    await expectCode(copy({ id, pdf_key: `samples/reports/${sample.customer}/${randomUUID()}.pdf`, csv_key: `samples/reports/${sample.customer}/${id}.csv` }), "42501");
+    // After day 16 even a correct key is refused.
+    await owner.query(`UPDATE "SampleSubmission" SET finalized_at = now() - interval '17 days' WHERE id = $1`, [sample.submission]);
+    await expectCode(copy({ id, pdf_key: `samples/reports/${sample.customer}/${id}.pdf`, csv_key: `samples/reports/${sample.customer}/${id}.csv` }), "55000");
+    // A customer's report is never stored under samples/.
+    const real = await owner.query<{ id: string }>(`INSERT INTO "Customer" (config_id, display_name) VALUES ('harbor_home', 'Harbor') RETURNING id`);
+    const realId = real.rows[0]?.id ?? "";
+    await expectCode(copy({ id, customer_id: realId, pdf_key: `samples/reports/${realId}/${id}.pdf`, csv_key: `samples/reports/${realId}/${id}.csv` }), "42501");
+  }, 60_000);
+
+  it("a private link opens only its own prospect's report, by token hash alone, until it is replaced or revoked", async () => {
+    const sample = await auditedSample();
+    expect(await makeLink(sample)).toEqual({ ok: false, message: "Build the sample report first." });
+    await buildSampleReport(sample);
+    const exportId = (await owner.query<{ id: string }>(`SELECT id FROM "ReportExport" WHERE customer_id = $1`, [sample.customer])).rows[0]?.id ?? "";
+
+    // Staff must name the requester's own address.
+    expect(await makeLink(sample, "someone@else.com")).toEqual({ ok: false, message: "The requester's email is not the one this page showed. Reload the page." });
+    const first = await makeLink(sample);
+    if (!first.ok) throw new Error(first.message);
+    expect(first.url).toMatch(/^https:\/\/portal\.example\.com\/sample-report#[A-Za-z0-9_-]{43}$/);
+    const token = tokenOf(first.url);
+    // Only the sha256 is stored: the token appears in no column of any row.
+    const stored = await owner.query<Record<string, unknown>>(`SELECT * FROM "SampleReportLink"`);
+    expect(stored.rows).toHaveLength(1);
+    expect(JSON.stringify(stored.rows)).not.toContain(token);
+    expect(stored.rows[0]?.token_hash).toEqual(hashOf(token));
+    const events = await owner.query(`SELECT payload FROM "AuditEvent" WHERE customer_id = $1`, [sample.customer]);
+    expect(JSON.stringify(events.rows)).not.toContain(token);
+
+    const opened = await portalOpen(hashOf(token));
+    expect(opened).toEqual({
+      outcome: "opened",
+      key: `samples/reports/${sample.customer}/${exportId}.pdf`,
+      company: "Acme Imports, Inc.",
+      report_number: expect.stringMatching(/^TMR-/),
+    });
+    expect(await portalOpen(hashOf(`${token.slice(0, 42)}x`))).toEqual({ outcome: "refused" });
+    expect(await portalOpen(Buffer.alloc(5))).toEqual({ outcome: "refused" });
+
+    // Mark sent is set once. A new link replaces the old one.
+    const share = await readSampleDetail(sqlOf(app), sample.submission);
+    const linkId = share?.report?.links[0]?.id ?? "";
+    expect(share?.report?.links[0]).toMatchObject({ opens: 1, live: true, sentAt: null });
+    // The requester's email is checked when the link is made but never copied: not in the link, not in its audit events.
+    expect(share?.report?.links[0]).not.toHaveProperty("recipient");
+    expect(await updateSampleReportLink(sqlOf(app), { linkId, step: "sent", reviewerSub: REVIEWER, actor: "Ada" })).toEqual({ ok: true, customerId: null });
+    const sentAt = (await owner.query(`SELECT sent_at FROM "SampleReportLink" WHERE id = $1`, [linkId])).rows[0];
+    expect(await updateSampleReportLink(sqlOf(app), { linkId, step: "sent", reviewerSub: REVIEWER, actor: "Bob" })).toEqual({ ok: true, customerId: null });
+    expect((await owner.query(`SELECT sent_at FROM "SampleReportLink" WHERE id = $1`, [linkId])).rows[0]).toEqual(sentAt);
+    const second = await makeLink(sample);
+    if (!second.ok) throw new Error(second.message);
+    expect(await portalOpen(hashOf(token))).toEqual({ outcome: "refused" });
+    expect(await portalOpen(hashOf(tokenOf(second.url)))).toMatchObject({ outcome: "opened" });
+    expect((await readSampleDetail(sqlOf(app), sample.submission))?.report?.links.map((link) => [link.live, link.revokeReason])).toEqual([
+      [true, null],
+      [false, "replaced"],
+    ]);
+
+    // Revoke is immediate and final.
+    const secondId = (await owner.query<{ id: string }>(`SELECT id FROM "SampleReportLink" WHERE revoked_at IS NULL`)).rows[0]?.id ?? "";
+    expect(await updateSampleReportLink(sqlOf(app), { linkId: secondId, step: "revoke", reviewerSub: REVIEWER, actor: "Ada" })).toEqual({ ok: true, customerId: null });
+    expect(await portalOpen(hashOf(tokenOf(second.url)))).toEqual({ outcome: "refused" });
+    expect(await updateSampleReportLink(sqlOf(app), { linkId: secondId, step: "sent", reviewerSub: REVIEWER, actor: "Ada" })).toEqual({
+      ok: false,
+      message: "This link no longer opens. Make a new one.",
+    });
+
+    // Rows change only in those two ways, and none is deleted. Neither app role reads the tables.
+    await expectCode(owner.query(`UPDATE "SampleReportLink" SET created_by_name = 'Bob' WHERE id = $1`, [linkId]), "42501");
+    const copies = await owner.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM (
+         SELECT to_jsonb(l)::text AS t FROM "SampleReportLink" l
+         UNION ALL SELECT to_jsonb(a)::text FROM "AuditEvent" a WHERE a.action LIKE 'sample_report_link%'
+       ) x WHERE t ILIKE '%dana@acme-imports.com%'`,
+    );
+    expect(copies.rows[0]).toEqual({ n: 0 });
+    await expectCode(owner.query(`UPDATE "SampleReportLink" SET revoked_at = now() WHERE id = $1`, [linkId]), "42501");
+    await expectCode(owner.query(`DELETE FROM "SampleReportLink" WHERE id = $1`, [linkId]), "42501");
+    await expectCode(owner.query(`DELETE FROM "SampleReportOpen"`), "42501");
+    await expectCode(app.query(`SELECT * FROM "SampleReportLink"`), "42501");
+    await expectCode(app.query(`SELECT * FROM "SampleReportOpen"`), "42501");
+    await expectCode(app.query(`SELECT portal_sample_report_open($1::bytea, $2)`, [hashOf(token), "a".repeat(64)]), "42501");
+  }, 60_000);
+
+  it("a link stops at its expiry on the wall clock, at day 29 and at day 30, and never opens another prospect's report", async () => {
+    const sample = await auditedSample();
+    await buildSampleReport(sample);
+    const made = await makeLink(sample);
+    if (!made.ok) throw new Error(made.message);
+    const token = tokenOf(made.url);
+    const link = (await owner.query<{ expires_at: Date }>(`SELECT expires_at FROM "SampleReportLink"`)).rows[0];
+    const exported = (await owner.query<{ created_at: Date }>(`SELECT created_at FROM "ReportExport" WHERE customer_id = $1`, [sample.customer])).rows[0];
+    // Built today: the report's 13 days come first, and the link's expiry is exactly that.
+    expect(link?.expires_at.getTime()).toBe((exported?.created_at.getTime() ?? 0) + 13 * 86_400_000);
+
+    // A second prospect with its own report and link: each token opens only its own report.
+    const other = await auditedSample();
+    await buildSampleReport(other);
+    const otherLink = await createSampleReportLink(sqlOf(app), {
+      submissionId: other.submission,
+      reviewerSub: REVIEWER,
+      actor: "Ada",
+      recipient: "dana@acme-imports.com",
+      origin: ORIGIN,
+    });
+    if (!otherLink.ok) throw new Error(otherLink.message);
+    expect(String((await portalOpen(hashOf(token))).key)).toContain(`/${sample.customer}/`);
+    expect(String((await portalOpen(hashOf(tokenOf(otherLink.url)))).key)).toContain(`/${other.customer}/`);
+
+    // Day 29 after receipt: refused, though the stored expiry is later. The expiry is computed again on each request.
+    await owner.query(`UPDATE "SampleSubmission" SET finalized_at = now() - interval '29 days 1 minute' WHERE id = $1`, [sample.submission]);
+    expect(await portalOpen(hashOf(token))).toEqual({ outcome: "refused" });
+    // Day 30: the prospect has expired. Refused, and staff cannot make a link or see the report.
+    await expireSubmission(sample.submission);
+    expect(await portalOpen(hashOf(token))).toEqual({ outcome: "refused" });
+    expect(await makeLink(sample)).toEqual({ ok: false, message: "This sample audit has expired. Its files and data are no longer used." });
+    expect((await readSampleDetail(sqlOf(app), sample.submission))?.report).toBeNull();
+    // The other prospect is untouched.
+    expect(await portalOpen(hashOf(tokenOf(otherLink.url)))).toMatchObject({ outcome: "opened" });
+  }, 90_000);
+
+  it("rate limits by IP hash: 10 refused attempts an hour, 60 opens an hour, and 100 opens a day per link", async () => {
+    const sample = await auditedSample();
+    await buildSampleReport(sample);
+    const made = await makeLink(sample);
+    if (!made.ok) throw new Error(made.message);
+    const good = hashOf(tokenOf(made.url));
+    const guesser = "b".repeat(64);
+    for (let attempt = 0; attempt < 10; attempt += 1) expect(await portalOpen(hashOf(`guess-${attempt}`), guesser)).toEqual({ outcome: "refused" });
+    // The 11th attempt from that IP is limited, even with the right token. Another IP is not.
+    expect(await portalOpen(good, guesser)).toEqual({ outcome: "limited" });
+    expect(await portalOpen(good, "c".repeat(64))).toMatchObject({ outcome: "opened" });
+    // An hour later the guesser may try again.
+    await owner.query(`ALTER TABLE "SampleReportOpen" DISABLE TRIGGER sample_report_open_guard`);
+    await owner.query(`UPDATE "SampleReportOpen" SET at = at - interval '61 minutes' WHERE ip_hash = $1`, [guesser]);
+    await owner.query(`ALTER TABLE "SampleReportOpen" ENABLE TRIGGER sample_report_open_guard`);
+    expect(await portalOpen(good, guesser)).toMatchObject({ outcome: "opened" });
+
+    // 60 opens an hour per IP.
+    const linkId = (await owner.query<{ id: string }>(`SELECT id FROM "SampleReportLink"`)).rows[0]?.id ?? "";
+    const busy = "d".repeat(64);
+    await owner.query(`INSERT INTO "SampleReportOpen" (link_id, customer_id, ip_hash, outcome) SELECT $1, (SELECT customer_id FROM "SampleReportLink" WHERE id = $1), $2, 'opened' FROM generate_series(1, 60)`, [linkId, busy]);
+    expect(await portalOpen(good, busy)).toEqual({ outcome: "limited" });
+    // 100 opens a day per link, from any IPs (62 so far plus these 38).
+    await owner.query(
+      `INSERT INTO "SampleReportOpen" (link_id, customer_id, ip_hash, outcome) SELECT $1, (SELECT customer_id FROM "SampleReportLink" WHERE id = $1), lpad(to_hex(g), 64, '0'), 'opened' FROM generate_series(1, 38) g`,
+      [linkId],
+    );
+    expect(await portalOpen(good, "e".repeat(64))).toEqual({ outcome: "limited" });
+    expect((await readSampleDetail(sqlOf(app), sample.submission))?.report?.links[0]?.opens).toBe(100);
+    await expectCode(portalOpen(good, "not-a-hash"), "22023");
+  }, 60_000);
 });
 
 /** What the worker's read step hands to finishRun for a synthetic fixture: the same shape as a model read. */
@@ -1221,6 +1556,23 @@ function sqlOf(client: Client) {
       return { rows: result.rows as T[] };
     },
   };
+}
+
+async function pdfText(bytes: Uint8Array): Promise<string> {
+  const pdfjs = (await import("pdfjs-dist/legacy/build/pdf.mjs")) as unknown as {
+    getDocument: (input: { data: Uint8Array; verbosity?: number }) => {
+      promise: Promise<{ numPages: number; getPage: (page: number) => Promise<{ getTextContent: () => Promise<{ items: unknown[] }> }> }>;
+    };
+  };
+  const doc = await pdfjs.getDocument({ data: bytes.slice(), verbosity: 0 }).promise;
+  let text = "";
+  for (let pageNumber = 1; pageNumber <= doc.numPages; pageNumber += 1) {
+    const content = await (await doc.getPage(pageNumber)).getTextContent();
+    for (const item of content.items) {
+      if (typeof item === "object" && item !== null && "str" in item && typeof item.str === "string") text += `${item.str} `;
+    }
+  }
+  return text;
 }
 
 async function expectCode(run: Promise<unknown>, code: string): Promise<void> {

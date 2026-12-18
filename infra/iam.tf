@@ -73,6 +73,14 @@ data "aws_iam_policy_document" "web" {
     actions   = ["s3:GetObject"]
     resources = ["${local.bucket_arn}/reports/*"]
   }
+
+  # Sample audit reports (E3b): staff download a prospect's report. Read only.
+  statement {
+    sid       = "ReadSampleReports"
+    effect    = "Allow"
+    actions   = ["s3:GetObject"]
+    resources = ["${local.bucket_arn}/samples/reports/*"]
+  }
 }
 
 # No login profile, so this user cannot open the console.
@@ -97,6 +105,15 @@ data "aws_iam_policy_document" "portal" {
     effect    = "Allow"
     actions   = ["s3:GetObject"]
     resources = ["${local.bucket_arn}/reports/*"]
+  }
+
+  # The private sample report link (E3b) streams one prospect report. Which one is decided by
+  # portal_sample_report_open, not by this policy. Read only.
+  statement {
+    sid       = "ReadSampleReports"
+    effect    = "Allow"
+    actions   = ["s3:GetObject"]
+    resources = ["${local.bucket_arn}/samples/reports/*"]
   }
 
   statement {
@@ -218,9 +235,10 @@ data "aws_iam_policy_document" "worker" {
     resources = ["${local.bucket_arn}/samples/kept/*"]
   }
 
-  # Sample data purge: at day 30 the worker lists every version under samples/kept/<submission>/, deletes each
-  # one permanently, and lists again to prove the prefix is empty, before the database rows go. Only
-  # samples/kept/: never documents/ or reports/, where customer files live.
+  # Sample data purge: at day 30 the worker lists every version under samples/kept/<submission>/ and, for a
+  # prospect, samples/reports/<prospect>/ (E3b-1a), deletes each one permanently, and lists again to prove the
+  # prefix is empty, before the database rows go. Only those two: never documents/ or reports/, where customer
+  # files live.
   statement {
     sid       = "ListKeptSampleVersions"
     effect    = "Allow"
@@ -230,7 +248,7 @@ data "aws_iam_policy_document" "worker" {
     condition {
       test     = "StringLike"
       variable = "s3:prefix"
-      values   = ["samples/kept/*"]
+      values   = ["samples/kept/*", "samples/reports/*"]
     }
   }
 
@@ -238,7 +256,7 @@ data "aws_iam_policy_document" "worker" {
     sid       = "DeleteKeptSampleVersions"
     effect    = "Allow"
     actions   = ["s3:DeleteObjectVersion"]
-    resources = ["${local.bucket_arn}/samples/kept/*"]
+    resources = ["${local.bucket_arn}/samples/kept/*", "${local.bucket_arn}/samples/reports/*"]
   }
 
   # Portal uploads: the worker downloads the upload (GetObject), checks it again, and writes the exact
@@ -272,6 +290,15 @@ data "aws_iam_policy_document" "worker" {
     actions = ["s3:GetObject", "s3:PutObject"]
 
     resources = ["${local.bucket_arn}/reports/*"]
+  }
+
+  # Sample audit reports (E3b): a prospect's PDF and CSV go under samples/reports/ (AES256, deleted by lifecycle).
+  statement {
+    sid     = "ReadAndWriteSampleReports"
+    effect  = "Allow"
+    actions = ["s3:GetObject", "s3:PutObject"]
+
+    resources = ["${local.bucket_arn}/samples/reports/*"]
   }
 
   statement {

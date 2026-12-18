@@ -12,6 +12,7 @@ import {
   type SampleStage,
 } from "../../../samples";
 import { SampleDecisionForm } from "./sample-decision-form";
+import { SampleReportPanel } from "./sample-report-share";
 import styles from "./samples.module.css";
 
 const TONES: Record<SampleStage, PillTone> = {
@@ -202,6 +203,17 @@ export function SampleDetailView({ detail, now = new Date() }: { detail: SampleD
               </>
             )}
           </Panel>
+          {detail.report === null || detail.customerId === null || detail.email === null || detail.stage !== "processing" ? null : (
+            <Panel title="Sample report" side={detail.report.latest === null ? "Not built" : detail.report.latest.number}>
+              <SampleReportPanel
+                submissionId={detail.id}
+                customerId={detail.customerId}
+                email={detail.email}
+                exportBy={detail.deadlines?.exportBy ?? null}
+                share={detail.report}
+              />
+            </Panel>
+          )}
         </div>
       </div>
     </>
