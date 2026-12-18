@@ -161,6 +161,10 @@ export async function intakeSampleFile(deps: {
   }
   if (claimed.byteSize > deps.limits.maxBytes) return reject(pool, claimed, "too_large");
 
+  // Day 30 may have passed since the claim. Check again on the wall clock right before the read, so an
+  // expired sample's file is never fetched, not only never written.
+  if (!(await stillActive(pool, claimed.customerId))) return "idle";
+
   let bytes: Uint8Array | null;
   try {
     bytes = await deps.objects.getVersion(claimed.storageKey, claimed.keptVersion);
@@ -176,6 +180,14 @@ export async function intakeSampleFile(deps: {
 
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   return idleWhenExpired(() => saveAccepted(pool, claimed, sha256), "idle");
+}
+
+/** True only while the prospect is active. sample_prospect_state reads clock_timestamp(), not the transaction start. */
+async function stillActive(pool: Pool, customerId: string): Promise<boolean> {
+  const result = await pool.query<{ active: boolean | null }>(`SELECT sample_prospect_state($1::uuid) = 'active' AS active`, [
+    customerId,
+  ]);
+  return result.rows[0]?.active === true;
 }
 
 /** The Document (same key, same version), its extract run and the upload_received event, in one transaction. */

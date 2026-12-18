@@ -104,7 +104,8 @@ export function SampleDetailView({ detail, now = new Date() }: { detail: SampleD
   if (detail.stage === "waiting") facts.push(["Age", ageLabel(detail.receivedAt, now)]);
   if (detail.deadlines !== null) {
     facts.push(["Process by", `${formatSavedAt(detail.deadlines.processBy)}`]);
-    facts.push(["Files deleted", `${formatSavedAt(detail.deadlines.expiresAt)}`]);
+    // Deletion is the bucket lifecycle and the E3b purge; nothing here verifies it happened, so it is a schedule.
+    facts.push(["Scheduled deletion", `${formatSavedAt(detail.deadlines.expiresAt)}`]);
   }
   const canProcess =
     detail.filesPassed > 0 && detail.deadlines !== null && new Date(detail.deadlines.processBy).getTime() > now.getTime();
@@ -131,12 +132,12 @@ export function SampleDetailView({ detail, now = new Date() }: { detail: SampleD
               {detail.files.map((file) => (
                 <li key={file.id}>
                   {file.position}. {file.fileName}
-                  <span className={styles.sub}>{fileStatus(file)}</span>
+                  <span className={styles.sub}>{fileStatus(file, detail.stage)}</span>
                 </li>
               ))}
             </ul>
           </Panel>
-          <Panel title="Earlier requests" side={matchCount(detail)}>
+          <Panel title="Related requests" side={matchCount(detail)}>
             <Matches detail={detail} />
           </Panel>
         </div>
@@ -160,7 +161,7 @@ export function SampleDetailView({ detail, now = new Date() }: { detail: SampleD
             ) : (
               <>
                 <p className={styles.note}>
-                  {detail.decision.decision === "accepted" ? "Accepted and processed" : `Declined: ${reasonLabel(detail.decision.reason)}`} by{" "}
+                  {detail.decision.decision === "accepted" ? "Accepted for processing" : `Declined: ${reasonLabel(detail.decision.reason)}`} by{" "}
                   {detail.decision.by}, {formatSavedAt(detail.decision.at)}.
                 </p>
                 {detail.decision.note === null ? null : <p className={styles.note}>Note: {detail.decision.note}</p>}
@@ -207,7 +208,7 @@ function Matches({ detail }: { detail: SampleDetail }) {
       {matches.personalEmail ? (
         <p className={styles.warn}>Sent from a personal email address, so the email domain was not compared.</p>
       ) : null}
-      {lines.length === 0 ? <p className={styles.note}>No earlier request or customer matches.</p> : <ul className={styles.list}>{lines}</ul>}
+      {lines.length === 0 ? <p className={styles.note}>No related request or customer matches.</p> : <ul className={styles.list}>{lines}</ul>}
     </>
   );
 }
@@ -232,10 +233,11 @@ const REFUSALS: Record<string, string> = {
   failed: "could not be read",
 };
 
-function fileStatus(file: SampleDetail["files"][number]): string {
+function fileStatus(file: SampleDetail["files"][number], stage: SampleDetail["stage"]): string {
   if (file.check === "rejected") return `Refused at upload: ${REFUSALS[file.checkReason ?? ""] ?? "refused"}`;
   if (file.read === null) return "Passed the upload check";
-  if (file.read === "queued") return "Waiting to be read";
+  // An expired sample's queued file is never read now (the worker and the database both refuse it).
+  if (file.read === "queued") return stage === "expired" ? "Not read: the sample expired" : "Waiting to be read";
   if (file.read === "accepted") return "Read into review";
   return `Not read: ${REFUSALS[file.readReason ?? ""] ?? "refused"}`;
 }

@@ -280,7 +280,7 @@ describe("sample audit pages", () => {
     ...patch,
   });
 
-  it("shows the repeat warning with what became of the earlier request, and both decisions", () => {
+  it("shows the repeat warning with what became of the related request, and both decisions", () => {
     const html = renderToStaticMarkup(createElement(SampleDetailView, { detail: detail({}), now }));
     expect(html).toContain("ACME Imports LLC");
     expect(html).toContain("never finished sending");
@@ -288,6 +288,12 @@ describe("sample audit pages", () => {
     expect(html).toContain("Accept &amp; process");
     expect(html).toContain("Decline");
     expect(html).toContain("Refused at upload: not a PDF");
+    // Matches may be older or newer than this request, so the panel says "related", not "earlier".
+    expect(html).toContain("Related requests");
+    expect(html).not.toContain("Earlier requests");
+    // Deletion is scheduled by the bucket lifecycle and the purge, never verified here.
+    expect(html).toContain("Scheduled deletion");
+    expect(html).not.toContain("Files deleted");
     // A match is a warning only: the button is not disabled by it.
     expect(html).not.toMatch(/<button[^>]*disabled[^>]*>Accept/);
     // Both forms send back the hash of the warnings this page showed.
@@ -308,24 +314,30 @@ describe("sample audit pages", () => {
         now,
       }),
     );
-    expect(decided).toContain("Accepted and processed by Ada");
+    // Its files may still be queued, so the decision says what was decided, not that processing finished.
+    expect(decided).toContain("Accepted for processing by Ada");
+    expect(decided).not.toContain("Accepted and processed");
     expect(decided).toContain("Looks real.");
     expect(decided).toContain(`href="/customers/${CUSTOMER}"`);
     expect(decided).not.toContain("Accept &amp; process");
   });
 
-  it("has no link to the prospect once the sample has expired", () => {
+  it("has no link to the prospect once the sample has expired, and no queued file waits to be read", () => {
     const expired = renderToStaticMarkup(
       createElement(SampleDetailView, {
         detail: detail({
           stage: "expired",
           customerId: CUSTOMER,
+          files: [{ id: "f1", position: 1, fileName: "SL-1.pdf", byteSize: 1000, check: "passed", checkReason: null, read: "queued", readReason: null }],
           decision: { decision: "accepted", reason: null, note: null, by: "Ada", at: "2026-11-01T15:00:00Z" },
         }),
         now,
       }),
     );
     expect(expired).toContain("Expired. Its invoices and findings are no longer shown.");
+    // A file still queued at day 30 is never read now.
+    expect(expired).toContain("Not read: the sample expired");
+    expect(expired).not.toContain("Waiting to be read");
     expect(expired).not.toContain("Open the prospect");
     expect(expired).not.toContain(`/customers/${CUSTOMER}`);
   });

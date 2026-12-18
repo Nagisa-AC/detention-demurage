@@ -776,14 +776,19 @@ describe("sample audit processing database (E3a)", () => {
 
     it("accept", async () => {
       const w = await claimedThenExpired();
-      expect(await intakeSampleFile({ pool: worker, claimed: w.claimed, objects: bucket(w.seeded).objects, limits })).toBe("idle");
+      const b = bucket(w.seeded);
+      expect(await intakeSampleFile({ pool: worker, claimed: w.claimed, objects: b.objects, limits })).toBe("idle");
+      // The file is not even fetched: expiry is checked again right before the S3 read.
+      expect(b.reads).toEqual([]);
       expect(await w.snapshot()).toEqual(w.before);
       expect(w.before.intake).toMatchObject([{ state: "queued", document_id: null }]);
     });
 
     it("reject", async () => {
       const w = await claimedThenExpired([new TextEncoder().encode("not a pdf at all")]);
-      expect(await intakeSampleFile({ pool: worker, claimed: w.claimed, objects: bucket(w.seeded).objects, limits })).toBe("idle");
+      const b = bucket(w.seeded);
+      expect(await intakeSampleFile({ pool: worker, claimed: w.claimed, objects: b.objects, limits })).toBe("idle");
+      expect(b.reads).toEqual([]);
       expect(await w.snapshot()).toEqual(w.before);
       // The same file before day 30 is recorded as rejected, so the idle above is the expiry and nothing else.
       const live = await seedSubmission({ company: "Live Co", email: "a@live-co.com", files: [new TextEncoder().encode("not a pdf at all")] });
@@ -793,12 +798,15 @@ describe("sample audit processing database (E3a)", () => {
 
     it("retry", async () => {
       const w = await claimedThenExpired();
+      let calls = 0;
       const failing: SampleObjects = {
         getVersion: async () => {
+          calls += 1;
           throw new Error("503 SlowDown");
         },
       };
       expect(await intakeSampleFile({ pool: worker, claimed: w.claimed, objects: failing, limits })).toBe("idle");
+      expect(calls).toBe(0);
       // The lease is not released either: the row is exactly as the claim left it.
       expect(await w.snapshot()).toEqual(w.before);
       expect(w.before.intake[0]?.lease_token).toBe(w.claimed.leaseToken);
@@ -806,12 +814,15 @@ describe("sample audit processing database (E3a)", () => {
 
     it("the last attempt's refusal", async () => {
       const w = await claimedThenExpired();
+      let calls = 0;
       const failing: SampleObjects = {
         getVersion: async () => {
+          calls += 1;
           throw new Error("503 SlowDown");
         },
       };
       expect(await intakeSampleFile({ pool: worker, claimed: { ...w.claimed, attempts: 3 }, objects: failing, limits })).toBe("idle");
+      expect(calls).toBe(0);
       expect(await w.snapshot()).toEqual(w.before);
     });
 
@@ -840,6 +851,145 @@ describe("sample audit processing database (E3a)", () => {
       await owner.query(`SET session_replication_role = DEFAULT`);
       expect(await recoverStuckSamples(worker, 300)).toBe(1);
     });
+  });
+
+  describe("day 30 is read on the wall clock, not the transaction's start time", () => {
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+    /** An accepted sample whose day 30 arrives `ms` from now. */
+    async function expiringIn(ms: number) {
+      const seeded = await seedSubmission();
+      const customer = await acceptAndProcess(seeded.id);
+      await owner.query(
+        `UPDATE "SampleSubmission" SET finalized_at = clock_timestamp() - interval '30 days' + make_interval(secs => $2::double precision) WHERE id = $1`,
+        [seeded.id, ms / 1000],
+      );
+      return { seeded, customer };
+    }
+
+    it("a claim made before day 30 and read after it makes zero S3 reads, with no data changed in between", async () => {
+      const { seeded } = await expiringIn(1500);
+      const claimed = await claimSampleFile(worker, 300);
+      if (claimed === null) throw new Error("no claim");
+      await sleep(2000);
+      const b = bucket(seeded);
+      expect(await intakeSampleFile({ pool: worker, claimed, objects: b.objects, limits: realPdfLimits({}) })).toBe("idle");
+      expect(b.reads).toEqual([]);
+      expect((await owner.query(`SELECT state, lease_token FROM "SampleIntake" WHERE submission_id = $1`, [seeded.id])).rows).toEqual([
+        { state: "queued", lease_token: claimed.leaseToken },
+      ]);
+    }, 15_000);
+
+    it("a transaction that began before day 30 cannot write after it", async () => {
+      const { seeded, customer } = await expiringIn(1500);
+      const tx = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
+      await tx.connect();
+      try {
+        await tx.query("BEGIN");
+        // Before day 30 a write in this transaction passes the guards.
+        await tx.query(`UPDATE "SampleIntake" SET leased_at = NULL WHERE submission_id = $1`, [seeded.id]);
+        await sleep(2000);
+        // now() is still the transaction's start, before day 30; the guards read the wall clock.
+        expect((await tx.query<{ before: boolean }>(`SELECT now() < $1::timestamptz AS before`, [
+          (await owner.query<{ at: Date }>(`SELECT finalized_at + interval '30 days' AS at FROM "SampleSubmission" WHERE id = $1`, [seeded.id])).rows[0]?.at,
+        ])).rows[0]).toEqual({ before: true });
+        await tx.query("SAVEPOINT intake");
+        await expectCode(tx.query(`UPDATE "SampleIntake" SET lease_token = NULL WHERE submission_id = $1`, [seeded.id]), "55000");
+        await tx.query("ROLLBACK TO SAVEPOINT intake");
+        await expectCode(
+          tx.query(`INSERT INTO "Document" (customer_id, sha256, byte_size, storage_key, storage_version) VALUES ($1, $2, 1, $3, $4)`, [
+            customer,
+            "b".repeat(64),
+            seeded.files[0]?.key,
+            seeded.files[0]?.version,
+          ]),
+          "55000",
+        );
+      } finally {
+        await tx.query("ROLLBACK").catch(() => undefined);
+        await tx.end();
+      }
+    }, 15_000);
+
+    it("a write that waits on the prospect's lock across day 30 is refused once it gets the lock", async () => {
+      const { seeded, customer } = await expiringIn(1500);
+      const holder = new Client({ connectionString: ownerUrl });
+      await holder.connect();
+      try {
+        await holder.query("BEGIN");
+        await holder.query(`SELECT 1 FROM "Customer" WHERE id = $1 FOR UPDATE`, [customer]);
+        // Both statements start before day 30 and block on the guard's FOR SHARE.
+        const intakeWrite = worker.query(`UPDATE "SampleIntake" SET leased_at = NULL WHERE submission_id = $1`, [seeded.id]);
+        const documentWrite = app.query(
+          `INSERT INTO "Document" (customer_id, sha256, byte_size, storage_key, storage_version) VALUES ($1, $2, 1, $3, $4)`,
+          [customer, "c".repeat(64), seeded.files[0]?.key, seeded.files[0]?.version],
+        );
+        const settled = Promise.allSettled([intakeWrite, documentWrite]);
+        await sleep(2000);
+        await holder.query("COMMIT");
+        const [intakeResult, documentResult] = await settled;
+        expect(intakeResult.status === "rejected" && (intakeResult.reason as { code?: string }).code).toBe("55000");
+        expect(documentResult.status === "rejected" && (documentResult.reason as { code?: string }).code).toBe("55000");
+      } finally {
+        await holder.query("ROLLBACK").catch(() => undefined);
+        await holder.end();
+      }
+      expect((await owner.query(`SELECT count(*)::int AS n FROM "Document" WHERE customer_id = $1`, [customer])).rows[0]).toEqual({ n: 0 });
+    }, 15_000);
+
+    it("Accept & process that waits on the request's lock across day 10 is refused", async () => {
+      const seeded = await seedSubmission();
+      await owner.query(
+        `UPDATE "SampleSubmission" SET finalized_at = clock_timestamp() - interval '10 days' + interval '1.5 seconds' WHERE id = $1`,
+        [seeded.id],
+      );
+      const seen = await seenNow(seeded.id);
+      const holder = new Client({ connectionString: ownerUrl });
+      await holder.connect();
+      try {
+        await holder.query("BEGIN");
+        await holder.query(`SELECT 1 FROM "SampleSubmission" WHERE id = $1 FOR UPDATE`, [seeded.id]);
+        const waiting = Promise.allSettled([accept(seeded.id, null, seen)]);
+        await sleep(2000);
+        await holder.query("COMMIT");
+        const [result] = await waiting;
+        expect(result.status === "rejected" && String(result.reason)).toContain("more than 10 days old");
+      } finally {
+        await holder.query("ROLLBACK").catch(() => undefined);
+        await holder.end();
+      }
+      expect((await owner.query(`SELECT count(*)::int AS n FROM "SampleDecision"`)).rows[0]).toEqual({ n: 0 });
+    }, 15_000);
+  });
+
+  it("a decision stores exactly the summary whose hash it checked, computed once", async () => {
+    await seedSubmission({ company: "ACME Imports LLC", email: "lee@acme-imports.com" });
+    const accepted = await seedSubmission({ company: "Acme Imports, Inc.", email: "dana@acme-imports.com" });
+    const declined = await seedSubmission({ company: "Acme Imports", email: "kim@acme-imports.com" });
+    const acceptSeen = await seenNow(accepted.id);
+    await accept(accepted.id, null, acceptSeen);
+    const declineSeen = await seenNow(declined.id);
+    await decline(declined.id, "repeat", null, declineSeen);
+    const stored = await owner.query<{ submission_id: string; hash: string; n: number }>(
+      `SELECT submission_id, encode(sha256(convert_to(matches::text, 'UTF8')), 'hex') AS hash,
+              jsonb_array_length(matches->'submissions') AS n
+       FROM "SampleDecision" WHERE submission_id IN ($1, $2)`,
+      [accepted.id, declined.id],
+    );
+    expect(Object.fromEntries(stored.rows.map((r) => [r.submission_id, r.hash]))).toEqual({ [accepted.id]: acceptSeen, [declined.id]: declineSeen });
+    expect(stored.rows.every((r) => r.n === 2)).toBe(true);
+    // Each decision function builds the summary once and uses that value for both the check and the row,
+    // so a change between two separate reads cannot split them.
+    const bodies = await owner.query<{ proname: string; src: string }>(
+      `SELECT proname, prosrc AS src FROM pg_proc WHERE proname IN ('staff_sample_process', 'staff_sample_decline')`,
+    );
+    expect(bodies.rows).toHaveLength(2);
+    for (const body of bodies.rows) {
+      expect(body.src.match(/sample_match_summary\(/g)?.length, body.proname).toBe(1);
+      expect(body.src, body.proname).not.toContain("staff_sample_matches_seen");
+      expect(body.src, body.proname).toContain("sample_summary_hash(v_summary)");
+      expect(body.src, body.proname).toMatch(/VALUES \([^;]*v_summary/);
+    }
   });
 
   it("a decision is refused when the warnings are no longer the ones the page showed, and stores the ones it did", async () => {

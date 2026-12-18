@@ -162,6 +162,8 @@ LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $fn$
+DECLARE
+  v_state text;
 BEGIN
   IF TG_OP = 'DELETE' THEN
     RAISE EXCEPTION 'SampleIntake rows cannot be deleted.' USING ERRCODE = '42501';
@@ -174,10 +176,11 @@ BEGIN
     RAISE EXCEPTION 'A finished sample intake cannot change.' USING ERRCODE = '42501';
   END IF;
   -- Nothing about an expired prospect changes, not even a refusal or a released lease. The Customer row is
-  -- locked first, like every other prospect write, so this cannot pass while day 30 arrives.
+  -- locked first, like every other prospect write, and the state is read after the lock on the wall clock
+  -- (sample_prospect_state uses clock_timestamp()), so a write that waited on a lock across day 30 is refused.
   PERFORM 1 FROM "Customer" WHERE id = OLD.customer_id FOR SHARE;
-  IF sample_prospect_state(OLD.customer_id) IS DISTINCT FROM 'active'
-     AND sample_prospect_state(OLD.customer_id) IS DISTINCT FROM 'converted' THEN
+  v_state := sample_prospect_state(OLD.customer_id);
+  IF v_state IS DISTINCT FROM 'active' AND v_state IS DISTINCT FROM 'converted' THEN
     RAISE EXCEPTION 'This sample audit has expired. Its files and data are no longer used.' USING ERRCODE = '55000';
   END IF;
   RETURN NEW;
@@ -209,9 +212,12 @@ GRANT SELECT, UPDATE ON TABLE "SampleIntake" TO dd_app;
 -- active | expired for a prospect; converted for a customer made from one (E3b); customer otherwise.
 -- Day 30 counts from when the submission was received (finalized_at), the same clock as the kept files'
 -- 30-day lifecycle. E3b adds 'converting'. Every check below reads this one function.
+-- Expiry is read on the wall clock (clock_timestamp()), not the transaction's start time (now()): a write
+-- whose transaction began before day 30, or that waited on a lock across it, is still refused once day 30
+-- has passed. That makes the function VOLATILE.
 CREATE FUNCTION sample_prospect_state(p_customer uuid) RETURNS text
 LANGUAGE sql
-STABLE
+VOLATILE
 SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $fn$
@@ -219,7 +225,7 @@ AS $fn$
     WHEN c.id IS NULL THEN NULL
     WHEN c.kind = 'customer' AND p.customer_id IS NOT NULL THEN 'converted'
     WHEN c.kind = 'customer' THEN 'customer'
-    WHEN (s.finalized_at + interval '30 days' > now()) IS TRUE THEN 'active'
+    WHEN (s.finalized_at + interval '30 days' > clock_timestamp()) IS TRUE THEN 'active'
     ELSE 'expired'
   END
   FROM (SELECT p_customer AS id) AS want
@@ -687,16 +693,25 @@ AS $fn$
   WHERE m.v IS NOT NULL
 $fn$;
 
+-- The hash of one summary value. Used both for what the page shows and for the decision's check.
+CREATE FUNCTION sample_summary_hash(p_summary jsonb) RETURNS text
+LANGUAGE sql
+IMMUTABLE
+SET search_path = pg_catalog, public
+AS $fn$
+  SELECT encode(sha256(convert_to(p_summary::text, 'UTF8')), 'hex')
+$fn$;
+
 -- A hash of that summary. The detail page shows the warnings with this value and sends it back with the
--- decision; Accept & process and Decline compute it again and refuse when it differs, so the stored summary
--- is the one staff actually had in front of them.
+-- decision; Accept & process and Decline compute the summary once, check its hash against this value and
+-- store that same summary, so the stored summary is the one staff actually had in front of them.
 CREATE FUNCTION staff_sample_matches_seen(p_submission uuid) RETURNS text
 LANGUAGE sql
 STABLE
 SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $fn$
-  SELECT encode(sha256(convert_to(sample_match_summary(p_submission)::text, 'UTF8')), 'hex')
+  SELECT sample_summary_hash(sample_match_summary(p_submission))
 $fn$;
 
 -- ---------------------------------------------------------------------------------------------------
@@ -738,7 +753,8 @@ BEGIN
   IF EXISTS (SELECT 1 FROM "SampleDecision" d WHERE d.submission_id = sub.id) THEN
     RAISE EXCEPTION 'This request already has a decision.' USING ERRCODE = '55000';
   END IF;
-  IF (sub.finalized_at + interval '10 days' > now()) IS NOT TRUE THEN
+  -- Wall clock, read after the row lock above, like the day-30 check.
+  IF (sub.finalized_at + interval '10 days' > clock_timestamp()) IS NOT TRUE THEN
     RAISE EXCEPTION 'This request is more than 10 days old. Its files are too close to deletion to process.' USING ERRCODE = '55000';
   END IF;
   SELECT count(*) INTO v_files FROM "SampleFile" f WHERE f.submission_id = sub.id AND f.state = 'passed';
@@ -746,10 +762,12 @@ BEGIN
     RAISE EXCEPTION 'This request has no file to read.' USING ERRCODE = '55000';
   END IF;
 
-  IF (p_seen = staff_sample_matches_seen(sub.id)) IS NOT TRUE THEN
+  -- The summary is computed once: its hash is checked against what the page showed, and that same value
+  -- is stored. Nothing can change between the check and the stored copy.
+  v_summary := sample_match_summary(sub.id);
+  IF (p_seen = sample_summary_hash(v_summary)) IS NOT TRUE THEN
     RAISE EXCEPTION 'The repeat warnings changed. Review them again.' USING ERRCODE = '55000';
   END IF;
-  v_summary := sample_match_summary(sub.id);
   INSERT INTO "SampleDecision" (submission_id, decision, note, matches, decided_by, decided_by_name)
   VALUES (sub.id, 'accepted', v_note, v_summary, btrim(p_sub), btrim(p_name));
 
@@ -808,6 +826,7 @@ AS $fn$
 DECLARE
   sub "SampleSubmission"%ROWTYPE;
   v_note text := NULLIF(btrim(coalesce(p_note, '')), '');
+  v_summary jsonb;
 BEGIN
   IF length(btrim(coalesce(p_sub, ''))) NOT BETWEEN 1 AND 200 OR length(btrim(coalesce(p_name, ''))) NOT BETWEEN 1 AND 200 THEN
     RAISE EXCEPTION 'Sign in again.' USING ERRCODE = '22023';
@@ -831,11 +850,13 @@ BEGIN
   IF EXISTS (SELECT 1 FROM "SampleDecision" d WHERE d.submission_id = sub.id) THEN
     RAISE EXCEPTION 'This request already has a decision.' USING ERRCODE = '55000';
   END IF;
-  IF (p_seen = staff_sample_matches_seen(sub.id)) IS NOT TRUE THEN
+  -- Computed once, checked and stored, as in staff_sample_process.
+  v_summary := sample_match_summary(sub.id);
+  IF (p_seen = sample_summary_hash(v_summary)) IS NOT TRUE THEN
     RAISE EXCEPTION 'The repeat warnings changed. Review them again.' USING ERRCODE = '55000';
   END IF;
   INSERT INTO "SampleDecision" (submission_id, decision, reason, note, matches, decided_by, decided_by_name)
-  VALUES (sub.id, 'declined', p_reason, v_note, sample_match_summary(sub.id), btrim(p_sub), btrim(p_name));
+  VALUES (sub.id, 'declined', p_reason, v_note, v_summary, btrim(p_sub), btrim(p_name));
 END
 $fn$;
 
@@ -875,6 +896,7 @@ REVOKE ALL ON FUNCTION sample_history_status(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION staff_sample_matches(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION sample_match_summary(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION staff_sample_matches_seen(uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION sample_summary_hash(jsonb) FROM PUBLIC;
 REVOKE ALL ON FUNCTION staff_sample_process(uuid, text, text, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION staff_sample_decline(uuid, text, text, text, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION sample_purge_deadline() FROM PUBLIC;
