@@ -68,13 +68,13 @@ describe("needs info for two invoices with one printed number", () => {
         ...row(otherId, "SYN-9", true, true),
         day0: {
           ...slice(true),
-          checks: [{ label: "Arithmetic", reason: "The line is high." }],
+          checks: [{ label: "Arithmetic", reason: "The line is high.", findingIds: ["f-arith"] }],
           amounts: ["40.00"],
           notes: [overlap],
         },
         day1: {
           ...slice(true),
-          checks: [{ label: "Arithmetic", reason: "The line is high." }],
+          checks: [{ label: "Arithmetic", reason: "The line is high.", findingIds: ["f-arith"] }],
           amounts: ["40.00"],
           notes: [overlap],
         },

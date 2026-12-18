@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { features, legalPages, sampleAuditHref, type Feature } from "../features";
 import { assertReleasable, releaseProblems, staffHosts } from "./config";
 import { availabilityProblems } from "./release";
@@ -110,19 +110,23 @@ describe("links", () => {
 });
 
 describe("release guard", () => {
+  // Both pages ship reviewed. Each test starts with them unreviewed so the guard stays tested.
+  beforeEach(() => {
+    for (const page of Object.values(legalPages)) page.reviewed = false;
+  });
   afterEach(() => {
     restoreFeatures();
-    for (const page of Object.values(legalPages)) page.reviewed = false;
+    for (const page of Object.values(legalPages)) page.reviewed = true;
   });
 
   it("fails a production build while a legal page is unreviewed, and only for that", () => {
     expect(() => assertReleasable(production)).toThrow(/Production build refused/);
     expect(releaseProblems(production)).toEqual([
-      'privacy (/privacy) is "Draft, pending attorney review".',
-      'theRules (/the-rules) is "Draft, pending attorney review".',
+      'privacy (/privacy) is "Last updated December 2026".',
+      'theRules (/the-rules) is "Last updated December 2026".',
     ]);
     legalPages.privacy.reviewed = true;
-    expect(releaseProblems(production)).toEqual(['theRules (/the-rules) is "Draft, pending attorney review".']);
+    expect(releaseProblems(production)).toEqual(['theRules (/the-rules) is "Last updated December 2026".']);
     legalPages.theRules.reviewed = true;
     expect(() => assertReleasable(production)).not.toThrow();
   });

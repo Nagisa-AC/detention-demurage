@@ -4,7 +4,7 @@ import { useState } from "react";
 import { CarrierLabel, Money, StatTile, StatTiles } from "ui";
 import { useKeptForm } from "../kept-form";
 import { deadlineState, newYorkDate } from "dd-core/time-limits";
-import { amountsDiffer, groupOf, limitLines, ruleLabel } from "../../../findings-view";
+import { amountsDiffer, groupOf, ruleLabel, windowLines, type CheckCell, type FindingLimitView } from "../../../findings-view";
 import { RECOVERED_NOTE, recoveredText, type RecoveredAmount } from "../../../recovered-view";
 import type { RecoveredState } from "../../../recovered-state";
 import { formatAmount, minusAmount } from "../../../review-format";
@@ -236,7 +236,9 @@ function FindingRow({
   const warn = disputeDiffers(view, other);
   const shown = disputeOf(view);
   const correct = shown !== null && row.billed !== null ? minusAmount(row.billed, shown) : null;
-  const href = view.findingId === null ? `/review/${row.invoiceId}` : `/customers/${customerId}/findings/${view.findingId}`;
+  const links = findingLinks(customerId, row.number, view.checks);
+  const limits = new Map((view.limits ?? []).map((limit) => [limit.findingId, limit]));
+  const linked = new Set(links.map((link) => link.findingId));
   const sub = [
     row.carrier,
     row.container,
@@ -250,7 +252,7 @@ function FindingRow({
   return (
     <tr>
       <td>
-        <a className="inv" href={href}>
+        <a className="inv" href={`/review/${row.invoiceId}`} aria-label={`Open invoice: ${row.number}`}>
           <span className="badge">{row.initials}</span>
           <span>
             <span className="n">
@@ -270,21 +272,20 @@ function FindingRow({
         {row.partyNote !== null ? <span className="check none">{row.partyNote}</span> : null}
         {view.checks.length === 0 && row.partyNote === null ? <span className="check none">No findings</span> : null}
         {view.checks.map((item) => (
-          <div key={item.label} className="check">
-            {item.label}
-            <div className="why">{item.reason}</div>
-          </div>
+          <CheckItem key={item.label} item={item} links={links} limits={limits} today={today} />
         ))}
         {view.notes.map((note) => (
           <div key={note} className="why">
             {note}
           </div>
         ))}
-        {(view.limits ?? []).map((limit) => (
-          <div key={limit.findingId} className="why">
-            {limitLines(limit, today).join(" · ")}
-          </div>
-        ))}
+        {(view.limits ?? [])
+          .filter((limit) => !linked.has(limit.findingId))
+          .map((limit) => (
+            <div key={limit.findingId} className="why window">
+              {windowLines(limit, today).join(" · ")}
+            </div>
+          ))}
       </td>
       <td className="r">
         {correct !== null && row.billed !== null ? (
@@ -326,20 +327,95 @@ function FindingRow({
       <td className={view.daysWarn ? "r days-warn" : "r"}>{row.days ?? "—"}</td>
       <td className={statusOf(row, view, warn) === "Passed every check" ? "none" : undefined}>{statusOf(row, view, warn)}</td>
       <td className="row-menu-cell">
-        <RowMenu customerId={customerId} row={row} />
+        <RowMenu customerId={customerId} row={row} links={links} />
       </td>
     </tr>
   );
 }
 
-/** The row's own actions, behind a menu so the row reads as I03: open the invoice, and the unpaid mark. */
-function RowMenu({ customerId, row }: { customerId: string; row: FindingsTableRow }) {
+/** One link per finding on the row, named by what it opens: "Open finding: Late invoice, SYN-1003". */
+export type FindingLink = { findingId: string; text: string; href: string; name: string };
+
+/**
+ * Each finding of each check gets its own link. A check with one finding is linked by its label; a check
+ * with several shows one link per finding, "Free time 1 of 2", in stored order.
+ */
+export function findingLinks(customerId: string, number: string, checks: readonly CheckCell[]): FindingLink[] {
+  return checks.flatMap((item) => {
+    const base = item.label.split(" · ")[0] ?? item.label;
+    const count = item.findingIds.length;
+    return item.findingIds.map((findingId, index) => {
+      const text = count === 1 ? item.label : `${base} ${index + 1} of ${count}`;
+      return { findingId, text, href: `/customers/${customerId}/findings/${findingId}`, name: `Open finding: ${text}, ${number}` };
+    });
+  });
+}
+
+/** A check in the Check column: its finding link or links, the reason, and each finding's dispute window as plain text. */
+function CheckItem({
+  item,
+  links,
+  limits,
+  today,
+}: {
+  item: CheckCell;
+  links: readonly FindingLink[];
+  limits: ReadonlyMap<string, FindingLimitView>;
+  today: string;
+}) {
+  const own = links.filter((link) => item.findingIds.includes(link.findingId));
+  const windowOf = (findingId: string): string | null => {
+    const limit = limits.get(findingId);
+    return limit === undefined ? null : windowLines(limit, today).join(" · ");
+  };
+  const only = own.length === 1 ? own[0] : undefined;
+  if (own.length <= 1) {
+    const window = only === undefined ? null : windowOf(only.findingId);
+    return (
+      <div className="check">
+        {only === undefined ? (
+          item.label
+        ) : (
+          <a className="check-link" href={only.href} aria-label={only.name}>
+            {only.text}
+          </a>
+        )}
+        <div className="why">{item.reason}</div>
+        {window === null ? null : <div className="why window">{window}</div>}
+      </div>
+    );
+  }
+  return (
+    <div className="check">
+      {own.map((link) => {
+        const window = windowOf(link.findingId);
+        return (
+          <div key={link.findingId} className="check-finding">
+            <a className="check-link" href={link.href} aria-label={link.name}>
+              {link.text}
+            </a>
+            {window === null ? null : <div className="why window">{window}</div>}
+          </div>
+        );
+      })}
+      <div className="why">{item.reason}</div>
+    </div>
+  );
+}
+
+/** The row's own actions, behind a menu so the row reads as I03: open a finding, open the invoice, and the unpaid mark. */
+function RowMenu({ customerId, row, links }: { customerId: string; row: FindingsTableRow; links: readonly FindingLink[] }) {
   return (
     <details className="row-menu">
       <summary aria-label={`More for ${row.number}`}>
         <span aria-hidden="true">⋯</span>
       </summary>
       <div className="row-menu-panel">
+        {links.map((link) => (
+          <a key={link.findingId} href={link.href} aria-label={link.name}>
+            Open finding: {link.text}
+          </a>
+        ))}
         <a href={`/review/${row.invoiceId}`}>Invoice</a>
         <UnpaidForm customerId={customerId} invoiceId={row.invoiceId} number={row.number} unpaid={row.unpaid === true} />
       </div>
@@ -512,23 +588,30 @@ function LimitGroups({
   return (
     <div className="limit-groups">
       {groups.map(([id, title]) => {
-        const items = rows.flatMap((row) =>
-          (slice(row, convention).limits ?? [])
+        const items = rows.flatMap((row) => {
+          const view = slice(row, convention);
+          const links = findingLinks(customerId, row.number, view.checks);
+          return (view.limits ?? [])
             .filter((limit) => groupOf(limit) === id)
-            .map((limit) => ({ row, limit })),
-        );
+            .map((limit) => ({ row, limit, link: links.find((item) => item.findingId === limit.findingId) }));
+        });
         return (
           <section key={id} aria-label={title}>
             <h2>{title}</h2>
             {items.length === 0 ? <p>None</p> : null}
             <ul>
-              {items.map(({ row, limit }) => {
+              {items.map(({ row, limit, link }) => {
                 const excluded = exclusionLabel(slice(row, convention));
                 return (
                   <li key={limit.findingId}>
-                    <a href={`/customers/${customerId}/findings/${limit.findingId}`}>{row.number}</a>
+                    <a
+                      href={`/customers/${customerId}/findings/${limit.findingId}`}
+                      aria-label={link?.name ?? `Open finding: ${row.number}`}
+                    >
+                      {row.number}
+                    </a>
                     {" · "}
-                    {limitLines(limit, today).join(" · ")}
+                    {windowLines(limit, today).join(" · ")}
                     {excluded === null ? null : ` · ${excluded}`}
                   </li>
                 );

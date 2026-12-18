@@ -15,19 +15,19 @@ describe("finding display", () => {
     expect(ruleLabel("R2")).toBe("Late invoice");
     expect(ruleLabel("R9")).toBe("R9");
     expect(checkCells([finding({ rule: "R2", citations: ["46 CFR 541.7(a)"] })])).toEqual([
-      { label: "Late invoice", reason: "issued 2026-04-08" },
+      { label: "Late invoice", reason: "issued 2026-04-08", findingIds: ["finding"] },
     ]);
     expect(
       checkCells([
         finding({ id: "a", rule: "R1", citations: ["a", "b", "c", "d"], actual: "confirmed absent", expected: "Free time start" }),
       ]),
-    ).toEqual([{ label: "Missing info · 4", reason: "Free time start" }]);
+    ).toEqual([{ label: "Missing info · 4", reason: "Free time start", findingIds: ["a"] }]);
     expect(
       checkCells([
         finding({ id: "line", rule: "R4", actual: "printed 6 days, 1750.00 USD", amount: "250.00" }),
         finding({ id: "total", rule: "R4", actual: "3450.00 USD", amount: "250.00" }),
       ]),
-    ).toEqual([{ label: "Arithmetic · 2", reason: "printed 6 days, 1750.00 USD · 3450.00 USD" }]);
+    ).toEqual([{ label: "Arithmetic · 2", reason: "printed 6 days, 1750.00 USD · 3450.00 USD", findingIds: ["line", "total"] }]);
   });
 
   it("treats one stored amount as the invoice dispute and does not add findings together", () => {

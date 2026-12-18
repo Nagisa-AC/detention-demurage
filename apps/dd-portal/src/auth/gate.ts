@@ -14,10 +14,18 @@ export function isApiPath(pathname: string): boolean {
 }
 
 /**
- * The public sample audit: its page and its API. No sign-in, and the middleware does not read, refresh or
- * clear session cookies for these. Exact matches, plus the API prefix with its slash: /sample-audit-x,
- * /sample-audit/x and /api/sample-auditx still need a session.
+ * The public sample audit (its page and its API) and the tab icon. No sign-in, and the middleware does not
+ * read, refresh or clear session cookies for these. Exact matches, plus the sample API prefix with its slash:
+ * /sample-audit-x, /sample-audit/x, /api/sample-auditx and /icon.svg/x still need a session.
  */
 export function isPublicPath(pathname: string): boolean {
-  return pathname === "/sample-audit" || pathname === "/api/sample-audit" || pathname.startsWith("/api/sample-audit/");
+  return (
+    pathname === "/sample-audit" ||
+    pathname === "/api/sample-audit" ||
+    pathname.startsWith("/api/sample-audit/") ||
+    pathname === ICON_PATH
+  );
 }
+
+/** The tab icon, from app/icon.svg. Browsers fetch it signed out too, from the sign-in page. */
+export const ICON_PATH = "/icon.svg";

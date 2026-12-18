@@ -1,6 +1,6 @@
 "use server";
 
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { resolvePortalRequest } from "portal";
 import { hasPasskey, revokeRefreshToken, startEmailCode, submitEmailCode } from "../../auth/cognito";
@@ -36,7 +36,8 @@ export async function submitCode(formData: FormData): Promise<void> {
   }
   await writeSession(tokens);
   jar.set(CHALLENGE_COOKIE, "", sessionCookieOptions(0));
-  const passkeys = await hasPasskey(tokens.accessToken);
+  // The relying party is the address the person is on now. A passkey saved under another address can't be used here.
+  const passkeys = await hasPasskey(tokens.accessToken, (await headers()).get("host"));
   if (passkeys !== true) {
     jar.set(OFFER_PASSKEY_COOKIE, "1", sessionCookieOptions(60 * 60));
     redirect("/passkey");

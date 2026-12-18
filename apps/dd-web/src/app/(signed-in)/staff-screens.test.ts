@@ -329,7 +329,7 @@ describe("Contract terms (I18)", () => {
 
 describe("customer table In dispute column", () => {
   const slice: ConventionSlice = {
-    checks: [{ label: "Free time", reason: "Two days too many" }] as ConventionSlice["checks"],
+    checks: [{ label: "Free time", reason: "Two days too many", findingIds: ["f1"] }],
     amounts: ["250.00"],
     disputable: "250.00",
     recorded: true,
@@ -391,8 +391,8 @@ describe("customer table In dispute column", () => {
   it("with several findings, keeps the checks amount and adds a labelled note for the lead finding", () => {
     const several = {
       checks: [
-        { label: "Free time", reason: "Two days too many" },
-        { label: "Arithmetic", reason: "Total does not add up" },
+        { label: "Free time", reason: "Two days too many", findingIds: ["f1"] },
+        { label: "Arithmetic", reason: "Total does not add up", findingIds: ["f2"] },
       ] as ConventionSlice["checks"],
       amounts: ["500.00", "250.00"],
       disputable: "750.00",

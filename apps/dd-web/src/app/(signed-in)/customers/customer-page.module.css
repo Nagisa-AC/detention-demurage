@@ -147,9 +147,17 @@
 .page :global(.tab.on) :global(.count) { color: var(--tm-accent-ink); }
 .page :global(.tab) :global(.count) { color: var(--tm-neutral-ink); }
 .page :global(.inv) { text-decoration: none; }
-.page :global(.inv):hover :global(.mono2) { text-decoration: underline; }
+.page :global(.inv) :global(.mono2) { text-decoration: underline; text-underline-offset: 2px; }
+.page :global(.inv):hover :global(.mono2) { text-decoration-thickness: 2px; }
 .page :global(.inv):focus-visible { outline: 2px solid var(--tm-focus); outline-offset: 2px; border-radius: 4px; }
 .page :global(.tag) { display: none; }
+
+/* Each finding in the Check column is its own link; its dispute window is a status, never a link. */
+.page :global(.check-link) { color: var(--tm-ink); font-weight: 500; text-decoration: underline; text-underline-offset: 2px; }
+.page :global(.check-link):hover { text-decoration-thickness: 2px; }
+.page :global(.check-link):focus-visible { outline: 2px solid var(--tm-focus); outline-offset: 2px; border-radius: 2px; }
+.page :global(.check-finding) + :global(.check-finding) { margin-top: 6px; }
+.page :global(.why.window) { margin-top: 2px; color: var(--tm-mute); font-size: 12.5px; font-weight: 400; text-decoration: none; }
 .page :global(.days-warn) { color: var(--tm-warn-ink); font-weight: 500; }
 .page :global(.none) { color: var(--tm-dim-readable); }
 .page :global(.recovered-note) { margin-top: 4px; color: var(--tm-good-ink); font-size: 12.5px; text-align: right; overflow-wrap: anywhere; }
