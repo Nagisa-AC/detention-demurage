@@ -180,6 +180,7 @@ describe("terraform plan", () => {
       "s3:GetObject",
       "s3:GetObject",
       "s3:GetObject",
+      "s3:GetObject",
       "s3:GetObjectVersion",
       "s3:GetObjectVersion",
       "s3:PutObject",
