@@ -72,6 +72,7 @@ describe("reissue links", () => {
     );
     await owner.query(`TRUNCATE TABLE
       "DisputeDraftEvent", "DisputeDraftAttachmentFinding", "DisputeDraftAttachment", "DisputeDraftEvidence", "DisputeDraftFinding", "DisputeDraftVersion", "DisputeCommunication", "CarrierDisputeContact",
+      "CarrierRepresentation", "CarrierRepresentationEvidence", "DisputeApproverRemoval", "DisputeApprover", "CustomerAuthorizationRevocation", "CustomerAuthorization", "CustomerLegalName",
       "ManualEntry", "InvoiceReread", "InvoiceSetAside", "InvoiceUnpaid", "InvoiceReissue", "DocumentConflict", "ContainerEvent", "EvidenceTrip", "Evidence",
       "ChargeLineLink", "ChargeAllocation", "ContainerTrip", "Shipment",
       "FindingDelivery", "FindingSubmission", "FindingAuthorization", "ReviewTime", "PageAcknowledgement", "ElementConflictPick", "HeaderFieldEvent",

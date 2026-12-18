@@ -67,6 +67,9 @@ export function CustomerView(props: CustomerViewProps) {
             <ButtonLink variant="secondary" href={`/customers/${customer.id}/dispute-drafts`}>
               Dispute drafts
             </ButtonLink>
+            <ButtonLink variant="secondary" href={`/customers/${customer.id}/representation`}>
+              Authorization
+            </ButtonLink>
             <ButtonLink variant="secondary" href="#upload">
               Upload invoices
             </ButtonLink>

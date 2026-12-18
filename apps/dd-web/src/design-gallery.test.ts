@@ -31,6 +31,8 @@ describe("design gallery", () => {
       "app/(signed-in)/customers/findings-table.tsx",
       "app/(signed-in)/customers/real-documents-form.tsx",
       "app/(signed-in)/customers/report-flow.tsx",
+      "app/(signed-in)/customers/representation-forms.tsx",
+      "app/(signed-in)/customers/representation-view.tsx",
       "app/(signed-in)/customers/rerun-form.tsx",
       "app/(signed-in)/customers/settings-form.tsx",
       "app/(signed-in)/customers/settings-view.tsx",

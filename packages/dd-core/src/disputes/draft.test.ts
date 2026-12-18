@@ -92,7 +92,7 @@ describe("dispute email templates", () => {
       found("R4", 1, ["ln_2"], "125.00", "6 days, 750.00 USD", "printed 6 days, 875.00 USD", ["charged_from", "charged_to", "days", "rate", "amount"]),
       { ...found("R3", 3, ["ln_1"], "1050.00", "5 chargeable days, 750.00 USD (counting 2026-03-03 as day 1)", "billed 12 days, 1800.00 USD", ["container_availability_date", "applicable_rule", "charged_from", "charged_to", "amount"]), convention: "day1", contractVersionId: "cv-1" },
     ];
-    const payload = ok({ invoice, findings, contracts: [CONTRACT], related: [earlier], customerName: "Harbor Home Goods", runFigure: "1175.00" });
+    const payload = ok({ invoice, findings, contracts: [CONTRACT], related: [earlier], customerName: "Harbor Home Goods", legalName: null, runFigure: "1175.00" });
     // 1,050.00 + 125.00 + 450.00 is 1,625.00. counted() keeps the larger of R3 and R5 on the same line.
     expect(payload).toMatchObject({
       original_total: "1175.00",
@@ -147,7 +147,7 @@ Thank you,`);
     const r2 = lateIssuance({ ...ruleInvoice(spec), lines: ruleLines(spec) }, { clock: "last_charge" }, "day1");
     if (r1.outcome !== "finding" || r2.outcome !== "finding") throw new Error("R1 and R2 fire on this invoice");
     const findings = [fromRule(r2.finding), fromRule(r1.finding)];
-    const payload = ok({ invoice: draftInvoice(spec), findings, contracts: [], related: [], customerName: "Harbor Home Goods", runFigure: "4200.00" });
+    const payload = ok({ invoice: draftInvoice(spec), findings, contracts: [], related: [], customerName: "Harbor Home Goods", legalName: null, runFigure: "4200.00" });
     // Each keeps 4,200.00. The overlap-adjusted total is 4,200.00, not 8,400.00, and no dollars are requested.
     expect(payload).toMatchObject({
       original_total: "4200.00",
@@ -190,7 +190,7 @@ Thank you,`);
     };
     const result = arithmetic({ ...ruleInvoice(spec), lines: ruleLines(spec), unresolved: [] });
     if (result.outcome !== "finding") throw new Error("R4 fires on this invoice");
-    const payload = ok({ invoice: draftInvoice(spec), findings: result.findings.map(fromRule), contracts: [], related: [], customerName: "Harbor Home Goods", runFigure: "150.00" });
+    const payload = ok({ invoice: draftInvoice(spec), findings: result.findings.map(fromRule), contracts: [], related: [], customerName: "Harbor Home Goods", legalName: null, runFigure: "150.00" });
     expect(payload).toMatchObject({ original_total: "150.00", requested_amount: "150.00", amount_state: "established" });
     expect(payload.body).toBe(`Hello,
 
@@ -233,7 +233,7 @@ Thank you,`);
       findings: [manual, ...r5.findings.map(fromRule)],
       contracts: [],
       related: [draftInvoice(earlierSpec)],
-      customerName: "Harbor Home Goods", runFigure: "875.00",
+      customerName: "Harbor Home Goods", legalName: null, runFigure: "875.00",
     };
     const payload = ok(input);
     expect(payload).toMatchObject({
@@ -275,12 +275,12 @@ Thank you,`);
     const day1 = freeTime({ ...ruleInvoice(spec), lines: freeLines(spec) }, CATALOG, "line", "day1");
     const day0 = freeTime({ ...ruleInvoice(spec), lines: freeLines(spec) }, CATALOG, "line", "day0");
     if (day1.outcome !== "finding" || day0.outcome !== "finding") throw new Error("R3 fires");
-    const one = ok({ invoice: draftInvoice(spec), findings: day1.findings.map((f) => ({ ...fromRule(f), contractVersionId: "cv-1" })), contracts: [CONTRACT], related: [], customerName: "Harbor Home Goods", runFigure: "1050.00" });
+    const one = ok({ invoice: draftInvoice(spec), findings: day1.findings.map((f) => ({ ...fromRule(f), contractVersionId: "cv-1" })), contracts: [CONTRACT], related: [], customerName: "Harbor Home Goods", legalName: null, runFigure: "1050.00" });
     expect(one.body).toContain(
       "Counting March 3, 2026, the container availability date, as the first day of free time, 5 of those days are chargeable under the contract terms, for USD 750.00.",
     );
     expect(one.requested_amount).toBe("1050.00");
-    const zero = ok({ invoice: draftInvoice(spec), findings: day0.findings.map((f) => ({ ...fromRule(f), contractVersionId: "cv-1" })), contracts: [CONTRACT], related: [], customerName: "Harbor Home Goods", runFigure: "1200.00" });
+    const zero = ok({ invoice: draftInvoice(spec), findings: day0.findings.map((f) => ({ ...fromRule(f), contractVersionId: "cv-1" })), contracts: [CONTRACT], related: [], customerName: "Harbor Home Goods", legalName: null, runFigure: "1200.00" });
     expect(zero.body).toContain(
       "Counting free time from the day after March 3, 2026, the container availability date, 4 of those days are chargeable under the contract terms, for USD 600.00.",
     );
@@ -288,11 +288,11 @@ Thank you,`);
 
     // A tariff is named as a tariff, a missing section drops its clause, and one free day is singular.
     const tariff: DraftContract = { ...CONTRACT, sourceKind: "carrier_tariff", terms: [{ ...required(CONTRACT.terms[0]), sourceSection: " ", freeDays: 7 }] };
-    const named = ok({ invoice: draftInvoice(spec), findings: day1.findings.map((f) => ({ ...fromRule(f), contractVersionId: "cv-1" })), contracts: [tariff], related: [], customerName: "Harbor Home Goods", runFigure: "1050.00" });
+    const named = ok({ invoice: draftInvoice(spec), findings: day1.findings.map((f) => ({ ...fromRule(f), contractVersionId: "cv-1" })), contracts: [tariff], related: [], customerName: "Harbor Home Goods", legalName: null, runFigure: "1050.00" });
     expect(named.body).toContain("Tariff SC-2291 provides 7 free days of demurrage.");
     // A term imported from settings names the settings field as its source. That is not a contract section.
     const imported: DraftContract = { ...CONTRACT, terms: [{ ...required(CONTRACT.terms[0]), sourceSection: "demurrage.free_days" }] };
-    const plain = ok({ invoice: draftInvoice(spec), findings: day1.findings.map((f) => ({ ...fromRule(f), contractVersionId: "cv-1" })), contracts: [imported], related: [], customerName: "Harbor Home Goods", runFigure: "1050.00" });
+    const plain = ok({ invoice: draftInvoice(spec), findings: day1.findings.map((f) => ({ ...fromRule(f), contractVersionId: "cv-1" })), contracts: [imported], related: [], customerName: "Harbor Home Goods", legalName: null, runFigure: "1050.00" });
     expect(plain.body).toContain("Service contract SC-2291 provides 7 free days of demurrage.");
     expect(plain.body).not.toContain("free_days");
   });
@@ -305,7 +305,7 @@ Thank you,`);
     };
     const result = arithmetic({ ...ruleInvoice(spec), lines: ruleLines(spec), unresolved: [] });
     if (result.outcome !== "finding") throw new Error("R4 fires");
-    const payload = ok({ invoice: draftInvoice(spec), findings: result.findings.map(fromRule), contracts: [], related: [], customerName: "Harbor Home Goods", runFigure: "250.00" });
+    const payload = ok({ invoice: draftInvoice(spec), findings: result.findings.map(fromRule), contracts: [], related: [], customerName: "Harbor Home Goods", legalName: null, runFigure: "250.00" });
     expect(payload.body).toContain(
       "The invoice charges detention for container TGHU8123456 from March 15 through March 20, 2026: 6 days at USD 125.00 per day, shown as USD 1,000.00. 6 days at USD 125.00 per day is USD 750.00. The dates span 6 days; the invoice shows 7 days. Please review this charge.",
     );
@@ -343,7 +343,7 @@ Thank you,`);
     expect(onLater).toHaveLength(1);
     // March 1-4 and March 10-18 are 13 days; March 13-15 is covered by two earlier invoices and counted once.
     expect(onLater[0]?.amount).toBe("1950.00");
-    const input: DisputeDraftInput = { invoice: draftInvoice(later), findings: onLater, contracts: [], related: [draftInvoice(first), draftInvoice(second)], customerName: "Harbor Home Goods", runFigure: "1950.00" };
+    const input: DisputeDraftInput = { invoice: draftInvoice(later), findings: onLater, contracts: [], related: [draftInvoice(first), draftInvoice(second)], customerName: "Harbor Home Goods", legalName: null, runFigure: "1950.00" };
     const payload = ok(input);
     expect(payload.body).toContain(
       "This invoice charges demurrage for container TGHU8123456 from March 1 through March 20, 2026. Invoice EXL-10 dated March 15, 2026 also charges demurrage for this container from March 1 through March 4, 2026 and from March 10 through March 15, 2026. Invoice EXL-20 dated April 1, 2026 also charges demurrage for this container from March 13 through March 18, 2026. The charges cover overlapping dates, March 1 through March 4, 2026 and March 10 through March 18, 2026 (13 days). Please clarify the basis for these charges.",
@@ -380,7 +380,7 @@ Thank you,`);
     const r1 = requiredElements(ruleInvoice(spec));
     if (r1.outcome !== "finding") throw new Error("R1 fires");
     const finding = fromRule(r1.finding);
-    const absent = ok({ invoice: draftInvoice(spec), findings: [finding], contracts: [], related: [], customerName: "Harbor Home Goods", runFigure: "600.00" });
+    const absent = ok({ invoice: draftInvoice(spec), findings: [finding], contracts: [], related: [], customerName: "Harbor Home Goods", legalName: null, runFigure: "600.00" });
     expect(absent.body).toContain(`We could not locate the following information on invoice EXL-4:
 - The start date of free time.
 - The rate or rates that apply.
@@ -398,7 +398,7 @@ Please review the invoice and let us know whether it can be corrected, reduced o
         cert_no_contribution: { state: "not_applicable", verification: "not_applicable" },
       },
     });
-    const payload = ok({ invoice: mixed, findings: [finding], contracts: [], related: [], customerName: "Harbor Home Goods", runFigure: "600.00" });
+    const payload = ok({ invoice: mixed, findings: [finding], contracts: [], related: [], customerName: "Harbor Home Goods", legalName: null, runFigure: "600.00" });
     expect(payload.body).toContain(`We could not locate the following information on invoice EXL-4:
 - The start date of free time.
 The following information is not legible on the copy of invoice EXL-4 we received:
@@ -423,7 +423,7 @@ Please review the invoice and let us know whether it can be corrected, reduced o
 
     // An unverified header value is never stated: its clause drops, and the preview is told what was left out.
     const unverified = draftInvoice({ ...spec, date: "2026-04-01", bl: "EXLN1", states: { invoice_date: { state: "present", verification: "ungrounded" }, bl_number: { state: "present", verification: "needs_reground" } } });
-    const dropped = ok({ invoice: unverified, findings: [finding], contracts: [], related: [], customerName: "Harbor Home Goods", runFigure: "600.00" });
+    const dropped = ok({ invoice: unverified, findings: [finding], contracts: [], related: [], customerName: "Harbor Home Goods", legalName: null, runFigure: "600.00" });
     expect(dropped.body).not.toMatch(/April 1|EXLN1/);
     expect(dropped.facts).toMatchObject({ invoice_date: null, bl_number: null, left_out: ["invoice_date", "bl_number"] });
   });
@@ -559,6 +559,32 @@ describe("dispute email wording", () => {
     expect(DISPUTE_ELEMENT_PHRASES.billed_party_basis).toBe("The basis for billing the billed party for these charges.");
   });
 
+  it("names the verified legal name, and records that none is on file when the display name stands in", () => {
+    const named = ok({ ...exampleAInput(), legalName: { id: "ln-1", name: " Harbor Home Goods,\nLLC " } });
+    expect(named.template_version).toBe("dispute-email-v2");
+    expect(named.body.split("\n")[2]).toBe(
+      "Tidemark writes on behalf of Harbor Home Goods, LLC, the billed party for this invoice, who has authorized us to handle this review. The authorization is attached.",
+    );
+    expect(named.facts.customer_name).toBe("Harbor Home Goods, LLC");
+    expect(named.facts.legal_name).toEqual({ id: "ln-1", name: "Harbor Home Goods, LLC" });
+    // Without a legal name the draft is still written, with the display name, and says so.
+    const display = ok({ ...exampleAInput(), legalName: null });
+    expect(display.body).toContain("on behalf of Harbor Home Goods, the billed party");
+    expect(display.facts.legal_name).toBeNull();
+    // A blank legal name is no legal name.
+    expect(ok({ ...exampleAInput(), legalName: { id: "ln-2", name: "  " } }).facts.legal_name).toBeNull();
+    expect(buildDisputeDraft({ ...exampleAInput(), customerName: null, legalName: { id: "ln-3", name: "Harbor Home Goods LLC" } })).toMatchObject({ ok: true });
+  });
+
+  it("fills the package strings: the reference footer and the resent subject", () => {
+    expect(fillTemplate("footer_reference", { reference: "TM-0123ABCD" })).toBe("Tidemark ref: TM-0123ABCD");
+    expect(fillTemplate("subject_resent", { subject: "Invoice 1: request for review" })).toBe("Resent: Invoice 1: request for review");
+    // Never in a draft: only a package adds them.
+    const payload = ok(exampleAInput());
+    expect(payload.body).not.toContain("Tidemark ref:");
+    expect(payload.subject).not.toMatch(/^Resent: /);
+  });
+
   it("uses {{name}} placeholders only, fills every one, and refuses a value with no place", () => {
     for (const [name, text] of Object.entries(DISPUTE_TEMPLATES)) {
       expect(text.replace(/\{\{[a-z_0-9]+\}\}/g, ""), name).not.toMatch(/[{}$<>%[\]]/);
@@ -577,6 +603,7 @@ describe("dispute email wording", () => {
     const text = JSON.stringify([DISPUTE_TEMPLATES, DISPUTE_ELEMENT_PHRASES, DISPUTE_MONTHS]);
     const pinned: Record<string, string> = {
       "dispute-email-v1": "1ba3bb50403bafc41b3cc937aef7c91b07269f62cb49c7b194882ded07d5c113",
+      "dispute-email-v2": "f6b8655d2edc68944baa6e0fd241fc4f4262ab7c9c60c5f4517cc28c970f81c7",
     };
     expect(DISPUTE_TEMPLATE_VERSION).toBe(DISPUTE_TEMPLATE_VERSIONS[DISPUTE_TEMPLATE_VERSIONS.length - 1]);
     expect(new Set(DISPUTE_TEMPLATE_VERSIONS).size).toBe(DISPUTE_TEMPLATE_VERSIONS.length);
@@ -619,7 +646,7 @@ function exampleAInput(): DisputeDraftInput {
     ],
     contracts: [CONTRACT],
     related: [earlier],
-    customerName: "Harbor Home Goods", runFigure: "1175.00",
+    customerName: "Harbor Home Goods", legalName: null, runFigure: "1175.00",
   };
 }
 

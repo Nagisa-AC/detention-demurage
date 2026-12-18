@@ -67,6 +67,18 @@
 
 .form { display: flex; flex-direction: column; gap: 14px; max-width: 560px; padding-top: 6px; }
 .actions { display: flex; justify-content: flex-start; }
+.pairing {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 12px;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--tm-line);
+  border-radius: 6px;
+  font-size: 13.5px;
+}
+.pairing dt { color: var(--tm-mute); }
+.pairing dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
 
 @media (max-width: 760px) {
   .rowTop { flex-direction: column; }

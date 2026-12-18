@@ -36,12 +36,13 @@ function withRecordedKinds(yaml: string): string {
   return `${yaml.trimEnd()}\nbilling_party_kinds:\n  sample_line: ocean_carrier\n  cobalt_line: ocean_carrier\n  northbay_line: ocean_carrier\n`;
 }
 const documentHash = createHash("sha256").update("synthetic-db-fixture").digest("hex");
-const appendOnly = ["Submission", "LedgerEntry", "FindingDelivery", "AuditEvent", "CustomerConfigVersion", "FirmProfileVersion", "ReportExport", "PortalUser", "Contract", "ContractTerm", "ContainerEvent", "Evidence", "EvidenceTrip", "InvoiceReissue", "InvoiceUnpaid", "DocumentConflict", "InvoiceReread", "InvoiceSetAside", "ManualEntry", "ReviewTime", "ChargeLineLink", "CarrierDisputeContact", "DisputeCommunication", "DisputeDraftVersion", "DisputeDraftFinding", "DisputeDraftEvidence", "DisputeDraftAttachment", "DisputeDraftAttachmentFinding", "DisputeDraftEvent"] as const;
+const appendOnly = ["Submission", "LedgerEntry", "FindingDelivery", "AuditEvent", "CustomerConfigVersion", "FirmProfileVersion", "ReportExport", "PortalUser", "Contract", "ContractTerm", "ContainerEvent", "Evidence", "EvidenceTrip", "InvoiceReissue", "InvoiceUnpaid", "DocumentConflict", "InvoiceReread", "InvoiceSetAside", "ManualEntry", "ReviewTime", "ChargeLineLink", "CarrierDisputeContact", "DisputeCommunication", "DisputeDraftVersion", "DisputeDraftFinding", "DisputeDraftEvidence", "DisputeDraftAttachment", "DisputeDraftAttachmentFinding", "DisputeDraftEvent", "CustomerLegalName", "CustomerAuthorization", "CustomerAuthorizationRevocation", "DisputeApprover", "DisputeApproverRemoval", "CarrierRepresentationEvidence", "CarrierRepresentation"] as const;
 const laterTables = ["Case", "CaseLine", "Submission", "LedgerEntry", "FeeInvoice", "ReportExport"] as const;
 const customerTables = [
   "AuditEvent",
   "Biller",
   "CarrierDisputeContact",
+  "CarrierRepresentation",
   "Case",
   "CaseLine",
   "ChargeAllocation",
@@ -55,7 +56,12 @@ const customerTables = [
   "ContractTerm",
   "ContractVersion",
   "Customer",
+  "CustomerAuthorization",
+  "CustomerAuthorizationRevocation",
   "CustomerConfigVersion",
+  "CustomerLegalName",
+  "DisputeApprover",
+  "DisputeApproverRemoval",
   "DisputeCommunication",
   "DisputeDraftAttachment",
   "DisputeDraftAttachmentFinding",
@@ -141,6 +147,7 @@ describe("database", () => {
   beforeEach(async () => {
     await owner.query(`TRUNCATE TABLE
       "DisputeDraftEvent", "DisputeDraftAttachmentFinding", "DisputeDraftAttachment", "DisputeDraftEvidence", "DisputeDraftFinding", "DisputeDraftVersion", "DisputeCommunication", "CarrierDisputeContact",
+      "CarrierRepresentation", "CarrierRepresentationEvidence", "DisputeApproverRemoval", "DisputeApprover", "CustomerAuthorizationRevocation", "CustomerAuthorization", "CustomerLegalName",
       "ManualEntry", "InvoiceReread", "InvoiceSetAside", "InvoiceUnpaid", "InvoiceReissue", "DocumentConflict", "ContainerEvent", "EvidenceTrip", "Evidence",
       "ChargeLineLink", "ChargeAllocation", "ContainerTrip", "Shipment",
       "FindingDelivery", "FindingSubmission", "FindingAuthorization", "ReviewTime", "PageAcknowledgement", "ElementConflictPick", "HeaderFieldEvent",

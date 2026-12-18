@@ -52,6 +52,20 @@ data "aws_iam_policy_document" "web" {
     resources = ["${local.bucket_arn}/samples/kept/*"]
   }
 
+  # D3a-1: staff store the signed authorization (authorizations/<customer>/<sha256>.pdf) and carriers'
+  # confirmations of representation (disputes/representation/<sha256>.<ext>), copied from incoming/ with
+  # If-None-Match, and read them back by the version id each row pins. No DeleteObject.
+  statement {
+    sid     = "DisputeRepresentationFiles"
+    effect  = "Allow"
+    actions = ["s3:PutObject", "s3:GetObject", "s3:GetObjectVersion"]
+
+    resources = [
+      "${local.bucket_arn}/authorizations/*",
+      "${local.bucket_arn}/disputes/representation/*",
+    ]
+  }
+
   # The worker writes reports. The web app only streams a stored file. No DeleteObject.
   statement {
     sid       = "ReadReports"

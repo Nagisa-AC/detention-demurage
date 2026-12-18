@@ -838,6 +838,7 @@ model PortalUser {
   customer Customer @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   uploads  PortalUpload[]
 
+  @@unique([id, customerId], map: "PortalUser_id_customer_key")
   @@index([customerId])
   @@map("PortalUser")
 }
@@ -1467,4 +1468,143 @@ model SampleReportOpen {
   @@index([ipHash, at], map: "SampleReportOpen_ip_idx")
   @@index([linkId, at], map: "SampleReportOpen_link_idx")
   @@map("SampleReportOpen")
+}
+
+/// The customer's verified legal name (D3a-1). Append-only chain; the row nothing supersedes is current.
+/// dd_app reads it only through functions; written only by record_customer_legal_name.
+model CustomerLegalName {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId     String   @map("customer_id") @db.Uuid
+  legalName      String   @map("legal_name")
+  aliases        String[] @default([])
+  source         String
+  verifiedBySub  String   @map("verified_by_sub")
+  verifiedByName String   @map("verified_by_name")
+  verifiedAt     DateTime @default(dbgenerated("clock_timestamp()")) @map("verified_at") @db.Timestamptz(6)
+  supersedesId   String?  @unique @map("supersedes_id") @db.Uuid
+  auditEventId   String   @map("audit_event_id") @db.Uuid
+
+  @@unique([id, customerId], map: "CustomerLegalName_id_customer_key")
+  @@index([customerId])
+  @@map("CustomerLegalName")
+}
+
+/// The signed standing authorization (D3a-1), signed under one legal name. Written only by record_customer_authorization.
+model CustomerAuthorization {
+  id                String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId        String   @map("customer_id") @db.Uuid
+  legalNameId       String   @map("legal_name_id") @db.Uuid
+  documentKey       String   @map("document_key")
+  documentVersionId String   @map("document_version_id")
+  documentSha256    String   @map("document_sha256") @db.VarChar(64)
+  documentBytes     Int      @map("document_bytes")
+  signedOn          DateTime @map("signed_on") @db.Date
+  validFrom         DateTime @map("valid_from") @db.Date
+  validUntil        DateTime @map("valid_until") @db.Date
+  covers            String[]
+  signerName        String   @map("signer_name")
+  signerTitle       String   @map("signer_title")
+  recordedBySub     String   @map("recorded_by_sub")
+  recordedByName    String   @map("recorded_by_name")
+  recordedAt        DateTime @default(dbgenerated("clock_timestamp()")) @map("recorded_at") @db.Timestamptz(6)
+  supersedesId      String?  @unique @map("supersedes_id") @db.Uuid
+  auditEventId      String   @map("audit_event_id") @db.Uuid
+
+  @@unique([id, customerId], map: "CustomerAuthorization_id_customer_key")
+  @@index([customerId])
+  @@map("CustomerAuthorization")
+}
+
+model CustomerAuthorizationRevocation {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId      String   @map("customer_id") @db.Uuid
+  authorizationId String   @unique @map("authorization_id") @db.Uuid
+  reason          String
+  revokedBySub    String   @map("revoked_by_sub")
+  revokedByName   String   @map("revoked_by_name")
+  revokedAt       DateTime @default(dbgenerated("clock_timestamp()")) @map("revoked_at") @db.Timestamptz(6)
+  auditEventId    String   @map("audit_event_id") @db.Uuid
+
+  @@index([customerId])
+  @@map("CustomerAuthorizationRevocation")
+}
+
+/// A portal user named in the authorization who may act on dispute packages (D3a-1).
+model DisputeApprover {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId      String   @map("customer_id") @db.Uuid
+  portalUserId    String   @map("portal_user_id") @db.Uuid
+  authorizationId String   @map("authorization_id") @db.Uuid
+  addedBySub      String   @map("added_by_sub")
+  addedByName     String   @map("added_by_name")
+  addedAt         DateTime @default(dbgenerated("clock_timestamp()")) @map("added_at") @db.Timestamptz(6)
+  auditEventId    String   @map("audit_event_id") @db.Uuid
+
+  @@unique([id, customerId], map: "DisputeApprover_id_customer_key")
+  @@index([customerId])
+  @@map("DisputeApprover")
+}
+
+model DisputeApproverRemoval {
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId    String   @map("customer_id") @db.Uuid
+  approverId    String   @unique @map("approver_id") @db.Uuid
+  reason        String
+  removedBySub  String   @map("removed_by_sub")
+  removedByName String   @map("removed_by_name")
+  removedAt     DateTime @default(dbgenerated("clock_timestamp()")) @map("removed_at") @db.Timestamptz(6)
+  auditEventId  String   @map("audit_event_id") @db.Uuid
+
+  @@index([customerId])
+  @@map("DisputeApproverRemoval")
+}
+
+/// A carrier's acceptance of Tidemark as representative (D3a-1). General evidence has no customer and may back
+/// several customers' records; customer_specific evidence names exactly one customer.
+model CarrierRepresentationEvidence {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  scope           String
+  customerId      String?  @map("customer_id") @db.Uuid
+  carrierLabel    String   @map("carrier_label")
+  fileKey         String   @map("file_key")
+  fileVersionId   String   @map("file_version_id")
+  fileSha256      String   @map("file_sha256") @db.VarChar(64)
+  fileBytes       Int      @map("file_bytes")
+  contentType     String   @map("content_type")
+  receivedOn      DateTime @map("received_on") @db.Date
+  recordedBySub   String   @map("recorded_by_sub")
+  recordedByName  String   @map("recorded_by_name")
+  recordedAt      DateTime @default(dbgenerated("clock_timestamp()")) @map("recorded_at") @db.Timestamptz(6)
+  auditCustomerId String   @map("audit_customer_id") @db.Uuid
+  auditEventId    String   @map("audit_event_id") @db.Uuid
+
+  @@index([customerId])
+  @@index([auditCustomerId])
+  @@map("CarrierRepresentationEvidence")
+}
+
+/// The customer's representation with one carrier on one channel (D3a-1). Append-only with retirement.
+model CarrierRepresentation {
+  id                      String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId              String   @map("customer_id") @db.Uuid
+  billerId                String   @map("biller_id") @db.Uuid
+  channel                 String
+  requirement             String
+  evidenceId              String   @map("evidence_id") @db.Uuid
+  acceptedOn              DateTime @map("accepted_on") @db.Date
+  recordedBySub           String   @map("recorded_by_sub")
+  recordedByName          String   @map("recorded_by_name")
+  recordedAt              DateTime @default(dbgenerated("clock_timestamp()")) @map("recorded_at") @db.Timestamptz(6)
+  evidenceConfirmedBySub  String   @map("evidence_confirmed_by_sub")
+  evidenceConfirmedByName String   @map("evidence_confirmed_by_name")
+  evidenceConfirmedAt     DateTime @map("evidence_confirmed_at") @db.Timestamptz(6)
+  supersedesId            String?  @unique @map("supersedes_id") @db.Uuid
+  retired                 Boolean  @default(false)
+  retireReason            String?  @map("retire_reason")
+  auditEventId            String   @map("audit_event_id") @db.Uuid
+
+  @@unique([id, customerId], map: "CarrierRepresentation_id_customer_key")
+  @@index([customerId])
+  @@index([evidenceId])
+  @@map("CarrierRepresentation")
 }
