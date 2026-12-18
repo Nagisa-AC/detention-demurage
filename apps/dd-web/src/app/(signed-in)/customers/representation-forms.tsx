@@ -216,7 +216,10 @@ export function RepresentationForm({
         <dt>Confirmation names</dt>
         <dd>{chosen === null ? "Choose a confirmation" : chosen.carrierLabel}</dd>
       </dl>
+      {/* A new key whenever the evidence or channel changes remounts the checkbox unticked: staff confirm the
+          selection actually submitted. */}
       <Field
+        key={`${evidenceId}:${chosenChannel}`}
         kind="checkbox"
         label={`This confirmation is from ${billerLabel} for ${channelLabel}`}
         name="evidenceConfirmed"
