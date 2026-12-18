@@ -159,6 +159,14 @@ export function SampleForm({ links }: { links: SampleLinks }) {
       {links.privacy === null ? null : (
         <p className="sample-note sample-privacy">
           How we handle your files:{" "}
+          {links.handling === null ? null : (
+            <>
+              <a href={links.handling} target="_blank" rel="noopener noreferrer">
+                Invoice handling
+              </a>
+              {" · "}
+            </>
+          )}
           <a href={links.privacy} target="_blank" rel="noopener noreferrer">
             Privacy policy
           </a>
