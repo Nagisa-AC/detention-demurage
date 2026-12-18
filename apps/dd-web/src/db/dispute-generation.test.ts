@@ -12,6 +12,7 @@ import { readDraftPreview } from "../dispute-draft-preview";
 import { DISPUTE_BATCH, DRAFT_WRITER, draftCandidates, draftStates, generateDisputeDrafts, type DraftResult, type DraftTrigger, type DraftWriter } from "../dispute-drafts";
 import { reconcileDisputeDrafts } from "../dispute-drafts-command";
 import { addDisputeContact } from "../dispute-contacts";
+import { recordLegalName } from "../dispute-representation";
 import { transitionFinding } from "../finding-status";
 import { recordPublication } from "../publish";
 import { recordApproval, recordBillingParty, type ReviewSql } from "../review-data";
@@ -328,6 +329,29 @@ Thank you,`);
       expect(roles.rows).toEqual([{ role: "invoice" }]);
     });
 
+    it("writes the verified legal name once one is recorded, and records which one (D3a-1)", async () => {
+      const w = await world("legal", [ARITHMETIC]);
+      await check(w);
+      expect((await generate(w))[0]?.outcome).toBe("created");
+      const first = required(await latest(inv(w, 0)));
+      expect(first.body).toContain("Tidemark writes on behalf of Harbor Home Goods, the billed party");
+      const facts1 = await owner.query<{ facts: { legal_name: unknown; customer_name: string } }>(`SELECT facts FROM "DisputeDraftVersion" WHERE id = $1`, [first.id]);
+      expect(facts1.rows[0]?.facts).toMatchObject({ legal_name: null, customer_name: "Harbor Home Goods" });
+
+      const saved = await recordLegalName(sqlOf(app), {
+        customerId: w.customerId, replaces: null, legalName: "Harbor Home Goods Holdings, LLC", aliases: "", source: "Delaware registry", staff: { name: "Ada", sub: "sub-ada" },
+      });
+      if (!saved.ok) throw new Error(saved.message);
+      // The legal name is in the basis: the stored draft is out of date until it is written again.
+      expect((await draftStates(sqlOf(app), w.customerId))[0]).toMatchObject({ state: "stale", reason: "inputs_changed" });
+      expect((await generate(w, "reconcile"))[0]?.outcome).toBe("created");
+      const second = required(await latest(inv(w, 0)));
+      expect(second).toMatchObject({ version_number: 2, template_version: "dispute-email-v2", change_reasons: ["representation_changed"] });
+      expect(second.body).toContain("Tidemark writes on behalf of Harbor Home Goods Holdings, LLC, the billed party");
+      const facts2 = await owner.query<{ facts: { legal_name: unknown; customer_name: string } }>(`SELECT facts FROM "DisputeDraftVersion" WHERE id = $1`, [second.id]);
+      expect(facts2.rows[0]?.facts).toMatchObject({ legal_name: { id: saved.id, name: "Harbor Home Goods Holdings, LLC" }, customer_name: "Harbor Home Goods Holdings, LLC" });
+    });
+
     it("refuses an authorization attachment with no document: the attachment table holds an invoice's own document only", async () => {
       const w = await world("authorization", [ARITHMETIC]);
       await check(w);
@@ -438,7 +462,8 @@ Thank you,`);
 
   // -------------------------------------------------------------------------
   describe("template versions", () => {
-    const NEXT = "dispute-email-v2";
+    // A build newer than this one (this build writes dispute-email-v2).
+    const NEXT = "dispute-email-v3";
     const nextWriter: DraftWriter = {
       templateVersion: NEXT,
       knownVersions: [...DRAFT_WRITER.knownVersions, NEXT],

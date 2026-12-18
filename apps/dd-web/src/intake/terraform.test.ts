@@ -177,19 +177,36 @@ describe("terraform plan", () => {
       "s3:GetObject",
       "s3:GetObject",
       "s3:GetObject",
+      "s3:GetObject",
       "s3:GetObjectVersion",
+      "s3:GetObjectVersion",
+      "s3:PutObject",
       "s3:PutObject",
     ]);
     expect(actions(web, "s3:GetObject").sort()).toEqual([
+      "arn:aws:s3:::dd-recovery-plan-test/authorizations/*",
+      "arn:aws:s3:::dd-recovery-plan-test/disputes/representation/*",
       "arn:aws:s3:::dd-recovery-plan-test/documents/*",
       "arn:aws:s3:::dd-recovery-plan-test/evidence/*",
       "arn:aws:s3:::dd-recovery-plan-test/incoming/*",
       "arn:aws:s3:::dd-recovery-plan-test/reports/*",
     ]);
     expect(actions(web, "s3:PutObject").sort()).toEqual([
+      "arn:aws:s3:::dd-recovery-plan-test/authorizations/*",
+      "arn:aws:s3:::dd-recovery-plan-test/disputes/representation/*",
       "arn:aws:s3:::dd-recovery-plan-test/documents/*",
       "arn:aws:s3:::dd-recovery-plan-test/evidence/*",
       "arn:aws:s3:::dd-recovery-plan-test/incoming/*",
+    ]);
+    // D3a-1: authorization and representation files are read back by the version id their rows pin.
+    expect(actions(web, "s3:GetObjectVersion").sort()).toEqual([
+      "arn:aws:s3:::dd-recovery-plan-test/authorizations/*",
+      "arn:aws:s3:::dd-recovery-plan-test/disputes/representation/*",
+      "arn:aws:s3:::dd-recovery-plan-test/samples/kept/*",
+    ]);
+    // Nothing under disputes/ but the representation prefix.
+    expect(web.flatMap((statement) => statement.resources).filter((arn) => arn.includes("/disputes/"))).toEqual([
+      "arn:aws:s3:::dd-recovery-plan-test/disputes/representation/*",
     ]);
     const policy = String(resource("aws_s3_bucket_policy", "documents").policy);
     expect(policy).toContain("s3:if-none-match");
@@ -201,13 +218,15 @@ describe("terraform plan", () => {
     const web = statements(String(resource("aws_iam_user_policy", "dd_web").policy));
     const worker = statements(String(resource("aws_iam_role_policy", "worker").policy));
     for (const policy of [web, worker]) {
-      expect(actions(policy, "s3:GetObjectVersion")).toEqual(["arn:aws:s3:::dd-recovery-plan-test/samples/kept/*"]);
+      expect(actions(policy, "s3:GetObjectVersion").filter((arn) => arn.includes("/samples/"))).toEqual(["arn:aws:s3:::dd-recovery-plan-test/samples/kept/*"]);
       // No read that names no version, no write, and nothing on samples/incoming/ or a bare samples/*.
       expect(actions(policy, "s3:GetObject").filter((arn) => arn.includes("/samples/"))).toEqual([]);
       expect(actions(policy, "s3:PutObject").filter((arn) => arn.includes("/samples/"))).toEqual([]);
       const sampleArns = policy.flatMap((statement) => statement.resources).filter((arn) => arn.includes("/samples/"));
       expect(sampleArns).toEqual(["arn:aws:s3:::dd-recovery-plan-test/samples/kept/*"]);
     }
+    // The worker reads nothing else by version. dd-web's other version reads are checked in the dd-web test.
+    expect(actions(worker, "s3:GetObjectVersion")).toEqual(["arn:aws:s3:::dd-recovery-plan-test/samples/kept/*"]);
   });
 
   it("gives dd-portal a read of reports and a put and read of uploads only, with no other policy and no login", () => {
