@@ -8,6 +8,8 @@ export type DiagnoseDocument = {
   storageVersion?: string | null;
   sha256: string;
   customerId?: string;
+  /** True for a run of a sample audit prospect whose 30 days have passed. Its file is not fetched. */
+  expired?: boolean;
 };
 
 /**
@@ -39,6 +41,10 @@ export async function diagnoseRun(input: {
   }
   if (document === null) {
     input.write("No run was found.");
+    return 1;
+  }
+  if (document.expired === true) {
+    input.write("This sample audit has expired. Its files are no longer read.");
     return 1;
   }
   if (!input.allow.has(document.sha256)) {

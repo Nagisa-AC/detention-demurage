@@ -257,7 +257,8 @@ export async function loadFindingDetail(sql: ReviewSql, customerId: string, find
      JOIN "Customer" c ON c.id = f.customer_id
      JOIN "Document" d ON d.id = i.document_id
      JOIN "ProcessingRun" r ON r.id = f.processing_run_id
-     WHERE f.id = $1 AND f.customer_id = $2`,
+     WHERE f.id = $1 AND f.customer_id = $2
+       AND sample_prospect_state(f.customer_id) IS DISTINCT FROM 'expired'`,
     [findingId, customerId],
   );
   const row = found.rows[0];

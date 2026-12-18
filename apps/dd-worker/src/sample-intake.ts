@@ -31,8 +31,37 @@ type Refusal = "missing" | "checksum" | "too_large" | "malformed" | "encrypted" 
 
 const MAX_ATTEMPTS = 3;
 
+/**
+ * The database refuses every write for a sample audit whose 30 days have passed, including this queue's own
+ * rows. A file claimed before day 30 and finished after it therefore changes nothing: the worker drops it and
+ * reports idle. Nothing is recorded, not even a refusal.
+ */
+export function sampleExpired(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    error.code === "55000" &&
+    error instanceof Error &&
+    error.message.startsWith("This sample audit has expired.")
+  );
+}
+
+async function idleWhenExpired<T>(work: () => Promise<T>, idle: T): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    if (sampleExpired(error)) return idle;
+    throw error;
+  }
+}
+
 /** A file whose last attempt crashed holds an expired lease and no attempts: it is moved to rejected ("failed"). */
 export async function recoverStuckSamples(pool: Pool, leaseSeconds: number): Promise<number> {
+  return idleWhenExpired(() => recoverStuck(pool, leaseSeconds), 0);
+}
+
+async function recoverStuck(pool: Pool, leaseSeconds: number): Promise<number> {
   const result = await pool.query(
     `WITH stuck AS (
        UPDATE "SampleIntake" AS intake
@@ -62,7 +91,7 @@ export async function sampleIntakeNext(deps: {
 }): Promise<IntakeOutcome> {
   const recovered = await recoverStuckSamples(deps.pool, deps.leaseSeconds);
   if (recovered > 0) deps.log(`sample recovered ${recovered}`);
-  const claimed = await claimSampleFile(deps.pool, deps.leaseSeconds);
+  const claimed = await idleWhenExpired(() => claimSampleFile(deps.pool, deps.leaseSeconds), null);
   if (claimed === null) return "idle";
   const outcome = await intakeSampleFile({ ...deps, claimed });
   deps.log(`sample ${claimed.fileId} ${outcome}`);
@@ -146,7 +175,7 @@ export async function intakeSampleFile(deps: {
   if (trailerEncrypts(bytes)) return reject(pool, claimed, "encrypted");
 
   const sha256 = createHash("sha256").update(bytes).digest("hex");
-  return saveAccepted(pool, claimed, sha256);
+  return idleWhenExpired(() => saveAccepted(pool, claimed, sha256), "idle");
 }
 
 /** The Document (same key, same version), its extract run and the upload_received event, in one transaction. */
@@ -206,6 +235,10 @@ async function saveAccepted(pool: Pool, claimed: ClaimedSample, sha256: string):
 }
 
 async function reject(pool: Pool, claimed: ClaimedSample, reason: Refusal): Promise<IntakeOutcome> {
+  return idleWhenExpired(() => recordRejection(pool, claimed, reason), "idle");
+}
+
+async function recordRejection(pool: Pool, claimed: ClaimedSample, reason: Refusal): Promise<IntakeOutcome> {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -235,11 +268,13 @@ async function reject(pool: Pool, claimed: ClaimedSample, reason: Refusal): Prom
 
 async function retryOrReject(pool: Pool, claimed: ClaimedSample, reason: Refusal): Promise<IntakeOutcome> {
   if (claimed.attempts >= MAX_ATTEMPTS) return reject(pool, claimed, reason);
-  await pool.query(
-    `UPDATE "SampleIntake" SET lease_token = NULL, leased_at = NULL WHERE file_id = $1 AND lease_token = $2::uuid AND state = 'queued'`,
-    [claimed.fileId, claimed.leaseToken],
-  );
-  return "retry";
+  return idleWhenExpired<IntakeOutcome>(async () => {
+    await pool.query(
+      `UPDATE "SampleIntake" SET lease_token = NULL, leased_at = NULL WHERE file_id = $1 AND lease_token = $2::uuid AND state = 'queued'`,
+      [claimed.fileId, claimed.leaseToken],
+    );
+    return "retry";
+  }, "idle");
 }
 
 function actorOf(claimed: ClaimedSample): string {

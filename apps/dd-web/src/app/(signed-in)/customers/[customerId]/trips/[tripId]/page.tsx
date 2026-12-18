@@ -4,6 +4,7 @@ import { TripDetail } from "../../../../../../events-view";
 import { requireSession } from "../../../../../../session";
 import { shellFrame } from "../../../../../../shell-frame";
 import { Shell } from "../../../../../../shell";
+import { ExpiredSample, expiredSample } from "../../../../expired-sample";
 import { EvidenceFileForm } from "../../../evidence-form";
 import { AddEventForm, AddUrlForm } from "../../../trip-forms";
 
@@ -13,9 +14,10 @@ export const runtime = "nodejs";
 export default async function TripPage({ params }: { params: Promise<{ customerId: string; tripId: string }> }) {
   const session = await requireSession({ path: "/customers/trip" });
   const { customerId, tripId } = await params;
+  const frame = await shellFrame();
+  if (await expiredSample({ customerId })) return <ExpiredSample session={session} frame={frame} />;
   const page = await loadTripPage(customerId, tripId);
   if (page === null) notFound();
-  const frame = await shellFrame();
   return (
     <Shell session={session} active="customers" theme={frame.theme} waiting={frame.waiting}>
       <div className="crumb">

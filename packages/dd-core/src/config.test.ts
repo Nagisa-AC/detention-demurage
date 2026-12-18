@@ -198,18 +198,26 @@ describe("loadCustomerConfig", () => {
     ]);
   });
 
-  it("keeps an audit party out of the signed authorization", () => {
+  it("refuses check-only carriers once an authorization is on file", () => {
     const doc = documentOf(loadCustomerConfig(harborPath));
-    doc.audit_parties = ["sample_line", "extra_line", "extra_line"];
-    expect(problemsOf(writeYaml("audit-overlap", doc))).toEqual([
+    doc.audit_parties = ["extra_line", "extra_line"];
+    expect(problemsOf(writeYaml("audit-with-authorization", doc))).toEqual([
       { path: "audit_parties", message: "extra_line is repeated" },
-      { path: "audit_parties", message: "sample_line is in authorization.covers; list it in one place" },
+      { path: "audit_parties", message: "check only needs authorization to be null; mark each carrier pursue or do not pursue" },
     ]);
+    // An empty list says nothing is check only, and stays valid beside an authorization.
+    doc.audit_parties = [];
+    expect(loadCustomerConfig(writeYaml("audit-empty", doc)).audit_parties).toEqual([]);
   });
 
   it("names audit_parties in the message only when the config uses it", () => {
     const doc = documentOf(loadCustomerConfig(harborPath));
-    doc.audit_parties = ["extra_line"];
+    doc.authorization = null;
+    doc.billing_parties = { pursue: [], do_not_pursue: [] };
+    doc.audit_parties = ["sample_line"];
+    doc.billing_party_kinds = { sample_line: "ocean_carrier" };
+    doc.party_names = {};
+    delete doc.dispute_contacts;
     firstTerm(doc).billing_party = "other_line";
     expect(problemsOf(writeYaml("term-party-audit", doc))).toEqual([
       { path: "contract_terms.0.billing_party", message: "other_line is not in authorization.covers or audit_parties" },

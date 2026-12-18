@@ -219,7 +219,7 @@ export function SettingsForm({
                 />
               </Field>
             </div>
-            <p className={styles.help}>Carriers covered are the list in Carriers, except those marked Check only.</p>
+            <p className={styles.help}>Carriers covered are the list in Carriers.</p>
               </>
             )}
           </section>
@@ -232,7 +232,7 @@ export function SettingsForm({
             </div>
             <SectionErrors
               problems={problems}
-              paths={["authorization.covers", "billing_parties.pursue", "billing_parties.do_not_pursue"]}
+              paths={["authorization.covers", "billing_parties.pursue", "billing_parties.do_not_pursue", "audit_parties"]}
               shown={shown}
             />
             {draft.carriers.length === 0 ? <p className={styles.help}>No carriers yet.</p> : null}
@@ -283,10 +283,11 @@ export function SettingsForm({
                       }
                     />
                   </Field>
-                  <Field id={`${base}-stance-${index}`} label="Mark">
+                  <Field id={`${base}-stance-${index}`} label="Mark" error={take(`audit_parties.${index}`)}>
                     <select
                       id={`${base}-stance-${index}`}
                       value={carrier.stance}
+                      aria-invalid={take(`audit_parties.${index}`) !== ""}
                       onChange={(event) =>
                         setDraft({
                           ...draft,
@@ -296,10 +297,17 @@ export function SettingsForm({
                         })
                       }
                     >
-                      <option value="pursue">Pursue</option>
-                      <option value="skip">Do not pursue</option>
-                      <option value="covered">Covered only</option>
-                      <option value="audit">Check only</option>
+                      {/* Check only goes with no authorization on file; the other marks need one. */}
+                      {draft.hasAuthorization === false ? (
+                        <option value="audit">Check only</option>
+                      ) : (
+                        <>
+                          {carrier.stance === "audit" ? <option value="audit">Choose a mark</option> : null}
+                          <option value="pursue">Pursue</option>
+                          <option value="skip">Do not pursue</option>
+                          <option value="covered">Covered only</option>
+                        </>
+                      )}
                     </select>
                   </Field>
                   <Field

@@ -39,6 +39,11 @@ const NOT_CONFIGURED: SettingsProblem = { path: "document", message: "the databa
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 /** Customers with their settings versions, newest version first. Empty when the database is not configured. */
+/** The Customers list: real customers only. A sample audit prospect appears under Sample audits, never here. */
+export function listedCustomers(settings: readonly CustomerSettings[]): CustomerSettings[] {
+  return settings.filter((customer) => customer.kind === "customer");
+}
+
 export async function readCustomerSettings(): Promise<CustomerSettings[]> {
   const url = process.env.DATABASE_URL;
   if (url === undefined || url === "") return [];

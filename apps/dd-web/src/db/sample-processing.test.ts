@@ -4,18 +4,36 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client, Pool } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { customerConfigSchema, realPdfLimits } from "dd-core";
+import fs from "node:fs";
+import { customerConfigSchema, realPdfLimits, type CustomerConfig } from "dd-core";
+import { stringifyCustomerConfig } from "dd-core/config-write";
 import { appDatabaseUrl, testDatabaseUrl } from "./guard";
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./test-role";
-import { readSampleDetail, readSampleList } from "../samples";
-import { claimSampleFile, intakeSampleFile, sampleIntakeNext, type SampleObjects } from "../../../dd-worker/src/sample-intake";
-import { claimNext } from "../../../dd-worker/src/queue";
+import { readContainers } from "../containers-data";
+import { sampleExpiredFor } from "../customer-label";
+import { loadFindingDetail, readFindingsBoard } from "../findings-data";
+import { transitionFinding } from "../finding-status";
+import { readManualFile } from "../manual-entry";
+import { readInvoice, readQueue, recordApproval, recordBillingParty } from "../review-data";
+import { runCustomerChecks } from "../rules-run";
+import { declineSample, processSample, readSampleDetail, readSampleList } from "../samples";
+import { listInvoices } from "../screen-data";
+import { insertSettingsVersion, listedCustomers, readCustomerSettings } from "../settings";
+import { carrierMarkProblems, CHOOSE_MARK, draftFromConfig, recordAuthorization, settingsYaml } from "../settings-draft";
+import { diagnoseRun } from "../../../dd-worker/src/diagnose";
+import { claimSampleFile, intakeSampleFile, recoverStuckSamples, sampleIntakeNext, type SampleObjects } from "../../../dd-worker/src/sample-intake";
+import { claimNext, finishRun, loadRunDocument } from "../../../dd-worker/src/queue";
 import { versionedGet } from "../../../dd-worker/src/object-read";
+import { assembleRead } from "../../../dd-worker/src/read";
+import { pagesFromFixture, textOf } from "../../../dd-worker/src/synthetic-pages";
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const PDF = new TextEncoder().encode("%PDF-1.7\n1 0 obj << >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n");
 const OTHER = new TextEncoder().encode("%PDF-1.7\n2 0 obj << >> endobj\ntrailer << /Root 2 0 R >>\n%%EOF\n");
 const REVIEWER = "staff-sub-1";
+const ADA = { sub: REVIEWER, name: "Ada" };
+const CHANGED = "The repeat warnings changed. Review them again.";
+const MISSING_PDF = new Uint8Array(fs.readFileSync(path.resolve(webRoot, "../../fixtures/synthetic/missing_elements.pdf")));
 const SAMPLE_TABLES = `"SampleIntake", "SampleDecision", "SampleProspect", "SampleFile", "SampleSubmission"`;
 
 type Seeded = { id: string; files: { id: string; key: string; version: string; bytes: Uint8Array }[] };
@@ -25,6 +43,7 @@ describe("sample audit processing database (E3a)", () => {
   let owner: Client;
   let app: Client;
   let worker: Pool;
+  let savedUrl: string | undefined;
 
   beforeAll(async () => {
     const base = new URL(testDatabaseUrl());
@@ -43,9 +62,14 @@ describe("sample audit processing database (E3a)", () => {
     app = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
     await app.connect();
     worker = new Pool({ connectionString: appDatabaseUrl(ownerUrl), max: 2 });
+    // The readers the pages call open their own connection from DATABASE_URL, as dd_app.
+    savedUrl = process.env.DATABASE_URL;
+    process.env.DATABASE_URL = appDatabaseUrl(ownerUrl);
   }, 60_000);
 
   afterAll(async () => {
+    if (savedUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = savedUrl;
     await worker?.end();
     await app?.end();
     await owner?.end();
@@ -111,11 +135,21 @@ describe("sample audit processing database (E3a)", () => {
     return { id, files };
   }
 
-  const accept = (submission: string, note: string | null = null) =>
-    app.query<{ customer: string }>(`SELECT staff_sample_process($1::uuid, $2, 'Ada', $3) AS customer`, [submission, REVIEWER, note]);
+  /** The hash of the warnings the detail page shows now, as its decision form would send it back. */
+  async function seenNow(submission: string): Promise<string> {
+    return (await app.query<{ seen: string }>(`SELECT staff_sample_matches_seen($1::uuid) AS seen`, [submission])).rows[0]?.seen ?? "";
+  }
 
-  const decline = (submission: string, reason: string, note: string | null = null) =>
-    app.query(`SELECT staff_sample_decline($1::uuid, $2, 'Ada', $3, $4)`, [submission, REVIEWER, reason, note]);
+  const accept = async (submission: string, note: string | null = null, seen?: string) =>
+    app.query<{ customer: string }>(`SELECT staff_sample_process($1::uuid, $2, 'Ada', $3, $4) AS customer`, [
+      submission,
+      REVIEWER,
+      note,
+      seen ?? (await seenNow(submission)),
+    ]);
+
+  const decline = async (submission: string, reason: string, note: string | null = null, seen?: string) =>
+    app.query(`SELECT staff_sample_decline($1::uuid, $2, 'Ada', $3, $4, $5)`, [submission, REVIEWER, reason, note, seen ?? (await seenNow(submission))]);
 
   async function acceptAndProcess(submission: string): Promise<string> {
     const result = await accept(submission);
@@ -369,6 +403,20 @@ describe("sample audit processing database (E3a)", () => {
     const realId = real.rows[0]?.id ?? "";
     await expect(save(realId, 1, { ...base, id: "harbor_home", authorization: null })).rejects.toThrow("Settings need the signed authorization.");
     await save(realId, 1, { ...base, id: "harbor_home", authorization });
+
+    // Check only is not for a regular customer, however the document is shaped.
+    const CHECK_ONLY = "Check only is for a sample audit with no signed authorization.";
+    await expect(save(realId, 2, { ...base, id: "harbor_home", authorization, audit_parties: ["cobalt_line"] })).rejects.toThrow(CHECK_ONLY);
+    const keyless = Object.fromEntries(Object.entries(base).filter(([key]) => key !== "authorization"));
+    await expect(save(realId, 2, { ...keyless, id: "harbor_home", audit_parties: ["cobalt_line"] })).rejects.toThrow(CHECK_ONLY);
+    await expect(save(realId, 2, { ...base, id: "harbor_home", authorization, audit_parties: "cobalt_line" })).rejects.toThrow(CHECK_ONLY);
+    // The settings save staff use refuses it first, with the problem on the list.
+    const yaml = stringifyCustomerConfig({ ...base, id: "harbor_home", authorization, audit_parties: ["cobalt_line"] } as unknown as CustomerConfig);
+    expect(await insertSettingsVersion(sqlOf(app), { customerId: realId, yaml, actor: "Ada" })).toEqual({
+      ok: false,
+      problems: [{ path: "audit_parties", message: "check only needs authorization to be null; mark each carrier pursue or do not pursue" }],
+    });
+    expect((await owner.query(`SELECT count(*)::int AS n FROM "CustomerConfigVersion" WHERE customer_id = $1`, [realId])).rows[0]).toEqual({ n: 1 });
   });
 
   it("a customer converted from a sample waits for its signed authorization before any dispute work", async () => {
@@ -381,21 +429,48 @@ describe("sample audit processing database (E3a)", () => {
     expect((await owner.query(`SELECT sample_prospect_state($1::uuid) AS s`, [customer])).rows[0]).toEqual({ s: "converted" });
     expect((await owner.query(`SELECT customer_may_dispute($1::uuid) AS ok`, [customer])).rows[0]).toEqual({ ok: false });
     const base = (await owner.query<{ config: Record<string, unknown> }>(`SELECT config FROM "CustomerConfigVersion" WHERE customer_id = $1`, [customer])).rows[0]?.config ?? {};
+    const waiting = { ...base, audit_parties: ["sample_line", "cobalt_line"], billing_party_kinds: { sample_line: "ocean_carrier", cobalt_line: "ocean_carrier" } };
     await app.query(`INSERT INTO "CustomerConfigVersion" (customer_id, version, config, created_by) VALUES ($1, 2, $2::jsonb, 'Ada')`, [
       customer,
-      JSON.stringify({ ...base, audit_parties: ["sample_line"] }),
+      JSON.stringify(waiting),
     ]);
     expect((await owner.query(`SELECT customer_may_dispute($1::uuid) AS ok`, [customer])).rows[0]).toEqual({ ok: false });
-    // Recording the signed authorization is what opens dispute work.
-    await app.query(`INSERT INTO "CustomerConfigVersion" (customer_id, version, config, created_by) VALUES ($1, 3, $2::jsonb, 'Ada')`, [
-      customer,
-      JSON.stringify({
-        ...base,
-        authorization: { document: "auth.pdf", signed_on: "2027-01-10", valid_until: "2028-01-10", covers: ["sample_line"] },
-        billing_parties: { pursue: ["sample_line"], do_not_pursue: [] },
-        audit_parties: [],
-      }),
+
+    // Recording the signed authorization, through the settings form's own draft and the save staff use.
+    const recorded = {
+      ...recordAuthorization(draftFromConfig(customerConfigSchema.parse(waiting))),
+      document: "auth.pdf",
+      signedOn: "2027-01-10",
+      validUntil: "2028-01-10",
+    };
+    // Every carrier must leave check only in the same save. The form says so per carrier, and a save posted
+    // anyway is refused by the settings check and, for a document written straight to the table, by the database.
+    expect(carrierMarkProblems(recorded)).toEqual([
+      { path: "audit_parties.0", message: CHOOSE_MARK },
+      { path: "audit_parties.1", message: CHOOSE_MARK },
     ]);
+    const half = { ...recorded, carriers: recorded.carriers.map((row, index) => (index === 0 ? { ...row, stance: "pursue" as const } : row)) };
+    expect(await insertSettingsVersion(sqlOf(app), { customerId: customer, yaml: settingsYaml(half), actor: "Ada" })).toEqual({
+      ok: false,
+      problems: [{ path: "audit_parties", message: "check only needs authorization to be null; mark each carrier pursue or do not pursue" }],
+    });
+    const authorization = { document: "auth.pdf", signed_on: "2027-01-10", valid_until: "2028-01-10", covers: ["sample_line"] };
+    await expect(
+      app.query(`INSERT INTO "CustomerConfigVersion" (customer_id, version, config, created_by) VALUES ($1, 3, $2::jsonb, 'Ada')`, [
+        customer,
+        JSON.stringify({ ...waiting, authorization, billing_parties: { pursue: ["sample_line"], do_not_pursue: [] }, audit_parties: ["cobalt_line"] }),
+      ]),
+    ).rejects.toThrow("Check only is for a sample audit with no signed authorization.");
+    expect((await owner.query(`SELECT customer_may_dispute($1::uuid) AS ok`, [customer])).rows[0]).toEqual({ ok: false });
+
+    const moved = { ...recorded, carriers: recorded.carriers.map((row, index) => ({ ...row, stance: index === 0 ? ("pursue" as const) : ("skip" as const) })) };
+    expect(carrierMarkProblems(moved)).toEqual([]);
+    expect(await insertSettingsVersion(sqlOf(app), { customerId: customer, yaml: settingsYaml(moved), actor: "Ada" })).toMatchObject({ ok: true, version: 3 });
+    const latest = await owner.query<{ config: CustomerConfig }>(`SELECT config FROM "CustomerConfigVersion" WHERE customer_id = $1 AND version = 3`, [customer]);
+    expect(latest.rows[0]?.config.audit_parties).toEqual([]);
+    expect(latest.rows[0]?.config.billing_parties).toEqual({ pursue: ["sample_line"], do_not_pursue: ["cobalt_line"] });
+    expect(latest.rows[0]?.config.authorization?.covers).toEqual(["sample_line", "cobalt_line"]);
+    // That save is what opens dispute work.
     expect((await owner.query(`SELECT customer_may_dispute($1::uuid) AS ok`, [customer])).rows[0]).toEqual({ ok: true });
   });
 
@@ -457,6 +532,364 @@ describe("sample audit processing database (E3a)", () => {
     );
   });
 
+  /**
+   * The whole path for one sample, each step through the code that does it in production: Accept & process,
+   * the worker's intake of the kept version, the worker's claim and finish of the extract run (the read is the
+   * synthetic fixture's, in place of the model call), review, a check-only carrier in settings, approval, and
+   * the checks. Returns the prospect and its one invoice, approved, with the checks run.
+   */
+  type Sample = { submission: string; customer: string; invoice: string; document: string; run: string; file: Seeded["files"][number] };
+
+  /** Accept & process, the worker's intake, and the worker's read: one invoice waiting for review. */
+  async function readSample(): Promise<Sample> {
+    const seeded = await seedSubmission({ files: [MISSING_PDF] });
+    const file = seeded.files[0];
+    if (file === undefined) throw new Error("no file");
+    const customer = await acceptAndProcess(seeded.id);
+    const { objects } = bucket(seeded);
+    expect(await intake(objects)).toBe("accepted");
+    const claimed = await claimNext(worker, 900);
+    if (claimed === null || claimed.kind !== "extract") throw new Error("no extract run");
+    expect(claimed).toMatchObject({ customerId: customer, storageKey: file.key, storageVersion: file.version });
+    await finishRun(worker, claimed, readOf("missing_elements"));
+    const stored = await owner.query<{ id: string; document_id: string }>(`SELECT id, document_id FROM "Invoice" WHERE customer_id = $1`, [customer]);
+    expect(stored.rows).toHaveLength(1);
+    return { submission: seeded.id, customer, invoice: stored.rows[0]?.id ?? "", document: stored.rows[0]?.document_id ?? "", run: claimed.id, file };
+  }
+
+  async function auditedSample(): Promise<Sample> {
+    const sample = await readSample();
+    const { customer, invoice } = sample;
+
+    // Settings: the carrier is listed for checking only. Nothing is signed and nothing is pursued.
+    const base = (await owner.query<{ config: Record<string, unknown> }>(`SELECT config FROM "CustomerConfigVersion" WHERE customer_id = $1`, [customer])).rows[0]?.config ?? {};
+    const yaml = stringifyCustomerConfig(
+      customerConfigSchema.parse({ ...base, audit_parties: ["sample_line"], billing_party_kinds: { sample_line: "ocean_carrier" }, party_names: { sample_line: "Sample Line" } }),
+    );
+    const settings = await insertSettingsVersion(sqlOf(app), { customerId: customer, yaml, actor: "Ada" });
+    if (!settings.ok) throw new Error(JSON.stringify(settings.problems));
+
+    // Review as staff do it: confirm what the read found absent, look at every page, choose the carrier, approve.
+    const revision = async () => Number((await owner.query<{ r: string }>(`SELECT review_revision::text AS r FROM "Invoice" WHERE id = $1`, [invoice])).rows[0]?.r);
+    const absent = await owner.query<{ element_key: string }>(`SELECT element_key FROM "ElementValue" WHERE invoice_id = $1 AND state = 'suggested_absent' ORDER BY element_key`, [invoice]);
+    expect(absent.rows.length).toBeGreaterThan(0);
+    for (const row of absent.rows) {
+      await app.query(`SELECT record_element_state($1::uuid, $2::uuid, $3::bigint, $4, 'confirm_absent', NULL, NULL, NULL, NULL, NULL, $5, $6)`, [
+        customer,
+        invoice,
+        await revision(),
+        row.element_key,
+        ADA.sub,
+        ADA.name,
+      ]);
+    }
+    const pages = (await owner.query<{ page_count: number }>(`SELECT page_count FROM "Invoice" WHERE id = $1`, [invoice])).rows[0]?.page_count ?? 0;
+    for (let page = 1; page <= pages; page += 1) {
+      await app.query(`SELECT acknowledge_invoice_page($1::uuid, $2::uuid, $3, $4)`, [customer, invoice, ADA.sub, page]);
+    }
+    expect(
+      await recordBillingParty(sqlOf(app), {
+        invoiceId: invoice,
+        expectedRevision: await revision(),
+        partyId: "sample_line",
+        actor: ADA.name,
+        reviewerSub: ADA.sub,
+        at: new Date().toISOString(),
+        backfill: false,
+      }),
+    ).toEqual({ ok: true });
+    expect(
+      await recordApproval(sqlOf(app), { invoiceId: invoice, reviewer: ADA, expectedRevision: await revision(), partyId: "sample_line", settingsVersion: settings.version }),
+    ).toEqual({ ok: true });
+    expect((await owner.query(`SELECT invoice_is_approved($1::uuid, $2::uuid) AS ok`, [customer, invoice])).rows[0]).toEqual({ ok: true });
+
+    await runCustomerChecks(sqlOf(app), customer);
+    return sample;
+  }
+
+  async function latestRules(customer: string): Promise<{ id: string; failed: boolean; message: string | null } | null> {
+    const run = await owner.query<{ id: string; failed: boolean; message: string | null }>(
+      `SELECT id, COALESCE(page_records->>'failed' = 'true', false) AS failed, page_records->>'message' AS message
+       FROM "ProcessingRun" WHERE customer_id = $1 AND kind = 'rules' AND finished_at IS NOT NULL
+       ORDER BY finished_at DESC, id DESC LIMIT 1`,
+      [customer],
+    );
+    return run.rows[0] ?? null;
+  }
+
+  it("a prospect's checks store their findings: accept, intake, read, review, check-only approval, checks", async () => {
+    const real = await owner.query<{ id: string }>(`INSERT INTO "Customer" (config_id, display_name) VALUES ('harbor_home', 'Harbor Home Goods') RETURNING id`);
+    const sample = await auditedSample();
+    const sql = sqlOf(app);
+    const run = await latestRules(sample.customer);
+    expect(run).toMatchObject({ failed: false, message: null });
+
+    // The findings are stored, each linked to a status row that says identified and nothing else.
+    const findings = await owner.query<{ id: string; rule: string; amount: string; convention: string; finding_status_id: string }>(
+      `SELECT id, rule, disputable_amount::text AS amount, convention, finding_status_id FROM "Finding" WHERE processing_run_id = $1 ORDER BY convention`,
+      [run?.id],
+    );
+    expect(findings.rows.map((row) => [row.rule, row.amount, row.convention])).toEqual([
+      ["R1", "300.00", "day0"],
+      ["R1", "300.00", "day1"],
+    ]);
+    const statuses = await owner.query<Record<string, unknown>>(`SELECT * FROM "FindingStatus" WHERE customer_id = $1`, [sample.customer]);
+    expect(statuses.rows).toHaveLength(1);
+    const status = statuses.rows[0] ?? {};
+    expect(status).toMatchObject({ id: findings.rows[0]?.finding_status_id, status: "identified", rule: "R1", invoice_id: sample.invoice });
+    const filled = Object.entries(status).filter(([, value]) => value !== null).map(([key]) => key).sort();
+    expect(filled).toEqual(["created_at", "customer_id", "ground", "id", "invoice_id", "line_key", "part", "rule", "status"]);
+
+    // Staff can read them: the findings table and the finding page.
+    const board = await readFindingsBoard(sample.customer);
+    expect(board?.approved).toBe(1);
+    expect(board?.day0Total).toMatchObject({ amount: "300.00" });
+    expect(board?.rows.map((row) => [row.invoiceId, row.partyNote])).toEqual([[sample.invoice, null]]);
+    const detail = await loadFindingDetail(sql, sample.customer, findings.rows[0]?.id ?? "");
+    expect(detail).not.toBeNull();
+
+    // Running the checks again attaches the same status row and changes nothing on it.
+    await runCustomerChecks(sql, sample.customer);
+    expect(await latestRules(sample.customer)).toMatchObject({ failed: false });
+    expect((await owner.query(`SELECT * FROM "FindingStatus" WHERE customer_id = $1`, [sample.customer])).rows).toEqual(statuses.rows);
+
+    // No dispute step moves a prospect's finding: not the staff commands, not a direct write, not a definer function.
+    const statusId = String(status.id);
+    await expect(transitionFinding(sql, { customerId: sample.customer, findingStatusId: statusId, step: { to: "validated", actor: "Ada" } })).rejects.toThrow();
+    await expect(
+      transitionFinding(sql, { customerId: sample.customer, findingStatusId: statusId, step: { to: "dropped", actor: "Ada", reason: "No" } }),
+    ).rejects.toThrow();
+    await expect(
+      transitionFinding(sql, {
+        customerId: sample.customer,
+        findingStatusId: statusId,
+        step: { to: "approved", actor: "Ada", sub: REVIEWER, runId: run?.id ?? "", source: "staff", convention: "day0", instructionNote: "Call" },
+      }),
+    ).rejects.toThrow();
+    await expectCode(app.query(`UPDATE "FindingStatus" SET status = 'validated' WHERE id = $1`, [statusId]), "42501");
+    await expectCode(app.query(`UPDATE "FindingStatus" SET status = 'dropped', drop_reason = 'No' WHERE id = $1`, [statusId]), "42501");
+    await expectCode(owner.query(`UPDATE "FindingStatus" SET authorized_amount = 300.00, authorized_currency = 'USD' WHERE id = $1`, [statusId]), "42501");
+    await expectCode(owner.query(`UPDATE "FindingStatus" SET agreed_amount = 300.00, agreed_currency = 'USD' WHERE id = $1`, [statusId]), "42501");
+    await expectCode(owner.query(`UPDATE "FindingStatus" SET mismatch_note = 'x' WHERE id = $1`, [statusId]), "42501");
+    await expectCode(
+      owner.query(
+        `INSERT INTO "FindingStatus" (customer_id, invoice_id, rule, ground, part, line_key, status)
+         VALUES ($1, $2, 'R2', 'late_invoice', 'total', 'x', 'validated')`,
+        [sample.customer, sample.invoice],
+      ),
+      "42501",
+    );
+    expect((await owner.query(`SELECT * FROM "FindingStatus" WHERE customer_id = $1`, [sample.customer])).rows).toEqual(statuses.rows);
+    for (const table of ["FindingAuthorization", "FindingSubmission", "FindingDelivery", "DisputeDraftVersion", "LedgerEntry", "Submission"]) {
+      expect((await owner.query(`SELECT count(*)::int AS n FROM "${table}" WHERE customer_id = $1`, [sample.customer])).rows[0], table).toEqual({ n: 0 });
+    }
+
+    // Readers: the prospect is labelled wherever its invoice is listed, and is never among the customers.
+    expect(await readInvoice(sql, sample.invoice)).not.toBeNull();
+    expect((await listInvoices())?.find((row) => row.id === sample.invoice)).toMatchObject({ customer: "Sample audit · Acme Imports, Inc.", approved: true });
+    const settings = await readCustomerSettings();
+    expect(settings.find((row) => row.id === sample.customer)).toMatchObject({ kind: "prospect", fromSample: true });
+    expect(listedCustomers(settings).map((row) => row.id)).toEqual([real.rows[0]?.id]);
+    expect(await sampleExpiredFor(sql, { customerId: sample.customer })).toBe(false);
+    expect(await sampleExpiredFor(sql, { invoiceId: sample.invoice })).toBe(false);
+    expect(await loadRunDocument(worker, sample.run)).toMatchObject({ storageVersion: sample.file.version, expired: false });
+
+    // Day 30: no new checks, and every staff read of the prospect's invoices, findings and files refuses.
+    await expireSubmission(sample.submission);
+    const before = await owner.query<{ n: number }>(`SELECT count(*)::int AS n FROM "ProcessingRun" WHERE customer_id = $1`, [sample.customer]);
+    await expect(runCustomerChecks(sql, sample.customer)).rejects.toThrow("This sample audit has expired.");
+    expect((await owner.query(`SELECT count(*)::int AS n FROM "ProcessingRun" WHERE customer_id = $1`, [sample.customer])).rows[0]).toEqual(before.rows[0]);
+    await expectCode(
+      app.query(`INSERT INTO "FindingStatus" (customer_id, invoice_id, rule, ground, part, line_key) VALUES ($1, $2, 'R2', 'late_invoice', 'total', 'y')`, [sample.customer, sample.invoice]),
+      "55000",
+    );
+
+    expect(await sampleExpiredFor(sql, { customerId: sample.customer })).toBe(true);
+    expect(await sampleExpiredFor(sql, { invoiceId: sample.invoice })).toBe(true);
+    expect(await sampleExpiredFor(sql, { documentId: sample.document })).toBe(true);
+    expect(await sampleExpiredFor(sql, { customerId: real.rows[0]?.id ?? "" })).toBe(false);
+    expect(await sampleExpiredFor(sql, { customerId: "not-a-uuid" })).toBe(false);
+    expect(await readInvoice(sql, sample.invoice)).toBeNull();
+    expect(await readManualFile(sql, sample.document)).toBeNull();
+    expect(await loadFindingDetail(sql, sample.customer, findings.rows[0]?.id ?? "")).toBeNull();
+    expect((await listInvoices())?.find((row) => row.id === sample.invoice)).toBeUndefined();
+    expect((await readContainers(sql)).filter((row) => row.customerId === sample.customer)).toEqual([]);
+    expect(await readSampleDetail(sql, sample.submission)).toMatchObject({ stage: "expired" });
+
+    // Diagnostics: the run is named expired and its file is never fetched.
+    expect(await loadRunDocument(worker, sample.run)).toMatchObject({ expired: true });
+    const lines: string[] = [];
+    let downloads = 0;
+    const code = await diagnoseRun({
+      runId: sample.run,
+      allow: new Set(),
+      load: (id) => loadRunDocument(worker, id),
+      download: async () => {
+        downloads += 1;
+        return sample.file.bytes;
+      },
+      process: async () => {
+        throw new Error("not reached");
+      },
+      write: (line) => lines.push(line),
+    });
+    expect({ code, downloads, lines }).toEqual({ code: 1, downloads: 0, lines: ["This sample audit has expired. Its files are no longer read."] });
+  }, 60_000);
+
+  it("the review queue names a prospect's invoice as a sample audit, and drops it after day 30", async () => {
+    const real = await owner.query<{ id: string }>(`INSERT INTO "Customer" (config_id, display_name) VALUES ('harbor_home', 'Harbor Home Goods') RETURNING id`);
+    const sample = await readSample();
+    const sql = sqlOf(app);
+    const LABEL = "Sample audit · Acme Imports, Inc.";
+    expect((await readQueue(sql)).invoices.find((row) => row.id === sample.invoice)).toMatchObject({ customer: LABEL, customerId: sample.customer });
+    expect((await readInvoice(sql, sample.invoice))?.customer).toBe(LABEL);
+    expect((await listInvoices())?.find((row) => row.id === sample.invoice)).toMatchObject({ customer: LABEL, approved: false });
+    // Never among the customers, before or after.
+    expect(listedCustomers(await readCustomerSettings()).map((row) => row.id)).toEqual([real.rows[0]?.id]);
+
+    await expireSubmission(sample.submission);
+    const queue = await readQueue(sql);
+    expect(queue.invoices.find((row) => row.id === sample.invoice)).toBeUndefined();
+    expect(queue.aside.find((row) => row.id === sample.invoice)).toBeUndefined();
+    expect(queue.manual).toEqual([]);
+    expect(await readInvoice(sql, sample.invoice)).toBeNull();
+    expect((await listInvoices())?.find((row) => row.id === sample.invoice)).toBeUndefined();
+    expect(listedCustomers(await readCustomerSettings()).map((row) => row.id)).toEqual([real.rows[0]?.id]);
+  });
+
+  describe("a file claimed before day 30 and finished after it changes nothing", () => {
+    async function claimedThenExpired(files: Uint8Array[] = [PDF]) {
+      const seeded = await seedSubmission({ files });
+      const customer = await acceptAndProcess(seeded.id);
+      const claimed = await claimSampleFile(worker, 300);
+      if (claimed === null) throw new Error("no claim");
+      await expireSubmission(seeded.id);
+      const snapshot = async () => ({
+        intake: (await owner.query(`SELECT state, reason, document_id, attempts, lease_token, finished_at FROM "SampleIntake" WHERE submission_id = $1 ORDER BY file_id`, [seeded.id])).rows,
+        documents: (await owner.query(`SELECT count(*)::int AS n FROM "Document" WHERE customer_id = $1`, [customer])).rows[0],
+        runs: (await owner.query(`SELECT count(*)::int AS n FROM "ProcessingRun" WHERE customer_id = $1`, [customer])).rows[0],
+        events: (await owner.query(`SELECT count(*)::int AS n FROM "AuditEvent" WHERE customer_id = $1`, [customer])).rows[0],
+      });
+      return { seeded, customer, claimed, before: await snapshot(), snapshot };
+    }
+    const limits = realPdfLimits({});
+
+    it("accept", async () => {
+      const w = await claimedThenExpired();
+      expect(await intakeSampleFile({ pool: worker, claimed: w.claimed, objects: bucket(w.seeded).objects, limits })).toBe("idle");
+      expect(await w.snapshot()).toEqual(w.before);
+      expect(w.before.intake).toMatchObject([{ state: "queued", document_id: null }]);
+    });
+
+    it("reject", async () => {
+      const w = await claimedThenExpired([new TextEncoder().encode("not a pdf at all")]);
+      expect(await intakeSampleFile({ pool: worker, claimed: w.claimed, objects: bucket(w.seeded).objects, limits })).toBe("idle");
+      expect(await w.snapshot()).toEqual(w.before);
+      // The same file before day 30 is recorded as rejected, so the idle above is the expiry and nothing else.
+      const live = await seedSubmission({ company: "Live Co", email: "a@live-co.com", files: [new TextEncoder().encode("not a pdf at all")] });
+      await acceptAndProcess(live.id);
+      expect(await intake(bucket(live).objects)).toBe("rejected");
+    });
+
+    it("retry", async () => {
+      const w = await claimedThenExpired();
+      const failing: SampleObjects = {
+        getVersion: async () => {
+          throw new Error("503 SlowDown");
+        },
+      };
+      expect(await intakeSampleFile({ pool: worker, claimed: w.claimed, objects: failing, limits })).toBe("idle");
+      // The lease is not released either: the row is exactly as the claim left it.
+      expect(await w.snapshot()).toEqual(w.before);
+      expect(w.before.intake[0]?.lease_token).toBe(w.claimed.leaseToken);
+    });
+
+    it("the last attempt's refusal", async () => {
+      const w = await claimedThenExpired();
+      const failing: SampleObjects = {
+        getVersion: async () => {
+          throw new Error("503 SlowDown");
+        },
+      };
+      expect(await intakeSampleFile({ pool: worker, claimed: { ...w.claimed, attempts: 3 }, objects: failing, limits })).toBe("idle");
+      expect(await w.snapshot()).toEqual(w.before);
+    });
+
+    it("lease recovery", async () => {
+      const w = await claimedThenExpired();
+      // A crashed third attempt: out of attempts, with a lease long expired.
+      await owner.query(`SET session_replication_role = replica`);
+      await owner.query(`UPDATE "SampleIntake" SET attempts = 3, leased_at = now() - interval '1 hour' WHERE submission_id = $1`, [w.seeded.id]);
+      await owner.query(`SET session_replication_role = DEFAULT`);
+      const before = await w.snapshot();
+      expect(await recoverStuckSamples(worker, 300)).toBe(0);
+      expect(await intake(bucket(w.seeded).objects)).toBe("idle");
+      expect(await w.snapshot()).toEqual(before);
+      // The guard itself refuses the recovery write, whoever makes it and whatever its WHERE clause says.
+      await expectCode(
+        app.query(`UPDATE "SampleIntake" SET state = 'rejected', reason = 'failed', finished_at = now(), lease_token = NULL, leased_at = NULL WHERE submission_id = $1`, [w.seeded.id]),
+        "55000",
+      );
+      await expectCode(app.query(`UPDATE "SampleIntake" SET lease_token = NULL, leased_at = NULL WHERE submission_id = $1`, [w.seeded.id]), "55000");
+      // Before day 30 the same stuck row is recovered, so the refusal above is the expiry.
+      const live = await seedSubmission({ company: "Live Co", email: "a@live-co.com" });
+      await acceptAndProcess(live.id);
+      await claimSampleFile(worker, 300);
+      await owner.query(`SET session_replication_role = replica`);
+      await owner.query(`UPDATE "SampleIntake" SET attempts = 3, leased_at = now() - interval '1 hour' WHERE submission_id = $1`, [live.id]);
+      await owner.query(`SET session_replication_role = DEFAULT`);
+      expect(await recoverStuckSamples(worker, 300)).toBe(1);
+    });
+  });
+
+  it("a decision is refused when the warnings are no longer the ones the page showed, and stores the ones it did", async () => {
+    const earlier = await seedSubmission({ company: "ACME Imports LLC", email: "lee@acme-imports.com" });
+    const current = await seedSubmission({ company: "Acme Imports, Inc.", email: "dana@acme-imports.com" });
+    const other = await seedSubmission({ company: "Acme Imports", email: "kim@acme-imports.com" });
+    const sql = sqlOf(app);
+    const shown = (await readSampleDetail(sql, current.id))?.matches;
+    if (shown === undefined) throw new Error("no detail");
+    expect(shown.seen).toMatch(/^[0-9a-f]{64}$/);
+    expect(shown.submissions.find((item) => item.id === earlier.id)?.history).toBe("waiting");
+
+    // Another reviewer accepts the earlier request while this page is open: its warning now reads differently.
+    await acceptAndProcess(earlier.id);
+    const input = { submissionId: current.id, reviewerSub: REVIEWER, actor: "Ada", note: "", seen: shown.seen };
+    expect(await processSample(sql, input)).toEqual({ ok: false, message: CHANGED });
+    expect(await declineSample(sql, { ...input, reason: "repeat" })).toEqual({ ok: false, message: CHANGED });
+    // No hash, or one from another request, is refused the same way.
+    expect(await processSample(sql, { ...input, seen: "" })).toEqual({ ok: false, message: CHANGED });
+    expect(await declineSample(sql, { ...input, reason: "repeat", seen: await seenNow(other.id) })).toEqual({ ok: false, message: CHANGED });
+    await expect(app.query(`SELECT staff_sample_process($1::uuid, $2, 'Ada', NULL, NULL)`, [current.id, REVIEWER])).rejects.toThrow(CHANGED);
+    expect((await owner.query(`SELECT count(*)::int AS n FROM "SampleDecision" WHERE submission_id = $1`, [current.id])).rows[0]).toEqual({ n: 0 });
+
+    // Looking again gives the new warnings and their hash; the decision then stores exactly those.
+    const again = (await readSampleDetail(sql, current.id))?.matches;
+    if (again === undefined) throw new Error("no detail");
+    expect(again.seen).not.toBe(shown.seen);
+    expect(again.submissions.find((item) => item.id === earlier.id)?.history).toBe("in_progress");
+    expect(await declineSample(sql, { ...input, reason: "repeat", seen: again.seen })).toEqual({ ok: true, customerId: null });
+    const declined = await owner.query<{ matches: StoredSummary }>(`SELECT matches FROM "SampleDecision" WHERE submission_id = $1`, [current.id]);
+    expect(declined.rows[0]?.matches).toEqual({
+      personal_email: false,
+      customers: [],
+      submissions: [
+        { id: earlier.id, history: "in_progress", by: ["company", "domain"] },
+        { id: other.id, history: "waiting", by: ["company", "domain"] },
+      ].sort((a, b) => a.id.localeCompare(b.id)),
+    });
+
+    const third = (await readSampleDetail(sql, other.id))?.matches;
+    expect(await processSample(sql, { ...input, submissionId: other.id, seen: third?.seen ?? "" })).toMatchObject({ ok: true });
+    const accepted = await owner.query<{ matches: StoredSummary }>(`SELECT matches FROM "SampleDecision" WHERE submission_id = $1`, [other.id]);
+    expect(accepted.rows[0]?.matches.submissions).toEqual(
+      [
+        { id: earlier.id, history: "in_progress", by: ["company", "domain"] },
+        { id: current.id, history: "declined", by: ["company", "domain"] },
+      ].sort((a, b) => a.id.localeCompare(b.id)),
+    );
+  });
+
   it("every table that carries a customer_id is guarded or refused for a prospect", async () => {
     const tables = await owner.query<{ table_name: string; guarded: boolean; refused: boolean }>(
       `SELECT c.table_name,
@@ -497,6 +930,29 @@ describe("sample audit processing database (E3a)", () => {
     expect(await readSampleDetail(sql, randomUUID())).toBeNull();
   });
 });
+
+/** What the worker's read step hands to finishRun for a synthetic fixture: the same shape as a model read. */
+function readOf(fixture: Parameters<typeof pagesFromFixture>[0]) {
+  const pages = pagesFromFixture(fixture);
+  const read = assembleRead(pages, pages.map((page) => textOf(page)));
+  const numbers = Array.from({ length: read.pageCount }, (_, index) => index + 1);
+  return {
+    permanent: true,
+    finish: "ok" as const,
+    pages: numbers.map((page) => ({ page, status: "ok" as const, ungrounded: [] })),
+    read,
+    extraction: {
+      extraction_policy: "extract-v1" as const,
+      extraction_id: randomUUID(),
+      page_set: { complete: true, pages: numbers, pdf_page_count: read.pageCount, missing: [] as number[], duplicate: [] as number[], out_of_range: [] as number[] },
+    },
+    modelVersion: "test",
+    promptVersion: "test",
+    schemaVersion: "test",
+  };
+}
+
+type StoredSummary = { personal_email: boolean; submissions: { id: string; history: string; by: string[] }[]; customers: { id: string; by: string[] }[] };
 
 type MatchJson = {
   personal_email: boolean;

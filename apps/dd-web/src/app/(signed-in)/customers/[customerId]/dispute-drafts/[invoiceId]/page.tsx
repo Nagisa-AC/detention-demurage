@@ -6,6 +6,7 @@ import { readCustomerSettings } from "../../../../../../settings";
 import { shellFrame } from "../../../../../../shell-frame";
 import { StaffFrame } from "../../../../../../staff-frame";
 import { DisputeDraftPreviewView } from "../../../dispute-draft-preview-view";
+import { ExpiredSample, expiredSample } from "../../../../expired-sample";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -15,6 +16,7 @@ export default async function DisputeDraftPreviewPage({ params }: { params: Prom
   const session = await requireSession({ path: "/customers/dispute-drafts" });
   const { customerId, invoiceId } = await params;
   const frame = await shellFrame();
+  if (await expiredSample({ customerId })) return <ExpiredSample session={session} frame={frame} />;
   const customer = (await readCustomerSettings()).find((item) => item.id === customerId);
   if (customer === undefined) notFound();
   const preview = await withReviewDb((sql) => readDraftPreview(sql, customer.id, invoiceId));

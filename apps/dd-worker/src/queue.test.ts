@@ -76,6 +76,7 @@ describe("extract queue", () => {
       storageVersion: null,
       sha256: hash,
       customerId,
+      expired: false,
     });
     expect(await loadRunDocument(pool, "00000000-0000-4000-8000-000000000000")).toBeNull();
 

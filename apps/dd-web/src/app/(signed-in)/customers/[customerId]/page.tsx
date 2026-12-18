@@ -18,6 +18,7 @@ import { UploadForm } from "../upload-form";
 import { loadCustomerTrips } from "../../../../events";
 import { TripTable } from "../../../../events-view";
 import styles from "../customer-page.module.css";
+import { ExpiredSample, expiredSample } from "../../expired-sample";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -26,6 +27,7 @@ export default async function CustomerPage({ params }: { params: Promise<{ custo
   const session = await requireSession({ path: "/customers/customer" });
   const { customerId } = await params;
   const frame = await shellFrame();
+  if (await expiredSample({ customerId })) return <ExpiredSample session={session} frame={frame} />;
   const settings = await readCustomerSettings();
   const customer = settings.find((item) => item.id === customerId);
   if (customer === undefined) notFound();

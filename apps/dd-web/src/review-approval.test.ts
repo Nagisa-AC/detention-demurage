@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -137,6 +137,10 @@ describe("review approval", () => {
       // Sample audits (E3a): trigger functions. They run as triggers; dd_app never calls them.
       "prospect_write_guard",
       "prospect_refused",
+      "prospect_finding_status_guard",
+      "sample_intake_guard",
+      // The stored summary of a decision's repeat warnings. Staff read its hash through staff_sample_matches_seen.
+      "sample_match_summary",
       "dispute_needs_authorization",
       "config_authorization_guard",
       "prospect_publish_refused",
@@ -691,7 +695,15 @@ describe("review approval", () => {
     const world = await seedWorld("audit-party");
     const invoiceId = await storeReady(app, world, extractionId(12), [1]);
     const config = await owner.query<{ config_id: string }>(`SELECT config_id FROM "Customer" WHERE id = $1`, [world.customerId]);
-    const yaml = [
+    // Check only exists only with no authorization on file, which only a customer that came from a sample audit
+    // may have. This one is such a customer, converted and still waiting for its signed authorization.
+    const submission = await owner.query<{ id: string }>(
+      `INSERT INTO "SampleSubmission" (token_hash, email, contact_name, company, ip_hash, status, statement_version, finalized_at)
+       VALUES ($1, 'dana@audit-party.com', 'Dana Reyes', 'Audit Party Test', $2, 'received', 'v1', now()) RETURNING id`,
+      [randomBytes(32), "a".repeat(64)],
+    );
+    await owner.query(`INSERT INTO "SampleProspect" (submission_id, customer_id) VALUES ($1, $2)`, [required(submission.rows[0]?.id), world.customerId]);
+    const signed = [
       `id: ${required(config.rows[0]?.config_id)}`,
       "name: Audit Party Test",
       'fee_pct: "0.25"',
@@ -704,6 +716,28 @@ describe("review approval", () => {
       "  covers: [cobalt_line]",
       "billing_parties:",
       "  pursue: [cobalt_line]",
+      "  do_not_pursue: []",
+      "audit_parties: [sample_line]",
+      "billing_party_kinds:",
+      "  sample_line: ocean_carrier",
+      "lookback_from: 2022-06-16",
+      "retention_days_after_close: 730",
+      "",
+    ].join("\n");
+    // Beside a signed authorization, a check-only carrier is refused: it would reach drafts and the portal as disputable.
+    expect(await insertSettingsVersion(sqlOf(app), { customerId: world.customerId, yaml: signed, actor: "Ada" })).toEqual({
+      ok: false,
+      problems: [{ path: "audit_parties", message: "check only needs authorization to be null; mark each carrier pursue or do not pursue" }],
+    });
+    const yaml = [
+      `id: ${required(config.rows[0]?.config_id)}`,
+      "name: Audit Party Test",
+      'fee_pct: "0.25"',
+      "billed_party_role: direct",
+      "nvocc: null",
+      "authorization: null",
+      "billing_parties:",
+      "  pursue: []",
       "  do_not_pursue: []",
       "audit_parties: [sample_line]",
       "billing_party_kinds:",

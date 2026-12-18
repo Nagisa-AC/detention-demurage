@@ -35,6 +35,7 @@ const FUNCTIONS = [
   // E3a: staff decisions and the repeat check.
   "staff_sample_decline",
   "staff_sample_matches",
+  "staff_sample_matches_seen",
   "staff_sample_process",
 ];
 

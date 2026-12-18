@@ -1,4 +1,4 @@
-import { CUSTOMER_LABEL_SQL } from "./customer-label";
+import { CUSTOMER_LABEL_SQL, NOT_EXPIRED_PROSPECT_SQL } from "./customer-label";
 import { ELEMENT_KEYS, ELEMENTS, type ElementKey } from "dd-core";
 import {
   applyReviewCommand,
@@ -108,7 +108,7 @@ export async function readManualFile(sql: ReviewSql, documentId: string): Promis
             EXISTS (SELECT 1 FROM "ProcessingRun" r WHERE r.document_id = d.id AND r.finished_at IS NULL) AS active
      FROM "Document" d
      JOIN "Customer" c ON c.id = d.customer_id
-     WHERE d.id = $1::uuid`,
+     WHERE d.id = $1::uuid AND ${NOT_EXPIRED_PROSPECT_SQL}`,
     [documentId],
   );
   const doc = found.rows[0];

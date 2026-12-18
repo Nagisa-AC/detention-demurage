@@ -5,7 +5,8 @@ import { normalizeAmount } from "./amount-input";
 /**
  * pursue, skip (do not pursue) and covered sit inside the signed authorization.
  * audit is "check only": the rules check the carrier's invoices and staff can approve them, but nothing is
- * disputed. It is the only stance without an authorization on file.
+ * disputed. It is the only stance without an authorization on file, and it is not a stance once one is:
+ * recording the authorization means choosing one of the other three for every carrier in the same save.
  */
 /** Shown wherever a customer's authorization would be: a prospect, or a converted customer that has not signed yet. */
 export const NO_AUTHORIZATION = "No dispute authorization on file";
@@ -253,10 +254,26 @@ export function addCarrier(draft: SettingsDraft): SettingsDraft {
 
 /**
  * Staff record the signed authorization for a customer that has none yet (one converted from a sample audit).
- * The carriers stay check only until staff choose pursue or do not pursue for each.
+ * Each carrier keeps its check-only mark in the draft until staff choose pursue or do not pursue for it, and
+ * the save is refused while any is left (carrierMarkProblems).
  */
 export function recordAuthorization(draft: SettingsDraft): SettingsDraft {
   return { ...draft, hasAuthorization: true };
+}
+
+export const CHOOSE_MARK = "Choose pursue or do not pursue";
+export const CHECK_ONLY_ONLY = "Without a signed authorization a carrier can only be check only";
+
+/** Check only goes with no authorization, and the other marks go with one. Never both in one save. */
+export function carrierMarkProblems(draft: SettingsDraft): { path: string; message: string }[] {
+  const authorized = draft.hasAuthorization !== false;
+  return draft.carriers.flatMap((carrier, index) =>
+    authorized && carrier.stance === "audit"
+      ? [{ path: `audit_parties.${index}`, message: CHOOSE_MARK }]
+      : !authorized && carrier.stance !== "audit"
+        ? [{ path: `audit_parties.${index}`, message: CHECK_ONLY_ONLY }]
+        : [],
+  );
 }
 
 /** A party has no kind until staff choose one, including ocean carrier. */

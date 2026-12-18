@@ -152,7 +152,7 @@ export function SampleDetailView({ detail, now = new Date() }: { detail: SampleD
                         : "This request is past day 10. Its files are too close to deletion to process."}
                     </p>
                   )}
-                  <SampleDecisionForm submissionId={detail.id} canProcess={canProcess} />
+                  <SampleDecisionForm submissionId={detail.id} canProcess={canProcess} seen={detail.matches.seen} />
                 </>
               ) : (
                 <p className={styles.note}>No usable files. Nothing to decide.</p>
@@ -164,7 +164,9 @@ export function SampleDetailView({ detail, now = new Date() }: { detail: SampleD
                   {detail.decision.by}, {formatSavedAt(detail.decision.at)}.
                 </p>
                 {detail.decision.note === null ? null : <p className={styles.note}>Note: {detail.decision.note}</p>}
-                {detail.customerId === null ? null : (
+                {detail.customerId === null ? null : detail.stage === "expired" ? (
+                  <p className={styles.note}>Expired. Its invoices and findings are no longer shown.</p>
+                ) : (
                   <p className={styles.note}>
                     <a href={`/customers/${detail.customerId}`}>Open the prospect</a> to review its invoices.
                   </p>

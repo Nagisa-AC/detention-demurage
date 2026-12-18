@@ -137,14 +137,16 @@ export async function claimNext(pool: Pool, leaseSeconds: number, prefer: WorkCl
 export async function loadRunDocument(
   pool: Pool,
   runId: string,
-): Promise<{ storageKey: string; storageVersion: string | null; sha256: string; customerId: string } | null> {
+): Promise<{ storageKey: string; storageVersion: string | null; sha256: string; customerId: string; expired: boolean } | null> {
   const result = await pool.query<{
     storage_key: string | null;
     storage_version: string | null;
     sha256: string;
     customer_id: string;
+    expired: boolean | null;
   }>(
-    `SELECT d.storage_key, d.storage_version, d.sha256, r.customer_id
+    `SELECT d.storage_key, d.storage_version, d.sha256, r.customer_id,
+            sample_prospect_state(r.customer_id) = 'expired' AS expired
      FROM "ProcessingRun" r
      JOIN "Document" d ON d.id = r.document_id
      WHERE r.id = $1::uuid`,
@@ -157,6 +159,8 @@ export async function loadRunDocument(
     storageVersion: row.storage_version,
     sha256: row.sha256,
     customerId: row.customer_id,
+    // An expired sample audit's document is never fetched again, not even to diagnose a run.
+    expired: row.expired === true,
   };
 }
 

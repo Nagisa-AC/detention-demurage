@@ -14,6 +14,7 @@ import { reviewLabel } from "../../../../review-view";
 import { SIGN_IN_AGAIN, requireSession } from "../../../../session";
 import { shellFrame } from "../../../../shell-frame";
 import { StaffFrame } from "../staff-frame";
+import { ExpiredSample, expiredSample } from "../../expired-sample";
 import { ReviewScreen, type ScreenElement } from "../review-screen";
 
 export const dynamic = "force-dynamic";
@@ -23,6 +24,7 @@ export default async function InvoiceReviewPage({ params }: { params: Promise<{ 
   const session = await requireSession({ path: "/review/invoice" });
   const frame = await shellFrame();
   const { invoiceId } = await params;
+  if (await expiredSample({ invoiceId })) return <ExpiredSample session={session} frame={frame} />;
   const loaded = await withReviewDb(async (sql) => {
     const invoice = await readInvoice(sql, invoiceId);
     if (invoice === null) return null;

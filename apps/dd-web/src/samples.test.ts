@@ -1,12 +1,25 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { customerConfigSchema } from "dd-core";
 import { describe, expect, it } from "vitest";
 import { SettingsForm } from "./app/(signed-in)/customers/settings-form";
+import { ExpiredSample } from "./app/(signed-in)/expired-sample";
 import { SampleDetailView, SamplesView } from "./app/(signed-in)/samples/samples-view";
 import { partyInConfig, partyOptions } from "./billing-party";
 import { ageLabel, businessDaysSince, type SampleDetail, type SampleRow } from "./samples";
-import { addCarrier, documentFromDraft, draftFromConfig, NO_AUTHORIZATION, recordAuthorization } from "./settings-draft";
+import {
+  addCarrier,
+  carrierMarkProblems,
+  CHECK_ONLY_ONLY,
+  CHOOSE_MARK,
+  documentFromDraft,
+  draftFromConfig,
+  NO_AUTHORIZATION,
+  recordAuthorization,
+} from "./settings-draft";
 
 const CUSTOMER = "1dd5e894-bac7-4ade-8d11-e60da1290c83";
 
@@ -98,6 +111,110 @@ describe("check-only carriers in settings", () => {
   });
 });
 
+describe("check only belongs to a sample with no authorization", () => {
+  const HARBOR = customerConfigSchema.parse({
+    id: "harbor_home",
+    name: "Harbor Home Goods",
+    fee_pct: "0.25",
+    billed_party_role: "direct",
+    nvocc: null,
+    authorization: { document: "auth.pdf", signed_on: "2026-01-10", valid_until: "2027-01-10", covers: ["sample_line"] },
+    billing_parties: { pursue: ["sample_line"], do_not_pursue: [] },
+    billing_party_kinds: { sample_line: "ocean_carrier" },
+    lookback_from: "2022-06-16",
+    retention_days_after_close: 730,
+    accepts_real_documents: true,
+  });
+  const WAITING = customerConfigSchema.parse({
+    ...PROSPECT,
+    audit_parties: ["sample_line", "cobalt_line"],
+    billing_party_kinds: { sample_line: "ocean_carrier", cobalt_line: "ocean_carrier" },
+  });
+
+  it("a regular customer's form offers no Check only, and a posted one is refused", () => {
+    const props = { customerId: CUSTOMER, configId: HARBOR.id, displayName: HARBOR.name, config: HARBOR };
+    const html = renderToStaticMarkup(createElement(SettingsForm, props));
+    expect(html).toContain("Do not pursue");
+    expect(html).not.toContain("Check only");
+    // A draft posted by hand with the mark anyway: the action's row check and the settings check both refuse it.
+    const draft = draftFromConfig(HARBOR);
+    const forced = { ...addCarrier(draft), carriers: [...draft.carriers, { id: "cobalt_line", stance: "audit" as const, kind: "ocean_carrier", name: "Cobalt", savedId: "" }] };
+    expect(carrierMarkProblems(forced)).toEqual([{ path: "audit_parties.1", message: CHOOSE_MARK }]);
+    const parsed = customerConfigSchema.safeParse({ ...documentFromDraft(forced), accepts_real_documents: true });
+    expect(parsed.success).toBe(false);
+    expect(parsed.error?.issues.map((issue) => issue.path.join("."))).toContain("audit_parties");
+  });
+
+  it("without an authorization the form offers only Check only", () => {
+    const props = { customerId: CUSTOMER, configId: WAITING.id, displayName: WAITING.name, config: WAITING };
+    const html = renderToStaticMarkup(createElement(SettingsForm, props));
+    expect(html).toContain('<option value="audit" selected="">Check only</option>');
+    expect(html).not.toContain('<option value="pursue"');
+    const draft = draftFromConfig(WAITING);
+    const pursued = { ...draft, carriers: draft.carriers.map((row, index) => (index === 0 ? { ...row, stance: "pursue" as const } : row)) };
+    expect(carrierMarkProblems(pursued)).toEqual([{ path: "audit_parties.0", message: CHECK_ONLY_ONLY }]);
+  });
+
+  it("recording the authorization moves every carrier out of check only in the same save", () => {
+    const recorded = { ...recordAuthorization(draftFromConfig(WAITING)), document: "auth.pdf", signedOn: "2027-01-10", validUntil: "2028-01-10" };
+    // Nothing chosen yet: every carrier still needs a mark, and the settings check refuses the document too.
+    expect(carrierMarkProblems(recorded)).toEqual([
+      { path: "audit_parties.0", message: CHOOSE_MARK },
+      { path: "audit_parties.1", message: CHOOSE_MARK },
+    ]);
+    expect(customerConfigSchema.safeParse({ ...documentFromDraft(recorded), accepts_real_documents: true }).success).toBe(false);
+    // One left behind is still refused.
+    const half = { ...recorded, carriers: recorded.carriers.map((row, index) => (index === 0 ? { ...row, stance: "pursue" as const } : row)) };
+    expect(carrierMarkProblems(half)).toEqual([{ path: "audit_parties.1", message: CHOOSE_MARK }]);
+    expect(customerConfigSchema.safeParse({ ...documentFromDraft(half), accepts_real_documents: true }).success).toBe(false);
+    const moved = { ...recorded, carriers: recorded.carriers.map((row, index) => ({ ...row, stance: index === 0 ? ("pursue" as const) : ("skip" as const) })) };
+    expect(carrierMarkProblems(moved)).toEqual([]);
+    const saved = customerConfigSchema.parse({ ...documentFromDraft(moved), accepts_real_documents: true });
+    expect(saved.audit_parties).toEqual([]);
+    expect(saved.authorization?.covers).toEqual(["sample_line", "cobalt_line"]);
+    expect(saved.billing_parties).toEqual({ pursue: ["sample_line"], do_not_pursue: ["cobalt_line"] });
+  });
+});
+
+describe("expired sample audits", () => {
+  const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "app/(signed-in)");
+  function pagesUnder(dir: string): string[] {
+    return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+      const full = path.join(dir, entry.name);
+      return entry.isDirectory() ? pagesUnder(full) : entry.name === "page.tsx" ? [full] : [];
+    });
+  }
+
+  it("every staff page for one customer, invoice or document asks about expiry before it reads anything", () => {
+    const pages = [
+      ...pagesUnder(path.join(appRoot, "customers/[customerId]")),
+      path.join(appRoot, "review/[invoiceId]/page.tsx"),
+      path.join(appRoot, "review/manual/[documentId]/page.tsx"),
+      path.join(appRoot, "containers/resolve/page.tsx"),
+    ];
+    // A page added under customers/[customerId] is picked up here and fails until it asks.
+    expect(pages.length).toBeGreaterThanOrEqual(11);
+    for (const file of pages) {
+      const source = fs.readFileSync(file, "utf8");
+      const body = source.slice(source.indexOf("export default"));
+      const gate = body.search(/if \(await expiredSample\(\{ (customerId|invoiceId|documentId)[^}]*\}\)\) return <ExpiredSample /);
+      expect(gate, file).toBeGreaterThan(0);
+      // Nothing about the customer is read before the gate: only the session, the URL and the frame.
+      const reads = [...body.slice(0, gate).matchAll(/await ([A-Za-z]+)\(/g)].map((match) => match[1]);
+      expect(reads.filter((name) => !["requireSession", "shellFrame"].includes(name ?? "")), file).toEqual([]);
+    }
+  });
+
+  it("shows the expired notice in place of the page", () => {
+    const html = renderToStaticMarkup(
+      createElement(ExpiredSample, { session: { name: "Ada", sub: "sub-ada" }, frame: { theme: "light", waiting: 0 } }),
+    );
+    expect(html).toContain("This sample audit has expired");
+    expect(html).toContain("no longer shown or used");
+    expect(html).toContain('href="/samples?show=all"');
+  });
+});
+
 describe("sample audit pages", () => {
   const row = (patch: Partial<SampleRow>): SampleRow => ({
     id: "11111111-1111-4111-8111-111111111111",
@@ -158,6 +275,7 @@ describe("sample audit pages", () => {
         },
       ],
       customers: [],
+      seen: "a".repeat(64),
     },
     ...patch,
   });
@@ -172,6 +290,8 @@ describe("sample audit pages", () => {
     expect(html).toContain("Refused at upload: not a PDF");
     // A match is a warning only: the button is not disabled by it.
     expect(html).not.toMatch(/<button[^>]*disabled[^>]*>Accept/);
+    // Both forms send back the hash of the warnings this page showed.
+    expect(html.match(new RegExp(`<input type="hidden" name="seen" value="${"a".repeat(64)}"`, "g"))).toHaveLength(2);
   });
 
   it("cannot process past day 10, and shows the recorded decision instead of the form afterwards", () => {
@@ -192,5 +312,21 @@ describe("sample audit pages", () => {
     expect(decided).toContain("Looks real.");
     expect(decided).toContain(`href="/customers/${CUSTOMER}"`);
     expect(decided).not.toContain("Accept &amp; process");
+  });
+
+  it("has no link to the prospect once the sample has expired", () => {
+    const expired = renderToStaticMarkup(
+      createElement(SampleDetailView, {
+        detail: detail({
+          stage: "expired",
+          customerId: CUSTOMER,
+          decision: { decision: "accepted", reason: null, note: null, by: "Ada", at: "2026-11-01T15:00:00Z" },
+        }),
+        now,
+      }),
+    );
+    expect(expired).toContain("Expired. Its invoices and findings are no longer shown.");
+    expect(expired).not.toContain("Open the prospect");
+    expect(expired).not.toContain(`/customers/${CUSTOMER}`);
   });
 });

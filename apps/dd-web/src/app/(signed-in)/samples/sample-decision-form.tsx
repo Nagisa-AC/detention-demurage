@@ -11,7 +11,7 @@ const initial: SampleFormState = { message: "", ok: false };
 const done = (state: SampleFormState) => state.ok;
 
 /** One decision per request: Accept & process, or Decline with a reason. A repeat match warns; it never blocks. */
-export function SampleDecisionForm({ submissionId, canProcess }: { submissionId: string; canProcess: boolean }) {
+export function SampleDecisionForm({ submissionId, canProcess, seen }: { submissionId: string; canProcess: boolean; seen: string }) {
   const [accepted, acceptForm, accepting] = useKeptForm(acceptSample, initial, done);
   const [declined, declineForm, declining] = useKeptForm(declineSampleRequest, initial, done);
   const base = useId();
@@ -19,6 +19,7 @@ export function SampleDecisionForm({ submissionId, canProcess }: { submissionId:
     <>
       <form className={styles.form} {...acceptForm}>
         <input type="hidden" name="submissionId" value={submissionId} />
+        <input type="hidden" name="seen" value={seen} />
         <div>
           <label className={styles.label} htmlFor={`${base}-accept-note`}>
             Note (optional)
@@ -38,6 +39,7 @@ export function SampleDecisionForm({ submissionId, canProcess }: { submissionId:
       </form>
       <form className={styles.form} {...declineForm}>
         <input type="hidden" name="submissionId" value={submissionId} />
+        <input type="hidden" name="seen" value={seen} />
         <Field kind="select" label="Reason" name="reason" options={[{ value: "", label: "Choose a reason" }, ...DECLINE_REASONS]} defaultValue="" />
         <div>
           <label className={styles.label} htmlFor={`${base}-decline-note`}>

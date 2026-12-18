@@ -1,7 +1,7 @@
 import { readRecovered } from "../../../finding-status";
 import { withReviewDb } from "../../../review-data";
 import { readLatestChecks } from "../../../rules-run";
-import { feePercent, readCustomerSettings } from "../../../settings";
+import { feePercent, listedCustomers, readCustomerSettings } from "../../../settings";
 import { listInvoices } from "../../../screen-data";
 import { requireSession } from "../../../session";
 import { shellFrame } from "../../../shell-frame";
@@ -18,8 +18,7 @@ export default async function CustomersPage() {
   const checks = await readLatestChecks();
   const invoices = (await listInvoices()) ?? [];
   const recovered = await withReviewDb((sql) => readRecovered(sql));
-  // A sample audit prospect is never listed with customers. It appears under Sample audits.
-  const rows: CustomerListRow[] = settings.filter((customer) => customer.kind === "customer").map((customer) => {
+  const rows: CustomerListRow[] = listedCustomers(settings).map((customer) => {
     const current = customer.versions[0];
     const owned = invoices.filter((invoice) => invoice.customerId === customer.id);
     return {

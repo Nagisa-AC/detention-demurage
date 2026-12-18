@@ -114,7 +114,10 @@ export const customerConfigSchema = z
     }),
     /**
      * Carriers set up so the rules can check their invoices, with no permission to dispute them.
-     * A party here is never in authorization.covers. Optional: a config saved before this field still loads.
+     * Only a config with authorization: null may list any (a sample audit prospect, or a customer converted
+     * from one that has not signed yet). Once an authorization is on file every carrier sits under it, in
+     * pursue or do_not_pursue, so nothing downstream treats a check-only carrier as disputable.
+     * Optional: a config saved before this field still loads.
      */
     audit_parties: z.array(partyIdSchema).exactOptional(),
     /**
@@ -148,14 +151,12 @@ export const customerConfigSchema = z
     for (const id of repeated(audited)) {
       ctx.addIssue({ code: "custom", path: ["audit_parties"], message: `${id} is repeated` });
     }
-    for (const id of new Set(audited)) {
-      if (covers.has(id)) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["audit_parties"],
-          message: `${id} is in authorization.covers; list it in one place`,
-        });
-      }
+    if (audited.length > 0 && config.authorization !== null) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["audit_parties"],
+        message: "check only needs authorization to be null; mark each carrier pursue or do not pursue",
+      });
     }
 
     for (const id of repeated(pursue)) {

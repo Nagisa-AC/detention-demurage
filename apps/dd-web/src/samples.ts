@@ -55,6 +55,11 @@ export type SampleMatches = {
   domain: string | null;
   submissions: SampleMatch[];
   customers: { id: string; name: string; by: string[] }[];
+  /**
+   * The database's hash of these warnings. The decision form sends it back, and the database refuses the
+   * decision when the warnings are no longer the ones this page showed.
+   */
+  seen: string;
 };
 
 export type SampleDetail = SampleRow & {
@@ -129,8 +134,10 @@ export async function readSampleDetail(sql: ReviewSql, id: string): Promise<Samp
     `SELECT decision, reason, note, decided_by_name, decided_at FROM "SampleDecision" WHERE submission_id = $1::uuid`,
     [id],
   );
-  const extra = await sql.query<{ deadlines: Record<string, string> | null; matches: RawMatches }>(
-    `SELECT sample_deadlines($1::uuid) AS deadlines, staff_sample_matches($1::uuid) AS matches`,
+  // One statement, so the warnings and their hash are read from the same snapshot.
+  const extra = await sql.query<{ deadlines: Record<string, string> | null; matches: RawMatches; seen: string | null }>(
+    `SELECT sample_deadlines($1::uuid) AS deadlines, staff_sample_matches($1::uuid) AS matches,
+            staff_sample_matches_seen($1::uuid) AS seen`,
     [id],
   );
   const made = decision.rows[0];
@@ -156,7 +163,7 @@ export async function readSampleDetail(sql: ReviewSql, id: string): Promise<Samp
       deadlines === null || typeof deadlines.process_by !== "string"
         ? null
         : { processBy: String(deadlines.process_by), exportBy: String(deadlines.export_by), expiresAt: String(deadlines.expires_at) },
-    matches: matchesOf(extra.rows[0]?.matches),
+    matches: matchesOf(extra.rows[0]?.matches, extra.rows[0]?.seen ?? ""),
   };
 }
 
@@ -171,15 +178,16 @@ export const DECLINE_REASONS = [
 /** Accept & process: records the decision and starts reading the files, in one database call. */
 export async function processSample(
   sql: ReviewSql,
-  input: { submissionId: string; reviewerSub: string; actor: string; note: string },
+  input: { submissionId: string; reviewerSub: string; actor: string; note: string; seen: string },
 ): Promise<SampleWrite> {
   if (!UUID.test(input.submissionId)) return { ok: false, message: "That sample audit request was not found." };
   try {
-    const result = await sql.query<{ customer: string }>(`SELECT staff_sample_process($1::uuid, $2, $3, $4) AS customer`, [
+    const result = await sql.query<{ customer: string }>(`SELECT staff_sample_process($1::uuid, $2, $3, $4, $5) AS customer`, [
       input.submissionId,
       input.reviewerSub,
       input.actor,
       input.note.trim() === "" ? null : input.note,
+      input.seen,
     ]);
     return { ok: true, customerId: result.rows[0]?.customer ?? null };
   } catch (error) {
@@ -189,16 +197,17 @@ export async function processSample(
 
 export async function declineSample(
   sql: ReviewSql,
-  input: { submissionId: string; reviewerSub: string; actor: string; reason: string; note: string },
+  input: { submissionId: string; reviewerSub: string; actor: string; reason: string; note: string; seen: string },
 ): Promise<SampleWrite> {
   if (!UUID.test(input.submissionId)) return { ok: false, message: "That sample audit request was not found." };
   try {
-    await sql.query(`SELECT staff_sample_decline($1::uuid, $2, $3, $4, $5)`, [
+    await sql.query(`SELECT staff_sample_decline($1::uuid, $2, $3, $4, $5, $6)`, [
       input.submissionId,
       input.reviewerSub,
       input.actor,
       input.reason,
       input.note.trim() === "" ? null : input.note,
+      input.seen,
     ]);
     return { ok: true, customerId: null };
   } catch (error) {
@@ -249,7 +258,7 @@ type RawMatches = {
   customers?: { id: string; name: string; by: string[] }[];
 };
 
-function matchesOf(raw: RawMatches | undefined): SampleMatches {
+function matchesOf(raw: RawMatches | undefined, seen: string): SampleMatches {
   return {
     personalEmail: raw?.personal_email === true,
     domain: raw?.domain ?? null,
@@ -263,6 +272,7 @@ function matchesOf(raw: RawMatches | undefined): SampleMatches {
       by: item.by,
     })),
     customers: raw?.customers ?? [],
+    seen,
   };
 }
 

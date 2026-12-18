@@ -4,13 +4,16 @@
 -- staff_sample_process when staff press "Accept & process". Every pipeline table is already keyed by
 -- customer_id, so a prospect is isolated like any customer and goes through the same review, approval and
 -- rules. The database refuses what a prospect must never have: portal users, billing, dispute work,
--- evidence, portal publishing, and (until E3b) report exports. A prospect's documents point at the exact
+-- evidence, portal publishing, and (until E3b) report exports. Its findings are stored and stay at
+-- 'identified': the checks link every finding to a FindingStatus row, and no dispute step may move one. A prospect's documents point at the exact
 -- kept version from E2 (storage_key under samples/kept/ plus storage_version), never at documents/.
 --
 -- Permission to audit is separate from permission to dispute. A config may list carriers in audit_parties
 -- (checked by the rules, chosen at approval, given a Biller) and may have authorization: null. Only a
 -- prospect, or a customer converted from one that is still waiting for its signed authorization, may save a
--- config with no authorization. Dispute work is refused while the latest settings have none.
+-- config with no authorization, and only such a config may list audit_parties. Every other customer's
+-- carriers are pursued or not pursued under its authorization, as before. Dispute work is refused while the
+-- latest settings have no authorization.
 --
 -- Rollout: stop the worker, terraform apply, apply this migration, merge, deploy the worker.
 
@@ -156,6 +159,7 @@ CREATE TRIGGER sample_prospect_immutable BEFORE UPDATE OR DELETE ON "SampleProsp
 -- The worker may move an intake row through its lease and to a result, and change nothing that names it.
 CREATE FUNCTION sample_intake_guard() RETURNS trigger
 LANGUAGE plpgsql
+SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $fn$
 BEGIN
@@ -168,6 +172,13 @@ BEGIN
   END IF;
   IF OLD.state <> 'queued' THEN
     RAISE EXCEPTION 'A finished sample intake cannot change.' USING ERRCODE = '42501';
+  END IF;
+  -- Nothing about an expired prospect changes, not even a refusal or a released lease. The Customer row is
+  -- locked first, like every other prospect write, so this cannot pass while day 30 arrives.
+  PERFORM 1 FROM "Customer" WHERE id = OLD.customer_id FOR SHARE;
+  IF sample_prospect_state(OLD.customer_id) IS DISTINCT FROM 'active'
+     AND sample_prospect_state(OLD.customer_id) IS DISTINCT FROM 'converted' THEN
+    RAISE EXCEPTION 'This sample audit has expired. Its files and data are no longer used.' USING ERRCODE = '55000';
   END IF;
   RETURN NEW;
 END
@@ -338,6 +349,18 @@ BEGIN
       RAISE EXCEPTION 'Pursuing a carrier needs the signed authorization.' USING ERRCODE = '23514';
     END IF;
   END IF;
+  -- Check-only carriers exist only while no authorization is on file: a prospect, or a converted customer
+  -- that has not signed. Once there is an authorization every carrier is pursued or not pursued under it, so
+  -- drafts and the portal never count a carrier Tidemark may not dispute. Anything that is not an empty
+  -- list (or absent) counts as listed, so a malformed value fails closed.
+  IF COALESCE(NEW.config->'audit_parties', '[]'::jsonb) NOT IN ('[]'::jsonb, 'null'::jsonb)
+     AND (
+       jsonb_typeof(NEW.config->'authorization') = 'object'
+       OR NOT EXISTS (SELECT 1 FROM "SampleProspect" p WHERE p.customer_id = NEW.customer_id)
+     ) THEN
+    RAISE EXCEPTION 'Check only is for a sample audit with no signed authorization. Mark each carrier pursue or do not pursue.'
+      USING ERRCODE = '23514';
+  END IF;
   RETURN NEW;
 END
 $fn$;
@@ -379,6 +402,36 @@ $fn$;
 CREATE TRIGGER prospect_report_run_refused BEFORE INSERT ON "ProcessingRun"
   FOR EACH ROW EXECUTE FUNCTION prospect_report_run_refused();
 
+-- A prospect's findings are stored like anyone's: the checks link each finding to its FindingStatus row
+-- (INSERT ... ON CONFLICT DO UPDATE that changes nothing). That row stays exactly as the checks made it.
+-- Validating, dropping, approving, sending and every carrier reply are dispute steps, and each one changes
+-- the row, so each is refused here whatever function attempts it. The write guard below adds day 30.
+CREATE FUNCTION prospect_finding_status_guard() RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $fn$
+BEGIN
+  IF (SELECT kind FROM "Customer" WHERE id = NEW.customer_id) IS DISTINCT FROM 'prospect' THEN
+    RETURN NEW;
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    IF (NEW.status = 'identified') IS NOT TRUE
+       OR jsonb_strip_nulls(to_jsonb(NEW) - ARRAY['id', 'customer_id', 'invoice_id', 'rule', 'ground', 'part', 'line_key', 'status', 'created_at']) <> '{}'::jsonb THEN
+      RAISE EXCEPTION 'A sample audit prospect cannot have dispute decisions.' USING ERRCODE = '42501';
+    END IF;
+    RETURN NEW;
+  END IF;
+  IF to_jsonb(NEW) IS DISTINCT FROM to_jsonb(OLD) THEN
+    RAISE EXCEPTION 'A sample audit prospect cannot have dispute decisions.' USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+
+CREATE TRIGGER prospect_finding_status_guard BEFORE INSERT OR UPDATE ON "FindingStatus"
+  FOR EACH ROW EXECUTE FUNCTION prospect_finding_status_guard();
+
 -- Guarded: the tables review, reads, rules, settings and links write for a prospect.
 DO $$
 DECLARE
@@ -390,7 +443,7 @@ BEGIN
     'Biller', 'Contract', 'ContractVersion', 'ContractTerm', 'Shipment', 'ContainerTrip', 'ContainerEvent',
     'ProcessingRun', 'DocumentConflict', 'Finding', 'CustomerConfigVersion', 'InvoiceReissue',
     'InvoiceReread', 'InvoiceSetAside', 'ManualEntry', 'ElementConflictPick', 'HeaderFieldEvent',
-    'ReviewTime', 'PageAcknowledgement'
+    'ReviewTime', 'PageAcknowledgement', 'FindingStatus'
   ] LOOP
     EXECUTE format(
       'CREATE TRIGGER prospect_write_guard BEFORE INSERT OR UPDATE ON %I FOR EACH ROW EXECUTE FUNCTION prospect_write_guard()',
@@ -408,7 +461,6 @@ CREATE TRIGGER prospect_refused BEFORE INSERT ON "FeeInvoice" FOR EACH ROW EXECU
 CREATE TRIGGER prospect_refused BEFORE INSERT ON "Case" FOR EACH ROW EXECUTE FUNCTION prospect_refused('cases');
 CREATE TRIGGER prospect_refused BEFORE INSERT ON "CaseLine" FOR EACH ROW EXECUTE FUNCTION prospect_refused('cases');
 CREATE TRIGGER prospect_refused BEFORE INSERT ON "Submission" FOR EACH ROW EXECUTE FUNCTION prospect_refused('dispute submissions');
-CREATE TRIGGER prospect_refused BEFORE INSERT ON "FindingStatus" FOR EACH ROW EXECUTE FUNCTION prospect_refused('dispute decisions');
 CREATE TRIGGER prospect_refused BEFORE INSERT ON "FindingAuthorization" FOR EACH ROW EXECUTE FUNCTION prospect_refused('dispute authorizations');
 CREATE TRIGGER prospect_refused BEFORE INSERT ON "FindingSubmission" FOR EACH ROW EXECUTE FUNCTION prospect_refused('dispute sends');
 CREATE TRIGGER prospect_refused BEFORE INSERT ON "FindingDelivery" FOR EACH ROW EXECUTE FUNCTION prospect_refused('dispute deliveries');
@@ -617,15 +669,46 @@ AS $fn$
   FROM me
 $fn$;
 
+-- What a decision stores of the warnings: who matched, how, and what had become of each earlier request.
+CREATE FUNCTION sample_match_summary(p_submission uuid) RETURNS jsonb
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $fn$
+  SELECT jsonb_build_object(
+    'personal_email', m.v->'personal_email',
+    'submissions', (SELECT coalesce(jsonb_agg(jsonb_build_object('id', e->'id', 'history', e->'history', 'by', e->'by') ORDER BY e->>'id'), '[]'::jsonb)
+                    FROM jsonb_array_elements(m.v->'submissions') e),
+    'customers', (SELECT coalesce(jsonb_agg(jsonb_build_object('id', e->'id', 'by', e->'by') ORDER BY e->>'id'), '[]'::jsonb)
+                  FROM jsonb_array_elements(m.v->'customers') e)
+  )
+  FROM (SELECT staff_sample_matches(p_submission) AS v) m
+  WHERE m.v IS NOT NULL
+$fn$;
+
+-- A hash of that summary. The detail page shows the warnings with this value and sends it back with the
+-- decision; Accept & process and Decline compute it again and refuse when it differs, so the stored summary
+-- is the one staff actually had in front of them.
+CREATE FUNCTION staff_sample_matches_seen(p_submission uuid) RETURNS text
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $fn$
+  SELECT encode(sha256(convert_to(sample_match_summary(p_submission)::text, 'UTF8')), 'hex')
+$fn$;
+
 -- ---------------------------------------------------------------------------------------------------
 -- Accept & process, and Decline
 -- ---------------------------------------------------------------------------------------------------
 
 -- One staff action: records the accepted decision (with the repeat summary staff saw) and starts processing.
--- Refused unless the submission was received, has no decision yet, and is under 10 days old. Creates the
+-- p_seen is the warnings hash the page showed; a different one now means the warnings changed, and staff
+-- must look again. Refused unless the submission was received, has no decision yet, and is under 10 days old. Creates the
 -- prospect Customer, its starter settings (no authorization: nothing is ever signed for a sample), the link,
 -- one queued intake per passed file, and the audit events. Returns the prospect's customer id.
-CREATE FUNCTION staff_sample_process(p_submission uuid, p_sub text, p_name text, p_note text) RETURNS uuid
+CREATE FUNCTION staff_sample_process(p_submission uuid, p_sub text, p_name text, p_note text, p_seen text) RETURNS uuid
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, public
@@ -636,7 +719,6 @@ DECLARE
   v_config_id text;
   v_name text;
   v_note text := NULLIF(btrim(coalesce(p_note, '')), '');
-  v_matches jsonb;
   v_summary jsonb;
   v_files integer;
 BEGIN
@@ -664,14 +746,10 @@ BEGIN
     RAISE EXCEPTION 'This request has no file to read.' USING ERRCODE = '55000';
   END IF;
 
-  v_matches := staff_sample_matches(sub.id);
-  v_summary := jsonb_build_object(
-    'personal_email', v_matches->'personal_email',
-    'submissions', (SELECT coalesce(jsonb_agg(jsonb_build_object('id', m->'id', 'history', m->'history', 'by', m->'by')), '[]'::jsonb)
-                    FROM jsonb_array_elements(v_matches->'submissions') m),
-    'customers', (SELECT coalesce(jsonb_agg(jsonb_build_object('id', m->'id', 'by', m->'by')), '[]'::jsonb)
-                  FROM jsonb_array_elements(v_matches->'customers') m)
-  );
+  IF (p_seen = staff_sample_matches_seen(sub.id)) IS NOT TRUE THEN
+    RAISE EXCEPTION 'The repeat warnings changed. Review them again.' USING ERRCODE = '55000';
+  END IF;
+  v_summary := sample_match_summary(sub.id);
   INSERT INTO "SampleDecision" (submission_id, decision, note, matches, decided_by, decided_by_name)
   VALUES (sub.id, 'accepted', v_note, v_summary, btrim(p_sub), btrim(p_name));
 
@@ -720,8 +798,9 @@ BEGIN
 END
 $fn$;
 
--- Declines a received request with a reason. Nothing is created and nothing is sent.
-CREATE FUNCTION staff_sample_decline(p_submission uuid, p_sub text, p_name text, p_reason text, p_note text) RETURNS void
+-- Declines a received request with a reason, and stores the repeat summary staff saw (checked like Accept &
+-- process). Nothing is created and nothing is sent.
+CREATE FUNCTION staff_sample_decline(p_submission uuid, p_sub text, p_name text, p_reason text, p_note text, p_seen text) RETURNS void
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, public
@@ -752,8 +831,11 @@ BEGIN
   IF EXISTS (SELECT 1 FROM "SampleDecision" d WHERE d.submission_id = sub.id) THEN
     RAISE EXCEPTION 'This request already has a decision.' USING ERRCODE = '55000';
   END IF;
+  IF (p_seen = staff_sample_matches_seen(sub.id)) IS NOT TRUE THEN
+    RAISE EXCEPTION 'The repeat warnings changed. Review them again.' USING ERRCODE = '55000';
+  END IF;
   INSERT INTO "SampleDecision" (submission_id, decision, reason, note, matches, decided_by, decided_by_name)
-  VALUES (sub.id, 'declined', p_reason, v_note, '{}'::jsonb, btrim(p_sub), btrim(p_name));
+  VALUES (sub.id, 'declined', p_reason, v_note, sample_match_summary(sub.id), btrim(p_sub), btrim(p_name));
 END
 $fn$;
 
@@ -779,6 +861,7 @@ REVOKE ALL ON FUNCTION sample_prospect_state(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION sample_deadlines(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION prospect_write_guard() FROM PUBLIC;
 REVOKE ALL ON FUNCTION prospect_refused() FROM PUBLIC;
+REVOKE ALL ON FUNCTION prospect_finding_status_guard() FROM PUBLIC;
 REVOKE ALL ON FUNCTION customer_may_dispute(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION dispute_needs_authorization() FROM PUBLIC;
 REVOKE ALL ON FUNCTION config_authorization_guard() FROM PUBLIC;
@@ -790,8 +873,10 @@ REVOKE ALL ON FUNCTION sample_email_domain(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION sample_personal_domain(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION sample_history_status(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION staff_sample_matches(uuid) FROM PUBLIC;
-REVOKE ALL ON FUNCTION staff_sample_process(uuid, text, text, text) FROM PUBLIC;
-REVOKE ALL ON FUNCTION staff_sample_decline(uuid, text, text, text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION sample_match_summary(uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION staff_sample_matches_seen(uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION staff_sample_process(uuid, text, text, text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION staff_sample_decline(uuid, text, text, text, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION sample_purge_deadline() FROM PUBLIC;
 
 GRANT EXECUTE ON FUNCTION sample_prospect_state(uuid) TO dd_app;
@@ -802,8 +887,9 @@ GRANT EXECUTE ON FUNCTION sample_email_domain(text) TO dd_app;
 GRANT EXECUTE ON FUNCTION sample_personal_domain(text) TO dd_app;
 GRANT EXECUTE ON FUNCTION sample_history_status(uuid) TO dd_app;
 GRANT EXECUTE ON FUNCTION staff_sample_matches(uuid) TO dd_app;
-GRANT EXECUTE ON FUNCTION staff_sample_process(uuid, text, text, text) TO dd_app;
-GRANT EXECUTE ON FUNCTION staff_sample_decline(uuid, text, text, text, text) TO dd_app;
+GRANT EXECUTE ON FUNCTION staff_sample_matches_seen(uuid) TO dd_app;
+GRANT EXECUTE ON FUNCTION staff_sample_process(uuid, text, text, text, text) TO dd_app;
+GRANT EXECUTE ON FUNCTION staff_sample_decline(uuid, text, text, text, text, text) TO dd_app;
 GRANT EXECUTE ON FUNCTION sample_purge_deadline() TO dd_app;
 
 -- ---------------------------------------------------------------------------------------------------

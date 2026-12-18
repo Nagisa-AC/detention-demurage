@@ -12,6 +12,7 @@ import { FindingPdf } from "../../../finding-pdf";
 import { findingHeader } from "../../../finding-header";
 import { StatusPanel } from "../../../finding-status-panel";
 import styles from "../../../customer-page.module.css";
+import { ExpiredSample, expiredSample } from "../../../../expired-sample";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -20,6 +21,7 @@ export default async function FindingDetailPage({ params }: { params: Promise<{ 
   const session = await requireSession({ path: "/customers/finding" });
   const { customerId, findingId } = await params;
   const frame = await shellFrame();
+  if (await expiredSample({ customerId })) return <ExpiredSample session={session} frame={frame} />;
   const finding = await readFindingDetail(customerId, findingId);
   if (finding === null) notFound();
   const confirmed = finding.inputs.filter((input) => input.confirmed).length;

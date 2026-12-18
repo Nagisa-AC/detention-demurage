@@ -285,6 +285,7 @@ export async function readQueue(
   };
 }
 
+/** Null for an invoice that is not there, and for one of an expired sample audit (see sampleExpiredFor). */
 export async function readInvoice(sql: ReviewSql, invoiceId: string): Promise<LoadedInvoice | null> {
   const header = await sql.query<HeaderRow>(
     `SELECT i.customer_id, i.invoice_number, i.billing_party, i.billed_party, i.currency,
@@ -293,7 +294,7 @@ export async function readInvoice(sql: ReviewSql, invoiceId: string): Promise<Lo
      FROM "Invoice" i
      JOIN "Customer" c ON c.id = i.customer_id
      JOIN "Document" d ON d.id = i.document_id
-     WHERE i.id = $1`,
+     WHERE i.id = $1 AND ${NOT_EXPIRED_PROSPECT_SQL}`,
     [invoiceId],
   );
   const row = header.rows[0];
@@ -453,7 +454,7 @@ async function lockInvoice(sql: ReviewSql, invoiceId: string): Promise<HeaderRow
      FROM "Invoice" i
      JOIN "Customer" c ON c.id = i.customer_id
      JOIN "Document" d ON d.id = i.document_id
-     WHERE i.id = $1
+     WHERE i.id = $1 AND ${NOT_EXPIRED_PROSPECT_SQL}
      FOR UPDATE OF i`,
     [invoiceId],
   );

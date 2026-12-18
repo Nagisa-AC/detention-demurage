@@ -4,6 +4,7 @@ import { requireSession } from "../../../../session";
 import { shellFrame } from "../../../../shell-frame";
 import { StaffFrame } from "../../../../staff-frame";
 import { readResolvePage } from "../../../../trip-links";
+import { ExpiredSample, expiredSample } from "../../expired-sample";
 import { ResolveView } from "./resolve-view";
 
 export const dynamic = "force-dynamic";
@@ -19,6 +20,7 @@ export default async function ResolvePage({
   const frame = await shellFrame();
   const { customer, container } = await searchParams;
   if (typeof customer !== "string" || typeof container !== "string") notFound();
+  if (await expiredSample({ customerId: customer })) return <ExpiredSample session={session} frame={frame} />;
   const page = await withReviewDb((sql) => readResolvePage(sql, customer, container));
   if (page === null) notFound();
   return (
