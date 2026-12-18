@@ -37,7 +37,8 @@ and the `Message-ID` header staff observe on the BCC copy. Tidemark no longer se
 Message-ID. SES message tags carry the attempt id and the reference, unused in D3a. Staff search audits@
 (All Mail and Spam) for the reference. The one-hour "not sent" rule is gone: a missing BCC copy proves nothing,
 so an uncertain attempt can never be settled as not sent. After 24 hours, one manual resend is possible, with a
-risk acknowledgment, a customer-approved revised email ("Resent: …", same reference) and the full gate. A
+risk acknowledgment, a customer-approved revised email ("Resent: …", same reference), and the initial-send
+checks with the explicit attempt exception (3.6, 3.7). A
 second partial unique index allows exactly that one exception (3.7). An uncertain attempt near its filing
 deadline is escalated on the staff home page.
 
@@ -69,7 +70,8 @@ requirement. Sends to a carrier are held until its record exists. A shared carri
 - S3 version ids are pinned next to hashes for authorization documents, package attachment copies, the sent
   MIME, carrier representation evidence and correspondence evidence.
 - The gate is split: `dispute_initial_send_checks` (refuses findings sent before) and
-  `dispute_followup_checks` (for D3b and resends, does not) (3.6).
+  `dispute_followup_checks` (for D3b follow-ups, does not). A resend uses the initial-send checks with the
+  explicit attempt exception (3.6).
 - D3c records each recovery once and allocates it across findings (4.2).
 - Every dispute write goes through a `SECURITY DEFINER` function that also writes an `AuditEvent` (3.11).
 
@@ -93,6 +95,19 @@ requirement. Sends to a carrier are held until its record exists. A shared carri
   cutoff is the start of the last day in New York time (04:00 or 05:00 UTC). That is before the end of that day
   in every time zone up to UTC+14, so it is safe wherever the carrier is, at the cost of blocking sends on the
   last day itself.
+
+**Corrections at approval (owner, 2026-12-18).** Revision 3 was approved with these changes, folded into the
+sections below:
+
+- D3a-1: `CarrierRepresentationEvidence` has a nullable `customer_id`, required for `customer_specific`
+  evidence and null for `general` evidence, with ownership enforced in the database (3.2). A signed
+  authorization belongs to one verified legal identity; a legal name change makes it `legal_name_changed`, so a
+  new authorization is needed before another send (3.2). v1 drafts read `inputs_changed` after D3a-1, not
+  `template_changed`, because the basis hash changes too (section 8).
+- D3a-3: both attempts of one initial send belong to one logical submission; finding transitions and money
+  records are written once, whichever attempt is confirmed first, and replies and recovery attach to the
+  logical submission (3.7). Deadline, authorization and approval expiry use `clock_timestamp()` taken after the
+  locks (3.6). Section 0's resend wording now matches 3.6.
 
 ---
 
@@ -319,9 +334,12 @@ Append-only tables, written only by `SECURITY DEFINER` functions that also write
 - **`DisputeApprover`**: portal users named in the authorization who may act on packages. Added and removed by
   staff (`add_dispute_approver`, `remove_dispute_approver`; removal is a new row).
 - **`CarrierRepresentationEvidence`**: one stored file (`key`, `version_id`, `sha256`, under
-  `disputes/representation/`), `scope` (`general` or `customer_specific`), `carrier_label` (free text, for
-  staff), `received_on`, recorded by staff. Not customer-scoped, because a general confirmation can back several
-  customers. Staff only; the portal never reads it.
+  `disputes/representation/`), `scope` (`general` or `customer_specific`), `customer_id` (nullable),
+  `carrier_label` (free text, for staff), `received_on`, recorded by staff. A check constraint requires
+  `customer_id` for `customer_specific` evidence and forbids it for `general` evidence, which stays reusable
+  across customers. The `CarrierRepresentation` writer refuses `customer_specific` evidence whose `customer_id`
+  is not the record's customer, and a trigger on `CarrierRepresentation` makes the same rule hold for any
+  row. Staff only; the portal never reads it.
 - **`CarrierRepresentation`**: per `customer_id`, `biller_id` and `channel` (`email` or `carrier_portal`):
   `requirement` (`general_confirmation` or `customer_registration`, what the carrier says it needs),
   `evidence_id`, `accepted_on`, recorded by staff, append-only with retirement. The writer refuses a
@@ -331,7 +349,13 @@ Append-only tables, written only by `SECURITY DEFINER` functions that also write
   carrier identity exists (a later item, not D3a).
 
 `customer_authorization_state(customer, at timestamptz)` returns `current`, `none`, `not_yet_valid`, `expired`,
-`revoked` or `superseded`, plus the current row. Dates are New York days.
+`revoked`, `superseded` or `legal_name_changed`, plus the current row. Dates are New York days.
+
+**The authorization belongs to one verified legal identity.** `record_customer_authorization` requires a
+current legal name and stores its id. When a later `CustomerLegalName` row becomes current, the authorization
+signed under the old one reads `legal_name_changed`: it is not deleted or revoked, but nothing may be sent under
+it until staff record a new authorization signed under the current name. Recording the new legal name lapses
+open packages in the same transaction (3.3).
 
 **Template and basis.** `dispute-email-v2` has the v1 wording, `{{customer}}` is the verified legal name, and
 it adds two strings used only by packages: the footer `Tidemark ref: {{reference}}` and the subject prefix
@@ -339,7 +363,7 @@ it adds two strings used only by packages: the footer `Tidemark ref: {{reference
 `facts.legal_name = null`, and no package can be made from it. The basis gains
 `representation: { legal_name_id, authorization_id }`. This changes every basis hash once; nothing has been
 sent, so that means one regeneration after deploy (`pnpm disputes reconcile`). v1 drafts stay in history as
-stale (`template_changed`) and are never packaged.
+stale (`inputs_changed`, because the basis hash changes as well as the template) and are never packaged.
 
 ### 3.3 The package, its material and lapses (D3a-2)
 
@@ -494,9 +518,15 @@ Two check functions, both run inside `begin_dispute_send` under the locks in 3.5
   than two years ahead), `time_zone` (an IANA zone the carrier states, or null), and the derived `cutoff_at`:
   end of `last_day` in the stated zone, or, when no zone is stated, the start of `last_day` in New York
   (section 0). The function computes `cutoff_at`; staff never type it.
-- The gate refuses `missed`, and refuses `printed_open` or `conflicting_resolved` once `now() >= cutoff_at`.
+- The gate refuses `missed`, and refuses `printed_open` or `conflicting_resolved` once the check time is at or
+  after `cutoff_at`.
   Late disputes are blocked (section 9), so there is no override.
 - `no_deadline_found` has no cutoff; the package still expires after 30 days.
+
+**Which clock.** `now()` is the start of the transaction, and `begin_dispute_send` can wait on locks. So every
+time-based check in the gate (deadline cutoff, authorization dates, package expiry and approval age) uses one
+`clock_timestamp()` value read after all locks are held. A send that started before a cutoff and waited past it
+is refused.
 
 ### 3.7 Sending, correlation and uncertain outcomes (D3a-3)
 
@@ -552,6 +582,21 @@ send, and the second only by the path above. The attempt history keeps both rows
 **Correlation in D3a is the footer reference.** The `ses_message_id` is stored when the response arrives. SES
 writes its own `Message-ID` header, so Tidemark never assumes one; staff copy the real header from the BCC copy
 into `observed_message_id` when they record evidence.
+
+**One logical submission.** An initial send and its resend are one logical submission. The `Submission` row
+(existing table) is created by `begin_dispute_send` for the first attempt, and the resend attempt reuses it
+(`DisputeSendAttempt.submission_id`, the same for both, checked by the function). The first attempt of a
+submission to become `submitted`, by response or by staff confirmation, writes the finding history
+(`FindingSubmission`, `disputed`, `FindingDelivery`) once. A later confirmation of the other attempt records
+only that attempt's state and evidence: `write_finding_send` refuses when the submission already has
+`FindingSubmission` rows, so no finding moves twice and no money row is created twice. Replies
+(`record_finding_reply`) and recovery attach to the `FindingSubmission` rows of the logical submission, so a
+successful resend allows them even while the original stays `outcome_unknown`.
+
+**Which attempt reached the carrier.** The shared `TM-` reference cannot say. Staff confirm a specific attempt
+only with evidence tied to it: the observed `Message-ID` matches that attempt's SES message id, or the subject
+does or does not start with `Resent: `. Evidence that shows only the reference confirms the logical submission
+(a reply is recorded against it) but leaves both attempts' states as they are.
 
 **A crash after step 2, or a database failure after SES accepted.** The attempt stays `sending` and is read
 as `outcome_unknown` after 5 minutes. The server action logs the attempt id and any SES message id (neither is
@@ -775,7 +820,9 @@ Database tests run against Postgres in CI (local runs as in the project's notes)
   `customer_specific` evidence for customer A refused on customer B's record; one `general` evidence row backs
   records for two customers.
 - v2 template: legal name in the body; display name and `facts.legal_name = null` without one; banned-phrase and
-  placeholder tests on v2 including the footer and `Resent: `; v1 drafts read `template_changed`.
+  placeholder tests on v2 including the footer and `Resent: `; v1 drafts read `inputs_changed` (basis and template both changed;
+  `dispute_draft_status` checks the basis first), and a draft whose only difference is the template still
+  reads `template_changed`.
 - Basis changes with a new legal name or authorization; existing D1/E7 draft rows are byte-identical after the
   migration.
 
@@ -814,6 +861,12 @@ Database tests run against Postgres in CI (local runs as in the project's notes)
   gate fails; accepted once when all hold; the original stays `outcome_unknown`; the reference is shared and
   the subject starts with `Resent: `.
 - No path settles an attempt as not sent; `settle_dispute_send` records the observed Message-ID and evidence.
+- Logical submission: a resend succeeds while the original stays `outcome_unknown`, and replies and recovery
+  can be recorded; a late confirmation of the original writes no second `FindingSubmission`, status change,
+  `FindingDelivery` or ledger row; evidence showing only the reference is refused as confirmation of either
+  attempt and accepted for the submission; the resend and original share one `Submission`.
+- Clock: a `begin_dispute_send` that waits on a lock held across a deadline cutoff, an authorization end and a
+  30-day approval expiry is refused once the lock is released (two connections, the cutoff a second ahead).
 - SES client built with `maxAttempts: 1`; a fake failing once is called once; `EmailTags` carry the attempt id
   and reference; no `Message-ID` header in the built MIME.
 - Outcome mapping (accepted, each definitive rejection, timeout, network error, 5xx, throttling); crash after
