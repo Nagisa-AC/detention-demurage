@@ -42,9 +42,34 @@ describe("recipientState", () => {
       kind: "missing",
       why: "No contact on file fits this invoice's charges.",
     });
-    expect(recipientState({ ...open, notes: ["limited_scope_candidates"] })).toMatchObject({ kind: "confirm" });
     // Nothing readable at all is missing, never set.
     expect(recipientState(null).kind).toBe("missing");
+  });
+
+  it("reads a limited-scope contact that could apply as a recipient to confirm, even when no all-invoices contact fits (review round 2)", () => {
+    const limited = { ...candidate, id: "c2", email: "gulf@msc.test", scope: "limited", scope_note: "Gulf Coast lane", charge_type: undefined };
+    const detentionOnly = { ...candidate, id: "c3", email: "detention@msc.test", charge_type: "detention" };
+    const noMatch = { ...invoiceFirst, reason: "no_match" };
+    const notes = ["invoice_contact_phone_only", "limited_scope_candidates", "routing_no_match"];
+    const why = "A contact for only some invoices is on file and could apply. It is never chosen automatically, so a person must confirm the recipient.";
+
+    // A demurrage invoice, a general limited-scope contact and a detention-only contact: the resolver says
+    // no_match, and the limited contact could still be the right one.
+    const state = recipientState({ ...open, notes, routing: noMatch, candidates: [limited, detentionOnly] });
+    expect(state).toMatchObject({ kind: "confirm", why });
+    expect(state.candidates.map((item) => item.destination)).toEqual(["gulf@msc.test", "detention@msc.test"]);
+    // The same for a limited contact for the invoice's own charge type, and for an invoice whose types are mixed or not known.
+    expect(recipientState({ ...open, notes, routing: noMatch, candidates: [{ ...limited, charge_type: "demurrage" }, detentionOnly] }).kind).toBe("confirm");
+    const unknown = { ...noMatch, charge_types: [], charge_types_known: false };
+    expect(recipientState({ ...open, notes, routing: unknown, candidates: [{ ...limited, charge_type: "detention" }] }).kind).toBe("confirm");
+    const mixed = { ...noMatch, charge_types: ["demurrage", "detention"] };
+    expect(recipientState({ ...open, notes, routing: mixed, candidates: [{ ...limited, charge_type: "detention" }] }).kind).toBe("confirm");
+    // No limits anywhere (D1a's JSON): the only contact is limited-scope.
+    expect(recipientState({ ...open, notes: ["limited_scope_candidates"], candidates: [limited] })).toMatchObject({ kind: "confirm", why });
+
+    // Genuinely missing: the limited contact is for detention only and every line is demurrage.
+    const ruledOut = recipientState({ ...open, notes, routing: noMatch, candidates: [{ ...limited, charge_type: "detention" }, detentionOnly] });
+    expect(ruledOut).toMatchObject({ kind: "missing", why: "No contact on file fits this invoice's charges." });
   });
 
   it("reads a draft with a recipient as set, whatever notes it carries", () => {

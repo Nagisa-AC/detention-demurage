@@ -128,10 +128,15 @@ export function recipientState(contact: unknown): RecipientState {
     return { kind: "confirm", why: "More than one contact on file covers this invoice, with different addresses. A person must confirm the recipient.", candidates };
   }
   if (field(contact, "needs_confirmation") === true) return { kind: "confirm", why: "A person must confirm the recipient.", candidates };
-  if (routing !== null && routing.reason === "no_match") return { kind: "missing", why: routingText(routing), candidates };
-  if (notes.includes("limited_scope_candidates")) {
-    return { kind: "confirm", why: "The only contact on file is for some invoices. It is never chosen automatically, so a person must confirm the recipient.", candidates };
+  // A contact for only some invoices is never picked, but it could be the right one: that is a person's choice,
+  // not a missing recipient. It is checked before no_match, which only says that no all-invoices contact fits.
+  // It counts unless its charge type rules it out: the invoice's lines are known to be one other type.
+  const single = routing !== null && routing.chargeTypesKnown && routing.chargeTypes.length === 1 ? routing.chargeTypes[0] : undefined;
+  const limitedCouldApply = candidates.some((item) => item.scope === "limited" && (item.chargeType === "both" || single === undefined || item.chargeType === single));
+  if (limitedCouldApply) {
+    return { kind: "confirm", why: "A contact for only some invoices is on file and could apply. It is never chosen automatically, so a person must confirm the recipient.", candidates };
   }
+  if (routing !== null && routing.reason === "no_match") return { kind: "missing", why: routingText(routing), candidates };
   return { kind: "missing", why: CONTACT_NOTES.no_contact ?? "No dispute contact is on file for this carrier.", candidates };
 }
 

@@ -1642,6 +1642,40 @@ describe("dispute drafts (D1a)", () => {
       await storeCurrent(w);
       expect((await listed())?.recipient).toMatchObject({ kind: "confirm", why: "The invoice names more than one address. A person must confirm the recipient." });
     });
+
+    it("lists a limited-scope contact that could apply as a recipient to confirm, not as missing (review round 2)", async () => {
+      const at = await routedWorld("e7_limited_scope");
+      const { w } = at;
+      const statusId = await status(w, inv(w, 0), "ln_1");
+      await validate(w, statusId);
+      await run(w, [{ invoiceId: inv(w, 0), statusId, amount: "100.00" }]);
+      const listed = async () => (await draftStates(sqlOf(app), w.customerId)).find((row) => row.invoiceId === inv(w, 0));
+      const limited = (chargeType: ContactChargeType, replaces: string | null) =>
+        addDisputeContact(sqlOf(app), {
+          customerId: w.customerId, billerId: at.biller, replaces, channel: "email", email: "gulf@msc.test", portalUrl: null,
+          scope: "limited", scopeNote: "Gulf Coast lane", chargeType, sourceRef: "Carrier tariff", staff: ADA,
+        });
+
+      // A demurrage invoice, a general limited-scope contact and an all-invoices detention-only contact.
+      const general = await limited("both", null);
+      if (!general.ok) throw new Error(general.message);
+      await add(at, "detention@msc.test", "detention");
+      const contact = await resolve(w);
+      expect(contact).toMatchObject({ channel: "unknown", recipient_email: null, contact_id: null });
+      expect(contact.routing?.reason).toBe("no_match");
+      expect(contact.notes).toEqual(["invoice_contact_phone_only", "limited_scope_candidates", "routing_no_match"]);
+      await storeCurrent(w);
+      let row = await listed();
+      expect(row?.recipient).toMatchObject({ kind: "confirm" });
+      expect(row?.recipient?.why).toContain("A contact for only some invoices is on file and could apply.");
+      expect(row?.recipient?.candidates.map((c) => [c.destination, c.scope]).sort()).toEqual([["detention@msc.test", "all_invoices"], ["gulf@msc.test", "limited"]]);
+
+      // The limited-scope contact is for detention only: nothing on file can apply to a demurrage invoice.
+      expect((await limited("detention", general.id)).ok).toBe(true);
+      await storeCurrent(w);
+      row = await listed();
+      expect(row?.recipient).toMatchObject({ kind: "missing", why: "No contact on file fits this invoice's charges." });
+    });
   });
 
   // -------------------------------------------------------------------------

@@ -101,7 +101,10 @@ describe("Dispute drafts list", () => {
     expect(open).toContain("0 drafts are ready · 1 with no recipient yet · 0 need attention");
     expect(open).toContain("Email ready");
     expect(open).not.toContain("Draft ready");
-    expect(open).toMatch(/<td[^>]*>To confirm<\/td>/);
+    // Review round 2: with no draft that has a recipient, there is no Ready drafts table to contradict the count.
+    expect(open).not.toContain("Ready drafts");
+    // One row: the number is in the link text and in its label.
+    expect(open.match(/EXL-5/g)).toHaveLength(2);
     expect(open).not.toContain("Missing recipient");
 
     // Review round 1: a draft nothing on file fits is listed apart, as missing, with a way to add a contact.
@@ -119,9 +122,18 @@ describe("Dispute drafts list", () => {
     expect(missing).toContain("EXL-6");
     expect(missing).toContain("No dispute contact is on file for this carrier.");
     expect(missing).toContain('href="/customers/c-1/dispute-contacts"');
+    // Review round 2: Ready drafts holds only the draft with a recipient. Each unresolved draft is in its own table, once.
     const readyTable = both.slice(both.indexOf("Ready drafts"));
-    expect(readyTable).toMatch(/EXL-6[\s\S]*Email ready[\s\S]*Missing/);
-    expect(readyTable).toMatch(/EXL-8[\s\S]*Draft ready[\s\S]*Set/);
+    expect(readyTable).toContain("EXL-8");
+    expect(readyTable).toContain("Draft ready");
+    expect(readyTable).not.toContain("EXL-6");
+    expect(readyTable).not.toContain("EXL-7");
+    expect(readyTable).not.toContain("Email ready");
+    expect(both.match(/>EXL-6</g)).toHaveLength(1);
+    expect(both.match(/>EXL-7</g)).toHaveLength(1);
+    expect(both.match(/Draft ready/g)).toHaveLength(1);
+    expect(confirm).toContain("Email ready");
+    expect(missing.slice(0, missing.indexOf("Ready drafts"))).toContain("Email ready");
 
     // A draft that is out of date, failed or withdrawn carries no recipient row: it is listed for what it is.
     const stale = render([state({ invoiceId: "inv-4", invoiceNumber: "EXL-4", state: "stale", reason: "inputs_changed", versionId: "v4" })]);

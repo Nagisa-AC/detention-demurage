@@ -108,7 +108,9 @@ export function DisputeDraftsView({ customerId, customerName, rows }: { customer
         ),
     },
   ];
-  const readyRows = rows.filter((row) => row.state === "available" && row.failure === null && !row.newerTemplate);
+  // Ready means ready to go somewhere: current, with a recipient. A current draft with no recipient is listed
+  // only under "Recipient to confirm" or "Missing recipient", so this table always agrees with the count above.
+  const readyRows = rows.filter((row) => row.state === "available" && row.failure === null && !row.newerTemplate && row.recipient === null);
   const readyColumns: readonly Column<DraftState>[] = [
     {
       key: "invoice",
@@ -119,17 +121,7 @@ export function DisputeDraftsView({ customerId, customerName, rows }: { customer
         </a>
       ),
     },
-    {
-      key: "status",
-      header: "Draft",
-      stackLead: true,
-      cell: (row) => (row.recipient === null ? <StatusPill tone="good">Draft ready</StatusPill> : <StatusPill tone="warn">Email ready</StatusPill>),
-    },
-    {
-      key: "recipient",
-      header: "Recipient",
-      cell: (row) => (row.recipient === null ? "Set" : row.recipient.kind === "confirm" ? "To confirm" : "Missing"),
-    },
+    { key: "status", header: "Draft", stackLead: true, cell: () => <StatusPill tone="good">Draft ready</StatusPill> },
   ];
   const confirm = rows.filter((row) => row.recipient?.kind === "confirm");
   const missing = rows.filter((row) => row.recipient?.kind === "missing");
@@ -143,7 +135,8 @@ export function DisputeDraftsView({ customerId, customerName, rows }: { customer
         </a>
       ),
     },
-    { key: "why", header: "Why", stackLead: true, cell: (row) => <span className={styles.wrap}>{row.recipient?.why}</span> },
+    { key: "status", header: "Draft", stackLead: true, cell: () => <StatusPill tone="warn">Email ready</StatusPill> },
+    { key: "why", header: "Why", cell: (row) => <span className={styles.wrap}>{row.recipient?.why}</span> },
     {
       key: "candidates",
       header: "Contacts on file",
