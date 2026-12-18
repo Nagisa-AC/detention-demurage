@@ -659,7 +659,12 @@ AS $fn$
     'PortalUser', 'PortalUpload', 'LedgerEntry', 'FeeInvoice', 'Case', 'CaseLine', 'Submission',
     'FindingAuthorization', 'FindingSubmission', 'FindingDelivery', 'CarrierDisputeContact', 'DisputeCommunication',
     'DisputeDraftVersion', 'DisputeDraftFinding', 'DisputeDraftEvidence', 'DisputeDraftAttachment',
-    'DisputeDraftAttachmentFinding', 'DisputeDraftEvent', 'Evidence', 'EvidenceTrip', 'InvoiceUnpaid', 'ReportExport'
+    'DisputeDraftAttachmentFinding', 'DisputeDraftEvent', 'Evidence', 'EvidenceTrip', 'InvoiceUnpaid', 'ReportExport',
+    -- D3a-1 (20261219120000_dispute_representation): its writers lock a kind = 'customer' row, and prospect_refused
+    -- guards every table. CarrierRepresentationEvidence.audit_customer_id is not counted here; its RESTRICT key
+    -- stops the Customer delete, so a prospect with such a row fails its purge step and nothing is deleted.
+    'CustomerLegalName', 'CustomerAuthorization', 'CustomerAuthorizationRevocation', 'DisputeApprover',
+    'DisputeApproverRemoval', 'CarrierRepresentationEvidence', 'CarrierRepresentation'
   ]::text[]
 $fn$;
 
