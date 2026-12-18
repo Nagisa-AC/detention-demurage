@@ -20,7 +20,7 @@ const production = { ...env, VERCEL_ENV: "production", SITE_URL: "https://tidema
 const pageFiles: Record<string, string> = {
   "/": "index", "/how-it-works": "how-it-works", "/what-we-audit": "what-we-audit", "/the-rules": "the-rules",
   "/pricing": "pricing", "/protect": "protect", "/sample-audit": "sample-audit", "/sample-result": "sample-result", "/about": "about",
-  "/book-a-call": "book-a-call", "/privacy": "privacy",
+  "/book-a-call": "book-a-call", "/privacy": "privacy", "/invoice-handling": "invoice-handling",
 };
 const html = new Map<string, string>();
 // Tests switch features on and off; each puts features.ts back as shipped afterwards.
@@ -70,6 +70,47 @@ describe("pages", () => {
   });
 });
 
+// The About page's team section links to these, as the owner gave them.
+const teamContacts = ["mailto:audits@tidemarkaudit.com", "https://calendly.com/tidemark/intro"];
+
+describe("trust sections", () => {
+  const text = (markup: string) => markup.replace(/<[^>]+>/g, "").replaceAll("&#x27;", "’");
+
+  it("adds Who builds Tidemark below Why we started on About, with no names or profile links", () => {
+    const about = html.get("/about") ?? "";
+    expect(about.indexOf("Why we started")).toBeGreaterThan(-1);
+    expect(about.indexOf("Who builds Tidemark")).toBeGreaterThan(about.indexOf("Why we started"));
+    const team = text(about.slice(about.indexOf("Who builds Tidemark")));
+    expect(team).toContain(
+      "Tidemark is built by a small team with backgrounds in software engineering and law. Our engineering experience spans backend systems and security at Squarespace, Microsoft and Meta. Our legal background includes practice at Cleary Gottlieb. Together, we build an audit process grounded in federal billing rules, shipping contracts and documented evidence.",
+    );
+    expect(team).toContain("Tidemark is not a law firm and does not give legal advice.");
+    expect(team).toContain("audits@tidemarkaudit.com · Book a 20-minute call");
+    expect(about).toMatch(/<a href="https:\/\/calendly\.com\/tidemark\/intro">Book a 20-minute call<\/a>/);
+    expect(about).not.toMatch(/linkedin/i);
+    expect(about.match(/<img[\s>]/g)).toHaveLength(1); // the ship photo only
+  });
+
+  it("links How we handle your invoices from /sample-audit and /privacy", () => {
+    for (const route of ["/sample-audit", "/privacy"]) expect(attributes(html.get(route) ?? "", "href"), route).toContain("/invoice-handling");
+  });
+
+  it("uses the privacy page's deletion wording word for word", () => {
+    const deletion =
+      "We delete sample audit files, and the data we read from them, after about 30 days unless you become a customer. To recognize repeat requests, we keep your company name, contact name, email address and file names for 12 months.";
+    expect(text(html.get("/privacy") ?? "")).toContain(deletion);
+    expect(text(html.get("/invoice-handling") ?? "")).toContain(deletion);
+  });
+
+  it("makes no certification or bank-grade claims", () => {
+    expect(text(html.get("/invoice-handling") ?? "")).not.toMatch(/bank-grade|certif|SOC ?2|ISO ?27001|HIPAA|GDPR/i);
+  });
+
+  it("links See an example result. from the home page and /sample-audit", () => {
+    for (const route of ["/", "/sample-audit"]) expect(html.get(route), route).toMatch(/<a href="\/sample-result">See an example result\.<\/a>/);
+  });
+});
+
 describe("links", () => {
   const publicFiles = readdirSync(path.join(root, "public")).map((file) => `/${file}`);
   const paths = new Set<string>([...routes.map((route) => route.path), ...publicFiles]);
@@ -88,14 +129,15 @@ describe("links", () => {
     expect(broken).toEqual([]);
   });
 
-  it("links outside the site only to the portal sign-in and the booking link", () => {
+  it("links outside the site only to the portal sign-in, the booking link and the About page's team contacts", () => {
     const external = new Set<string>();
-    for (const markup of html.values()) {
+    for (const [route, markup] of html) {
       for (const target of attributes(markup, "href")) {
         if (/^(https?:|mailto:)/.test(target) && !target.startsWith("http://localhost:3000")) external.add(target);
+        if (teamContacts.includes(target)) expect(route).toBe("/about");
       }
     }
-    expect([...external].sort()).toEqual([bookCallUrl, portalUrl].sort());
+    expect([...external].sort()).toEqual([bookCallUrl, portalUrl, ...teamContacts].sort());
   });
 
   it("never points at the staff app", () => {
@@ -181,7 +223,8 @@ describe("features that are off", () => {
     expect(page).toContain(`href="${bookCallUrl}"`);
     const all = [...html.values()].join("");
     expect(attributes(all, "href")).not.toContain(`${portalUrl}/sample-audit`);
-    expect(attributes(all, "href")).not.toContain("/sample-result");
+    // /sample-result was the upload placeholder before E2. It is now an illustrative example, linked only as one.
+    expect(all.match(/<a [^>]*href="\/sample-result"[^>]*>[^<]*<\/a>/g)).toEqual(["<a href=\"/sample-result\">See an example result.</a>", "<a href=\"/sample-result\">See an example result.</a>"]);
     expect(attributes(all, "action")).toEqual([]);
     // Every Free sample audit button stays on this site's page.
     expect(html.get("/")).toMatch(/<a href="\/sample-audit" class="[^"]*">Get a free sample audit<\/a>/);
