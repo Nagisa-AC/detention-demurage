@@ -51,7 +51,7 @@ describe("recipientState", () => {
     const detentionOnly = { ...candidate, id: "c3", email: "detention@msc.test", charge_type: "detention" };
     const noMatch = { ...invoiceFirst, reason: "no_match" };
     const notes = ["invoice_contact_phone_only", "limited_scope_candidates", "routing_no_match"];
-    const why = "A contact for only some invoices is on file and could apply. It is never chosen automatically, so a person must confirm the recipient.";
+    const why = "A contact with another limit is on file and could apply. It is never chosen automatically, so a person must confirm the recipient.";
 
     // A demurrage invoice, a general limited-scope contact and a detention-only contact: the resolver says
     // no_match, and the limited contact could still be the right one.

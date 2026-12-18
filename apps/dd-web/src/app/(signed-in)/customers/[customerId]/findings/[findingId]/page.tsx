@@ -1,7 +1,6 @@
 import { notFound } from "next/navigation";
 import { CarrierLabel, ListPanel, PageTitle, StatusPill } from "ui";
 import { newYorkDate } from "dd-core";
-import { limitLines } from "../../../../../../findings-view";
 import { formatAmount } from "../../../../../../review-format";
 import { readFindingDetail } from "../../../../../../findings-data";
 import { requireSession } from "../../../../../../session";
@@ -9,7 +8,7 @@ import { formatSavedAt } from "../../../../../../settings";
 import { shellFrame } from "../../../../../../shell-frame";
 import { StaffFrame } from "../../../../../../staff-frame";
 import { FindingPdf } from "../../../finding-pdf";
-import { findingHeader } from "../../../finding-header";
+import { findingHeader, findingWindow } from "../../../finding-header";
 import { StatusPanel } from "../../../finding-status-panel";
 import styles from "../../../customer-page.module.css";
 
@@ -28,17 +27,7 @@ export default async function FindingDetailPage({ params }: { params: Promise<{ 
   const convention = finding.convention === "day0" ? "Day 0" : "Day 1";
   const otherName = finding.otherConvention === "day0" ? "Day 0" : "Day 1";
 
-  const limits = limitLines(
-    {
-      findingId: finding.id,
-      timeLimit: finding.timeLimit,
-      fileBy: finding.fileBy,
-      defenseOnly: finding.defenseOnly,
-      unknownReason: finding.unknownReason,
-      partyKind: finding.partyKind,
-    },
-    newYorkDate(),
-  ).join(" · ");
+  const limits = findingWindow(finding, newYorkDate());
 
   const header = findingHeader(finding, differs);
 

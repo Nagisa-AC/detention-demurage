@@ -60,7 +60,7 @@ describe("Dispute contact forms", () => {
     expect(fieldOf(replace, "destination")).toContain(">Portal link</label>");
     expect(fieldOf(replace, "destination")).toContain('value="https://portal.example-line.test/disputes"');
     expect(fieldOf(replace, "destination")).not.toContain("Email address");
-    expect(fieldOf(replace, "scopeNote")).toContain(">Where it applies</label>");
+    expect(fieldOf(replace, "scopeNote")).toContain(">Describe the limit</label>");
     expect(fieldOf(replace, "scopeNote")).toContain('value="Gulf Coast office only"');
     expect(replace).toContain("Save replacement");
   });
@@ -77,8 +77,12 @@ describe("Dispute contact forms", () => {
     expect(fieldOf(add, "office")).not.toContain("required");
     // Review round 1: the two limits say what each is for.
     expect(fieldOf(add, "office")).toContain("The carrier office or desk that takes these disputes");
-    expect(fieldOf(add, "scope")).toContain("Only some invoices (another limit)");
-    expect(fieldOf(add, "scope")).toContain("a limit that is not a charge type or an office, such as one trade lane or one account");
+    // The older "Only some invoices" choice is worded as what it is: a limit other than the two above.
+    expect(fieldOf(add, "scope")).toContain(">Other limit</label>");
+    expect(fieldOf(add, "scope")).toMatch(/<option value="all_invoices" selected="">No other limit<\/option>/);
+    expect(fieldOf(add, "scope")).toContain('<option value="limited">Another limit, such as one trade lane or account</option>');
+    expect(fieldOf(add, "scope")).toContain("Only for a limit that is not a charge type or an office or desk. For one office or desk, fill in Office or desk above instead.");
+    expect(add).not.toMatch(/Only some invoices|Applies to|Where it applies/);
 
     const replace = render(createElement(ContactForm, { customerId: "cust", billerId: "b1", replaces: limitedPortal }));
     expect(fieldOf(replace, "chargeType")).toMatch(/<option value="detention" selected="">/);

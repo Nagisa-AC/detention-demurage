@@ -22,8 +22,8 @@ const CHARGE_TYPES = [
 ] as const;
 
 const SCOPES = [
-  { value: "all_invoices", label: "All of this carrier's invoices" },
-  { value: "limited", label: "Only some invoices (another limit)" },
+  { value: "all_invoices", label: "No other limit" },
+  { value: "limited", label: "Another limit, such as one trade lane or account" },
 ] as const;
 
 /** The error prop for one field. Empty when the refusal is about another field or the whole form. */
@@ -101,21 +101,21 @@ export function ContactForm({ customerId, billerId, replaces }: { customerId: st
       />
       <Field
         kind="select"
-        label="Applies to"
+        label="Other limit"
         name="scope"
         options={SCOPES}
         value={scope}
         onChange={(event) => setScope(event.target.value === "limited" ? "limited" : "all_invoices")}
-        hint="Choose only some invoices for a limit that is not a charge type or an office, such as one trade lane or one account. Use the fields above for those."
+        hint="Only for a limit that is not a charge type or an office or desk. For one office or desk, fill in Office or desk above instead."
       />
       {scope === "limited" ? (
         <Field
           kind="text"
-          label="Where it applies"
+          label="Describe the limit"
           name="scopeNote"
           required
           defaultValue={replaces?.scopeNote ?? ""}
-          hint="Such as one trade lane or one account. A contact for only some invoices is never chosen automatically."
+          hint="Such as one trade lane or one account. A contact with another limit is never chosen automatically."
           {...errorFor(state, "scopeNote")}
         />
       ) : null}

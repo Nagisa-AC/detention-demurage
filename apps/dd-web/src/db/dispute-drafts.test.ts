@@ -1667,7 +1667,7 @@ describe("dispute drafts (D1a)", () => {
       await storeCurrent(w);
       let row = await listed();
       expect(row?.recipient).toMatchObject({ kind: "confirm" });
-      expect(row?.recipient?.why).toContain("A contact for only some invoices is on file and could apply.");
+      expect(row?.recipient?.why).toContain("A contact with another limit is on file and could apply.");
       expect(row?.recipient?.candidates.map((c) => [c.destination, c.scope]).sort()).toEqual([["detention@msc.test", "all_invoices"], ["gulf@msc.test", "limited"]]);
 
       // The limited-scope contact is for detention only: nothing on file can apply to a demurrage invoice.

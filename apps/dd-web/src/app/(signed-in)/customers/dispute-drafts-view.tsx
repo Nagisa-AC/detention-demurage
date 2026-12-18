@@ -66,18 +66,47 @@ export function draftRow(state: DraftState): DraftRow | null {
   return null;
 }
 
+export type DraftSections = {
+  /** The main table: drafts that are missing, out of date, failed or written by a newer version. */
+  shown: DraftRow[];
+  /** Current drafts with a recipient. */
+  ready: DraftState[];
+  /** Current drafts whose recipient a person must confirm. */
+  confirm: DraftState[];
+  /** Current drafts with no contact on file that fits. */
+  missing: DraftState[];
+  /** Rows of the main table that need something from staff. */
+  attention: number;
+};
+
+/**
+ * Splits the list into the page's tables. The header counts are these tables' lengths, so a count can never
+ * say more than its table shows. A draft is current only when it is available, has no failed attempt and was
+ * written by this build's template; a draft a newer version wrote is listed once, in the main table, and is
+ * never counted as ready or as waiting for a recipient.
+ */
+export function draftSections(rows: readonly DraftState[]): DraftSections {
+  const shown = rows.map(draftRow).filter((row): row is DraftRow => row !== null);
+  const current = rows.filter((row) => row.state === "available" && row.failure === null && !row.newerTemplate);
+  return {
+    shown,
+    ready: current.filter((row) => row.recipient === null),
+    confirm: current.filter((row) => row.recipient?.kind === "confirm"),
+    missing: current.filter((row) => row.recipient?.kind === "missing"),
+    attention: shown.filter((row) => row.attention).length,
+  };
+}
+
 /**
  * Dispute drafts that are missing, out of date or failed, per customer. Drafts are written automatically after
  * a publish, a finding step and a contact change; this list is where staff see what did not get written and
  * ask again. Each invoice links to its read-only Dispute email preview.
  */
 export function DisputeDraftsView({ customerId, customerName, rows }: { customerId: string; customerName: string; rows: readonly DraftState[] }) {
-  const shown = rows.map(draftRow).filter((row): row is DraftRow => row !== null);
-  const attention = shown.filter((row) => row.attention).length;
   // A current draft's email text is ready either way. It counts as ready only when it also has a recipient.
-  const current = rows.filter((row) => row.state === "available" && row.failure === null);
-  const ready = current.filter((row) => row.recipient === null).length;
-  const unresolved = current.length - ready;
+  const { shown, ready: readyRows, confirm, missing, attention } = draftSections(rows);
+  const ready = readyRows.length;
+  const unresolved = confirm.length + missing.length;
   const work = rows.filter((row) => row.work).length;
   const columns: readonly Column<DraftRow>[] = [
     {
@@ -109,8 +138,7 @@ export function DisputeDraftsView({ customerId, customerName, rows }: { customer
     },
   ];
   // Ready means ready to go somewhere: current, with a recipient. A current draft with no recipient is listed
-  // only under "Recipient to confirm" or "Missing recipient", so this table always agrees with the count above.
-  const readyRows = rows.filter((row) => row.state === "available" && row.failure === null && !row.newerTemplate && row.recipient === null);
+  // only under "Recipient to confirm" or "Missing recipient". draftSections keeps each table and its count together.
   const readyColumns: readonly Column<DraftState>[] = [
     {
       key: "invoice",
@@ -123,8 +151,6 @@ export function DisputeDraftsView({ customerId, customerName, rows }: { customer
     },
     { key: "status", header: "Draft", stackLead: true, cell: () => <StatusPill tone="good">Draft ready</StatusPill> },
   ];
-  const confirm = rows.filter((row) => row.recipient?.kind === "confirm");
-  const missing = rows.filter((row) => row.recipient?.kind === "missing");
   const confirmColumns: readonly Column<DraftState>[] = [
     {
       key: "invoice",
@@ -148,7 +174,7 @@ export function DisputeDraftsView({ customerId, customerName, rows }: { customer
             {row.recipient.candidates.map((item) => (
               <li key={`${item.channel}-${item.destination}-${item.chargeType}-${item.office ?? ""}-${item.scope}`} className={styles.wrap}>
                 {item.destination} · {candidateLimits(item)}
-                {item.scope === "limited" ? ` · Only: ${item.scopeNote ?? ""}` : ""}
+                {item.scope === "limited" ? ` · Other limit: ${item.scopeNote ?? ""}` : ""}
               </li>
             ))}
           </ul>
