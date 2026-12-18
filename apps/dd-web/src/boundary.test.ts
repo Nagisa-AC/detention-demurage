@@ -95,6 +95,7 @@ describe("dd-web boundary", () => {
       "(signed-in)/customers/create-customer.ts",
       "(signed-in)/customers/dispute-contacts-actions.ts",
       "(signed-in)/customers/dispute-drafts-actions.ts",
+      "(signed-in)/customers/dispute-package-actions.ts",
       "(signed-in)/customers/export-report.ts",
       "(signed-in)/customers/finding-status-actions.ts",
       "(signed-in)/customers/publish-results.ts",

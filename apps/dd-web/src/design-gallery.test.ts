@@ -28,6 +28,8 @@ describe("design gallery", () => {
       "app/(signed-in)/customers/dispute-contacts-view.tsx",
       "app/(signed-in)/customers/dispute-draft-preview-view.tsx",
       "app/(signed-in)/customers/dispute-drafts-view.tsx",
+      "app/(signed-in)/customers/dispute-package-forms.tsx",
+      "app/(signed-in)/customers/dispute-packages-view.tsx",
       "app/(signed-in)/customers/findings-table.tsx",
       "app/(signed-in)/customers/real-documents-form.tsx",
       "app/(signed-in)/customers/report-flow.tsx",

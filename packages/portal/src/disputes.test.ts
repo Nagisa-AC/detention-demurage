@@ -1,0 +1,161 @@
+import { GetObjectCommand, type S3Client } from "@aws-sdk/client-s3";
+import { SendEmailCommand, type SESv2Client } from "@aws-sdk/client-sesv2";
+import { describe, expect, it } from "vitest";
+import { cutoffBasis, formatDeadlineDay, mustBeSentBy, sendByText } from "./dispute-deadline";
+import { approvalRequestedNotice, portalOrigin, sesDisputeMailer } from "./dispute-mail";
+import { s3DisputeStore } from "./dispute-store";
+import { isMaterialSha, isPackageId, parsePackageDetail, parsePackageList } from "./disputes";
+
+const ID = "11111111-1111-4111-8111-111111111111";
+const SHA = "a".repeat(64);
+const SUMMARY = {
+  id: ID,
+  reference: "TM-0123456789",
+  invoice_number: "SL-1",
+  carrier: "sample_line",
+  prepared_at: "2026-12-18T12:00:00Z",
+  state: { state: "awaiting_approval", waiting_for_checks: false, expires_at: "2027-01-17T12:00:00Z", lapse_reason: null, approved_at: null },
+  requested_amount: 100,
+  requested_currency: "USD",
+  amount_state: "established",
+};
+const DETAIL = {
+  ...SUMMARY,
+  subject: "Invoice SL-1: request for review",
+  body: "Body\n\nTidemark ref: TM-0123456789",
+  recipient_email: "disputes@example-line.test",
+  legal_name: "Harbor Home Goods LLC",
+  deadline: { kind: "no_deadline_found", last_day: null, time_zone: null, cutoff_at: null },
+  material_sha256: SHA,
+  attachments: [
+    { id: ID, role: "authorization", filename: "Authorization.pdf", bytes: 1200 },
+    { id: ID, role: "something_else", filename: "x.pdf", bytes: 1 },
+  ],
+  approval: null,
+  change_request: null,
+  decline: null,
+  withdrawal: null,
+};
+
+describe("dispute package parsing", () => {
+  it("reads a package and drops what it does not know", () => {
+    const detail = parsePackageDetail(DETAIL);
+    expect(detail).toMatchObject({ id: ID, requestedAmount: "100", amountState: "established", materialSha256: SHA, recipientEmail: "disputes@example-line.test" });
+    expect(detail?.attachments).toEqual([{ id: ID, role: "authorization", filename: "Authorization.pdf", bytes: 1200 }]);
+    expect(detail?.state).toEqual({ state: "awaiting_approval", waitingForChecks: false, expiresAt: "2027-01-17T12:00:00Z", lapseReason: null, approvedAt: null });
+  });
+
+  it("shows no dollar amount for a review-only package, and refuses a bad hash, state or amount state", () => {
+    expect(parsePackageDetail({ ...DETAIL, amount_state: "not_established", requested_amount: null })?.requestedAmount).toBeNull();
+    expect(parsePackageDetail({ ...DETAIL, material_sha256: "x" })).toBeNull();
+    expect(parsePackageDetail({ ...DETAIL, state: { state: "sent" } })).toBeNull();
+    expect(parsePackageDetail({ ...DETAIL, amount_state: "maybe" })).toBeNull();
+    expect(parsePackageDetail(null)).toBeNull();
+  });
+
+  it("lists packages only for an approver", () => {
+    expect(parsePackageList({ approver: true, packages: [SUMMARY, { id: "x" }] }).packages.map((p) => p.id)).toEqual([ID]);
+    expect(parsePackageList({ approver: "yes", packages: [] }).approver).toBe(false);
+    expect(parsePackageList(null)).toEqual({ approver: false, packages: [] });
+  });
+
+  it("accepts only uuids and lower-case hashes", () => {
+    expect(isPackageId(ID)).toBe(true);
+    expect(isPackageId("../x")).toBe(false);
+    expect(isMaterialSha(SHA)).toBe(true);
+    expect(isMaterialSha(SHA.toUpperCase())).toBe(false);
+  });
+});
+
+describe("dispute package copies", () => {
+  it("reads exactly the pinned version under disputes/packages/ and nothing else", async () => {
+    const sent: GetObjectCommand[] = [];
+    const client = {
+      send: async (command: GetObjectCommand) => {
+        sent.push(command);
+        return { Body: { transformToWebStream: () => new ReadableStream<Uint8Array>() }, ContentLength: 5 };
+      },
+    } as unknown as Pick<S3Client, "send">;
+    const store = s3DisputeStore(client, "bucket");
+    const key = `disputes/packages/${ID}/${ID}/invoice-${SHA}.pdf`;
+    expect(await store.getVersion(key, "v-7")).toMatchObject({ contentLength: 5 });
+    expect(sent[0]?.input).toEqual({ Bucket: "bucket", Key: key, VersionId: "v-7" });
+    for (const [badKey, version] of [
+      [`documents/${ID}/${SHA}.pdf`, "v-7"],
+      [`authorizations/${ID}/${SHA}.pdf`, "v-7"],
+      [`disputes/packages/../sent/${ID}.pdf`, "v-7"],
+      [key, ""],
+      [key, "null"],
+    ] as const) {
+      expect(await store.getVersion(badKey, version), `${badKey} ${version}`).toBeNull();
+    }
+    expect(sent).toHaveLength(1);
+  });
+
+  it("answers null for a missing version and throws other errors", async () => {
+    const missing = s3DisputeStore({ send: async () => Promise.reject(Object.assign(new Error("gone"), { name: "NoSuchVersion" })) } as never, "b");
+    expect(await missing.getVersion(`disputes/packages/${ID}/x.pdf`, "v")).toBeNull();
+    const broken = s3DisputeStore({ send: async () => Promise.reject(Object.assign(new Error("denied"), { name: "AccessDenied" })) } as never, "b");
+    await expect(broken.getVersion(`disputes/packages/${ID}/x.pdf`, "v")).rejects.toThrow("denied");
+  });
+});
+
+describe("dispute customer notices", () => {
+  it("carries a portal link and nothing about the dispute", () => {
+    const notice = approvalRequestedNotice("https://portal.tidemark.test", ID, "grace@harbor.test");
+    expect(notice.to).toBe("grace@harbor.test");
+    expect(notice.text).toContain(`https://portal.tidemark.test/disputes/${ID}`);
+    expect(notice.subject + notice.text).not.toMatch(/\$|USD|SL-1|sample_line|invoice number/i);
+  });
+
+  it("tells the approver the send-by time when the package has a deadline, and nothing else about it", () => {
+    // No carrier time zone: the cutoff is the start of Jan 7 in New York, so the send-by time is Jan 6, 11:59 PM ET.
+    const notice = approvalRequestedNotice("https://portal.tidemark.test", ID, "grace@harbor.test", sendByText("2027-01-07T05:00:00Z"));
+    expect(notice.text).toContain("It must be sent to the carrier by Jan 6, 2027, 11:59 PM ET");
+    expect(notice.subject + notice.text).not.toMatch(/\$|USD|SL-1|sample_line|invoice number|2027-01/i);
+    expect(approvalRequestedNotice("https://portal.tidemark.test", ID, "grace@harbor.test", null).text).not.toContain("must be sent");
+  });
+
+  it("words the deadline as the actual send-by time, with dates like Jan 7, 2027", () => {
+    expect(formatDeadlineDay("2027-01-07")).toBe("Jan 7, 2027");
+    expect(formatDeadlineDay("not a day")).toBe("not a day");
+    // No zone entered: stored cutoff = start of the last day in New York (EST in January, EDT in July).
+    const ny = { kind: "printed_open", lastDay: "2027-01-07", timeZone: null, cutoffAt: "2027-01-07T05:00:00.000Z" };
+    expect(mustBeSentBy(ny)).toBe("Must be sent by Jan 6, 2027, 11:59 PM ET");
+    expect(cutoffBasis(ny)).toBe("Last day to dispute: Jan 7, 2027. No carrier time zone was entered, so the cutoff is the start of that day in New York.");
+    expect(mustBeSentBy({ ...ny, lastDay: "2027-07-07", cutoffAt: "2027-07-07T04:00:00Z" })).toBe("Must be sent by Jul 6, 2027, 11:59 PM ET");
+    // A carrier zone: the cutoff is the end of the last day there, shown in Eastern time.
+    const berlin = { kind: "conflicting_resolved", lastDay: "2027-01-07", timeZone: "Europe/Berlin", cutoffAt: "2027-01-07T23:00:00Z" };
+    expect(mustBeSentBy(berlin)).toBe("Must be sent by Jan 7, 2027, 5:59 PM ET");
+    expect(cutoffBasis(berlin)).toBe("Last day to dispute: Jan 7, 2027, until the end of that day in Europe/Berlin.");
+    // No deadline found: no cutoff, nothing to say.
+    expect(mustBeSentBy({ kind: "no_deadline_found", lastDay: null, timeZone: null, cutoffAt: null })).toBeNull();
+    expect(cutoffBasis({ kind: "no_deadline_found", lastDay: null, timeZone: null, cutoffAt: null })).toBeNull();
+    for (const text of [mustBeSentBy(ny), cutoffBasis(ny), mustBeSentBy(berlin), cutoffBasis(berlin)]) expect(text).not.toMatch(/\d{4}-\d{2}-\d{2}/);
+  });
+
+  it("accepts only a plain https origin for the link", () => {
+    expect(portalOrigin("https://portal.tidemark.test")).toBe("https://portal.tidemark.test");
+    expect(portalOrigin("https://portal.tidemark.test/")).toBe("https://portal.tidemark.test");
+    for (const bad of [undefined, "", "http://portal.tidemark.test", "https://portal.tidemark.test/x", "https://u:p@portal.tidemark.test", "https://portal.tidemark.test/?a=1", "not a url"]) {
+      expect(portalOrigin(bad), String(bad)).toBeNull();
+    }
+  });
+
+  it("sends from DISPUTE_FROM only, and returns SES's message id", async () => {
+    expect(sesDisputeMailer({})).toBeNull();
+    expect(sesDisputeMailer({ DISPUTE_FROM: "not an address" })).toBeNull();
+    const sent: SendEmailCommand[] = [];
+    const client = {
+      send: async (command: SendEmailCommand) => {
+        sent.push(command);
+        return { MessageId: "ses-1" };
+      },
+    } as unknown as Pick<SESv2Client, "send">;
+    const mailer = sesDisputeMailer({ DISPUTE_FROM: "audits@tidemark.test" }, client);
+    expect(await mailer?.(approvalRequestedNotice("https://portal.tidemark.test", ID, "grace@harbor.test"))).toBe("ses-1");
+    expect(sent[0]?.input).toMatchObject({ FromEmailAddress: "audits@tidemark.test", Destination: { ToAddresses: ["grace@harbor.test"] } });
+    const empty = sesDisputeMailer({ DISPUTE_FROM: "audits@tidemark.test" }, { send: async () => ({}) } as never);
+    await expect(empty?.(approvalRequestedNotice("https://portal.tidemark.test", ID, "grace@harbor.test"))).rejects.toThrow("SES returned no message id.");
+  });
+});

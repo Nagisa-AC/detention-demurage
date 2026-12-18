@@ -1,6 +1,6 @@
 export { isPortalCustomer, resolvePortalCustomer } from "./customer";
 export type { PortalAccount, PortalCustomer, PortalLookup, PortalVerifier } from "./customer";
-export { isInvoiceId, loadPortalContainer, loadPortalContainers, loadPortalOverview, lookupPortalCustomer, resolvePortalRequest, withPortalMoney, withPortalQuery, withPortalUploads } from "./query";
+export { isInvoiceId, loadPortalContainer, loadPortalContainers, loadPortalOverview, lookupPortalCustomer, resolvePortalRequest, withPortalMoney, withPortalDisputes, withPortalQuery, withPortalUploads, PortalDisputeRefused } from "./query";
 export { buildOverview } from "./overview";
 export type { AcceptedNote, BillerType, BillerTypeRow, BillerTypeTable, OverviewInvoiceRow, OverviewMoney, PortalOverview, StageTotal } from "./overview";
 export type {
@@ -23,3 +23,16 @@ export { portalRegion, verifyPortalIdToken } from "./verify";
 export type { PortalIdentity } from "./verify";
 export { buildContainerList, buildContainerRecord, chargeName, containerOf } from "./containers";
 export type { Agreed, BilledCell, ChargeView, ContainerList, ContainerRecord, ContainerRow, ContainerStatus, FindingView, InvoiceFindings, TimelineEntry } from "./containers";
+export { isMaterialSha, isPackageId, parsePackageDetail, parsePackageList } from "./disputes";
+export type {
+  DisputeAction,
+  DisputeActor,
+  DisputeAttachmentCopy,
+  DisputeAttachmentSummary,
+  DisputePackageDetail,
+  DisputePackageList,
+  DisputePackageState,
+  DisputePackageStateName,
+  DisputePackageSummary,
+  PortalDisputes,
+} from "./disputes";
