@@ -769,6 +769,24 @@ describe("sample audit data purge", () => {
     }, 120_000);
   });
 
+  it("keeps the sample report tables on the purge list after D3a-2 redefines the must-be-empty list", async () => {
+    // 20261222120000_dispute_packages replaces sample_purge_empty_tables() after 20261221120000_sample_report_link.
+    // It must keep that migration's classification: report exports, links and open records are purged with the
+    // prospect, and the D3a-2 package tables (refused for a prospect) must be empty.
+    const lists = (await owner.query<{ purged: string[]; empty: string[] }>(`SELECT sample_purge_tables() AS purged, sample_purge_empty_tables() AS empty`)).rows[0];
+    expect(lists?.purged).toEqual(expect.arrayContaining(["SampleReportOpen", "SampleReportLink", "ReportExport"]));
+    expect(lists?.empty).not.toEqual(expect.arrayContaining(["ReportExport"]));
+    expect(lists?.empty.filter((table) => ["SampleReportOpen", "SampleReportLink", "ReportExport"].includes(table))).toEqual([]);
+    expect(lists?.empty).toEqual(
+      expect.arrayContaining([
+        "DisputeRecipientSelection", "DisputePackage", "DisputePackageFinding", "DisputePackageAttachment", "DisputePackageApproval",
+        "DisputePackageChangeRequest", "DisputePackageDecline", "DisputePackageWithdrawal", "DisputePackageLapse", "DisputeCustomerNotice",
+      ]),
+    );
+    // And the combined schema still purges an expired prospect that has a sample report and a private link
+    // (end to end in "deletes a prospect's sample report with it" above, run against both migrations).
+  });
+
   it("classifies every table with a customer_id, and every purged table's delete guard knows the purge", async () => {
     const lists = (await owner.query<{ purged: string[]; empty: string[] }>(`SELECT sample_purge_tables() AS purged, sample_purge_empty_tables() AS empty`)).rows[0];
     const purged = lists?.purged ?? [];

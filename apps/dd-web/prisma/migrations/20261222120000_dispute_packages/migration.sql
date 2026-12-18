@@ -1846,7 +1846,8 @@ GRANT EXECUTE ON FUNCTION portal_decline_dispute_package(text, uuid, text, text)
 GRANT EXECUTE ON FUNCTION portal_withdraw_dispute_approval(text, uuid, text) TO dd_portal;
 
 -- ---------------------------------------------------------------------------
--- 15. Sample data purge (20261220120000_sample_purge). Every table above refuses a prospect
+-- 15. Sample data purge (20261220120000_sample_purge, as redefined by 20261221120000_sample_report_link: ReportExport,
+--     SampleReportLink and SampleReportOpen stay on its purge list, not here). Every table above refuses a prospect
 --     (prospect_refused), so a prospect never has rows in them: the purge checks they are empty, as it does for
 --     the D1 and D3a-1 tables. CREATE OR REPLACE keeps the function's grants (none).
 -- ---------------------------------------------------------------------------
@@ -1859,7 +1860,7 @@ AS $fn$
     'PortalUser', 'PortalUpload', 'LedgerEntry', 'FeeInvoice', 'Case', 'CaseLine', 'Submission',
     'FindingAuthorization', 'FindingSubmission', 'FindingDelivery', 'CarrierDisputeContact', 'DisputeCommunication',
     'DisputeDraftVersion', 'DisputeDraftFinding', 'DisputeDraftEvidence', 'DisputeDraftAttachment',
-    'DisputeDraftAttachmentFinding', 'DisputeDraftEvent', 'Evidence', 'EvidenceTrip', 'InvoiceUnpaid', 'ReportExport',
+    'DisputeDraftAttachmentFinding', 'DisputeDraftEvent', 'Evidence', 'EvidenceTrip', 'InvoiceUnpaid',
     -- D3a-1 (20261219120000_dispute_representation): its writers lock a kind = 'customer' row, and prospect_refused
     -- guards every table. CarrierRepresentationEvidence.audit_customer_id is not counted here; its RESTRICT key
     -- stops the Customer delete, so a prospect with such a row fails its purge step and nothing is deleted.
