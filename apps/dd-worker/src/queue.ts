@@ -135,12 +135,14 @@ export async function claimNext(pool: Pool, leaseSeconds: number, prefer: WorkCl
 }
 
 /**
- * False only for an expired sample audit prospect, read on the wall clock (sample_prospect_state uses
- * clock_timestamp()). Customers, converted customers and active prospects are live, as the claim query has it.
+ * False for an expired sample audit prospect, read on the wall clock (sample_prospect_state uses
+ * clock_timestamp()), and for a customer id that no longer exists (a prospect the sample purge deleted).
+ * Customers, converted customers and active prospects are live, as the claim query has it.
  */
 export async function runCustomerLive(pool: Pool, customerId: string): Promise<boolean> {
   const result = await pool.query<{ live: boolean | null }>(
-    `SELECT sample_prospect_state($1::uuid) IS DISTINCT FROM 'expired' AS live`,
+    // Live only for a known state that is not expired. A prospect the purge deleted reads NULL: not live.
+    `SELECT sample_prospect_state($1::uuid) IN ('active', 'converted', 'customer') AS live`,
     [customerId],
   );
   return result.rows[0]?.live === true;

@@ -1,7 +1,16 @@
 import type { ReactNode } from "react";
-import { PageTitle, Panel, SegmentLinks, StatusPill, Table, type Column, type PillTone } from "ui";
+import { Notice, PageTitle, Panel, SegmentLinks, StatusPill, Table, type Column, type PillTone } from "ui";
 import { formatSavedAt } from "../../../settings";
-import { ageLabel, HISTORY_LABELS, STAGE_LABELS, type SampleDetail, type SampleRow, type SampleStage } from "../../../samples";
+import {
+  ageLabel,
+  DETAILS_DELETED,
+  HISTORY_LABELS,
+  purgeOverdue,
+  STAGE_LABELS,
+  type SampleDetail,
+  type SampleRow,
+  type SampleStage,
+} from "../../../samples";
 import { SampleDecisionForm } from "./sample-decision-form";
 import styles from "./samples.module.css";
 
@@ -41,9 +50,9 @@ export function SamplesView({
       header: "Company",
       cell: (row) => (
         <>
-          <a href={`/samples/${row.id}`}>{row.company}</a>
+          <a href={`/samples/${row.id}`}>{row.company ?? DETAILS_DELETED}</a>
           <span className={styles.sub}>
-            {row.contactName} · {row.email}
+            {row.contactName === null ? DETAILS_DELETED : `${row.contactName} · ${row.email ?? ""}`}
           </span>
         </>
       ),
@@ -70,9 +79,17 @@ export function SamplesView({
         Requests from the public sample audit form. Decide within 3 business days (Monday to Friday, Eastern time).
         Prospects are never listed with customers.{" "}
         {purgeDeadline === null
-          ? "No sample has been processed yet."
-          : `Sample data must be purged by ${formatSavedAt(purgeDeadline)}.`}
+          ? "No sample data is waiting to be deleted."
+          : purgeOverdue(purgeDeadline, now)
+            ? null
+            : `Next sample deletion: ${formatSavedAt(purgeDeadline)}.`}
       </p>
+      {purgeDeadline !== null && purgeOverdue(purgeDeadline, now) ? (
+        <Notice tone="error" title="Sample deletion is overdue">
+          Sample data due for deletion on {formatSavedAt(purgeDeadline)} is still stored. The worker deletes it every
+          hour, so it may be stopped. Run <code>pnpm dd samples purge</code> or restart the worker.
+        </Notice>
+      ) : null}
       <div className={styles.filters}>
         <SegmentLinks
           label="Show"
@@ -96,7 +113,7 @@ export function SamplesView({
 
 export function SampleDetailView({ detail, now = new Date() }: { detail: SampleDetail; now?: Date }) {
   const facts: [string, ReactNode][] = [
-    ["Contact", `${detail.contactName} · ${detail.email}`],
+    ["Contact", detail.contactName === null ? DETAILS_DELETED : `${detail.contactName} · ${detail.email ?? ""}`],
     ["Received", `${formatSavedAt(detail.receivedAt)}`],
     ["Statement", detail.statementVersion],
     ["Team email", NOTIFY[detail.notifyStatus] ?? detail.notifyStatus],
@@ -104,17 +121,19 @@ export function SampleDetailView({ detail, now = new Date() }: { detail: SampleD
   if (detail.stage === "waiting") facts.push(["Age", ageLabel(detail.receivedAt, now)]);
   if (detail.deadlines !== null) {
     facts.push(["Process by", `${formatSavedAt(detail.deadlines.processBy)}`]);
-    // Deletion is the bucket lifecycle and the E3b purge; nothing here verifies it happened, so it is a schedule.
-    facts.push(["Scheduled deletion", `${formatSavedAt(detail.deadlines.expiresAt)}`]);
+    // A schedule until the purge records that it deleted the files and the data read from them.
+    if (detail.filesDeletedAt === null) facts.push(["Scheduled deletion", `${formatSavedAt(detail.deadlines.expiresAt)}`]);
   }
+  if (detail.filesDeletedAt !== null) facts.push(["Files and data deleted", `${formatSavedAt(detail.filesDeletedAt)}`]);
+  if (detail.detailsDeletedAt !== null) facts.push(["Details deleted", `${formatSavedAt(detail.detailsDeletedAt)}`]);
   const canProcess =
     detail.filesPassed > 0 && detail.deadlines !== null && new Date(detail.deadlines.processBy).getTime() > now.getTime();
   return (
     <>
       <p className={styles.crumb}>
-        <a href="/samples">Sample audits</a> / {detail.company}
+        <a href="/samples">Sample audits</a> / {detail.company ?? DETAILS_DELETED}
       </p>
-      <PageTitle eyebrow="Sample audit" title={detail.company} meta={STAGE_LABELS[detail.stage]} />
+      <PageTitle eyebrow="Sample audit" title={detail.company ?? DETAILS_DELETED} meta={STAGE_LABELS[detail.stage]} />
       <div className={styles.grid}>
         <div className={styles.stack}>
           <Panel title="Request">
@@ -131,8 +150,8 @@ export function SampleDetailView({ detail, now = new Date() }: { detail: SampleD
             <ul className={styles.list}>
               {detail.files.map((file) => (
                 <li key={file.id}>
-                  {file.position}. {file.fileName}
-                  <span className={styles.sub}>{fileStatus(file, detail.stage)}</span>
+                  {file.position}. {file.fileName ?? DETAILS_DELETED}
+                  <span className={styles.sub}>{fileStatus(file, detail.stage, detail.filesDeletedAt !== null)}</span>
                 </li>
               ))}
             </ul>
@@ -144,7 +163,9 @@ export function SampleDetailView({ detail, now = new Date() }: { detail: SampleD
         <div className={styles.stack}>
           <Panel title="Decision">
             {detail.decision === null ? (
-              detail.stage === "waiting" ? (
+              detail.stage === "waiting" && detail.filesDeletedAt !== null ? (
+                <p className={styles.note}>Its files were deleted after 30 days. It can no longer be decided.</p>
+              ) : detail.stage === "waiting" ? (
                 <>
                   {canProcess ? null : (
                     <p className={styles.warn}>
@@ -164,8 +185,14 @@ export function SampleDetailView({ detail, now = new Date() }: { detail: SampleD
                   {detail.decision.decision === "accepted" ? "Accepted for processing" : `Declined: ${reasonLabel(detail.decision.reason)}`} by{" "}
                   {detail.decision.by}, {formatSavedAt(detail.decision.at)}.
                 </p>
-                {detail.decision.note === null ? null : <p className={styles.note}>Note: {detail.decision.note}</p>}
-                {detail.customerId === null ? null : detail.stage === "expired" ? (
+                {detail.decision.note !== null ? (
+                  <p className={styles.note}>Note: {detail.decision.note}</p>
+                ) : detail.decision.noteDeleted ? (
+                  <p className={styles.note}>Note: deleted after 30 days.</p>
+                ) : null}
+                {detail.customerId === null ? (
+                  detail.stage === "expired" ? <p className={styles.note}>Expired. Its files and the data read from them were deleted.</p> : null
+                ) : detail.stage === "expired" ? (
                   <p className={styles.note}>Expired. Its invoices and findings are no longer shown.</p>
                 ) : (
                   <p className={styles.note}>
@@ -187,7 +214,7 @@ function Matches({ detail }: { detail: SampleDetail }) {
   for (const item of matches.submissions) {
     lines.push(
       <li key={item.id}>
-        <a href={`/samples/${item.id}`}>{item.company}</a> ({item.email}), {HISTORY_LABELS[item.history] ?? item.history}
+        <a href={`/samples/${item.id}`}>{item.company ?? DETAILS_DELETED}</a> ({item.email ?? DETAILS_DELETED}), {HISTORY_LABELS[item.history] ?? item.history}
         <span className={styles.sub}>
           Same {item.by.map((by) => (by === "company" ? "company name" : "email domain")).join(" and ")} · sent{" "}
           {formatSavedAt(item.receivedAt ?? item.createdAt)}
@@ -233,8 +260,9 @@ const REFUSALS: Record<string, string> = {
   failed: "could not be read",
 };
 
-function fileStatus(file: SampleDetail["files"][number], stage: SampleDetail["stage"]): string {
+function fileStatus(file: SampleDetail["files"][number], stage: SampleDetail["stage"], deleted: boolean): string {
   if (file.check === "rejected") return `Refused at upload: ${REFUSALS[file.checkReason ?? ""] ?? "refused"}`;
+  if (deleted) return "Deleted";
   if (file.read === null) return "Passed the upload check";
   // An expired sample's queued file is never read now (the worker and the database both refuse it).
   if (file.read === "queued") return stage === "expired" ? "Not read: the sample expired" : "Waiting to be read";

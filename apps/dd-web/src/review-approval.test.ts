@@ -146,6 +146,12 @@ describe("review approval", () => {
       "prospect_publish_refused",
       "prospect_report_run_refused",
       "document_sample_guard",
+      // Sample data purge: the insert guard of its proof table, its helpers, and the per-prospect delete that
+      // only sample_purge_finish calls.
+      "sample_submission_converted",
+      "sample_purge_due_at",
+      "sample_purge_insert_guard",
+      "sample_purge_prospect",
     ];
     const functions = await owner.query<{
       name: string;

@@ -218,6 +218,29 @@ data "aws_iam_policy_document" "worker" {
     resources = ["${local.bucket_arn}/samples/kept/*"]
   }
 
+  # Sample data purge: at day 30 the worker lists every version under samples/kept/<submission>/, deletes each
+  # one permanently, and lists again to prove the prefix is empty, before the database rows go. Only
+  # samples/kept/: never documents/ or reports/, where customer files live.
+  statement {
+    sid       = "ListKeptSampleVersions"
+    effect    = "Allow"
+    actions   = ["s3:ListBucketVersions"]
+    resources = [local.bucket_arn]
+
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values   = ["samples/kept/*"]
+    }
+  }
+
+  statement {
+    sid       = "DeleteKeptSampleVersions"
+    effect    = "Allow"
+    actions   = ["s3:DeleteObjectVersion"]
+    resources = ["${local.bucket_arn}/samples/kept/*"]
+  }
+
   # Portal uploads: the worker downloads the upload (GetObject), checks it again, and writes the exact
   # bytes it checked to documents/<customer>/<sha256>.pdf with PutObject (AES256). There is no CopyObject:
   # the upload key can be overwritten until its POST expires, so a copy could store bytes nobody checked.

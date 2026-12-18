@@ -53,6 +53,9 @@ importers:
       dd-extract:
         specifier: workspace:*
         version: link:../../packages/extract
+      dd-worker:
+        specifier: workspace:*
+        version: link:../dd-worker
       pg:
         specifier: ^8.23.1
         version: 8.23.1
