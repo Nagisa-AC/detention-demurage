@@ -111,7 +111,7 @@ function checkName(rule: string): string {
 
 function candidateText(item: PreviewCandidate): string {
   const verified = item.verifiedAt === null ? "" : ` Verified ${formatSavedAt(item.verifiedAt)}${item.verifiedBy === null ? "" : ` by ${item.verifiedBy}`}.`;
-  const scope = item.scope === "limited" ? ` Limited scope${item.scopeNote === null ? "" : `: ${item.scopeNote}`}.` : "";
+  const scope = item.scope === "limited" ? ` Other limit${item.scopeNote === null ? "" : `: ${item.scopeNote}`}.` : "";
   const limits = item.chargeType === "both" && item.office === null ? "" : ` ${candidateLimits(item)}.`;
   const source = item.sourceRef === null ? "" : ` Source: ${item.sourceRef}`;
   return `${CHANNELS[item.channel] ?? item.channel}: ${item.destination}.${scope}${limits}${verified}${source}`;

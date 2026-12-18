@@ -106,8 +106,8 @@ describe("Dispute email preview", () => {
     expect(text).toContain("Recipient disputes@sample-line.example");
     expect(text).toContain("Dispute contact on file. Verified");
     expect(text).toContain("by Ada. Source: Carrier website, disputes page");
-    expect(text).toContain("A dispute contact with a limited scope is on file. It was not used as the recipient.");
-    expect(text).toContain("Not used as the recipient. Email: west@sample-line.example. Limited scope: West coast offices.");
+    expect(text).toContain("A dispute contact with another limit is on file. It was not used as the recipient.");
+    expect(text).toContain("Not used as the recipient. Email: west@sample-line.example. Other limit: West coast offices.");
     expect(text).toContain("1. R3 · Free time · USD 500.00");
     // R5 is named by what it found. The page never calls the charges a duplicate.
     expect(text).toContain("2. R5 · Overlapping dates · USD 250.00");

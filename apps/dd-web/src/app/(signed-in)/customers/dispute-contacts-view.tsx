@@ -11,7 +11,7 @@ const STATE_LABEL: Record<ContactHistoryRow["state"], string> = { current: "Curr
 
 const historyColumns: readonly Column<ContactHistoryRow>[] = [
   { key: "contact", header: "Contact", cell: (row) => <span className={styles.wrap}>{destination(row)}</span> },
-  { key: "scope", header: "Applies to", cell: (row) => <span className={styles.wrap}>{scopeText(row)}</span> },
+  { key: "scope", header: "Covers", cell: (row) => <span className={styles.wrap}>{scopeText(row)}</span> },
   { key: "source", header: "Source", cell: (row) => <span className={styles.wrap}>{row.sourceRef}</span> },
   {
     key: "state",
@@ -42,7 +42,7 @@ export function DisputeContactsView({ view, names }: { view: ContactsView; names
       <PageTitle eyebrow={crumb} className={styles.title} title="Dispute contacts" meta="Where each carrier takes disputes for this customer" />
       <Notice tone="info" className={styles.intro} title="A reviewed dispute email printed on the invoice is used first.">
         A contact here is used only when the invoice gives none. A contact for one charge type is used when every charge line on the invoice is
-        that type, ahead of a contact for both. A contact for one office or desk is never chosen automatically, and when contacts disagree a
+        that type, ahead of a contact for both. A contact for one office or desk, or with another limit such as one trade lane, is never chosen automatically, and when contacts disagree a
         person must confirm the recipient. Nothing is sent from this page.
       </Notice>
       {carriers.length === 0 ? (
@@ -121,9 +121,9 @@ const CHARGE_TEXT: Readonly<Record<ContactRow["chargeType"], string>> = {
   detention: "Detention only",
 };
 
-/** What a contact covers, in one line: its invoices, its charges and its office or desk. */
+/** What a contact covers, in one line, in the form's order: its charges, its office or desk, and any other limit. */
 function scopeText(row: ContactRow): string {
-  const invoices = row.scope === "all_invoices" ? "All invoices" : `Only: ${row.scopeNote ?? ""}`;
   const office = row.office === null ? "" : ` · Office or desk: ${row.office}`;
-  return `${invoices} · ${CHARGE_TEXT[row.chargeType]}${office}`;
+  const other = row.scope === "all_invoices" ? "" : ` · Other limit: ${row.scopeNote ?? ""}`;
+  return `${CHARGE_TEXT[row.chargeType]}${office}${other}`;
 }

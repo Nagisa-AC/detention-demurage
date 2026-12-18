@@ -62,8 +62,10 @@ describe("Dispute contacts", () => {
     expect(html).toContain("Ocean carrier");
     expect(html).not.toContain("port_terminal");
     expect(html).toContain("disputes@example-line.test");
-    expect(html).toContain("Email · All invoices");
-    expect(html).toContain("Carrier portal · Only: Gulf Coast office only");
+    expect(html).toContain("Email · Demurrage and detention");
+    expect(html).toContain("Carrier portal · Demurrage and detention · Other limit: Gulf Coast office only");
+    expect(html).not.toContain("All invoices");
+    expect(html).not.toContain("Only:");
     expect(html).toContain("Carrier website, contact page");
     expect(html).toContain("Recorded by Ada");
     expect(html).toContain("History (3)");
@@ -111,11 +113,11 @@ describe("Dispute contacts", () => {
       customerName: "Harbor Home Goods",
       carriers: [{ billerId: "b1", partyId: "msc", kind: "ocean_carrier", current: current(msc), history: msc }],
     });
-    expect(html).toContain("Email · All invoices · Demurrage only");
-    expect(html).toContain("Email · All invoices · Detention only");
-    expect(html).toContain("Email · All invoices · Demurrage and detention · Office or desk: New York");
+    expect(html).toContain("Email · Demurrage only");
+    expect(html).toContain("Email · Detention only");
+    expect(html).toContain("Email · Demurrage and detention · Office or desk: New York");
     expect(html).not.toContain("Tidemark will not choose between them");
-    expect(html).toContain("A contact for one office or desk is never chosen automatically");
+    expect(html).toContain("A contact for one office or desk, or with another limit such as one trade lane, is never chosen automatically");
   });
 
   it("does not warn when the unlimited contacts all point at one destination, as the resolver treats them (review round 1)", () => {
