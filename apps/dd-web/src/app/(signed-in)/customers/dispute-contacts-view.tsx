@@ -57,7 +57,13 @@ export function DisputeContactsView({ view, names }: { view: ContactsView; names
 }
 
 function Carrier({ customerId, carrier, name }: { customerId: string; carrier: CarrierContacts; name: string | null }) {
-  const everywhere = carrier.current.filter((row) => row.scope === "all_invoices" && row.chargeType === "both" && row.office === null);
+  // The same rule as dispute_contact_resolution: rows that point at one destination are one destination, and
+  // only different destinations are a conflict.
+  const everywhere = new Set(
+    carrier.current
+      .filter((row) => row.scope === "all_invoices" && row.chargeType === "both" && row.office === null)
+      .map((row) => `${row.channel}|${(row.email ?? "").toLowerCase()}|${row.portalUrl ?? ""}`),
+  ).size;
   return (
     <section className={styles.carrier} aria-label={carrierText(carrier.partyId, name)}>
       <div className={styles.head}>
@@ -66,9 +72,9 @@ function Carrier({ customerId, carrier, name }: { customerId: string; carrier: C
         </h2>
         <span>{CARRIER_KINDS[carrier.kind]}</span>
       </div>
-      {everywhere.length > 1 ? (
+      {everywhere > 1 ? (
         <p className={styles.warn}>
-          {everywhere.length} contacts cover all of this carrier's invoices. Tidemark will not choose between them. Retire the ones that are wrong.
+          {everywhere} contacts cover all of this carrier's invoices. Tidemark will not choose between them. Retire the ones that are wrong.
         </p>
       ) : null}
       {carrier.current.length === 0 ? (

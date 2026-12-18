@@ -75,6 +75,10 @@ describe("Dispute contact forms", () => {
     expect(fieldOf(add, "office")).toContain(">Office or desk</label>");
     expect(fieldOf(add, "office")).toContain("&quot;Rail&quot; or &quot;New York&quot;");
     expect(fieldOf(add, "office")).not.toContain("required");
+    // Review round 1: the two limits say what each is for.
+    expect(fieldOf(add, "office")).toContain("The carrier office or desk that takes these disputes");
+    expect(fieldOf(add, "scope")).toContain("Only some invoices (another limit)");
+    expect(fieldOf(add, "scope")).toContain("a limit that is not a charge type or an office, such as one trade lane or one account");
 
     const replace = render(createElement(ContactForm, { customerId: "cust", billerId: "b1", replaces: limitedPortal }));
     expect(fieldOf(replace, "chargeType")).toMatch(/<option value="detention" selected="">/);

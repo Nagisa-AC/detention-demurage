@@ -553,7 +553,9 @@ Thank you,`);
       const preview = required(await readDraftPreview(sqlOf(app), w.customerId, inv(w, 0)));
       const version = required(preview.version);
       expect(preview.invoiceNumber).toBe("EXL-1");
-      expect(previewStatus(preview)).toMatchObject({ label: "Draft ready", current: true });
+      // The fixture invoice's dispute contact text is "seen": instructions with no address. The email is current,
+      // and since E7 review round 1 a draft with no recipient is never labelled simply "Draft ready".
+      expect(previewStatus(preview)).toMatchObject({ label: "Email ready · recipient to confirm", current: true });
       expect(version).toMatchObject({
         id: stored.id,
         number: 1,
@@ -613,7 +615,7 @@ Thank you,`);
 
       await generate(w, "contact");
       const fresh = required(await readDraftPreview(sqlOf(app), w.customerId, inv(w, 0)));
-      expect(previewStatus(fresh)).toMatchObject({ label: "Draft ready", current: true });
+      expect(previewStatus(fresh)).toMatchObject({ label: "Email ready · recipient to confirm", current: true });
       expect(required(fresh.version)).toMatchObject({
         number: 2,
         trigger: "contact",
@@ -669,7 +671,7 @@ Thank you,`);
       expect(moved).toBe(true);
       expect(required(await latest(inv(w, 0))).version_number).toBe(2);
       // Every part is the moment before the change: ready, version 1, one version in the history, no contact on file.
-      expect(previewStatus(preview)).toMatchObject({ label: "Draft ready", current: true });
+      expect(previewStatus(preview)).toMatchObject({ label: "Email ready · recipient to confirm", current: true });
       expect(required(preview.state).versionId).toBe(first.id);
       expect(required(preview.version)).toMatchObject({ id: first.id, number: 1, body: first.body, contact: { others: [] } });
       expect(preview.history.map((item) => item.number)).toEqual([1]);

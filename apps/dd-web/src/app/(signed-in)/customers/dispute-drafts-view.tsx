@@ -74,7 +74,10 @@ export function draftRow(state: DraftState): DraftRow | null {
 export function DisputeDraftsView({ customerId, customerName, rows }: { customerId: string; customerName: string; rows: readonly DraftState[] }) {
   const shown = rows.map(draftRow).filter((row): row is DraftRow => row !== null);
   const attention = shown.filter((row) => row.attention).length;
-  const ready = rows.filter((row) => row.state === "available" && row.failure === null).length;
+  // A current draft's email text is ready either way. It counts as ready only when it also has a recipient.
+  const current = rows.filter((row) => row.state === "available" && row.failure === null);
+  const ready = current.filter((row) => row.recipient === null).length;
+  const unresolved = current.length - ready;
   const work = rows.filter((row) => row.work).length;
   const columns: readonly Column<DraftRow>[] = [
     {
@@ -116,9 +119,20 @@ export function DisputeDraftsView({ customerId, customerName, rows }: { customer
         </a>
       ),
     },
-    { key: "status", header: "Draft", stackLead: true, cell: () => <StatusPill tone="good">Draft ready</StatusPill> },
+    {
+      key: "status",
+      header: "Draft",
+      stackLead: true,
+      cell: (row) => (row.recipient === null ? <StatusPill tone="good">Draft ready</StatusPill> : <StatusPill tone="warn">Email ready</StatusPill>),
+    },
+    {
+      key: "recipient",
+      header: "Recipient",
+      cell: (row) => (row.recipient === null ? "Set" : row.recipient.kind === "confirm" ? "To confirm" : "Missing"),
+    },
   ];
-  const confirm = rows.filter((row) => row.recipient !== null && !row.newerTemplate);
+  const confirm = rows.filter((row) => row.recipient?.kind === "confirm");
+  const missing = rows.filter((row) => row.recipient?.kind === "missing");
   const confirmColumns: readonly Column<DraftState>[] = [
     {
       key: "invoice",
@@ -159,7 +173,7 @@ export function DisputeDraftsView({ customerId, customerName, rows }: { customer
         eyebrow={crumb}
         className={styles.title}
         title="Dispute drafts"
-        meta={`${ready} ${ready === 1 ? "draft is" : "drafts are"} ready · ${attention} ${attention === 1 ? "needs" : "need"} attention`}
+        meta={`${ready} ${ready === 1 ? "draft is" : "drafts are"} ready${unresolved === 0 ? "" : ` · ${unresolved} with no recipient yet`} · ${attention} ${attention === 1 ? "needs" : "need"} attention`}
         actions={
           work === 0 ? null : (
             <form action={generateDraftsNow}>
@@ -188,9 +202,19 @@ export function DisputeDraftsView({ customerId, customerName, rows }: { customer
         <>
           <h2 className={styles.sub}>Recipient to confirm</h2>
           <p className={styles.note}>
-            These drafts have no recipient. Tidemark does not guess one. Confirming a recipient comes with sending, which is not built yet.
+            The email is written, and more than one recipient could be right. Tidemark does not guess. Confirming a recipient comes with sending,
+            which is not built yet.
           </p>
           <Table stack="beside" label="Drafts whose recipient a person must confirm" columns={confirmColumns} rows={confirm} rowKey={(row) => row.invoiceId} empty="None." />
+        </>
+      )}
+      {missing.length === 0 ? null : (
+        <>
+          <h2 className={styles.sub}>Missing recipient</h2>
+          <p className={styles.note}>
+            The email is written, and no contact on file fits the invoice. <a href={`/customers/${customerId}/dispute-contacts`}>Add a dispute contact</a>.
+          </p>
+          <Table stack="beside" label="Drafts with no recipient on file" columns={confirmColumns} rows={missing} rowKey={(row) => row.invoiceId} empty="None." />
         </>
       )}
       {readyRows.length === 0 ? null : (

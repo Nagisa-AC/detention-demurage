@@ -263,9 +263,22 @@ the basis hash of every existing draft is unchanged (a test compares against D1a
 retiring a limited contact changes the contact JSON, so the draft goes out of date with `contact_changed` and
 is written again by the contact hook, as before.
 
-**Where staff act on an open recipient.** Nowhere yet. The Dispute drafts list ("Recipient to confirm") and the
-preview ("Why this recipient", with the contacts not used) show the reason and the candidates. Choosing a
-recipient belongs to D3, with sending. Until then staff can only change the directory so that one contact fits.
+**Where staff act on an open recipient.** Nowhere yet. Choosing a recipient belongs to D3, with sending. Until
+then staff can only change the directory so that one contact fits.
+
+**How staff see it.** `recipientState()` in `apps/dd-web/src/contact-routing.ts` reads the stored contact JSON
+and never changes it, so no basis hash moves. A current draft whose stored contact has no recipient is one of:
+
+- **Recipient to confirm**: the invoice names several addresses, an unreadable one or instructions with no
+  address (this reason is shown first, whatever the directory holds); or routing is open (`tie`,
+  `office_unresolved`, `charge_types_mixed`, `charge_types_unknown`); or unlimited contacts disagree (the
+  `conflicting` note, which carries no `needs_confirmation` flag in the JSON); or the only contact on file is
+  for some invoices.
+- **Missing recipient**: no contact on file (`no_contact`), or none that fits the charges (`no_match`).
+
+Both are listed on the Dispute drafts page with the reason and the contacts on file, and only for drafts that
+are current. An out-of-date, failed or withdrawn draft is listed as that, never as a recipient to confirm. A
+current draft with no recipient reads "Email ready", not "Draft ready", in the list and on the preview.
 
 **Rollout.** Apply the migration, then merge. No worker change. The old app on the new schema works: its
 11-argument `record_carrier_dispute_contact` stays and carries a replaced row's limits over. The new app before

@@ -118,6 +118,19 @@ describe("Dispute contacts", () => {
     expect(html).toContain("A contact for one office or desk is never chosen automatically");
   });
 
+  it("does not warn when the unlimited contacts all point at one destination, as the resolver treats them (review round 1)", () => {
+    const same = [row({ id: "c1" }), row({ id: "c2", email: "Disputes@Example-Line.test" })];
+    const carriers = (rows: ContactHistoryRow[]) => ({
+      customerId: "cust",
+      customerName: "Harbor Home Goods",
+      carriers: [{ billerId: "b1", partyId: "sample_line", kind: "ocean_carrier", current: current(rows), history: rows }],
+    });
+    expect(render(carriers(same))).not.toContain("Tidemark will not choose between them");
+    // A portal and an email are two destinations, and a third row repeating one of them is not a third.
+    const mixed = [...same, row({ id: "c3", channel: "carrier_portal", email: null, portalUrl: "https://portal.example-line.test/disputes" })];
+    expect(render(carriers(mixed))).toContain("2 contacts cover all of this carrier&#x27;s invoices. Tidemark will not choose between them.");
+  });
+
   it("labels the add form for the default method and hides the limited-scope field", () => {
     const html = render({
       customerId: "cust",

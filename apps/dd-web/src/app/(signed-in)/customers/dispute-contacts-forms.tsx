@@ -23,7 +23,7 @@ const CHARGE_TYPES = [
 
 const SCOPES = [
   { value: "all_invoices", label: "All of this carrier's invoices" },
-  { value: "limited", label: "Only some invoices" },
+  { value: "limited", label: "Only some invoices (another limit)" },
 ] as const;
 
 /** The error prop for one field. Empty when the refusal is about another field or the whole form. */
@@ -96,7 +96,7 @@ export function ContactForm({ customerId, billerId, replaces }: { customerId: st
         name="office"
         autoComplete="off"
         defaultValue={replaces?.office ?? ""}
-        hint={'Optional. Such as "Rail" or "New York". Leave blank for any office. A contact for one office is never chosen automatically.'}
+        hint={'Optional. The carrier office or desk that takes these disputes, such as "Rail" or "New York". Leave blank for any office. A contact for one office is never chosen automatically.'}
         {...errorFor(state, "office")}
       />
       <Field
@@ -106,6 +106,7 @@ export function ContactForm({ customerId, billerId, replaces }: { customerId: st
         options={SCOPES}
         value={scope}
         onChange={(event) => setScope(event.target.value === "limited" ? "limited" : "all_invoices")}
+        hint="Choose only some invoices for a limit that is not a charge type or an office, such as one trade lane or one account. Use the fields above for those."
       />
       {scope === "limited" ? (
         <Field
@@ -114,7 +115,7 @@ export function ContactForm({ customerId, billerId, replaces }: { customerId: st
           name="scopeNote"
           required
           defaultValue={replaces?.scopeNote ?? ""}
-          hint="Such as one port or office. A contact for only some invoices is never chosen automatically."
+          hint="Such as one trade lane or one account. A contact for only some invoices is never chosen automatically."
           {...errorFor(state, "scopeNote")}
         />
       ) : null}

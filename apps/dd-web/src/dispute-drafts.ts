@@ -1,4 +1,4 @@
-import { confirmationText, contactCandidates, type RoutingCandidate } from "./contact-routing";
+import { recipientState, type RoutingCandidate } from "./contact-routing";
 import {
   buildDisputeDraft,
   DISPUTE_TEMPLATE_VERSION,
@@ -141,10 +141,12 @@ export type DraftState = {
   /** Generation has something to do for this invoice. */
   work: boolean;
   /**
-   * The latest stored draft has no recipient, and a person must confirm one (E7 shows why and the candidates;
-   * choosing comes with sending, D3). Null when the draft has a recipient or there is no draft.
+   * The draft is current (its email text is ready) and its stored contact has no recipient: a person must
+   * confirm one, or nothing on file fits. E7 shows why and the candidates; choosing comes with sending (D3).
+   * Null when the recipient is set, and for every draft that is not current: out of date, failed, withdrawn,
+   * waiting or written by a newer version. Those are listed for what they are, and are written again first.
    */
-  recipient: { why: string; candidates: RoutingCandidate[] } | null;
+  recipient: { kind: "confirm" | "missing"; why: string; candidates: RoutingCandidate[] } | null;
 };
 
 /**
@@ -192,6 +194,7 @@ export async function draftStates(sql: ReviewSql, customerId: string, writer: Dr
     [customerId, writer.templateVersion],
   );
   return rows.rows.map((row) => {
+    const stored = recipientState(row.contact);
     const { state, reason } = row.status;
     const sha = row.status.basis_sha256 ?? null;
     const event = row.event;
@@ -217,13 +220,12 @@ export async function draftStates(sql: ReviewSql, customerId: string, writer: Dr
       failure: state === "available" || state === "none" || newerTemplate ? null : failure,
       newerTemplate,
       work,
-      recipient: hasVersion && confirmationNeeded(row.contact) ? { why: confirmationText(row.contact), candidates: contactCandidates(row.contact) } : null,
+      recipient:
+        state === "available" && hasVersion && !newerTemplate && stored.kind !== "set"
+          ? { kind: stored.kind, why: stored.why, candidates: stored.candidates }
+          : null,
     };
   });
-}
-
-function confirmationNeeded(contact: unknown): boolean {
-  return typeof contact === "object" && contact !== null && (contact as Record<string, unknown>).needs_confirmation === true;
 }
 
 /** The invoice a finding status belongs to, for the hook after a finding step. Null when it has none. */

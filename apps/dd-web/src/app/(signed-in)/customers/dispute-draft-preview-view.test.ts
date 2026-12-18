@@ -247,6 +247,45 @@ describe("Dispute email preview", () => {
     expect(open).not.toContain("routing office unresolved");
   });
 
+  it("never shows an email with no recipient as simply ready, and gives the invoice's own reason first (review round 1)", () => {
+    const why = "The invoice names more than one address. A person must confirm the recipient.";
+    expect(previewStatus(preview({ state: state({ recipient: { kind: "confirm", why, candidates: [] } }) }))).toEqual({
+      tone: "warn",
+      label: "Email ready · recipient to confirm",
+      note: `The email matches the invoice and its findings as they are now. ${why}`,
+      current: true,
+    });
+    expect(previewStatus(preview({ state: state({ recipient: { kind: "missing", why: "No dispute contact is on file for this carrier.", candidates: [] } }) })).label).toBe(
+      "Email ready · recipient missing",
+    );
+    expect(previewStatus(preview({ state: state() })).label).toBe("Draft ready");
+
+    // Limited contacts on file and several addresses on the invoice: the invoice's reason is shown, not the general rule.
+    const text = textOf(
+      render(
+        preview({
+          version: version({
+            contact: {
+              ...version().contact,
+              channel: "unknown",
+              recipientEmail: null,
+              source: "none",
+              invoiceContact: "ambiguous",
+              invoiceEmails: ["a@sample-line.example", "b@sample-line.example"],
+              needsConfirmation: true,
+              notes: ["invoice_contact_ambiguous"],
+              routing: { reason: "invoice_contact", chargeTypes: ["demurrage"], chargeTypesKnown: true },
+              chosen: null,
+            },
+          }),
+        }),
+      ),
+    );
+    expect(text).toContain("The invoice names more than one address. A person must confirm the recipient.");
+    expect(text).not.toContain("Why this recipient");
+    expect(text).not.toContain("The contacts on file did not decide the recipient.");
+  });
+
   it("shows an unknown recipient and deadline as unknown, with the uncertainty", () => {
     const text = textOf(
       render(

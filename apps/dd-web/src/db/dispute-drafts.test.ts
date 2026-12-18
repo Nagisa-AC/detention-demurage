@@ -1587,6 +1587,60 @@ describe("dispute drafts (D1a)", () => {
       expect(state).toMatchObject({ state: "stale", version_id: third.version_id });
       const kept = await owner.query<{ contact: Routed }>(`SELECT contact FROM "DisputeDraftVersion" WHERE id = $1`, [third.version_id]);
       expect(kept.rows[0]?.contact.routing?.reason).toBe("office_unresolved");
+      // Review round 1: that stale draft still has a version whose contact needed a person. It is listed as out
+      // of date, and not as a recipient to confirm: its contact is no longer the one that counts.
+      const listedStale = async () => (await draftStates(sqlOf(app), w.customerId)).find((row) => row.invoiceId === inv(w, 0));
+      expect(await listedStale()).toMatchObject({ state: "stale", versionId: third.version_id, recipient: null });
+
+      // A failed attempt on the inputs as they are now, with the older version still stored.
+      await app.query(`SELECT record_dispute_draft_event($1::uuid, $2::uuid, 'failed', 'generation_error', 'boom', $3, 'staff_retry', 'Ada')`, [
+        w.customerId,
+        inv(w, 0),
+        (await basis(w, inv(w, 0))).sha256,
+      ]);
+      const failed = await listedStale();
+      expect(failed?.failure?.reason).toBe("generation_error");
+      expect(failed).toMatchObject({ versionId: third.version_id, recipient: null });
+
+      // Written again with only the office contact left: current, and a person must confirm.
+      await storeCurrent(w);
+      expect(await listedStale()).toMatchObject({ state: "available", recipient: { kind: "confirm" } });
+      // Withdrawn: the finding is dropped, the version stays, and nothing asks for a recipient.
+      await drop(w, statusId);
+      const withdrawn = await listedStale();
+      expect(withdrawn).toMatchObject({ state: "none", recipient: null });
+      expect(withdrawn?.versionId).not.toBeNull();
+    });
+
+    it("lists unlimited contacts that disagree, and no contact at all, without any change to the stored JSON or its hash", async () => {
+      const at = await routedWorld("e7_derived");
+      const { w } = at;
+      const statusId = await status(w, inv(w, 0), "ln_1");
+      await validate(w, statusId);
+      await run(w, [{ invoiceId: inv(w, 0), statusId, amount: "100.00" }]);
+      const listed = async () => (await draftStates(sqlOf(app), w.customerId)).find((row) => row.invoiceId === inv(w, 0));
+
+      // No contact on file: the email is written, and the recipient is missing.
+      await storeCurrent(w);
+      expect(await listed()).toMatchObject({ state: "available", recipient: { kind: "missing", why: "No dispute contact is on file for this carrier.", candidates: [] } });
+
+      // Two unlimited contacts with different addresses: D1a's JSON, flag and all, and still listed to confirm.
+      await add(at, "disputes@example-line.test");
+      await add(at, "billing@example-line.test");
+      const contact = await resolve(w);
+      expect(contact).toEqual(await resolve(w, "dispute_contact_resolution_d1a"));
+      expect(contact.needs_confirmation).toBeUndefined();
+      await storeCurrent(w);
+      const row = await listed();
+      expect(row).toMatchObject({ state: "available", recipient: { kind: "confirm" } });
+      expect(row?.recipient?.why).toContain("More than one contact on file covers this invoice");
+      expect(row?.recipient?.candidates.map((c) => c.destination).sort()).toEqual(["billing@example-line.test", "disputes@example-line.test"]);
+
+      // The invoice names two addresses and the carrier has a limited contact: the invoice's reason is the one shown.
+      await add(at, "detention@example-line.test", "detention");
+      await setElement(inv(w, 0), "dispute_contact", "ar@example-line.test or billing@example-line.test");
+      await storeCurrent(w);
+      expect((await listed())?.recipient).toMatchObject({ kind: "confirm", why: "The invoice names more than one address. A person must confirm the recipient." });
     });
   });
 

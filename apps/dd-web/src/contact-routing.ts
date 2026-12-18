@@ -98,14 +98,41 @@ export function candidateLimits(item: RoutingCandidate): string {
   return `${CHARGE_LABEL[item.chargeType] ?? item.chargeType}${office}`;
 }
 
-/** Why a person must confirm a stored draft's recipient, in one sentence. */
-export function confirmationText(contact: unknown): string {
+/** What a stored draft's recipient needs from staff. set: it has one. confirm: a person must choose. missing: nothing on file fits. */
+export type RecipientKind = "set" | "confirm" | "missing";
+
+export type RecipientState = { kind: RecipientKind; /** One sentence on why. Empty for set. */ why: string; candidates: RoutingCandidate[] };
+
+const OPEN_ROUTING: ReadonlySet<string> = new Set(["tie", "office_unresolved", "charge_types_mixed", "charge_types_unknown"]);
+const INVOICE_OPEN: readonly string[] = ["invoice_contact_ambiguous", "invoice_contact_unsupported", "invoice_contact_instructions"];
+
+/**
+ * Reads a stored contact as staff need it. Derived here, from the JSON as stored, so that nothing about the
+ * stored contact (and so no draft's basis hash) has to change to show it: an unlimited carrier whose contacts
+ * disagree carries no needs_confirmation flag in the JSON, and still reads as "confirm".
+ *
+ * The invoice's own problem comes first: several addresses, an unreadable one or instructions with no address
+ * is the reason a person must confirm, whatever the directory holds.
+ */
+export function recipientState(contact: unknown): RecipientState {
+  const candidates = contactCandidates(contact);
+  const channel = text(contact, "channel");
+  if (channel === "email" || channel === "carrier_portal") return { kind: "set", why: "", candidates };
+  const raw = field(contact, "notes");
+  const notes = Array.isArray(raw) ? raw.filter((note): note is string => typeof note === "string") : [];
+  const invoice = INVOICE_OPEN.find((note) => notes.includes(note));
+  if (invoice !== undefined) return { kind: "confirm", why: CONTACT_NOTES[invoice] ?? "A person must confirm the recipient.", candidates };
   const routing = routingOf(contact);
-  if (routing !== null) return routingText(routing);
-  const notes = field(contact, "notes");
-  const invoice = Array.isArray(notes) ? notes.find((note): note is string => typeof note === "string" && note.startsWith("invoice_contact_")) : undefined;
-  const known = invoice === undefined ? undefined : CONTACT_NOTES[invoice];
-  return known ?? "A person must confirm the recipient.";
+  if (routing !== null && OPEN_ROUTING.has(routing.reason)) return { kind: "confirm", why: routingText(routing), candidates };
+  if (notes.includes("conflicting")) {
+    return { kind: "confirm", why: "More than one contact on file covers this invoice, with different addresses. A person must confirm the recipient.", candidates };
+  }
+  if (field(contact, "needs_confirmation") === true) return { kind: "confirm", why: "A person must confirm the recipient.", candidates };
+  if (routing !== null && routing.reason === "no_match") return { kind: "missing", why: routingText(routing), candidates };
+  if (notes.includes("limited_scope_candidates")) {
+    return { kind: "confirm", why: "The only contact on file is for some invoices. It is never chosen automatically, so a person must confirm the recipient.", candidates };
+  }
+  return { kind: "missing", why: CONTACT_NOTES.no_contact ?? "No dispute contact is on file for this carrier.", candidates };
 }
 
 function field(value: unknown, key: string): unknown {

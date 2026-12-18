@@ -56,6 +56,11 @@ export function previewStatus(preview: Pick<DraftPreview, "state" | "version">):
   }
   const row = draftRow(state);
   if (row !== null) return { tone: row.tone, label: row.label, note: row.note, current: false };
+  if (state.state === "available" && state.recipient !== null) {
+    // The email text is current, but the draft can't go anywhere yet. Never shown as simply ready.
+    const label = state.recipient.kind === "confirm" ? "Email ready · recipient to confirm" : "Email ready · recipient missing";
+    return { tone: "warn", label, note: `The email matches the invoice and its findings as they are now. ${state.recipient.why}`, current: true };
+  }
   if (state.state === "available") {
     return { tone: "good", label: "Draft ready", note: "The draft matches the invoice, its findings and the contact as they are now.", current: true };
   }
@@ -127,7 +132,8 @@ function contactFacts(contact: PreviewContact): Fact[] {
     { label: "Recipient", value: <span className={styles.wrap}>{to ?? "Not known"}</span> },
     { label: "Contact source", value: <span className={styles.wrap}>{source}</span> },
   ];
-  if (contact.routing !== null) facts.push({ label: "Why this recipient", value: <span className={styles.wrap}>{routingText(contact.routing)}</span> });
+  // When the invoice's own text left the recipient open, the note below gives that reason, not a general rule.
+  if (contact.routing !== null && !(contact.routing.reason === "invoice_contact" && contact.source !== "invoice")) facts.push({ label: "Why this recipient", value: <span className={styles.wrap}>{routingText(contact.routing)}</span> });
   if (contact.invoiceInstructions !== null) facts.push({ label: "Invoice instructions", value: <span className={styles.wrap}>{contact.invoiceInstructions}</span> });
   if (contact.invoiceEmails.length > 1) facts.push({ label: "Addresses on the invoice", value: <span className={styles.wrap}>{contact.invoiceEmails.join(", ")}</span> });
   if (contact.instructionsLink !== null) facts.push({ label: "Dispute instructions link", value: <span className={styles.wrap}>{contact.instructionsLink}</span> });
