@@ -21,8 +21,92 @@ function claimedRun(id: string, attempts: number): ClaimedRun {
 }
 
 const ignoreReport = async (): Promise<"finished" | "retry"> => "finished";
+const live = async (): Promise<boolean> => true;
 
 describe("runOnce", () => {
+  it("stops before the download when the run's customer is no longer live, with no finish and no retry", async () => {
+    const calls: string[] = [];
+    const logs: string[] = [];
+    const outcome = await runOnce({
+      claim: async () => claimedRun("run-expired", 1),
+      download: async () => {
+        calls.push("download");
+        return new Uint8Array([1]);
+      },
+      process: async () => {
+        calls.push("process");
+        throw new Error("should not process");
+      },
+      finish: async () => {
+        calls.push("finish");
+      },
+      report: ignoreReport,
+      stillLive: async (customerId) => {
+        calls.push(`live ${customerId}`);
+        return false;
+      },
+      log: (line) => logs.push(line),
+    });
+    expect(outcome).toBe("finished");
+    expect(calls).toEqual(["live cust"]);
+    expect(logs).toEqual(["run run-expired expired"]);
+  });
+
+  it("stops between the download and the model when the customer expires during the download", async () => {
+    const calls: string[] = [];
+    const logs: string[] = [];
+    let live = true;
+    const outcome = await runOnce({
+      claim: async () => claimedRun("run-late", 1),
+      download: async () => {
+        calls.push("download");
+        live = false;
+        return new Uint8Array([1]);
+      },
+      process: async () => {
+        calls.push("process");
+        throw new Error("should not process");
+      },
+      finish: async () => {
+        calls.push("finish");
+      },
+      report: ignoreReport,
+      stillLive: async () => {
+        calls.push("live");
+        return live;
+      },
+      log: (line) => logs.push(line),
+    });
+    expect(outcome).toBe("finished");
+    expect(calls).toEqual(["live", "download", "live"]);
+    expect(logs).toEqual(["run run-late expired"]);
+  });
+
+  it("asks before the download and before the model, and otherwise runs as before", async () => {
+    const calls: string[] = [];
+    await runOnce({
+      claim: async () => claimedRun("run-live", 1),
+      download: async () => {
+        calls.push("download");
+        return new Uint8Array([1]);
+      },
+      process: () => {
+        calls.push("process");
+        return Promise.reject(new Error("boom"));
+      },
+      finish: async () => {
+        calls.push("finish");
+      },
+      report: ignoreReport,
+      stillLive: async () => {
+        calls.push("live");
+        return true;
+      },
+      log: () => undefined,
+    });
+    expect(calls).toEqual(["live", "download", "live", "process", "finish"]);
+  });
+
   it("does not log a filename carried by a failed download", async () => {
     const secret = "marked-secret-filename";
     const logs: string[] = [];
@@ -50,6 +134,7 @@ describe("runOnce", () => {
         finished = result;
       },
       report: ignoreReport,
+      stillLive: live,
       log: (line) => logs.push(line),
     });
     expect(outcome).toBe("finished");
@@ -77,6 +162,7 @@ describe("runOnce", () => {
         finished = result;
       },
       report: ignoreReport,
+      stillLive: live,
       log: (line) => logs.push(line),
     });
     expect(logs).toEqual(["run run-process failed process Error ETIMEDOUT", "run run-process retry"]);
@@ -107,6 +193,7 @@ describe("runOnce", () => {
           reason = result.pages[0]?.reason ?? "";
         },
         report: ignoreReport,
+        stillLive: live,
       log: (line) => logs.push(line),
       });
       const code = "code" in error && typeof error.code === "string" ? ` ${error.code}` : "";
@@ -136,6 +223,7 @@ describe("runOnce", () => {
       }),
       finish: () => Promise.reject(error),
       report: ignoreReport,
+      stillLive: live,
       log: (line) => logs.push(line),
     });
     expect(logs).toEqual(["run run-finish failed finish DatabaseError 28P01"]);
@@ -163,6 +251,7 @@ describe("runOnce", () => {
         permanent = result.permanent;
       },
       report: ignoreReport,
+      stillLive: live,
       log: () => undefined,
     });
     expect(permanent).toBe(true);
@@ -197,6 +286,7 @@ describe("runOnce", () => {
       },
       finish: async () => undefined,
       report: ignoreReport,
+      stillLive: live,
       log: (line) => logs.push(line),
     });
     expect(logs).toEqual(["run run-9 document read", "run run-9 finished"]);
@@ -233,6 +323,7 @@ describe("runOnce", () => {
           finished.push(claimed.id);
         },
         report: ignoreReport,
+        stillLive: live,
         log: () => undefined,
       });
     expect(await step()).toBe("finished");

@@ -393,6 +393,7 @@ describe("saved read", () => {
       },
       finish: (run, result) => finishRun(pool, run, result),
       report: async () => "finished",
+      stillLive: async () => true,
       log: (entry) => logs.push(entry),
     });
     expect(calls).toBe(1);
@@ -425,6 +426,7 @@ describe("saved read", () => {
       process: (file, declaredHash) => readFixture(file, declaredHash, [clean, skipped], [textOf(clean), "middle page", "tail page"]),
       finish: (run, result) => finishRun(pool, run, result),
       report: async () => "finished",
+      stillLive: async () => true,
       log: (entry) => stitchLogs.push(entry),
     });
     expect(stitchLogs).toEqual([`run ${stitchClaim.id} finished`]);

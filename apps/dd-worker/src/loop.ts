@@ -16,6 +16,11 @@ export async function runOnce(deps: {
   ) => Promise<ProcessResult>;
   finish: (claimed: ClaimedExtract, result: ProcessResult & { permanent: boolean }) => Promise<void>;
   report: (claimed: ClaimedReport) => Promise<"finished" | "retry">;
+  /**
+   * False once the run's customer is an expired sample audit prospect (wall clock). Asked right before the
+   * download and again right before model processing. A regular customer is always live.
+   */
+  stillLive: (customerId: string) => Promise<boolean>;
   log: (line: string) => void;
 }): Promise<"idle" | "finished"> {
   const claimed = await deps.claim();
@@ -30,11 +35,21 @@ export async function runOnce(deps: {
     }
     return "finished";
   }
+  // A sample audit can pass day 30 between the claim and the download, or during the download. Expired work
+  // stops here: no download, no model call, no finish write and no retry (the claim query skips it from now on).
+  if (!(await deps.stillLive(claimed.customerId))) {
+    log("expired");
+    return "finished";
+  }
   let stage: Stage = "download";
   let result: ProcessResult;
   let terminal = false;
   try {
     const pdf = await deps.download(claimed.storageKey, claimed.storageVersion);
+    if (!(await deps.stillLive(claimed.customerId))) {
+      log("expired");
+      return "finished";
+    }
     stage = "process";
     result = await deps.process(pdf, claimed.sha256, log, claimed.customerId);
   } catch (error) {

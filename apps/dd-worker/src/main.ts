@@ -19,7 +19,7 @@ import { processDocument, sha256Hex } from "./process.js";
 import { documentReader, versionedGet } from "./object-read.js";
 import { sampleIntakeNext, type SampleObjects } from "./sample-intake.js";
 import { acceptsRealDocuments } from "./real-documents.js";
-import { alternatingClaim, finishRun, loadRunDocument, requeueRun, REREAD_PAUSED, REREAD_RUN } from "./queue.js";
+import { alternatingClaim, finishRun, loadRunDocument, requeueRun, REREAD_PAUSED, REREAD_RUN, runCustomerLive } from "./queue.js";
 import { renderProbePage } from "./report/check.js";
 import { runReport } from "./report/run.js";
 import { assertDatabaseTls, DATABASE_PARAMETER, readWorkerSecrets } from "./ssm.js";
@@ -83,6 +83,7 @@ export async function main(): Promise<void> {
               log,
             }),
           finish: (claimed, result) => finishRun(pool, claimed, result),
+          stillLive: (customerId) => runCustomerLive(pool, customerId),
           report: (claimed) =>
             runReport({
               pool,

@@ -22,7 +22,8 @@ import { insertSettingsVersion, listedCustomers, readCustomerSettings } from "..
 import { carrierMarkProblems, CHOOSE_MARK, draftFromConfig, recordAuthorization, settingsYaml } from "../settings-draft";
 import { diagnoseRun } from "../../../dd-worker/src/diagnose";
 import { claimSampleFile, intakeSampleFile, recoverStuckSamples, sampleIntakeNext, type SampleObjects } from "../../../dd-worker/src/sample-intake";
-import { claimNext, finishRun, loadRunDocument } from "../../../dd-worker/src/queue";
+import { claimNext, finishRun, loadRunDocument, runCustomerLive } from "../../../dd-worker/src/queue";
+import { runOnce } from "../../../dd-worker/src/loop";
 import { versionedGet } from "../../../dd-worker/src/object-read";
 import { assembleRead } from "../../../dd-worker/src/read";
 import { pagesFromFixture, textOf } from "../../../dd-worker/src/synthetic-pages";
@@ -935,6 +936,84 @@ describe("sample audit processing database (E3a)", () => {
         await holder.end();
       }
       expect((await owner.query(`SELECT count(*)::int AS n FROM "Document" WHERE customer_id = $1`, [customer])).rows[0]).toEqual({ n: 0 });
+    }, 15_000);
+
+    /** A prospect whose file was taken in, with its extract run claimed, and day 30 `ms` after the claim. */
+    async function claimedExtractExpiringIn(ms: number) {
+      const seeded = await seedSubmission({ files: [MISSING_PDF] });
+      const customer = await acceptAndProcess(seeded.id);
+      expect(await intake(bucket(seeded).objects)).toBe("accepted");
+      await owner.query(
+        `UPDATE "SampleSubmission" SET finalized_at = clock_timestamp() - interval '30 days' + make_interval(secs => $2::double precision) WHERE id = $1`,
+        [seeded.id, ms / 1000],
+      );
+      const claimed = await claimNext(worker, 900);
+      if (claimed === null || claimed.kind !== "extract") throw new Error("no extract run");
+      expect(claimed.customerId).toBe(customer);
+      const run = async () =>
+        (await owner.query(`SELECT attempts, lease_token, finished_at, page_records, invoice_id FROM "ProcessingRun" WHERE id = $1`, [claimed.id])).rows[0];
+      const calls = { download: 0, process: 0, finish: 0 };
+      const logs: string[] = [];
+      const deps = (download: () => Promise<Uint8Array>): Parameters<typeof runOnce>[0] => ({
+        claim: async () => claimed,
+        download: async () => {
+          calls.download += 1;
+          return download();
+        },
+        process: async () => {
+          calls.process += 1;
+          return { ...readOf("missing_elements"), modelCalled: true };
+        },
+        finish: async (c, result) => {
+          calls.finish += 1;
+          await finishRun(worker, c, result);
+        },
+        report: async () => "finished",
+        stillLive: (customerId) => runCustomerLive(worker, customerId),
+        log: (line) => {
+          logs.push(line);
+        },
+      });
+      return { seeded, customer, claimed, run, before: await run(), calls, logs, deps };
+    }
+
+    /** No retry: even with its lease long gone, the expired run is never claimed again. */
+    async function expectNeverReclaimed(runId: string) {
+      await owner.query(`SET session_replication_role = replica`);
+      await owner.query(`UPDATE "ProcessingRun" SET leased_at = now() - interval '2 hours' WHERE id = $1`, [runId]);
+      await owner.query(`SET session_replication_role = DEFAULT`);
+      expect(await claimNext(worker, 900)).toBeNull();
+    }
+
+    it("an extract run claimed before day 30 and downloaded after it is never downloaded, read or finished", async () => {
+      const w = await claimedExtractExpiringIn(1500);
+      await sleep(2000);
+      expect(await runOnce(w.deps(async () => MISSING_PDF))).toBe("finished");
+      expect(w.calls).toEqual({ download: 0, process: 0, finish: 0 });
+      expect(w.logs).toEqual([`run ${w.claimed.id} expired`]);
+      expect(await w.run()).toEqual(w.before);
+      expect((await owner.query(`SELECT count(*)::int AS n FROM "Invoice" WHERE customer_id = $1`, [w.customer])).rows[0]).toEqual({ n: 0 });
+      await expectNeverReclaimed(w.claimed.id);
+    }, 15_000);
+
+    it("an extract run whose download ends after day 30 never reaches the model and writes nothing", async () => {
+      const w = await claimedExtractExpiringIn(1500);
+      // The download itself straddles day 30.
+      expect(await runOnce(w.deps(async () => sleep(2000).then(() => MISSING_PDF)))).toBe("finished");
+      expect(w.calls).toEqual({ download: 1, process: 0, finish: 0 });
+      expect(w.logs).toEqual([`run ${w.claimed.id} expired`]);
+      expect(await w.run()).toEqual(w.before);
+      expect((await owner.query(`SELECT count(*)::int AS n FROM "Invoice" WHERE customer_id = $1`, [w.customer])).rows[0]).toEqual({ n: 0 });
+      await expectNeverReclaimed(w.claimed.id);
+    }, 15_000);
+
+    it("an active prospect's and a regular customer's extract runs are processed as before", async () => {
+      const w = await claimedExtractExpiringIn(60_000);
+      expect(await runOnce(w.deps(async () => MISSING_PDF))).toBe("finished");
+      expect(w.calls).toEqual({ download: 1, process: 1, finish: 1 });
+      expect((await owner.query(`SELECT count(*)::int AS n FROM "Invoice" WHERE customer_id = $1`, [w.customer])).rows[0]).toEqual({ n: 1 });
+      const real = await owner.query<{ id: string }>(`INSERT INTO "Customer" (config_id, display_name) VALUES ('harbor', 'Harbor Home') RETURNING id`);
+      expect(await runCustomerLive(worker, real.rows[0]?.id ?? "")).toBe(true);
     }, 15_000);
 
     it("Accept & process that waits on the request's lock across day 10 is refused", async () => {
