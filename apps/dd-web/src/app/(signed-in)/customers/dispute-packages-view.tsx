@@ -85,6 +85,8 @@ function Package({ customerId, invoiceId, item }: { customerId: string; invoiceI
           { label: "Requested", value: item.amountState === "established" ? amountText(item.requestedAmount, item.currency) : "No dollar amount (review only)" },
           { label: "Legal name", value: <span className={styles.wrap}>{item.legalName}</span> },
           { label: "Deadline", value: <span className={styles.wrap}>{deadlineText(item)}</span> },
+          ...(item.deadline.note === null ? [] : [{ label: "Deadline sources", value: <span className={styles.wrap}>{item.deadline.note}</span> }]),
+          ...(item.staffNote === null ? [] : [{ label: "Staff note", value: <span className={styles.wrap}>{item.staffNote}</span> }]),
           { label: "Attachments", value: <span className={styles.wrap}>{item.attachments.map((file) => `${ROLES[file.role] ?? file.role}: ${file.filename}`).join(", ")}</span> },
         ]}
       />

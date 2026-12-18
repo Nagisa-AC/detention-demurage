@@ -28,7 +28,7 @@ export function DecisionForms({ packageId, sha, carrier }: { packageId: string; 
   const busy = approving || changing || declining;
   return (
     <div className="stack">
-      <form action={approve} className="box box-body stack">
+      <form action={approve} className="box box-body stack dispute-box">
         <Hidden packageId={packageId} sha={sha} />
         <Field kind="checkbox" name="confirm" value="yes" required label={`I approve Tidemark sending this email to ${carrier === "" ? "the carrier" : carrier} on our behalf.`} />
         <div>
@@ -38,7 +38,7 @@ export function DecisionForms({ packageId, sha, carrier }: { packageId: string; 
         </div>
         <Status state={approved} />
       </form>
-      <form action={change} className="box box-body stack">
+      <form action={change} className="box box-body stack dispute-box">
         <Hidden packageId={packageId} sha={sha} />
         <Field kind="text" name="note" required label="What should change?" autoComplete="off" />
         <div>
@@ -48,7 +48,7 @@ export function DecisionForms({ packageId, sha, carrier }: { packageId: string; 
         </div>
         <Status state={changed} />
       </form>
-      <form action={decline} className="box box-body stack">
+      <form action={decline} className="box box-body stack dispute-box">
         <Hidden packageId={packageId} sha={sha} />
         <Field kind="text" name="reason" label="Reason (optional)" autoComplete="off" />
         <div>
@@ -66,7 +66,7 @@ export function DecisionForms({ packageId, sha, carrier }: { packageId: string; 
 export function WithdrawForm({ packageId, sha }: { packageId: string; sha: string }) {
   const [state, withdraw, pending] = useActionState(withdrawDispute, initial);
   return (
-    <form action={withdraw} className="box box-body stack">
+    <form action={withdraw} className="box box-body stack dispute-box">
       <Hidden packageId={packageId} sha={sha} />
       <p className="lede">Withdrawing stops Tidemark from sending this email.</p>
       <div>

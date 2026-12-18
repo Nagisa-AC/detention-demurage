@@ -357,3 +357,5 @@ html[data-theme="dark"] .strip { border-color: var(--tm-header-link); background
 .dispute-list a:focus-visible { outline: 2px solid var(--tm-focus); outline-offset: 2px; border-radius: 2px; }
 .dispute-list span { color: var(--tm-mute); font-size: 13px; }
 .dispute-email { margin: 0; color: var(--tm-ink); font: 400 14px/1.6 var(--tm-font-sans), Inter, sans-serif; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dispute-box > p, .dispute-box > ul, .dispute-box p.lede { margin: 0; }
+.dispute-box > ul { padding-left: 20px; }

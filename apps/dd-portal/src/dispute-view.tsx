@@ -65,7 +65,7 @@ export function DisputeDetailView({ detail }: { detail: DisputePackageDetail }) 
         All disputes
       </a>
       <PageTitle eyebrow={`Dispute · ${stateText(detail)}`} title={waiting ? "Dispute ready for your approval" : `Invoice ${detail.invoiceNumber}`} meta={detail.reference} />
-      <div className="box box-body stack">
+      <div className="box box-body stack dispute-box">
         <p>
           <strong>To:</strong> {detail.recipientEmail}
         </p>
@@ -74,7 +74,7 @@ export function DisputeDetailView({ detail }: { detail: DisputePackageDetail }) 
         </p>
         <pre className="dispute-email">{detail.body}</pre>
       </div>
-      <div className="box box-body stack">
+      <div className="box box-body stack dispute-box">
         <p>
           <strong>Requested:</strong> {amount(detail)}
           {detail.amountState === "not_established" ? ". We ask the carrier to review the charges." : ""}
