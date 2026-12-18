@@ -81,7 +81,7 @@ describe("reissue links", () => {
       "ChargeLine", "ElementValue", "Invoice",
       "ContractTerm", "ContractVersion", "Contract", "Biller", "Document",
       "CaseLine", "Case", "Submission", "LedgerEntry", "FeeInvoice", "AuditEvent", "PortalUpload", "PortalUser",
-      "SampleReportOpen", "SampleReportLink", "SampleIntake", "SampleDecision", "SampleProspect", "SampleFile", "SampleSubmission", "CustomerConfigVersion", "FirmProfileVersion", "Customer"`);
+      "ReportExportLocation", "SampleConversionCopy", "SampleConversion", "SampleReportOpen", "SampleReportLink", "SampleIntake", "SampleDecision", "SampleProspect", "SampleFile", "SampleSubmission", "CustomerConfigVersion", "FirmProfileVersion", "Customer"`);
   });
 
   it("lets dd_app lock Customer at read committed", async () => {

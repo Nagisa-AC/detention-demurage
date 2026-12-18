@@ -43,6 +43,11 @@ const FUNCTIONS = [
   "staff_sample_report_link_revoke",
   "staff_sample_report_link_sent",
   "staff_sample_report_links",
+  // E3b-1b: making a customer from the sample.
+  "staff_sample_convert",
+  "staff_sample_conversion_cancel",
+  "staff_sample_conversion_retry",
+  "staff_sample_conversions",
 ];
 
 /** The bucket as S3 keeps it with versioning on: every write to a key adds a version. */
@@ -149,7 +154,7 @@ describe("sample audit intake", () => {
   });
 
   beforeEach(async () => {
-    await owner.query(`TRUNCATE TABLE "SampleReportOpen", "SampleReportLink", "SampleIntake", "SampleDecision", "SampleProspect", "SampleFile", "SampleSubmission"`);
+    await owner.query(`TRUNCATE TABLE "ReportExportLocation", "SampleConversionCopy", "SampleConversion", "SampleReportOpen", "SampleReportLink", "SampleIntake", "SampleDecision", "SampleProspect", "SampleFile", "SampleSubmission"`);
   });
 
   const hash = (token: string) => createHash("sha256").update(token, "utf8").digest();

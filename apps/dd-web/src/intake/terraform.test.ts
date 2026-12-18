@@ -138,21 +138,24 @@ describe("terraform plan", () => {
       "arn:aws:s3:::dd-recovery-plan-test/deploy/*",
       "arn:aws:s3:::dd-recovery-plan-test/documents/*",
       "arn:aws:s3:::dd-recovery-plan-test/reports/*",
+      "arn:aws:s3:::dd-recovery-plan-test/samples/converting/*",
       "arn:aws:s3:::dd-recovery-plan-test/samples/reports/*",
       "arn:aws:s3:::dd-recovery-plan-test/uploads/*",
     ]);
     expect(actions(worker, "s3:PutObject").sort()).toEqual([
       "arn:aws:s3:::dd-recovery-plan-test/documents/*",
       "arn:aws:s3:::dd-recovery-plan-test/reports/*",
+      "arn:aws:s3:::dd-recovery-plan-test/samples/converting/*",
       "arn:aws:s3:::dd-recovery-plan-test/samples/reports/*",
     ]);
     expect(actions(worker, "ssm:GetParameter").some((arn) => arn.endsWith("parameter/dd/worker/database-url"))).toBe(true);
     expect(actions(worker, "ssm:GetParameter").some((arn) => arn.endsWith("parameter/dd/worker/anthropic-api-key"))).toBe(true);
     const all = JSON.stringify(plan);
-    // The only delete anywhere: the worker's sample purge, by version, under samples/kept/ and samples/reports/
-    // (never documents/ or reports/, where customer files live).
+    // The only delete anywhere: the worker's sample purge, by version, under samples/kept/, samples/reports/ and
+    // samples/converting/ (E3b-1b: conversion copies), never documents/ or reports/, where customer files live.
     expect([...new Set(all.match(/s3:Delete[A-Za-z]*/g) ?? [])]).toEqual(["s3:DeleteObjectVersion"]);
     expect(actions(worker, "s3:DeleteObjectVersion").sort()).toEqual([
+      "arn:aws:s3:::dd-recovery-plan-test/samples/converting/*",
       "arn:aws:s3:::dd-recovery-plan-test/samples/kept/*",
       "arn:aws:s3:::dd-recovery-plan-test/samples/reports/*",
     ]);
@@ -212,6 +215,7 @@ describe("terraform plan", () => {
     expect(actions(web, "s3:GetObjectVersion").sort()).toEqual([
       "arn:aws:s3:::dd-recovery-plan-test/authorizations/*",
       "arn:aws:s3:::dd-recovery-plan-test/disputes/representation/*",
+      "arn:aws:s3:::dd-recovery-plan-test/samples/converting/*",
       "arn:aws:s3:::dd-recovery-plan-test/samples/kept/*",
     ]);
     // Nothing under disputes/ but the representation prefix.
@@ -224,31 +228,51 @@ describe("terraform plan", () => {
     expect(policy).toContain("DenyEvidencePutWithoutIfNoneMatch");
   });
 
-  it("lets dd-web and the worker read kept sample audit files only by version, and write nothing under samples/ but sample reports", () => {
+  it("lets dd-web and the worker read sample files only by version, and write under samples/ only sample reports and conversion copies", () => {
     const web = statements(String(resource("aws_iam_user_policy", "dd_web").policy));
     const worker = statements(String(resource("aws_iam_role_policy", "worker").policy));
     for (const policy of [web, worker]) {
-      expect(actions(policy, "s3:GetObjectVersion").filter((arn) => arn.includes("/samples/"))).toEqual(["arn:aws:s3:::dd-recovery-plan-test/samples/kept/*"]);
+      // Kept files and staged conversion copies (E3b-1b) are read by version.
+      expect(actions(policy, "s3:GetObjectVersion").filter((arn) => arn.includes("/samples/")).sort()).toEqual([
+        "arn:aws:s3:::dd-recovery-plan-test/samples/converting/*",
+        "arn:aws:s3:::dd-recovery-plan-test/samples/kept/*",
+      ]);
       // No read of the kept files that names no version, and nothing on samples/incoming/ or a bare samples/*.
-      // The only plain read under samples/ is the sample reports (E3b-1a).
-      expect(actions(policy, "s3:GetObject").filter((arn) => arn.includes("/samples/"))).toEqual(["arn:aws:s3:::dd-recovery-plan-test/samples/reports/*"]);
       const sampleArns = policy.flatMap((statement) => statement.resources).filter((arn) => arn.includes("/samples/"));
       expect([...new Set(sampleArns)].sort()).toEqual([
+        "arn:aws:s3:::dd-recovery-plan-test/samples/converting/*",
         "arn:aws:s3:::dd-recovery-plan-test/samples/kept/*",
         "arn:aws:s3:::dd-recovery-plan-test/samples/reports/*",
       ]);
     }
-    // dd-web only reads. The worker writes the sample reports and nothing else under samples/.
+    // The only plain read under samples/: the sample reports (E3b-1a), and for the worker the conversion copies it
+    // checks before trusting an existing object at a conversion key.
+    expect(actions(web, "s3:GetObject").filter((arn) => arn.includes("/samples/"))).toEqual(["arn:aws:s3:::dd-recovery-plan-test/samples/reports/*"]);
+    expect(actions(worker, "s3:GetObject").filter((arn) => arn.includes("/samples/")).sort()).toEqual([
+      "arn:aws:s3:::dd-recovery-plan-test/samples/converting/*",
+      "arn:aws:s3:::dd-recovery-plan-test/samples/reports/*",
+    ]);
+    // dd-web only reads. The worker writes the sample reports and the conversion copies, nothing else under samples/.
     expect(actions(web, "s3:PutObject").filter((arn) => arn.includes("/samples/"))).toEqual([]);
-    expect(actions(worker, "s3:PutObject").filter((arn) => arn.includes("/samples/"))).toEqual(["arn:aws:s3:::dd-recovery-plan-test/samples/reports/*"]);
+    expect(actions(worker, "s3:PutObject").filter((arn) => arn.includes("/samples/")).sort()).toEqual([
+      "arn:aws:s3:::dd-recovery-plan-test/samples/converting/*",
+      "arn:aws:s3:::dd-recovery-plan-test/samples/reports/*",
+    ]);
     // The worker reads nothing else by version. dd-web's other version reads are checked in the dd-web test.
-    expect(actions(worker, "s3:GetObjectVersion")).toEqual(["arn:aws:s3:::dd-recovery-plan-test/samples/kept/*"]);
-    // dd-web deletes nothing. The worker's purge lists and deletes versions under samples/kept/ and samples/reports/ only.
+    expect(actions(worker, "s3:GetObjectVersion").sort()).toEqual([
+      "arn:aws:s3:::dd-recovery-plan-test/samples/converting/*",
+      "arn:aws:s3:::dd-recovery-plan-test/samples/kept/*",
+    ]);
+    // dd-web deletes nothing. The worker lists and deletes versions under samples/kept/, samples/reports/ and
+    // samples/converting/ only.
     expect(web.flatMap((statement) => statement.actions).filter((action) => /Delete|ListBucketVersions/.test(action))).toEqual([]);
     const raw = JSON.parse(String(resource("aws_iam_role_policy", "worker").policy)) as { Statement: RawStatement[] };
     const listing = raw.Statement.filter((statement) => [statement.Action].flat().includes("s3:ListBucketVersions"));
     expect(listing).toHaveLength(1);
-    expect(listing[0]).toMatchObject({ Resource: "arn:aws:s3:::dd-recovery-plan-test", Condition: { StringLike: { "s3:prefix": ["samples/kept/*", "samples/reports/*"] } } });
+    expect(listing[0]).toMatchObject({
+      Resource: "arn:aws:s3:::dd-recovery-plan-test",
+      Condition: { StringLike: { "s3:prefix": ["samples/kept/*", "samples/reports/*", "samples/converting/*"] } },
+    });
   });
 
   it("gives dd-portal a read of reports and a put and read of uploads only, with no other policy and no login", () => {

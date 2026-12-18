@@ -44,12 +44,13 @@ data "aws_iam_policy_document" "web" {
   }
 
   # Sample audit files (E3): staff view a prospect's PDF during review, only at the exact kept version stored
-  # on its Document row. GetObjectVersion alone: a read that names no version is not allowed here.
+  # on its Document row. GetObjectVersion alone: a read that names no version is not allowed here. A converted
+  # customer's document reads its staged copy under samples/converting/ the same way until the worker moves it.
   statement {
     sid       = "ReadKeptSampleVersions"
     effect    = "Allow"
     actions   = ["s3:GetObjectVersion"]
-    resources = ["${local.bucket_arn}/samples/kept/*"]
+    resources = ["${local.bucket_arn}/samples/kept/*", "${local.bucket_arn}/samples/converting/*"]
   }
 
   # D3a-1: staff store the signed authorization (authorizations/<customer>/<sha256>.pdf) and carriers'
@@ -226,19 +227,30 @@ data "aws_iam_policy_document" "worker" {
     resources = ["${local.bucket_arn}/documents/*"]
   }
 
-  # Sample audit files (E3): the worker reads each file at its exact kept version and never copies it.
-  # GetObjectVersion alone: a read that names no version is not allowed here. No write under samples/.
+  # Sample audit files (E3): the worker reads each file at its exact kept version. GetObjectVersion alone: a read
+  # that names no version is not allowed here. Staged conversion copies (E3b-1b) are read the same way.
   statement {
     sid       = "ReadKeptSampleVersions"
     effect    = "Allow"
     actions   = ["s3:GetObjectVersion"]
-    resources = ["${local.bucket_arn}/samples/kept/*"]
+    resources = ["${local.bucket_arn}/samples/kept/*", "${local.bucket_arn}/samples/converting/*"]
+  }
+
+  # Sample conversion (E3b-1b): the worker stages a prospect's files under samples/converting/<submission>/
+  # (PutObject with If-None-Match and AES256), and reads a key back (GetObject) when one is already there. It moves
+  # them to documents/ and reports/ only after the conversion commits, with the permissions those already have.
+  statement {
+    sid       = "StageSampleConversions"
+    effect    = "Allow"
+    actions   = ["s3:GetObject", "s3:PutObject"]
+    resources = ["${local.bucket_arn}/samples/converting/*"]
   }
 
   # Sample data purge: at day 30 the worker lists every version under samples/kept/<submission>/ and, for a
-  # prospect, samples/reports/<prospect>/ (E3b-1a), deletes each one permanently, and lists again to prove the
-  # prefix is empty, before the database rows go. Only those two: never documents/ or reports/, where customer
-  # files live.
+  # prospect, samples/reports/<prospect>/ (E3b-1a) and samples/converting/<submission>/ (E3b-1b), deletes each
+  # one permanently, and lists again to prove the prefix is empty, before the database rows go. After a conversion
+  # the worker empties that customer's samples/converting/<submission>/ the same way. Only these three: never
+  # documents/ or reports/, where customer files live.
   statement {
     sid       = "ListKeptSampleVersions"
     effect    = "Allow"
@@ -248,7 +260,7 @@ data "aws_iam_policy_document" "worker" {
     condition {
       test     = "StringLike"
       variable = "s3:prefix"
-      values   = ["samples/kept/*", "samples/reports/*"]
+      values   = ["samples/kept/*", "samples/reports/*", "samples/converting/*"]
     }
   }
 
@@ -256,7 +268,11 @@ data "aws_iam_policy_document" "worker" {
     sid       = "DeleteKeptSampleVersions"
     effect    = "Allow"
     actions   = ["s3:DeleteObjectVersion"]
-    resources = ["${local.bucket_arn}/samples/kept/*", "${local.bucket_arn}/samples/reports/*"]
+    resources = [
+      "${local.bucket_arn}/samples/kept/*",
+      "${local.bucket_arn}/samples/reports/*",
+      "${local.bucket_arn}/samples/converting/*",
+    ]
   }
 
   # Portal uploads: the worker downloads the upload (GetObject), checks it again, and writes the exact

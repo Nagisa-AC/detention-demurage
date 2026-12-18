@@ -23,7 +23,7 @@ const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../.
 const MISSING_PDF = new Uint8Array(fs.readFileSync(path.resolve(webRoot, "../../fixtures/synthetic/missing_elements.pdf")));
 const REVIEWER = "staff-sub-1";
 const ADA = { sub: REVIEWER, name: "Ada" };
-const SAMPLE_TABLES = `"SamplePurge", "SampleIntake", "SampleDecision", "SampleProspect", "SampleFile", "SampleSubmission"`;
+const SAMPLE_TABLES = `"ReportExportLocation", "SampleConversionCopy", "SampleConversion", "SamplePurge", "SampleIntake", "SampleDecision", "SampleProspect", "SampleFile", "SampleSubmission"`;
 
 type Seeded = { id: string; files: { id: string; key: string; version: string; bytes: Uint8Array }[] };
 type Sample = { submission: string; customer: string; invoice: string; seeded: Seeded };
@@ -218,6 +218,7 @@ describe("sample audit data purge", () => {
   const prefixesOf = (sample: { submission: string; customer: string }) => [
     `samples/kept/${sample.submission}/`,
     `samples/reports/${sample.customer}/`,
+    `samples/converting/${sample.submission}/`,
   ];
 
   /** Rows per table with a customer_id, for one customer. The proof table is not the customer's data. */
