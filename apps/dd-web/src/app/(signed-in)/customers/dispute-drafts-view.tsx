@@ -1,4 +1,5 @@
 import { Button, Notice, PageTitle, StatusPill, Table, type Column, type PillTone } from "ui";
+import { candidateLimits } from "../../../contact-routing";
 import { DISPUTE_BATCH, type DraftState } from "../../../dispute-drafts";
 import { formatSavedAt } from "../../../settings";
 import { generateDraftsNow } from "./dispute-drafts-actions";
@@ -73,7 +74,10 @@ export function draftRow(state: DraftState): DraftRow | null {
 export function DisputeDraftsView({ customerId, customerName, rows }: { customerId: string; customerName: string; rows: readonly DraftState[] }) {
   const shown = rows.map(draftRow).filter((row): row is DraftRow => row !== null);
   const attention = shown.filter((row) => row.attention).length;
-  const ready = rows.filter((row) => row.state === "available" && row.failure === null).length;
+  // A current draft's email text is ready either way. It counts as ready only when it also has a recipient.
+  const current = rows.filter((row) => row.state === "available" && row.failure === null);
+  const ready = current.filter((row) => row.recipient === null).length;
+  const unresolved = current.length - ready;
   const work = rows.filter((row) => row.work).length;
   const columns: readonly Column<DraftRow>[] = [
     {
@@ -104,7 +108,9 @@ export function DisputeDraftsView({ customerId, customerName, rows }: { customer
         ),
     },
   ];
-  const readyRows = rows.filter((row) => row.state === "available" && row.failure === null && !row.newerTemplate);
+  // Ready means ready to go somewhere: current, with a recipient. A current draft with no recipient is listed
+  // only under "Recipient to confirm" or "Missing recipient", so this table always agrees with the count above.
+  const readyRows = rows.filter((row) => row.state === "available" && row.failure === null && !row.newerTemplate && row.recipient === null);
   const readyColumns: readonly Column<DraftState>[] = [
     {
       key: "invoice",
@@ -117,6 +123,38 @@ export function DisputeDraftsView({ customerId, customerName, rows }: { customer
     },
     { key: "status", header: "Draft", stackLead: true, cell: () => <StatusPill tone="good">Draft ready</StatusPill> },
   ];
+  const confirm = rows.filter((row) => row.recipient?.kind === "confirm");
+  const missing = rows.filter((row) => row.recipient?.kind === "missing");
+  const confirmColumns: readonly Column<DraftState>[] = [
+    {
+      key: "invoice",
+      header: "Invoice",
+      cell: (row) => (
+        <a className={styles.wrap} href={`/customers/${customerId}/dispute-drafts/${row.invoiceId}`} aria-label={`Dispute email for invoice ${row.invoiceNumber}`}>
+          {row.invoiceNumber}
+        </a>
+      ),
+    },
+    { key: "status", header: "Draft", stackLead: true, cell: () => <StatusPill tone="warn">Email ready</StatusPill> },
+    { key: "why", header: "Why", cell: (row) => <span className={styles.wrap}>{row.recipient?.why}</span> },
+    {
+      key: "candidates",
+      header: "Contacts on file",
+      cell: (row) =>
+        row.recipient === null || row.recipient.candidates.length === 0 ? (
+          "None"
+        ) : (
+          <ul className={styles.plain}>
+            {row.recipient.candidates.map((item) => (
+              <li key={`${item.channel}-${item.destination}-${item.chargeType}-${item.office ?? ""}-${item.scope}`} className={styles.wrap}>
+                {item.destination} · {candidateLimits(item)}
+                {item.scope === "limited" ? ` · Only: ${item.scopeNote ?? ""}` : ""}
+              </li>
+            ))}
+          </ul>
+        ),
+    },
+  ];
   const crumb = (
     <>
       <a href="/customers">Customers</a> · <a href={`/customers/${customerId}`}>{customerName}</a> · Dispute drafts
@@ -128,7 +166,7 @@ export function DisputeDraftsView({ customerId, customerName, rows }: { customer
         eyebrow={crumb}
         className={styles.title}
         title="Dispute drafts"
-        meta={`${ready} ${ready === 1 ? "draft is" : "drafts are"} ready · ${attention} ${attention === 1 ? "needs" : "need"} attention`}
+        meta={`${ready} ${ready === 1 ? "draft is" : "drafts are"} ready${unresolved === 0 ? "" : ` · ${unresolved} with no recipient yet`} · ${attention} ${attention === 1 ? "needs" : "need"} attention`}
         actions={
           work === 0 ? null : (
             <form action={generateDraftsNow}>
@@ -153,6 +191,25 @@ export function DisputeDraftsView({ customerId, customerName, rows }: { customer
         rowKey={(row) => row.invoiceId}
         empty="Every draft is up to date."
       />
+      {confirm.length === 0 ? null : (
+        <>
+          <h2 className={styles.sub}>Recipient to confirm</h2>
+          <p className={styles.note}>
+            The email is written, and more than one recipient could be right. Tidemark does not guess. Confirming a recipient comes with sending,
+            which is not built yet.
+          </p>
+          <Table stack="beside" label="Drafts whose recipient a person must confirm" columns={confirmColumns} rows={confirm} rowKey={(row) => row.invoiceId} empty="None." />
+        </>
+      )}
+      {missing.length === 0 ? null : (
+        <>
+          <h2 className={styles.sub}>Missing recipient</h2>
+          <p className={styles.note}>
+            The email is written, and no contact on file fits the invoice. <a href={`/customers/${customerId}/dispute-contacts`}>Add a dispute contact</a>.
+          </p>
+          <Table stack="beside" label="Drafts with no recipient on file" columns={confirmColumns} rows={missing} rowKey={(row) => row.invoiceId} empty="None." />
+        </>
+      )}
       {readyRows.length === 0 ? null : (
         <>
           <h2 className={styles.sub}>Ready drafts</h2>

@@ -1,3 +1,4 @@
+import { routingCandidate, routingOf, type ContactRouting, type RoutingCandidate } from "./contact-routing";
 import { draftStates, DRAFT_WRITER, type DraftState, type DraftWriter } from "./dispute-drafts";
 import type { ReviewSql } from "./review-data";
 
@@ -46,7 +47,7 @@ export type PreviewAttachment = {
   findings: number[];
 };
 
-export type PreviewCandidate = { channel: string; destination: string; scope: string; scopeNote: string | null; verifiedAt: string | null; verifiedBy: string | null; sourceRef: string | null };
+export type PreviewCandidate = RoutingCandidate & { verifiedAt: string | null; verifiedBy: string | null; sourceRef: string | null };
 
 export type PreviewContact = {
   channel: string;
@@ -62,6 +63,8 @@ export type PreviewContact = {
   instructionsLink: string | null;
   needsConfirmation: boolean;
   notes: string[];
+  /** Why the recipient was chosen or left open (E7). Null when no contact of the carrier carries a limit. */
+  routing: ContactRouting | null;
   /** The directory contact used, when the source is the directory. */
   chosen: PreviewCandidate | null;
   /** Directory contacts that were not used as the recipient. */
@@ -323,18 +326,15 @@ function contactOf(row: VersionRow): PreviewContact {
     instructionsLink: text(field(contact, "instructions_link"), "text"),
     needsConfirmation: field(contact, "needs_confirmation") === true,
     notes: strings(field(contact, "notes")),
+    routing: routingOf(contact),
     chosen: candidates.find((item) => chosenId !== null && item.id === chosenId)?.view ?? null,
     others: candidates.filter((item) => chosenId === null || item.id !== chosenId).map((item) => item.view),
   };
 }
 
 function candidateOf(item: unknown): PreviewCandidate {
-  const channel = text(item, "channel") ?? "unknown";
   return {
-    channel,
-    destination: (channel === "email" ? text(item, "email") : text(item, "portal_url")) ?? "",
-    scope: text(item, "scope") ?? "",
-    scopeNote: text(item, "scope_note"),
+    ...routingCandidate(item),
     verifiedAt: text(item, "verified_at"),
     verifiedBy: text(item, "verified_by_name"),
     sourceRef: text(item, "source_ref"),

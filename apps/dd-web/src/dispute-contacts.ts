@@ -10,6 +10,8 @@ import type { Reviewer } from "./session";
 
 export type ContactChannel = "email" | "carrier_portal";
 export type ContactScope = "all_invoices" | "limited";
+/** Which charges a contact takes disputes for (E7). */
+export type ContactChargeType = "demurrage" | "detention" | "both";
 
 export type ContactRow = {
   id: string;
@@ -18,6 +20,9 @@ export type ContactRow = {
   portalUrl: string | null;
   scope: ContactScope;
   scopeNote: string | null;
+  chargeType: ContactChargeType;
+  /** Office or desk, free text. Null means any office. */
+  office: string | null;
   sourceRef: string;
   verifiedAt: string;
   verifiedBy: string;
@@ -39,7 +44,7 @@ export type CarrierContacts = {
 export type ContactsView = { customerId: string; customerName: string; carriers: CarrierContacts[] };
 
 /** The form field a refusal belongs to, when it is about one field. */
-export type ContactField = "destination" | "scopeNote" | "sourceRef" | "reason";
+export type ContactField = "destination" | "scopeNote" | "office" | "sourceRef" | "reason";
 
 export type ContactResult = { ok: true; id: string } | { ok: false; message: string; field?: ContactField };
 
@@ -57,6 +62,8 @@ function currentRow(row: ContactHistoryRow): ContactRow {
     portalUrl: row.portalUrl,
     scope: row.scope,
     scopeNote: row.scopeNote,
+    chargeType: row.chargeType,
+    office: row.office,
     sourceRef: row.sourceRef,
     verifiedAt: row.verifiedAt,
     verifiedBy: row.verifiedBy,
@@ -81,6 +88,8 @@ export async function readDisputeContacts(sql: ReviewSql, customerId: string): P
     portal_url: string | null;
     scope: ContactScope;
     scope_note: string | null;
+    charge_type: ContactChargeType;
+    office: string | null;
     source_ref: string;
     verified_at: Date | string;
     verified_by_name: string;
@@ -88,7 +97,7 @@ export async function readDisputeContacts(sql: ReviewSql, customerId: string): P
     retire_reason: string | null;
     superseded: boolean;
   }>(
-    `SELECT c.id, c.biller_id, c.channel, c.email, c.portal_url, c.scope, c.scope_note, c.source_ref, c.verified_at,
+    `SELECT c.id, c.biller_id, c.channel, c.email, c.portal_url, c.scope, c.scope_note, c.charge_type, c.office, c.source_ref, c.verified_at,
             c.verified_by_name, c.retired, c.retire_reason,
             EXISTS (SELECT 1 FROM "CarrierDisputeContact" n WHERE n.supersedes_id = c.id) AS superseded
      FROM "CarrierDisputeContact" c
@@ -106,6 +115,8 @@ export async function readDisputeContacts(sql: ReviewSql, customerId: string): P
         portalUrl: row.portal_url,
         scope: row.scope,
         scopeNote: row.scope_note,
+        chargeType: row.charge_type,
+        office: row.office,
         sourceRef: row.source_ref,
         verifiedAt: row.verified_at instanceof Date ? row.verified_at.toISOString() : String(row.verified_at),
         verifiedBy: row.verified_by_name,
@@ -133,6 +144,10 @@ export type ContactInput = {
   portalUrl: string | null;
   scope: ContactScope;
   scopeNote: string | null;
+  /** Left out means both, the D1a behavior. */
+  chargeType?: ContactChargeType;
+  /** Left out or blank means any office. */
+  office?: string | null;
   sourceRef: string;
   staff: Reviewer;
 };
@@ -157,12 +172,18 @@ export async function addDisputeContact(sql: ReviewSql, input: ContactInput): Pr
   } else if (input.scope !== "all_invoices") {
     return { ok: false, message: "Say where this contact applies." };
   }
+  const chargeType = input.chargeType ?? "both";
+  if (chargeType !== "demurrage" && chargeType !== "detention" && chargeType !== "both") {
+    return { ok: false, message: "Choose demurrage, detention or both." };
+  }
+  const office = (input.office ?? "").trim();
+  if (office !== "" && (office.length < 2 || office.length > 200)) return { ok: false, message: "Keep the office or desk between 2 and 200 characters.", field: "office" };
   const sourceRef = input.sourceRef.trim();
   if (sourceRef.length < 3) return { ok: false, message: "Say where this contact came from.", field: "sourceRef" };
   if (sourceRef.length > 2000) return { ok: false, message: "Keep where this contact came from to 2,000 characters.", field: "sourceRef" };
   return write(() =>
     sql.query<{ id: string }>(
-      `SELECT record_carrier_dispute_contact($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9, $10, $11) AS id`,
+      `SELECT record_carrier_dispute_contact($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) AS id`,
       [
         input.customerId,
         input.billerId,
@@ -173,6 +194,8 @@ export async function addDisputeContact(sql: ReviewSql, input: ContactInput): Pr
         input.scope,
         input.scope === "limited" ? scopeNote : null,
         sourceRef,
+        chargeType,
+        office === "" ? null : office,
         input.staff.sub,
         input.staff.name,
       ],

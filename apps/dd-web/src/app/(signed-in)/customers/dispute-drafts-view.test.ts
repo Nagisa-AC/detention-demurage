@@ -8,7 +8,7 @@ vi.mock("./dispute-drafts-actions", () => ({ generateDraftsNow: async () => unde
 const { DisputeDraftsView, draftRow } = await import("./dispute-drafts-view");
 
 function state(over: Partial<DraftState>): DraftState {
-  return { invoiceId: "inv-1", invoiceNumber: "EXL-1", state: "awaiting", reason: null, detail: null, versionId: null, failure: null, newerTemplate: false, work: true, ...over };
+  return { invoiceId: "inv-1", invoiceNumber: "EXL-1", state: "awaiting", reason: null, detail: null, versionId: null, failure: null, newerTemplate: false, work: true, recipient: null, ...over };
 }
 
 function render(rows: DraftState[]): string {
@@ -72,6 +72,74 @@ describe("Dispute drafts list", () => {
     const only = render([state({ invoiceNumber: "EXL-9", state: "available", versionId: "v9", newerTemplate: true, work: false })]);
     expect(only).toContain("0 need attention");
     expect(only).not.toContain("Generate missing drafts");
+
+    // E7: a stored draft with no recipient is listed with the reason and the contacts on file. Nothing chooses one here.
+    const open = render([
+      state({
+        invoiceId: "inv-5",
+        invoiceNumber: "EXL-5",
+        state: "available",
+        versionId: "v5",
+        work: false,
+        recipient: {
+          kind: "confirm",
+          why: "The invoice has demurrage and detention lines, and the carrier has a separate address for one charge type. A person must confirm the recipient.",
+          candidates: [
+            { channel: "email", destination: "demurrage@msc.example", scope: "all_invoices", scopeNote: null, chargeType: "demurrage", office: null },
+            { channel: "email", destination: "rail@msc.example", scope: "all_invoices", scopeNote: null, chargeType: "both", office: "Rail" },
+          ],
+        },
+      }),
+    ]);
+    expect(open).toContain("Recipient to confirm");
+    expect(open).toContain("The invoice has demurrage and detention lines");
+    expect(open).toContain("demurrage@msc.example · Demurrage only");
+    expect(open).toContain("rail@msc.example · Demurrage and detention · Office or desk: Rail");
+    expect(open).toContain("Confirming a recipient comes with sending, which is not built yet.");
+    expect(open.match(/<form/g)).toBeNull();
+    // Its email is ready, but it is never counted or shown as simply ready.
+    expect(open).toContain("0 drafts are ready · 1 with no recipient yet · 0 need attention");
+    expect(open).toContain("Email ready");
+    expect(open).not.toContain("Draft ready");
+    // Review round 2: with no draft that has a recipient, there is no Ready drafts table to contradict the count.
+    expect(open).not.toContain("Ready drafts");
+    // One row: the number is in the link text and in its label.
+    expect(open.match(/EXL-5/g)).toHaveLength(2);
+    expect(open).not.toContain("Missing recipient");
+
+    // Review round 1: a draft nothing on file fits is listed apart, as missing, with a way to add a contact.
+    const both = render([
+      state({ invoiceId: "inv-6", invoiceNumber: "EXL-6", state: "available", versionId: "v6", work: false, recipient: { kind: "missing", why: "No dispute contact is on file for this carrier.", candidates: [] } }),
+      state({ invoiceId: "inv-7", invoiceNumber: "EXL-7", state: "available", versionId: "v7", work: false, recipient: { kind: "confirm", why: "The invoice names more than one address. A person must confirm the recipient.", candidates: [] } }),
+      state({ invoiceId: "inv-8", invoiceNumber: "EXL-8", state: "available", versionId: "v8", work: false }),
+    ]);
+    expect(both).toContain("1 draft is ready · 2 with no recipient yet");
+    const missing = both.slice(both.indexOf("Missing recipient"));
+    const confirm = both.slice(both.indexOf("Recipient to confirm"), both.indexOf("Missing recipient"));
+    expect(confirm).toContain("EXL-7");
+    expect(confirm).toContain("The invoice names more than one address.");
+    expect(confirm).not.toContain("EXL-6");
+    expect(missing).toContain("EXL-6");
+    expect(missing).toContain("No dispute contact is on file for this carrier.");
+    expect(missing).toContain('href="/customers/c-1/dispute-contacts"');
+    // Review round 2: Ready drafts holds only the draft with a recipient. Each unresolved draft is in its own table, once.
+    const readyTable = both.slice(both.indexOf("Ready drafts"));
+    expect(readyTable).toContain("EXL-8");
+    expect(readyTable).toContain("Draft ready");
+    expect(readyTable).not.toContain("EXL-6");
+    expect(readyTable).not.toContain("EXL-7");
+    expect(readyTable).not.toContain("Email ready");
+    expect(both.match(/>EXL-6</g)).toHaveLength(1);
+    expect(both.match(/>EXL-7</g)).toHaveLength(1);
+    expect(both.match(/Draft ready/g)).toHaveLength(1);
+    expect(confirm).toContain("Email ready");
+    expect(missing.slice(0, missing.indexOf("Ready drafts"))).toContain("Email ready");
+
+    // A draft that is out of date, failed or withdrawn carries no recipient row: it is listed for what it is.
+    const stale = render([state({ invoiceId: "inv-4", invoiceNumber: "EXL-4", state: "stale", reason: "inputs_changed", versionId: "v4" })]);
+    expect(stale).toContain("Out of date");
+    expect(stale).not.toContain("Recipient to confirm");
+    expect(stale).not.toContain("Missing recipient");
 
     const quiet = render([state({ invoiceNumber: "EXL-2", state: "available", versionId: "v2", work: false })]);
     expect(quiet).toContain("Every draft is up to date.");

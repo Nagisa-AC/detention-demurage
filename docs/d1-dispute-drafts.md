@@ -230,6 +230,62 @@ is that a harmless line such as a department name also waits for confirmation.
 An address is only ever read as a whole token; nothing is cut out of a longer or malformed string. An apostrophe
 is part of an address (`o'brien@line.com` is read whole) and is never a place to cut.
 
+## Contacts by charge type and office (E7)
+
+Migration `20261217130000_dispute_contact_routing`. A directory contact can be limited to one charge type
+(`charge_type`: demurrage, detention or both) and to one office or desk (`office`, free text; null means any
+office). Rows from before E7 are both / any office. The invoice's own contact still comes first, exactly as in
+the table above; the directory decides only for `none` and `phone_only`.
+
+Among the carrier's current all-invoices contacts:
+
+- **Charge type.** The invoice's charge types are the `charge` of its active charge lines (`retired = false`,
+  this customer only). They are known only when there is at least one such line and every one has a reviewed
+  charge field (`line_field_ready`). A `both` contact always fits. A demurrage or detention contact fits only when
+  the types are known and are exactly that one type.
+- **Office.** No reviewed invoice data names a carrier office or desk (`port_of_discharge` is a port), so a
+  contact with an office is never matched. When its charge type fits, it stays open.
+- **Most specific wins.** Of the fitting contacts with no office, a charge-specific one beats a `both` one.
+  The winners are used only when they share one destination and no open contact has a different destination.
+  Open means: an office contact whose charge type fits, or a charge-specific contact on an invoice with both
+  charge types or with no known types.
+- **Otherwise nothing is picked.** `needs_confirmation` is true, the candidates stay listed, and
+  `routing.reason` says why: `tie`, `office_unresolved`, `charge_types_mixed`, `charge_types_unknown`. With
+  `no_match` no contact on file fits and none could.
+
+So a carrier with separate demurrage and detention addresses gets the right one on a single-type invoice, and a
+person's choice on an invoice with both, even if a general address is also on file. A general address is used
+on a mixed invoice only when it is the only destination that could apply.
+
+The `routing` object, the candidates' `charge_type` and `office` keys and the `routing_*` notes are written only
+when a current contact of the carrier carries a limit. Without one the contact JSON is byte-for-byte D1a's, so
+the basis hash of every existing draft is unchanged (a test compares against D1a's own function). Changing or
+retiring a limited contact changes the contact JSON, so the draft goes out of date with `contact_changed` and
+is written again by the contact hook, as before.
+
+**Where staff act on an open recipient.** Nowhere yet. Choosing a recipient belongs to D3, with sending. Until
+then staff can only change the directory so that one contact fits.
+
+**How staff see it.** `recipientState()` in `apps/dd-web/src/contact-routing.ts` reads the stored contact JSON
+and never changes it, so no basis hash moves. A current draft whose stored contact has no recipient is one of:
+
+- **Recipient to confirm**: the invoice names several addresses, an unreadable one or instructions with no
+  address (this reason is shown first, whatever the directory holds); or routing is open (`tie`,
+  `office_unresolved`, `charge_types_mixed`, `charge_types_unknown`); or unlimited contacts disagree (the
+  `conflicting` note, which carries no `needs_confirmation` flag in the JSON); or the only contact on file is
+  for some invoices.
+- **Missing recipient**: no contact on file (`no_contact`), or none that fits the charges (`no_match`).
+
+Both are listed on the Dispute drafts page with the reason and the contacts on file, and only for drafts that
+are current. An out-of-date, failed or withdrawn draft is listed as that, never as a recipient to confirm. A
+current draft with no recipient reads "Email ready", not "Draft ready", in the list and on the preview.
+
+**Rollout.** Apply the migration, then merge. No worker change. The old app on the new schema works: its
+11-argument `record_carrier_dispute_contact` stays and carries a replaced row's limits over. The new app before
+the migration shows an error on the Dispute contacts page and its contact form fails; drafts are unaffected.
+Rollback: revert the merge. The columns can stay; contacts given limits in the meantime keep them and still
+resolve by them, since the function stays too.
+
 ## Template freshness
 
 `dispute_draft_status(customer, invoice, template_version)` takes the template version the calling app writes

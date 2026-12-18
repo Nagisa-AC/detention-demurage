@@ -14,7 +14,7 @@ const { DisputeDraftPreviewView, amountText, evidenceLines, evidenceText, previe
 const BODY = "Hello,\n\nWe are writing about invoice EXL-1.\n\n1. Free time\nPlease review <this> & that.\n\nThank you.";
 
 function state(over: Partial<DraftState> = {}): DraftState {
-  return { invoiceId: "inv-1", invoiceNumber: "EXL-1", state: "available", reason: null, detail: null, versionId: "v-2", failure: null, newerTemplate: false, work: false, ...over };
+  return { invoiceId: "inv-1", invoiceNumber: "EXL-1", state: "available", reason: null, detail: null, versionId: "v-2", failure: null, newerTemplate: false, work: false, recipient: null, ...over };
 }
 
 function version(over: Partial<PreviewVersion> = {}): PreviewVersion {
@@ -38,8 +38,9 @@ function version(over: Partial<PreviewVersion> = {}): PreviewVersion {
       instructionsLink: null,
       needsConfirmation: false,
       notes: ["limited_scope_candidates"],
-      chosen: { channel: "email", destination: "disputes@sample-line.example", scope: "all_invoices", scopeNote: null, verifiedAt: "2026-12-10T15:00:00Z", verifiedBy: "Ada", sourceRef: "Carrier website, disputes page" },
-      others: [{ channel: "email", destination: "west@sample-line.example", scope: "limited", scopeNote: "West coast offices", verifiedAt: null, verifiedBy: null, sourceRef: null }],
+      routing: null,
+      chosen: { channel: "email", destination: "disputes@sample-line.example", scope: "all_invoices", scopeNote: null, chargeType: "both", office: null, verifiedAt: "2026-12-10T15:00:00Z", verifiedBy: "Ada", sourceRef: "Carrier website, disputes page" },
+      others: [{ channel: "email", destination: "west@sample-line.example", scope: "limited", scopeNote: "West coast offices", chargeType: "both", office: null, verifiedAt: null, verifiedBy: null, sourceRef: null }],
     },
     deadline: { state: "printed", text: "Within 30 days of the invoice date", page: 2, values: [] },
     originalTotal: "500.00",
@@ -194,6 +195,97 @@ describe("Dispute email preview", () => {
     expect(partial).toContain("No amount is requested. A finding concerns the whole invoice, so the email asks for a review and names no amount.");
   });
 
+  it("says why a contact for one charge type was chosen, and why a person must choose when routing is open (E7)", () => {
+    const base = version().contact;
+    const demurrage = { channel: "email", destination: "demurrage@msc.example", scope: "all_invoices", scopeNote: null, chargeType: "demurrage", office: null, verifiedAt: null, verifiedBy: null, sourceRef: null };
+    const detention = { ...demurrage, destination: "detention@msc.example", chargeType: "detention" };
+    const chosen = textOf(
+      render(
+        preview({
+          version: version({
+            contact: {
+              ...base,
+              recipientEmail: "demurrage@msc.example",
+              notes: [],
+              routing: { reason: "charge_type_match", chargeTypes: ["demurrage"], chargeTypesKnown: true },
+              chosen: demurrage,
+              others: [detention],
+            },
+          }),
+        }),
+      ),
+    );
+    expect(chosen).toContain("Why this recipient Every charge line on the invoice is demurrage, and this contact is for demurrage only. It comes before a contact for both.");
+    expect(chosen).toContain("Not used as the recipient. Email: detention@msc.example. Detention only.");
+
+    const office = { ...demurrage, destination: "ny@evergreen.example", chargeType: "both", office: "New York" };
+    const open = textOf(
+      render(
+        preview({
+          version: version({
+            contact: {
+              ...base,
+              channel: "unknown",
+              recipientEmail: null,
+              source: "none",
+              needsConfirmation: true,
+              notes: ["routing_office_unresolved"],
+              routing: { reason: "office_unresolved", chargeTypes: ["demurrage"], chargeTypesKnown: true },
+              chosen: null,
+              others: [office, { ...office, destination: "la@evergreen.example", office: "Los Angeles" }],
+            },
+          }),
+        }),
+      ),
+    );
+    expect(open).toContain("Recipient Not known");
+    expect(open).toContain("The reviewed invoice does not say which office handles it, so a person must confirm the recipient.");
+    expect(open).toContain("Email: ny@evergreen.example. Demurrage and detention · Office or desk: New York.");
+    expect(open).toContain("Email: la@evergreen.example. Demurrage and detention · Office or desk: Los Angeles.");
+    // The routing note is the same sentence as the reason, so it is shown once and never as a raw code.
+    expect(open.match(/a person must confirm the recipient/g)).toHaveLength(1);
+    expect(open).not.toContain("routing office unresolved");
+  });
+
+  it("never shows an email with no recipient as simply ready, and gives the invoice's own reason first (review round 1)", () => {
+    const why = "The invoice names more than one address. A person must confirm the recipient.";
+    expect(previewStatus(preview({ state: state({ recipient: { kind: "confirm", why, candidates: [] } }) }))).toEqual({
+      tone: "warn",
+      label: "Email ready · recipient to confirm",
+      note: `The email matches the invoice and its findings as they are now. ${why}`,
+      current: true,
+    });
+    expect(previewStatus(preview({ state: state({ recipient: { kind: "missing", why: "No dispute contact is on file for this carrier.", candidates: [] } }) })).label).toBe(
+      "Email ready · recipient missing",
+    );
+    expect(previewStatus(preview({ state: state() })).label).toBe("Draft ready");
+
+    // Limited contacts on file and several addresses on the invoice: the invoice's reason is shown, not the general rule.
+    const text = textOf(
+      render(
+        preview({
+          version: version({
+            contact: {
+              ...version().contact,
+              channel: "unknown",
+              recipientEmail: null,
+              source: "none",
+              invoiceContact: "ambiguous",
+              invoiceEmails: ["a@sample-line.example", "b@sample-line.example"],
+              needsConfirmation: true,
+              notes: ["invoice_contact_ambiguous"],
+              routing: { reason: "invoice_contact", chargeTypes: ["demurrage"], chargeTypesKnown: true },
+              chosen: null,
+            },
+          }),
+        }),
+      ),
+    );
+    expect(text).toContain("The invoice names more than one address. A person must confirm the recipient.");
+    expect(text).not.toContain("Why this recipient");
+    expect(text).not.toContain("The contacts on file did not decide the recipient.");
+  });
+
   it("shows an unknown recipient and deadline as unknown, with the uncertainty", () => {
     const text = textOf(
       render(
@@ -211,6 +303,7 @@ describe("Dispute email preview", () => {
               instructionsLink: null,
               needsConfirmation: true,
               notes: ["invoice_contact_ambiguous", "conflicting"],
+              routing: null,
               chosen: null,
               others: [],
             },
