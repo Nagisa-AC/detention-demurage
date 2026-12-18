@@ -823,6 +823,7 @@ describe("re-read and set aside", () => {
       attempts: found.attempts,
       leaseToken: token,
       storageKey: found.storage_key,
+      storageVersion: null,
       sha256: found.sha256,
       rereadOf: found.reread_of,
     };

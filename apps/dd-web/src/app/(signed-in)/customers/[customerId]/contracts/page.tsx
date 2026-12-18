@@ -8,6 +8,7 @@ import { readCustomerSettings } from "../../../../../settings";
 import { shellFrame } from "../../../../../shell-frame";
 import { StaffFrame } from "../../../../../staff-frame";
 import { ContractTermsView } from "../../contract-terms-view";
+import { ExpiredSample, expiredSample } from "../../../expired-sample";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -24,6 +25,7 @@ export default async function ContractTermsPage({
   const { contract, version } = await searchParams;
   const wanted = version !== undefined && /^\d{1,6}$/.test(version) ? Number(version) : null;
   const frame = await shellFrame();
+  if (await expiredSample({ customerId })) return <ExpiredSample session={session} frame={frame} />;
   const customer = (await readCustomerSettings()).find((item) => item.id === customerId);
   if (customer === undefined) notFound();
   const contracts = contractsOf((await withReviewDb((sql) => loadContractCatalog(sql, customer.id))) ?? []);

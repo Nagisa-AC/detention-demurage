@@ -1,3 +1,4 @@
+import { RequestStopped } from "dd-extract";
 import { NormalizeError, StitchFailure } from "./errors.js";
 import type { ClaimedExtract, ClaimedReport, ClaimedRun } from "./queue.js";
 import type { ProcessResult, StoredPage } from "./process.js";
@@ -6,7 +7,8 @@ type Stage = "download" | "process" | "finish";
 
 export async function runOnce(deps: {
   claim: () => Promise<ClaimedRun | null>;
-  download: (key: string) => Promise<Uint8Array>;
+  /** version is the S3 VersionId to read, or null for the current object. */
+  download: (key: string, version: string | null) => Promise<Uint8Array>;
   process: (
     pdf: Uint8Array,
     declaredHash: string,
@@ -15,6 +17,11 @@ export async function runOnce(deps: {
   ) => Promise<ProcessResult>;
   finish: (claimed: ClaimedExtract, result: ProcessResult & { permanent: boolean }) => Promise<void>;
   report: (claimed: ClaimedReport) => Promise<"finished" | "retry">;
+  /**
+   * False once the run's customer is an expired sample audit prospect (wall clock). Asked right before the
+   * download and again right before model processing. A regular customer is always live.
+   */
+  stillLive: (customerId: string) => Promise<boolean>;
   log: (line: string) => void;
 }): Promise<"idle" | "finished"> {
   const claimed = await deps.claim();
@@ -29,14 +36,30 @@ export async function runOnce(deps: {
     }
     return "finished";
   }
+  // A sample audit can pass day 30 between the claim and the download, or during the download. Expired work
+  // stops here: no download, no model call, no finish write and no retry (the claim query skips it from now on).
+  if (!(await deps.stillLive(claimed.customerId))) {
+    log("expired");
+    return "finished";
+  }
   let stage: Stage = "download";
   let result: ProcessResult;
   let terminal = false;
   try {
-    const pdf = await deps.download(claimed.storageKey);
+    const pdf = await deps.download(claimed.storageKey, claimed.storageVersion);
+    if (!(await deps.stillLive(claimed.customerId))) {
+      log("expired");
+      return "finished";
+    }
     stage = "process";
     result = await deps.process(pdf, claimed.sha256, log, claimed.customerId);
   } catch (error) {
+    // The model-request gate (stillLive, asked before every request) said no during processing: the same
+    // clean stop as above, with no finish write and no retry.
+    if (error instanceof RequestStopped) {
+      log("expired");
+      return "finished";
+    }
     terminal = error instanceof StitchFailure || error instanceof NormalizeError;
     result = failedResult(stage, error, log);
   }

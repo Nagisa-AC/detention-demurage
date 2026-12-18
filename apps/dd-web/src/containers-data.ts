@@ -1,5 +1,6 @@
 import { numberTrips, resolveHref, tripLabel } from "./trip-links-view";
 import type { ReviewSql } from "./review-data";
+import { NOT_EXPIRED_PROSPECT_SQL } from "./customer-label";
 
 /**
  * Container matching (I15), read from trips, the allocations in effect ("LiveChargeAllocation"),
@@ -92,6 +93,7 @@ export async function readContainers(sql: ReviewSql): Promise<ContainerRow[]> {
      JOIN "Shipment" s ON s.id = t.shipment_id AND s.customer_id = t.customer_id
      LEFT JOIN "LiveChargeAllocation" a ON a.trip_id = t.id AND a.customer_id = t.customer_id
      LEFT JOIN "ChargeLine" cl ON cl.id = a.charge_line_id AND cl.customer_id = a.customer_id AND cl.retired = false
+     WHERE ${NOT_EXPIRED_PROSPECT_SQL}
      GROUP BY t.id, t.customer_id, c.display_name, t.container, s.bl_number, t.created_at`,
   );
   // Numbered per customer and container, the same way the Resolve page numbers them.
@@ -113,6 +115,7 @@ export async function readContainers(sql: ReviewSql): Promise<ContainerRow[]> {
      FROM "ChargeLine" cl
      JOIN "Customer" c ON c.id = cl.customer_id
      WHERE cl.retired = false
+       AND ${NOT_EXPIRED_PROSPECT_SQL}
        AND invoice_is_approved(cl.customer_id, cl.invoice_id) IS TRUE
        AND NOT EXISTS (
          SELECT 1 FROM "LiveChargeAllocation" a
@@ -134,7 +137,7 @@ export async function readContainers(sql: ReviewSql): Promise<ContainerRow[]> {
      FROM "ChargeLineLinkLive" k
      JOIN "ChargeLine" cl ON cl.id = k.charge_line_id AND cl.customer_id = k.customer_id
      JOIN "Customer" c ON c.id = cl.customer_id
-     WHERE k.kind = 'no_trip'
+     WHERE k.kind = 'no_trip' AND ${NOT_EXPIRED_PROSPECT_SQL}
      GROUP BY cl.customer_id, c.display_name, cl.container`,
   );
   const rows: ContainerRow[] = [

@@ -12,6 +12,7 @@ import {
   SAMPLE_LIMITS_HINT,
   SAMPLE_REASSURANCE,
   SAMPLE_REFUSED,
+  SAMPLE_ONE_PER_COMPANY,
   SAMPLE_RETENTION,
   SAMPLE_STATEMENT,
   SAMPLE_TRAP_FIELD,
@@ -174,6 +175,7 @@ export function SampleForm({ links }: { links: SampleLinks }) {
         </p>
       )}
       <p className="sample-reassure">{SAMPLE_REASSURANCE}</p>
+      <p className="sample-note">{SAMPLE_ONE_PER_COMPANY}</p>
       <div className="sample-foot">
         <p className="sample-note">
           {SAMPLE_RETENTION} {SAMPLE_CLOCK}

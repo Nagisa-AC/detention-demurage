@@ -1,3 +1,4 @@
+import { CUSTOMER_LABEL_SQL, NOT_EXPIRED_PROSPECT_SQL } from "./customer-label";
 import { ELEMENT_KEYS, ELEMENTS, type ElementKey } from "dd-core";
 import {
   applyReviewCommand,
@@ -101,13 +102,13 @@ export async function readManualFile(sql: ReviewSql, documentId: string): Promis
     has_invoice: boolean;
     active: boolean;
   }>(
-    `SELECT d.customer_id, c.display_name, ${FILE_NAME} AS file_name, d.received_at,
+    `SELECT d.customer_id, ${CUSTOMER_LABEL_SQL}, ${FILE_NAME} AS file_name, d.received_at,
             (SELECT m.invoice_id FROM "ManualEntry" m WHERE m.document_id = d.id) AS manual_invoice,
             EXISTS (SELECT 1 FROM "Invoice" i WHERE i.document_id = d.id) AS has_invoice,
             EXISTS (SELECT 1 FROM "ProcessingRun" r WHERE r.document_id = d.id AND r.finished_at IS NULL) AS active
      FROM "Document" d
      JOIN "Customer" c ON c.id = d.customer_id
-     WHERE d.id = $1::uuid`,
+     WHERE d.id = $1::uuid AND ${NOT_EXPIRED_PROSPECT_SQL}`,
     [documentId],
   );
   const doc = found.rows[0];
@@ -301,7 +302,7 @@ export async function readManualInvoice(sql: ReviewSql, invoiceId: string): Prom
     aside_by: string | null;
     incomplete: boolean;
   }>(
-    `SELECT i.customer_id, c.display_name, i.document_id, ${FILE_NAME} AS file_name, i.page_count,
+    `SELECT i.customer_id, ${CUSTOMER_LABEL_SQL}, i.document_id, ${FILE_NAME} AS file_name, i.page_count,
             i.review_revision::text AS review_revision, m.started_by_name, m.started_at,
             i.invoice_number, i.billing_party, i.billed_party, i.currency, i.header_verification,
             invoice_replaced(i.id) AS replaced, invoice_is_approved(i.customer_id, i.id) AS approved,

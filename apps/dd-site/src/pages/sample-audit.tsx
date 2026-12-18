@@ -24,6 +24,7 @@ export default function SampleAudit() {
           Send demurrage and detention invoices<ComingSoon feature="sampleAudit" />
         </h2>
         <p className={s.ink2} style={{ marginTop: 8 }}>PDFs, any carrier. Fewer than five is fine. The 3 business days start when we have enough documents to review.</p>
+        <p className={s.sub} style={{ marginTop: 8 }}>One complimentary sample audit per company, covering up to 10 invoices. No commitment. We may decline repeat requests.</p>
         <div className={s.formFoot}>
           <p className={s.sub}>We delete sample audit files after about 30 days unless you become a customer.</p>
           {on ? (

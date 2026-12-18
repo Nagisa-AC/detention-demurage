@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { saveCustomerSettings, type SettingsProblem } from "../../../settings";
-import { carrierKindProblems, carrierNameProblems, isSettingsDraft, settingsYaml, type SettingsDraft } from "../../../settings-draft";
+import { carrierKindProblems, carrierMarkProblems, carrierNameProblems, isSettingsDraft, settingsYaml, type SettingsDraft } from "../../../settings-draft";
 import { requireSession } from "../../../session";
 
 export type SettingsFormState = { message: string; problems: SettingsProblem[] };
@@ -19,7 +19,7 @@ export async function saveSettings(_previous: SettingsFormState, formData: FormD
   if (!isSettingsDraft(draft)) {
     return { message: "", problems: [{ path: "document", message: "is not a valid form" }] };
   }
-  const rowProblems = [...carrierKindProblems(draft), ...carrierNameProblems(draft)];
+  const rowProblems = [...carrierKindProblems(draft), ...carrierNameProblems(draft), ...carrierMarkProblems(draft)];
   if (rowProblems.length > 0) return { message: "", problems: rowProblems };
   try {
     const result = await saveCustomerSettings({

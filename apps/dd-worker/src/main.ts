@@ -16,8 +16,10 @@ import { readModelPages } from "./model.js";
 import { inspectPdf, readPdfPages } from "./pdf-text.js";
 import { intakeNext, serveOnce, type UploadObjects } from "./portal-intake.js";
 import { processDocument, sha256Hex } from "./process.js";
+import { documentReader, versionedGet } from "./object-read.js";
+import { sampleIntakeNext, type SampleObjects } from "./sample-intake.js";
 import { acceptsRealDocuments } from "./real-documents.js";
-import { alternatingClaim, finishRun, loadRunDocument, requeueRun, REREAD_PAUSED, REREAD_RUN } from "./queue.js";
+import { alternatingClaim, finishRun, loadRunDocument, requeueRun, REREAD_PAUSED, REREAD_RUN, runCustomerLive } from "./queue.js";
 import { renderProbePage } from "./report/check.js";
 import { runReport } from "./report/run.js";
 import { assertDatabaseTls, DATABASE_PARAMETER, readWorkerSecrets } from "./ssm.js";
@@ -55,16 +57,19 @@ export async function main(): Promise<void> {
           limits: realPdfLimits(),
           log: (line) => console.info(line),
         }),
+      samples: () =>
+        sampleIntakeNext({
+          pool,
+          leaseSeconds: 300,
+          objects: sampleObjects(s3, bucket),
+          limits: realPdfLimits(),
+          log: (line) => console.info(line),
+        }),
       log: (line) => console.info(line),
       run: () =>
         runOnce({
           claim,
-          download: async (key) => {
-            const out = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
-            const bytes = await out.Body?.transformToByteArray();
-            if (bytes === undefined) throw new Error("The document object is empty.");
-            return bytes;
-          },
+          download: documentReader(s3, bucket),
           process: async (pdf, declaredHash, log, customerId) =>
             processDocument({
               pdf,
@@ -74,10 +79,12 @@ export async function main(): Promise<void> {
               limits: realPdfLimits(),
               inspect: inspectPdf,
               readPages: readPdfPages,
-              extract: (file, pages) => readModelPages(file, pages),
+              // Asked before every model request, SDK retries included: an expired sample sends nothing more.
+              extract: (file, pages) => readModelPages(file, pages, undefined, () => runCustomerLive(pool, customerId)),
               log,
             }),
           finish: (claimed, result) => finishRun(pool, claimed, result),
+          stillLive: (customerId) => runCustomerLive(pool, customerId),
           report: (claimed) =>
             runReport({
               pool,
@@ -117,6 +124,23 @@ function uploadObjects(s3: S3Client, bucket: string): UploadObjects {
       await s3.send(
         new PutObjectCommand({ Bucket: bucket, Key: key, Body: bytes, ContentType: "application/pdf", ServerSideEncryption: "AES256" }),
       );
+    },
+  };
+}
+
+/** Reads a sample audit file at exactly its kept version. Only a missing key or version reads as missing. */
+function sampleObjects(s3: S3Client, bucket: string): SampleObjects {
+  return {
+    async getVersion(key, version) {
+      try {
+        const out = await s3.send(versionedGet(bucket, key, version));
+        const bytes = await out.Body?.transformToByteArray();
+        return bytes ?? null;
+      } catch (error) {
+        const name = typeof error === "object" && error !== null && "name" in error ? String(error.name) : "";
+        if (name === "NoSuchKey" || name === "NoSuchVersion" || name === "NotFound") return null;
+        throw error;
+      }
     },
   };
 }
@@ -326,13 +350,9 @@ async function diagnose(runId: string): Promise<void> {
       },
       secrets: hidden,
       load: (id) => loadRunDocument(pool, id),
-      download: async (key) => {
-        const out = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
-        const bytes = await out.Body?.transformToByteArray();
-        if (bytes === undefined) throw new Error("The document object is empty.");
-        return bytes;
-      },
-      process: (pdf, declaredHash) =>
+      stillLive: (customerId) => runCustomerLive(pool, customerId),
+      download: documentReader(s3, bucket),
+      process: (pdf, declaredHash, beforeRequest) =>
         processDocument({
           pdf,
           declaredHash,
@@ -341,7 +361,7 @@ async function diagnose(runId: string): Promise<void> {
           limits: realPdfLimits(),
           inspect: inspectPdf,
           readPages: readPdfPages,
-          extract: (file, pages) => readModelPages(file, pages),
+          extract: (file, pages) => readModelPages(file, pages, undefined, beforeRequest),
         }),
       write: (line) => console.log(line),
     });

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -134,6 +134,18 @@ describe("review approval", () => {
       "charge_line_link_prepare",
       "charge_line_link_end",
       "charge_line_link_expire_trigger",
+      // Sample audits (E3a): trigger functions. They run as triggers; dd_app never calls them.
+      "prospect_write_guard",
+      "prospect_refused",
+      "prospect_finding_status_guard",
+      "sample_intake_guard",
+      // The stored summary of a decision's repeat warnings. Staff read its hash through staff_sample_matches_seen.
+      "sample_match_summary",
+      "dispute_needs_authorization",
+      "config_authorization_guard",
+      "prospect_publish_refused",
+      "prospect_report_run_refused",
+      "document_sample_guard",
     ];
     const functions = await owner.query<{
       name: string;
@@ -677,6 +689,104 @@ describe("review approval", () => {
       [invoiceId],
     );
     expect(approved.rows[0]).toEqual({ approved: true, approved_by: REVIEWER });
+  });
+
+  it("approves an invoice whose carrier is listed for checking only (audit_parties), and still refuses an unlisted one", async () => {
+    const world = await seedWorld("audit-party");
+    const invoiceId = await storeReady(app, world, extractionId(12), [1]);
+    const config = await owner.query<{ config_id: string }>(`SELECT config_id FROM "Customer" WHERE id = $1`, [world.customerId]);
+    // Check only exists only with no authorization on file, which only a customer that came from a sample audit
+    // may have. This one is such a customer, converted and still waiting for its signed authorization.
+    const submission = await owner.query<{ id: string }>(
+      `INSERT INTO "SampleSubmission" (token_hash, email, contact_name, company, ip_hash, status, statement_version, finalized_at)
+       VALUES ($1, 'dana@audit-party.com', 'Dana Reyes', 'Audit Party Test', $2, 'received', 'v1', now()) RETURNING id`,
+      [randomBytes(32), "a".repeat(64)],
+    );
+    await owner.query(`INSERT INTO "SampleProspect" (submission_id, customer_id) VALUES ($1, $2)`, [required(submission.rows[0]?.id), world.customerId]);
+    const signed = [
+      `id: ${required(config.rows[0]?.config_id)}`,
+      "name: Audit Party Test",
+      'fee_pct: "0.25"',
+      "billed_party_role: direct",
+      "nvocc: null",
+      "authorization:",
+      "  document: auth.pdf",
+      "  signed_on: 2027-01-10",
+      "  valid_until: 2028-01-10",
+      "  covers: [cobalt_line]",
+      "billing_parties:",
+      "  pursue: [cobalt_line]",
+      "  do_not_pursue: []",
+      "audit_parties: [sample_line]",
+      "billing_party_kinds:",
+      "  sample_line: ocean_carrier",
+      "lookback_from: 2022-06-16",
+      "retention_days_after_close: 730",
+      "",
+    ].join("\n");
+    // Beside a signed authorization, a check-only carrier is refused: it would reach drafts and the portal as disputable.
+    expect(await insertSettingsVersion(sqlOf(app), { customerId: world.customerId, yaml: signed, actor: "Ada" })).toEqual({
+      ok: false,
+      problems: [{ path: "audit_parties", message: "check only needs authorization to be null; mark each carrier pursue or do not pursue" }],
+    });
+    const yaml = [
+      `id: ${required(config.rows[0]?.config_id)}`,
+      "name: Audit Party Test",
+      'fee_pct: "0.25"',
+      "billed_party_role: direct",
+      "nvocc: null",
+      "authorization: null",
+      "billing_parties:",
+      "  pursue: []",
+      "  do_not_pursue: []",
+      "audit_parties: [sample_line]",
+      "billing_party_kinds:",
+      "  sample_line: ocean_carrier",
+      "lookback_from: 2022-06-16",
+      "retention_days_after_close: 730",
+      "",
+    ].join("\n");
+    const settings = await insertSettingsVersion(sqlOf(app), { customerId: world.customerId, yaml, actor: "Ada" });
+    if (!settings.ok) throw new Error(JSON.stringify(settings.problems));
+    // The check-only carrier gets a Biller like any listed carrier, so staff can choose it.
+    const biller = await owner.query(`SELECT 1 FROM "Biller" WHERE customer_id = $1 AND party_id = 'sample_line'`, [world.customerId]);
+    expect(biller.rowCount).toBe(1);
+    expect(
+      await recordBillingParty(sqlOf(app), {
+        invoiceId,
+        expectedRevision: Number(await revision(invoiceId)),
+        partyId: "sample_line",
+        actor: "Ada",
+        reviewerSub: REVIEWER,
+        at: new Date().toISOString(),
+        backfill: false,
+      }),
+    ).toEqual({ ok: true });
+    await app.query(`SELECT acknowledge_invoice_page($1::uuid, $2::uuid, $3, 1)`, [world.customerId, invoiceId, REVIEWER]);
+    const approve = async (party: string) =>
+      app.query(`SELECT approve_invoice($1::uuid, $2::uuid, $3, 'Ada', $4::bigint, $5, $6::integer)`, [
+        world.customerId,
+        invoiceId,
+        REVIEWER,
+        await revision(invoiceId),
+        party,
+        settings.version,
+      ]);
+    await expect(approve("harbor_line")).rejects.toThrow("That billing party is not in the current settings.");
+    await approve("sample_line");
+    const approved = await owner.query<{ approved: boolean }>(
+      `SELECT invoice_is_approved(customer_id, id) AS approved FROM "Invoice" WHERE id = $1`,
+      [invoiceId],
+    );
+    expect(approved.rows[0]?.approved).toBe(true);
+    // Checking is not disputing: the send gate still needs the carrier in billing_parties.pursue.
+    const pursue = await owner.query<{ listed: boolean; pursued: boolean }>(
+      `SELECT config_lists_party(config, 'sample_line') AS listed,
+              COALESCE(config->'billing_parties'->'pursue', '[]'::jsonb) ? 'sample_line' AS pursued
+       FROM "CustomerConfigVersion" WHERE customer_id = $1 AND version = $2`,
+      [world.customerId, settings.version],
+    );
+    expect(pursue.rows[0]).toEqual({ listed: true, pursued: false });
   });
 
   it("review time never makes an invoice ready, changes its revision, or blocks approval", async () => {

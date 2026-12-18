@@ -95,16 +95,31 @@ export const customerConfigSchema = z
     /** Deprecated. Saved configs still parse it. Rules read billing_party_kinds instead. Scheduled for removal. */
     billed_party_role: z.enum(["direct", "nvocc_passthrough"], "must be direct or nvocc_passthrough"),
     nvocc: z.string().min(1, "must be a non-empty string").nullable(),
-    authorization: z.strictObject({
-      document: z.string().min(1, "must be a non-empty string"),
-      signed_on: isoDateSchema,
-      valid_until: isoDateSchema,
-      covers: z.array(partyIdSchema),
-    }),
+    /**
+     * The signed authorization to dispute for this customer. Null means none is on file: a sample audit
+     * prospect, or a customer converted from one that has not signed yet. The database allows null only for
+     * those. With no authorization, pursue and do_not_pursue stay empty, so nothing can be disputed.
+     */
+    authorization: z
+      .strictObject({
+        document: z.string().min(1, "must be a non-empty string"),
+        signed_on: isoDateSchema,
+        valid_until: isoDateSchema,
+        covers: z.array(partyIdSchema),
+      })
+      .nullable(),
     billing_parties: z.strictObject({
       pursue: z.array(partyIdSchema),
       do_not_pursue: z.array(partyIdSchema),
     }),
+    /**
+     * Carriers set up so the rules can check their invoices, with no permission to dispute them.
+     * Only a config with authorization: null may list any (a sample audit prospect, or a customer converted
+     * from one that has not signed yet). Once an authorization is on file every carrier sits under it, in
+     * pursue or do_not_pursue, so nothing downstream treats a check-only carrier as disputable.
+     * Optional: a config saved before this field still loads.
+     */
+    audit_parties: z.array(partyIdSchema).exactOptional(),
     /**
      * Kind of each billing party. A party already listed in the config, with no
      * kind stored, is an ocean carrier, so a config saved before this field still loads.
@@ -125,7 +140,24 @@ export const customerConfigSchema = z
   .superRefine((config, ctx) => {
     const pursue = config.billing_parties.pursue;
     const refused = config.billing_parties.do_not_pursue;
-    const covers = new Set(config.authorization.covers);
+    const covers = new Set(config.authorization?.covers ?? []);
+    const audited = config.audit_parties ?? [];
+    const listed = new Set([...covers, ...audited]);
+    // Kinds, names and contract terms may name any listed party. The message names audit_parties only
+    // when the config uses it, so a config without it reads exactly as before.
+    const notListed = (id: string) =>
+      audited.length === 0 ? `${id} is not in authorization.covers` : `${id} is not in authorization.covers or audit_parties`;
+
+    for (const id of repeated(audited)) {
+      ctx.addIssue({ code: "custom", path: ["audit_parties"], message: `${id} is repeated` });
+    }
+    if (audited.length > 0 && config.authorization !== null) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["audit_parties"],
+        message: "check only needs authorization to be null; mark each carrier pursue or do not pursue",
+      });
+    }
 
     for (const id of repeated(pursue)) {
       ctx.addIssue({
@@ -182,7 +214,7 @@ export const customerConfigSchema = z
       });
     }
 
-    if (config.authorization.valid_until < config.authorization.signed_on) {
+    if (config.authorization !== null && config.authorization.valid_until < config.authorization.signed_on) {
       ctx.addIssue({
         code: "custom",
         path: ["authorization", "valid_until"],
@@ -200,31 +232,31 @@ export const customerConfigSchema = z
     }
     const kinds = config.billing_party_kinds ?? {};
     for (const id of Object.keys(kinds)) {
-      if (!covers.has(id)) {
+      if (!listed.has(id)) {
         ctx.addIssue({
           code: "custom",
           path: ["billing_party_kinds", id],
-          message: `${id} is not in authorization.covers`,
+          message: notListed(id),
         });
       }
     }
 
     for (const id of Object.keys(config.party_names ?? {})) {
-      if (!covers.has(id)) {
+      if (!listed.has(id)) {
         ctx.addIssue({
           code: "custom",
           path: ["party_names", id],
-          message: `${id} is not in authorization.covers`,
+          message: notListed(id),
         });
       }
     }
 
     terms.forEach((term, index) => {
-      if (!covers.has(term.billing_party)) {
+      if (!listed.has(term.billing_party)) {
         ctx.addIssue({
           code: "custom",
           path: ["contract_terms", index, "billing_party"],
-          message: `${term.billing_party} is not in authorization.covers`,
+          message: notListed(term.billing_party),
         });
       }
     });
@@ -245,9 +277,10 @@ export const UNCONFIGURED_BILLING_PARTY = "Billing party not set up for this cus
 export function billingPartyListed(config: CustomerConfig, partyId: string): boolean {
   if (partyId === "") return false;
   return (
-    config.authorization.covers.includes(partyId) ||
+    (config.authorization?.covers.includes(partyId) ?? false) ||
     config.billing_parties.pursue.includes(partyId) ||
-    config.billing_parties.do_not_pursue.includes(partyId)
+    config.billing_parties.do_not_pursue.includes(partyId) ||
+    (config.audit_parties?.includes(partyId) ?? false)
   );
 }
 
@@ -269,9 +302,10 @@ export function partyName(config: CustomerConfig, partyId: string): string | nul
 /** One row per party that has a stored kind. A listed party with no kind is left out. */
 export function listedBillingParties(config: CustomerConfig): { id: string; kind: BillerKind }[] {
   const ids = [
-    ...config.authorization.covers,
+    ...(config.authorization?.covers ?? []),
     ...config.billing_parties.pursue,
     ...config.billing_parties.do_not_pursue,
+    ...(config.audit_parties ?? []),
   ];
   const parties: { id: string; kind: BillerKind }[] = [];
   for (const id of [...new Set(ids)].sort()) {

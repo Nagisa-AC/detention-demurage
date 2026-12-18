@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { PageExtraction } from "dd-core";
 import { readAnthropicPage, type ModelResponse } from "./anthropic.js";
-import { TempDirError, tempDirError } from "./errors.js";
+import { RequestStopped, TempDirError, tempDirError, type RequestGate } from "./errors.js";
 import { addUsage, emptyUsage, priceUsage, type Usage } from "./cost.js";
 import { mapModelText } from "./map.js";
 import { splitPdf } from "./pdf.js";
@@ -56,6 +56,11 @@ export type ExtractOptions = {
   fake?: PageReader;
   /** When set, only these 1-based pages are sent to the model. */
   onlyPages?: readonly number[];
+  /**
+   * Asked right before every model request: each page, each retry, and (for Anthropic) each SDK retry.
+   * False stops the read with RequestStopped and nothing more is sent. Absent, every request goes ahead.
+   */
+  beforeRequest?: RequestGate;
 };
 
 /**
@@ -78,7 +83,7 @@ export async function extract(options: ExtractOptions): Promise<ExtractResult> {
     if (allowed !== null && !allowed.has(pageNumber)) continue;
     const pdf = pages[index];
     if (pdf === undefined) continue;
-    result.push(await readPage(read, { pdf, pageNumber, model, effort, outDir: options.outDir }));
+    result.push(await readPage(read, { pdf, pageNumber, model, effort, outDir: options.outDir }, options.beforeRequest));
   }
   writeText(
     path.join(options.outDir, "usage.json"),
@@ -95,15 +100,17 @@ function reader(options: ExtractOptions): PageReader {
   if (options.provider !== "anthropic") throw new Error("provider must be anthropic or fake.");
   const apiKey = process.env["ANTHROPIC_API_KEY"];
   if (apiKey === undefined || apiKey === "") throw new Error("ANTHROPIC_API_KEY is not set.");
+  const gate = options.beforeRequest;
   return async (input) => {
     const request = buildAnthropicRequest(input);
-    return readAnthropicPage(request, apiKey);
+    return gate === undefined ? readAnthropicPage(request, apiKey) : readAnthropicPage(request, apiKey, { beforeRequest: gate });
   };
 }
 
 async function readPage(
   read: PageReader,
   input: { pdf: Uint8Array; pageNumber: number; model: string; effort: Effort; outDir: string },
+  gate: RequestGate | undefined,
 ): Promise<ExtractedPage> {
   let usage = emptyUsage();
   let latency = 0;
@@ -113,6 +120,8 @@ async function readPage(
   let reason = "The page did not match the schema.";
 
   for (let attempt = 1; attempt <= 2; attempt += 1) {
+    // Before every attempt, the first and the retry. A stop is not a page failure: it ends the whole read.
+    if (gate !== undefined && !(await gate())) throw new RequestStopped();
     const started = performance.now();
     let response: ModelResponse;
     try {
@@ -124,6 +133,7 @@ async function readPage(
         retry: attempt === 1 ? null : { previous: attempts[attempts.length - 1] ?? "", errors },
       });
     } catch (error) {
+      if (error instanceof RequestStopped) throw error;
       latency += elapsed(started);
       reason = transportReason(error);
       break;

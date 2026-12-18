@@ -7,9 +7,9 @@ import { ELEMENT_KEYS, fixtureTruthSchema, invoiceExtractionSchema, type Fixture
 import { PDFDocument } from "pdf-lib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { priceUsage, type Usage } from "./cost.js";
-import { PageLimitError, TempDirError } from "./errors.js";
+import { PageLimitError, RequestStopped, TempDirError } from "./errors.js";
 import { extract, type PageReader } from "./extract.js";
-import type { ModelResponse } from "./anthropic.js";
+import { readAnthropicPage, type ModelResponse } from "./anthropic.js";
 import { buildAnthropicRequest } from "./request.js";
 import { providerSchema } from "./provider-schema.js";
 
@@ -155,6 +155,171 @@ describe("extract", () => {
         fs.rmSync(dir, { recursive: true, force: true });
       }
     }
+  });
+
+  describe("a gate asked before every model request", () => {
+    it("stops between two page requests: the second page is never sent", async () => {
+      const pdf = await blankPdf(2);
+      let live = true;
+      const sent: number[] = [];
+      const gateCalls: boolean[] = [];
+      const dir = tempDir();
+      try {
+        const run = extract({
+          pdf,
+          outDir: dir,
+          provider: "fake",
+          fake: (input) => {
+            sent.push(input.pageNumber);
+            live = false; // day 30 passes while page 1 is being read
+            return reply(validPage());
+          },
+          beforeRequest: async () => {
+            gateCalls.push(live);
+            return live;
+          },
+        });
+        await expect(run).rejects.toBeInstanceOf(RequestStopped);
+        expect(sent).toEqual([1]);
+        expect(gateCalls).toEqual([true, false]);
+        // No usage summary is written for a stopped read.
+        expect(fs.existsSync(path.join(dir, "usage.json"))).toBe(false);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("stops before a model retry: the retry is never sent", async () => {
+      const pdf = await blankPdf();
+      let live = true;
+      let calls = 0;
+      const dir = tempDir();
+      try {
+        const run = extract({
+          pdf,
+          outDir: dir,
+          provider: "fake",
+          fake: () => {
+            calls += 1;
+            live = false;
+            return reply("{"); // a schema failure that would be retried
+          },
+          beforeRequest: async () => live,
+        });
+        await expect(run).rejects.toBeInstanceOf(RequestStopped);
+        expect(calls).toBe(1);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("a gate that always says yes changes nothing", async () => {
+      const pdf = await blankPdf(2);
+      let gate = 0;
+      const dir = tempDir();
+      try {
+        const result = await extract({
+          pdf,
+          outDir: dir,
+          provider: "fake",
+          fake: () => reply(validPage()),
+          beforeRequest: async () => {
+            gate += 1;
+            return true;
+          },
+        });
+        expect(result.pages.map((page) => page.status)).toEqual(["ok", "ok"]);
+        expect(gate).toBe(2);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe("readAnthropicPage and the SDK's own retries", () => {
+    const request = buildAnthropicRequest({ pageNumber: 1, pdf: new Uint8Array([37, 80, 68, 70]), model: "claude-sonnet-5-5", effort: "medium", retry: null });
+    const overloaded = () =>
+      new Response(JSON.stringify({ type: "error", error: { type: "overloaded_error", message: "Overloaded" } }), {
+        status: 529,
+        headers: { "content-type": "application/json", "retry-after-ms": "0" },
+      });
+    const ok = () =>
+      new Response(
+        JSON.stringify({
+          id: "msg_1",
+          type: "message",
+          role: "assistant",
+          model: "claude-sonnet-5-5",
+          content: [{ type: "text", text: "{}" }],
+          stop_reason: "end_turn",
+          stop_sequence: null,
+          usage: { input_tokens: 1, output_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, cache_creation: null, inference_geo: "us" },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+
+    it("without a gate the SDK still retries an overloaded response as before", async () => {
+      let sent = 0;
+      const response = await readAnthropicPage(request, "test-key", {
+        fetch: async () => {
+          sent += 1;
+          return sent === 1 ? overloaded() : ok();
+        },
+      });
+      expect(sent).toBe(2);
+      expect(response.inferenceGeo).toBe("us");
+    });
+
+    it("a gate that says no before the SDK's automatic retry sends nothing more", async () => {
+      let sent = 0;
+      const gate: boolean[] = [];
+      const run = readAnthropicPage(request, "test-key", {
+        beforeRequest: async () => {
+          const live = gate.length === 0; // day 30 passes after the first request
+          gate.push(live);
+          return live;
+        },
+        fetch: async () => {
+          sent += 1;
+          return overloaded();
+        },
+      });
+      await expect(run).rejects.toBeInstanceOf(RequestStopped);
+      expect(sent).toBe(1);
+      expect(gate).toEqual([true, false]);
+    });
+
+    it("a gate that says yes keeps the SDK's retries", async () => {
+      let sent = 0;
+      let gate = 0;
+      const response = await readAnthropicPage(request, "test-key", {
+        beforeRequest: async () => {
+          gate += 1;
+          return true;
+        },
+        fetch: async () => {
+          sent += 1;
+          return sent === 1 ? overloaded() : ok();
+        },
+      });
+      expect(response.stopReason).toBe("end_turn");
+      expect(sent).toBe(2);
+      expect(gate).toBe(2);
+    });
+
+    it("a gate that says no first sends no request at all", async () => {
+      let sent = 0;
+      await expect(
+        readAnthropicPage(request, "test-key", {
+          beforeRequest: async () => false,
+          fetch: async () => {
+            sent += 1;
+            return ok();
+          },
+        }),
+      ).rejects.toBeInstanceOf(RequestStopped);
+      expect(sent).toBe(0);
+    });
   });
 
   it("retries a page once and then keeps the failure", async () => {
@@ -431,9 +596,9 @@ function fragments(line: FixtureTruth["charge_lines"][number], full: boolean) {
   };
 }
 
-async function blankPdf(): Promise<Uint8Array> {
+async function blankPdf(pages = 1): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
-  doc.addPage();
+  for (let page = 0; page < pages; page += 1) doc.addPage();
   return doc.save();
 }
 

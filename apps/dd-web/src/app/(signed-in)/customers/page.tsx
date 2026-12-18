@@ -1,7 +1,7 @@
 import { readRecovered } from "../../../finding-status";
 import { withReviewDb } from "../../../review-data";
 import { readLatestChecks } from "../../../rules-run";
-import { feePercent, readCustomerSettings } from "../../../settings";
+import { feePercent, listedCustomers, readCustomerSettings } from "../../../settings";
 import { listInvoices } from "../../../screen-data";
 import { requireSession } from "../../../session";
 import { shellFrame } from "../../../shell-frame";
@@ -18,7 +18,7 @@ export default async function CustomersPage() {
   const checks = await readLatestChecks();
   const invoices = (await listInvoices()) ?? [];
   const recovered = await withReviewDb((sql) => readRecovered(sql));
-  const rows: CustomerListRow[] = settings.map((customer) => {
+  const rows: CustomerListRow[] = listedCustomers(settings).map((customer) => {
     const current = customer.versions[0];
     const owned = invoices.filter((invoice) => invoice.customerId === customer.id);
     return {
@@ -27,7 +27,7 @@ export default async function CustomersPage() {
       configId: customer.configId,
       version: current?.version ?? null,
       fee: current?.config === null || current?.config === undefined ? null : feePercent(current.config.fee_pct),
-      validUntil: current?.config?.authorization.valid_until ?? null,
+      validUntil: current?.config?.authorization?.valid_until ?? null,
       unreadable: current !== undefined && current.config === null,
       invoiceCount: owned.length,
       approvedCount: owned.filter((invoice) => invoice.approved).length,

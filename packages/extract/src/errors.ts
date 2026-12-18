@@ -8,6 +8,20 @@ export class PageLimitError extends Error {
   }
 }
 
+/**
+ * The caller's gate said no to the next model request (for example, a sample audit passed day 30).
+ * Nothing more is sent: not the next page, not a retry, not an SDK retry. A request already sent is not recalled.
+ */
+export class RequestStopped extends Error {
+  constructor() {
+    super("The next model request was stopped.");
+    this.name = "RequestStopped";
+  }
+}
+
+/** Asked right before every model request. False stops the read with RequestStopped. */
+export type RequestGate = () => Promise<boolean>;
+
 export class TempDirError extends Error {
   readonly code?: string;
   constructor(code?: string) {

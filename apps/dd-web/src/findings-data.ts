@@ -257,7 +257,8 @@ export async function loadFindingDetail(sql: ReviewSql, customerId: string, find
      JOIN "Customer" c ON c.id = f.customer_id
      JOIN "Document" d ON d.id = i.document_id
      JOIN "ProcessingRun" r ON r.id = f.processing_run_id
-     WHERE f.id = $1 AND f.customer_id = $2`,
+     WHERE f.id = $1 AND f.customer_id = $2
+       AND sample_prospect_state(f.customer_id) IS DISTINCT FROM 'expired'`,
     [findingId, customerId],
   );
   const row = found.rows[0];
@@ -635,9 +636,10 @@ function approvedCarrier(partyId: string | null, config: CustomerConfig | null):
 
 function listedPartyIds(config: CustomerConfig): Set<string> {
   const ids = new Set<string>();
-  for (const id of config.authorization.covers) ids.add(id);
+  for (const id of config.authorization?.covers ?? []) ids.add(id);
   for (const id of config.billing_parties.pursue) ids.add(id);
   for (const id of config.billing_parties.do_not_pursue) ids.add(id);
+  for (const id of config.audit_parties ?? []) ids.add(id);
   return ids;
 }
 

@@ -4,6 +4,7 @@ import { readBillingChoice, readInvoice, withReviewDb } from "../../../../../rev
 import { requireSession } from "../../../../../session";
 import { shellFrame } from "../../../../../shell-frame";
 import { StaffFrame } from "../../staff-frame";
+import { ExpiredSample, expiredSample } from "../../../expired-sample";
 import { Notice } from "ui";
 import { ManualEntryForm, ManualStart, type CarrierChoice, type StartSource } from "../manual-entry-view";
 
@@ -29,6 +30,7 @@ export default async function ManualEntryPage({
   const session = await requireSession({ path: "/review/manual" });
   const frame = await shellFrame();
   const { documentId } = await params;
+  if (await expiredSample({ documentId })) return <ExpiredSample session={session} frame={frame} />;
   // The page to open on, after the header form moves to the entry form. Anything else opens page 1.
   const asked = (await searchParams).page;
   const initialPage = typeof asked === "string" && /^[1-9][0-9]{0,3}$/.test(asked) ? Number(asked) : 1;

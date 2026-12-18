@@ -637,7 +637,7 @@ function truthOf(id: FixtureId): FixtureTruth {
 function harbor(): CustomerConfig {
   const config = parseCustomerConfig(fs.readFileSync(path.join(repoRoot, "fixtures/config/harbor_home.yaml"), "utf8"), "harbor_home.yaml");
   const ids = [
-    ...config.authorization.covers,
+    ...(config.authorization?.covers ?? []),
     ...config.billing_parties.pursue,
     ...config.billing_parties.do_not_pursue,
   ];

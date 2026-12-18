@@ -73,8 +73,10 @@ describe("extract queue", () => {
     if (runId === undefined) throw new Error("missing run");
     expect(await loadRunDocument(pool, runId)).toEqual({
       storageKey: `documents/${customerId}/${hash}.pdf`,
+      storageVersion: null,
       sha256: hash,
       customerId,
+      expired: false,
     });
     expect(await loadRunDocument(pool, "00000000-0000-4000-8000-000000000000")).toBeNull();
 
@@ -391,6 +393,7 @@ describe("saved read", () => {
       },
       finish: (run, result) => finishRun(pool, run, result),
       report: async () => "finished",
+      stillLive: async () => true,
       log: (entry) => logs.push(entry),
     });
     expect(calls).toBe(1);
@@ -423,6 +426,7 @@ describe("saved read", () => {
       process: (file, declaredHash) => readFixture(file, declaredHash, [clean, skipped], [textOf(clean), "middle page", "tail page"]),
       finish: (run, result) => finishRun(pool, run, result),
       report: async () => "finished",
+      stillLive: async () => true,
       log: (entry) => stitchLogs.push(entry),
     });
     expect(stitchLogs).toEqual([`run ${stitchClaim.id} finished`]);

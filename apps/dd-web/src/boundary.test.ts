@@ -55,6 +55,8 @@ describe("dd-web boundary", () => {
       "(signed-in)/review/[invoiceId]/page.tsx",
       "(signed-in)/review/manual/[documentId]/page.tsx",
       "(signed-in)/review/page.tsx",
+      "(signed-in)/samples/[submissionId]/page.tsx",
+      "(signed-in)/samples/page.tsx",
     ]);
     for (const file of pages) expect(fs.readFileSync(file, "utf8")).toContain("requireSession(");
 
@@ -100,6 +102,7 @@ describe("dd-web boundary", () => {
       "(signed-in)/firm/save-firm.ts",
       "(signed-in)/review/actions.ts",
       "(signed-in)/review/manual/actions.ts",
+      "(signed-in)/samples/sample-actions.ts",
       "(signed-in)/sign-out.ts",
     ]);
     for (const file of actions) expect(fs.readFileSync(file, "utf8")).toContain("requireSession(");

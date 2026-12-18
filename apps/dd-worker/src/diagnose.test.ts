@@ -1,3 +1,4 @@
+import { RequestStopped } from "dd-extract";
 import { describe, expect, it } from "vitest";
 import { diagnoseRun } from "./diagnose.js";
 import { ModelOutputError } from "./errors.js";
@@ -6,6 +7,85 @@ import { sha256Hex, type ProcessResult } from "./process.js";
 const runId = "1d40be78-2a12-46e9-8848-ec420a49e446";
 
 describe("diagnoseRun", () => {
+  const EXPIRED = "This sample audit has expired. Its files are no longer read.";
+  const doc = (pdf: Uint8Array) => ({ storageKey: "samples/kept/s/f/1.pdf", storageVersion: "v1", sha256: sha256Hex(pdf), customerId: "prospect" });
+
+  it("does not download when day 30 passed after the run was loaded", async () => {
+    const pdf = new Uint8Array([1, 2, 3]);
+    const calls: string[] = [];
+    const lines: string[] = [];
+    const code = await diagnoseRun({
+      runId,
+      allow: new Set([sha256Hex(pdf)]),
+      load: async () => ({ ...doc(pdf), expired: false }),
+      stillLive: async (customerId) => {
+        calls.push(`live ${customerId}`);
+        return false;
+      },
+      download: async () => {
+        calls.push("download");
+        return pdf;
+      },
+      process: () => Promise.reject(new Error("should not process")),
+      write: (line) => lines.push(line),
+    });
+    expect(code).toBe(1);
+    expect(calls).toEqual(["live prospect"]);
+    expect(lines).toEqual([EXPIRED]);
+  });
+
+  it("does not process when day 30 passes during the download", async () => {
+    const pdf = new Uint8Array([1, 2, 3]);
+    let alive = true;
+    const calls: string[] = [];
+    const lines: string[] = [];
+    const code = await diagnoseRun({
+      runId,
+      allow: new Set([sha256Hex(pdf)]),
+      load: async () => doc(pdf),
+      stillLive: async () => alive,
+      download: async () => {
+        calls.push("download");
+        alive = false;
+        return pdf;
+      },
+      process: async () => {
+        calls.push("process");
+        throw new Error("should not process");
+      },
+      write: (line) => lines.push(line),
+    });
+    expect(code).toBe(1);
+    expect(calls).toEqual(["download"]);
+    expect(lines).toEqual([EXPIRED]);
+  });
+
+  it("hands processing the same gate, and a stop during processing reads as expired", async () => {
+    const pdf = new Uint8Array([1, 2, 3]);
+    let alive = true;
+    const lines: string[] = [];
+    let asked = 0;
+    const code = await diagnoseRun({
+      runId,
+      allow: new Set([sha256Hex(pdf)]),
+      load: async () => doc(pdf),
+      stillLive: async () => {
+        asked += 1;
+        return alive;
+      },
+      download: async () => pdf,
+      process: async (_pdf, _hash, beforeRequest) => {
+        alive = false;
+        if (!(await beforeRequest())) throw new RequestStopped();
+        throw new Error("should have stopped");
+      },
+      write: (line) => lines.push(line),
+    });
+    expect(code).toBe(1);
+    expect(asked).toBe(3);
+    expect(lines).toEqual([EXPIRED]);
+  });
+
   it("refuses a hash outside the synthetic allowlist before download", async () => {
     const lines: string[] = [];
     let downloaded = false;
@@ -13,6 +93,7 @@ describe("diagnoseRun", () => {
       runId,
       allow: new Set(),
       load: async () => ({ storageKey: "documents/cust/secret-file.pdf", sha256: "ab".repeat(32) }),
+      stillLive: async () => true,
       download: async () => {
         downloaded = true;
         return new Uint8Array();
@@ -36,6 +117,7 @@ describe("diagnoseRun", () => {
       allow: new Set(),
       acceptsReal: async () => true,
       load: async () => ({ storageKey: "documents/cust/file.pdf", sha256: sha256Hex(pdf), customerId: "cust" }),
+      stillLive: async () => true,
       download: async () => {
         downloaded = true;
         return pdf;
@@ -56,6 +138,7 @@ describe("diagnoseRun", () => {
       runId,
       allow: new Set([sha256Hex(pdf)]),
       load: async () => ({ storageKey: "documents/cust/file.pdf", sha256: sha256Hex(pdf) }),
+      stillLive: async () => true,
       download: async () => new Uint8Array([9]),
       process: async () => {
         processed = true;
@@ -77,6 +160,7 @@ describe("diagnoseRun", () => {
       allow: new Set([sha256Hex(pdf)]),
       secrets: [secret, "postgres://dd_app:secret@db/neondb"],
       load: async () => ({ storageKey: "documents/cust/file.pdf", sha256: sha256Hex(pdf) }),
+      stillLive: async () => true,
       download: async () => pdf,
       process: () => Promise.reject(new ModelOutputError()),
       write: (line) => lines.push(line),
@@ -99,6 +183,7 @@ describe("diagnoseRun", () => {
       allow: new Set([sha256Hex(pdf)]),
       secrets: [secret],
       load: async () => ({ storageKey: "k", sha256: sha256Hex(pdf) }),
+      stillLive: async () => true,
       download: async () => pdf,
       process: () => Promise.reject(failure),
       write: (line) => lines.push(line),
@@ -116,6 +201,7 @@ describe("diagnoseRun", () => {
       runId,
       allow: new Set([sha256Hex(pdf)]),
       load: async () => ({ storageKey: "k", sha256: sha256Hex(pdf) }),
+      stillLive: async () => true,
       download: async () => pdf,
       process: async () => okResult(),
       write: (line) => lines.push(line),
@@ -134,6 +220,7 @@ describe("diagnoseRun", () => {
         loaded = true;
         return null;
       },
+      stillLive: async () => true,
       download: async () => new Uint8Array(),
       process: async () => okResult(),
       write: (line) => lines.push(line),

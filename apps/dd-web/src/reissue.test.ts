@@ -80,7 +80,7 @@ describe("reissue links", () => {
       "ChargeLine", "ElementValue", "Invoice",
       "ContractTerm", "ContractVersion", "Contract", "Biller", "Document",
       "CaseLine", "Case", "Submission", "LedgerEntry", "FeeInvoice", "AuditEvent", "PortalUpload", "PortalUser",
-      "SampleFile", "SampleSubmission", "CustomerConfigVersion", "FirmProfileVersion", "Customer"`);
+      "SampleIntake", "SampleDecision", "SampleProspect", "SampleFile", "SampleSubmission", "CustomerConfigVersion", "FirmProfileVersion", "Customer"`);
   });
 
   it("lets dd_app lock Customer at read committed", async () => {
@@ -1103,7 +1103,7 @@ async function fixtureInvoice(world: World, id: FixtureId): Promise<{ invoiceId:
 async function seedSettings(customerId: string): Promise<void> {
   const config = parseCustomerConfig(fs.readFileSync(path.join(repoRoot, "fixtures/config/harbor_home.yaml"), "utf8"), "harbor_home.yaml");
   const kinds = { ...(config.billing_party_kinds ?? {}) };
-  for (const id of [...config.authorization.covers, ...config.billing_parties.pursue, ...config.billing_parties.do_not_pursue]) {
+  for (const id of [...(config.authorization?.covers ?? []), ...config.billing_parties.pursue, ...config.billing_parties.do_not_pursue]) {
     if (kinds[id] === undefined) kinds[id] = "ocean_carrier";
   }
   config.billing_party_kinds = kinds;

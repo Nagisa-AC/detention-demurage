@@ -1,0 +1,45 @@
+/* Sample audits (E3a) in the INTERNAL theme. Every color is a --tm-* variable from packages/ui/src/tokens.ts. */
+
+.lead { margin: 0 0 16px; color: var(--tm-mute); font-size: 13.5px; line-height: 1.55; }
+.filters { margin: 0 0 16px; }
+.sub { display: block; color: var(--tm-dim-readable); font-size: 12.5px; }
+.grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 380px);
+  gap: 24px;
+  align-items: start;
+}
+.stack { display: flex; flex-direction: column; gap: 24px; min-width: 0; }
+.facts { margin: 0; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 16px; font-size: 13.5px; }
+.facts dt { color: var(--tm-mute); }
+.facts dd { margin: 0; color: var(--tm-ink); overflow-wrap: anywhere; }
+.list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 10px; font-size: 13.5px; }
+.list li { color: var(--tm-ink); line-height: 1.5; overflow-wrap: anywhere; }
+.note { margin: 0; color: var(--tm-mute); font-size: 13.5px; line-height: 1.55; }
+.note + .note { margin-top: 10px; }
+.warn { margin: 0 0 12px; color: var(--tm-warn-ink); font-size: 13.5px; line-height: 1.55; }
+.form { display: flex; flex-direction: column; gap: 12px; }
+.form + .form { margin-top: 20px; padding-top: 20px; border-top: 1px solid var(--tm-line); }
+.label { display: block; margin: 0 0 6px; color: var(--tm-ink); font-size: 13px; font-weight: 600; }
+.textarea {
+  width: 100%;
+  min-height: 72px;
+  margin: 0;
+  padding: 10px 14px;
+  border: 1px solid var(--tm-control-border);
+  border-radius: 8px;
+  background: var(--tm-panel);
+  color: var(--tm-ink);
+  font: inherit;
+  font-size: 14px;
+  resize: vertical;
+  box-sizing: border-box;
+}
+.textarea:focus-visible { outline: 2px solid var(--tm-focus); outline-offset: 2px; }
+.actions { display: flex; justify-content: flex-end; }
+.crumb { margin: 0 0 12px; color: var(--tm-mute); font-size: 13px; }
+.crumb a { color: var(--tm-accent-ink); }
+
+@media (max-width: 900px) {
+  .grid { grid-template-columns: minmax(0, 1fr); }
+}

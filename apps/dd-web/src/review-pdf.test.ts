@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { GET } from "./app/api/review/[customerId]/invoices/[invoiceId]/pdf/route";
-import { findDocumentKey, isDocumentKey, setPdfSource, type PdfSource } from "./review-pdf";
+import { findDocumentKey, findSampleVersion, isDocumentKey, setPdfSource, type PdfSource } from "./review-pdf";
 import { setLog } from "./log";
 import { encodeSession, setCookieReader } from "./session";
 import type { ReviewSql } from "./review-data";
@@ -73,6 +73,73 @@ describe("invoice pdf route", () => {
     const body = JSON.stringify({ status: response.status, type: response.headers.get("content-type") });
     expect(body).not.toContain("X-Amz-");
     expect(body).not.toContain("https://");
+  });
+});
+
+describe("sample audit file", () => {
+  const SAMPLE_KEY = "samples/kept/dddddddd-dddd-dddd-dddd-dddddddddddd/eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee/ffffffff-ffff-ffff-ffff-ffffffffffff.pdf";
+
+  function sampleSource(version: string | null): PdfSource & { opened: { key: string; version: string | undefined }[]; asked: string[] } {
+    const opened: { key: string; version: string | undefined }[] = [];
+    const asked: string[] = [];
+    return {
+      opened,
+      asked,
+      async findKey() {
+        return SAMPLE_KEY;
+      },
+      async sampleVersion(customerId, key) {
+        asked.push(`${customerId} ${key}`);
+        return version;
+      },
+      async open(key, stored) {
+        opened.push({ key, version: stored });
+        return new ReadableStream({
+          start(controller) {
+            controller.enqueue(new Uint8Array([1]));
+            controller.close();
+          },
+        });
+      },
+    };
+  }
+
+  it("opens a prospect's file only at the version stored on its document", async () => {
+    setCookieReader(async () => cookie());
+    const source = sampleSource("kept-v1");
+    setPdfSource(source);
+    const response = await GET(new Request("http://localhost/pdf"), {
+      params: Promise.resolve({ customerId: CUSTOMER, invoiceId: INVOICE }),
+    });
+    expect(response.status).toBe(200);
+    expect(source.asked).toEqual([`${CUSTOMER} ${SAMPLE_KEY}`]);
+    expect(source.opened).toEqual([{ key: SAMPLE_KEY, version: "kept-v1" }]);
+  });
+
+  it("opens nothing when there is no stored version (an expired prospect, or a source that has none)", async () => {
+    setCookieReader(async () => cookie());
+    const expired = sampleSource(null);
+    setPdfSource(expired);
+    const response = await GET(new Request("http://localhost/pdf"), {
+      params: Promise.resolve({ customerId: CUSTOMER, invoiceId: INVOICE }),
+    });
+    expect(response.status).toBe(404);
+    expect(expired.opened).toEqual([]);
+    const plain = recordingSource(SAMPLE_KEY);
+    setPdfSource(plain);
+    const again = await GET(new Request("http://localhost/pdf"), {
+      params: Promise.resolve({ customerId: CUSTOMER, invoiceId: INVOICE }),
+    });
+    expect(again.status).toBe(404);
+    expect(plain.opened).toEqual([]);
+  });
+
+  it("asks the database for the version only while the prospect is active", async () => {
+    const sql = fakeSql();
+    await findSampleVersion(sql, CUSTOMER, SAMPLE_KEY);
+    expect(sql.calls[0]?.text).toContain("sample_prospect_state(d.customer_id) = 'active'");
+    expect(sql.calls[0]?.text).toContain("d.storage_version IS NOT NULL");
+    expect(sql.calls[0]?.values).toEqual([CUSTOMER, SAMPLE_KEY]);
   });
 });
 

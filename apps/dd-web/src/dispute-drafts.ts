@@ -100,6 +100,9 @@ export async function generateDisputeDrafts(
   writer: DraftWriter = DRAFT_WRITER,
 ): Promise<GenerateResult> {
   if (!UUID.test(args.customerId)) return { results: [], deferred: [] };
+  // A sample audit prospect, or a converted customer still waiting for its signed authorization, gets no
+  // dispute letters. The database refuses them too; this keeps that refusal from being recorded as a failure.
+  if (!(await customerMayDispute(sql, args.customerId))) return { results: [], deferred: [] };
   const ids = [...new Set(args.invoiceIds)].filter((id) => UUID.test(id));
   const results: DraftResult[] = [];
   for (const invoiceId of ids.slice(0, DISPUTE_BATCH)) {
@@ -118,8 +121,15 @@ export async function generateDisputeDrafts(
  * a failed attempt, or a stored draft to withdraw. Reads only.
  */
 export async function draftCandidates(sql: ReviewSql, customerId: string, writer: DraftWriter = DRAFT_WRITER): Promise<string[]> {
+  if (!UUID.test(customerId) || !(await customerMayDispute(sql, customerId))) return [];
   const rows = await draftStates(sql, customerId, writer);
   return rows.filter((row) => row.work).map((row) => row.invoiceId);
+}
+
+/** customer_may_dispute(): not a prospect, and the latest settings carry a signed authorization. NULL fails closed. */
+export async function customerMayDispute(sql: ReviewSql, customerId: string): Promise<boolean> {
+  const row = await sql.query<{ ok: boolean | null }>(`SELECT customer_may_dispute($1::uuid) AS ok`, [customerId]);
+  return row.rows[0]?.ok === true;
 }
 
 export type DraftState = {

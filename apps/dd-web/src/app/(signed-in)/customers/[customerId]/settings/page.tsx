@@ -5,6 +5,7 @@ import { settingsCards, termCards } from "../../../../../settings-cards";
 import { shellFrame } from "../../../../../shell-frame";
 import { StaffFrame } from "../../../../../staff-frame";
 import { SettingsView } from "../../settings-view";
+import { ExpiredSample, expiredSample } from "../../../expired-sample";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -13,6 +14,7 @@ export default async function CustomerSettingsPage({ params }: { params: Promise
   const session = await requireSession({ path: "/customers/settings" });
   const { customerId } = await params;
   const frame = await shellFrame();
+  if (await expiredSample({ customerId })) return <ExpiredSample session={session} frame={frame} />;
   const settings = await readCustomerSettings();
   const customer = settings.find((item) => item.id === customerId);
   if (customer === undefined) notFound();
@@ -27,6 +29,7 @@ export default async function CustomerSettingsPage({ params }: { params: Promise
         configId={customer.configId}
         config={current?.config ?? null}
         editable={current === undefined || current.config !== null}
+        canRecordAuthorization={customer.kind === "customer" && customer.fromSample}
       />
     </StaffFrame>
   );

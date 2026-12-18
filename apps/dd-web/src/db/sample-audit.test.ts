@@ -32,6 +32,11 @@ const FUNCTIONS = [
   "portal_sample_record_email",
   "staff_sample_claim_notification",
   "staff_sample_record_notification",
+  // E3a: staff decisions and the repeat check.
+  "staff_sample_decline",
+  "staff_sample_matches",
+  "staff_sample_matches_seen",
+  "staff_sample_process",
 ];
 
 /** The bucket as S3 keeps it with versioning on: every write to a key adds a version. */
@@ -138,7 +143,7 @@ describe("sample audit intake", () => {
   });
 
   beforeEach(async () => {
-    await owner.query(`TRUNCATE TABLE "SampleFile", "SampleSubmission"`);
+    await owner.query(`TRUNCATE TABLE "SampleIntake", "SampleDecision", "SampleProspect", "SampleFile", "SampleSubmission"`);
   });
 
   const hash = (token: string) => createHash("sha256").update(token, "utf8").digest();
