@@ -108,7 +108,7 @@ describe("the client address", () => {
 
 describe("the switches", () => {
   it("takes submissions only when switched on, and never in production with placeholder wording", () => {
-    expect(SAMPLE_STATEMENT.final).toBe(false);
+    expect(SAMPLE_STATEMENT.final).toBe(true);
     expect(sampleIntakeOpen({})).toBe(false);
     expect(sampleIntakeOpen({ SAMPLE_AUDIT_INTAKE: "true" })).toBe(false);
     expect(sampleIntakeOpen({ SAMPLE_AUDIT_INTAKE: "on" })).toBe(true);
@@ -117,19 +117,29 @@ describe("the switches", () => {
     // Round 1: production also needs SITE_URL, because the privacy policy link beside the checkbox is built from it.
     expect(sampleIntakeOpen({ SAMPLE_AUDIT_INTAKE: "on", VERCEL_ENV: "production" }, true)).toBe(false);
     expect(sampleIntakeOpen({ SAMPLE_AUDIT_INTAKE: "on", VERCEL_ENV: "production", SITE_URL: "https://www.tidemark.test" }, true)).toBe(true);
-    expect(sampleIntakeOpen({ SAMPLE_AUDIT_INTAKE: "on", VERCEL_ENV: "production", SITE_URL: "https://www.tidemark.test" })).toBe(false);
+    expect(sampleIntakeOpen({ SAMPLE_AUDIT_INTAKE: "on", VERCEL_ENV: "production", SITE_URL: "https://www.tidemark.test" }, false)).toBe(false);
+    // With the final statement as the default, production opens once SITE_URL is set.
+    expect(sampleIntakeOpen({ SAMPLE_AUDIT_INTAKE: "on", VERCEL_ENV: "production", SITE_URL: "https://www.tidemark.test" })).toBe(true);
+  });
+
+  it("uses the final confidentiality statement", () => {
+    expect(SAMPLE_STATEMENT.version).toBe("final-2026-12-18");
+    expect(SAMPLE_STATEMENT.text).toBe(
+      "I'm authorized to share these invoices. Tidemark may use them only to prepare my sample audit, and deletes them after 30 days unless we become a customer.",
+    );
   });
 
   it("builds the page's links only from a plain https URL and a plain address", () => {
-    expect(sampleLinks({})).toEqual({ site: null, privacy: null, book: null, email: null });
+    expect(sampleLinks({})).toEqual({ site: null, privacy: null, handling: null, book: null, email: null });
     expect(sampleLinks({ SITE_URL: "https://www.tidemark.test", BOOK_CALL_URL: "https://cal.test/tidemark/intro", SAMPLE_AUDIT_FROM: "audits@tidemark.test" })).toEqual({
       site: "https://www.tidemark.test/",
       privacy: "https://www.tidemark.test/privacy",
+      handling: "https://www.tidemark.test/invoice-handling",
       book: "https://cal.test/tidemark/intro",
       email: "audits@tidemark.test",
     });
     for (const bad of ["javascript:alert(1)", "http://www.tidemark.test", "//evil.test", "www.tidemark.test", "https://user:pw@evil.test", ""]) {
-      expect(sampleLinks({ SITE_URL: bad, BOOK_CALL_URL: bad }), bad).toMatchObject({ site: null, privacy: null, book: null });
+      expect(sampleLinks({ SITE_URL: bad, BOOK_CALL_URL: bad }), bad).toMatchObject({ site: null, privacy: null, handling: null, book: null });
     }
     for (const bad of ["Audits <audits@tidemark.test>", "audits@tidemark.test, x@evil.test", "audits"]) expect(sampleLinks({ SAMPLE_AUDIT_FROM: bad }).email, bad).toBeNull();
   });
@@ -355,13 +365,14 @@ describe("the page's words", () => {
   const form = readFileSync(path.join(here, "sample-form.tsx"), "utf8");
   const page = readFileSync(path.join(here, "app/sample-audit/page.tsx"), "utf8");
 
-  it("shows both size limits, the reassurance line, the privacy link and the contact fallback", () => {
+  it("shows both size limits, the reassurance line, the privacy and invoice handling links and the contact fallback", () => {
     expect(SAMPLE_LIMITS_HINT).toContain("25 MB each");
     expect(SAMPLE_LIMITS_HINT).toContain("100 MB together");
     expect(form).toContain("hint={SAMPLE_LIMITS_HINT}");
     expect(SAMPLE_REASSURANCE).toBe("No charge and no commitment. We never contact a carrier without your written authorization.");
     expect(form).toContain("{SAMPLE_REASSURANCE}");
     expect(form).toContain("href={links.privacy}");
+    expect(form).toContain("href={links.handling}");
     expect(form).toContain("problem.contact ? <SampleContact links={links} />");
     expect(page).toContain("<SampleContact links={links} />");
     expect(page).toContain('href={links.site} aria-label="Tidemark home"');
