@@ -345,7 +345,10 @@ describe("terraform plan", () => {
     const ses = raw.Statement.filter((statement) => [statement.Action].flat().some((action) => action.startsWith("ses:")));
     expect(ses).toHaveLength(1);
     expect([ses[0]?.Action].flat()).toEqual(["ses:SendEmail"]);
-    expect([ses[0]?.Resource].flat()).toEqual([`arn:aws:ses:us-east-2:${portalAccountId}:identity/example.org`]);
+    expect([ses[0]?.Resource].flat().sort()).toEqual([
+      `arn:aws:ses:us-east-2:${portalAccountId}:identity/disputes@example.org`,
+      `arn:aws:ses:us-east-2:${portalAccountId}:identity/example.org`,
+    ]);
     expect(ses[0]?.Condition).toEqual({ StringEquals: { "ses:FromAddress": "disputes@example.org" } });
   });
 

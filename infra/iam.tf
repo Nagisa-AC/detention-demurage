@@ -5,6 +5,9 @@ locals {
   # The SES domain identity is verified by hand. Terraform only names it, from the sender's domain.
   sample_audit_ses_identity_arn = "arn:aws:ses:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:identity/${element(split("@", var.sample_audit_from), 1)}"
   dispute_ses_identity_arn      = "arn:aws:ses:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:identity/${element(split("@", var.dispute_from), 1)}"
+  # SES authorizes against the email address identity when the address is verified on its own as well as through
+  # its domain (audits@ is, for Cognito), so the statement names both.
+  dispute_ses_address_arn = "arn:aws:ses:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:identity/${var.dispute_from}"
 }
 
 # Presign PutObject, HeadObject the incoming copy source, and CopyObject onto documents/ and evidence/.
@@ -83,7 +86,7 @@ data "aws_iam_policy_document" "web" {
     sid       = "SendDisputeEmail"
     effect    = "Allow"
     actions   = ["ses:SendEmail"]
-    resources = [local.dispute_ses_identity_arn]
+    resources = [local.dispute_ses_identity_arn, local.dispute_ses_address_arn]
 
     condition {
       test     = "StringEquals"
