@@ -146,6 +146,15 @@ describe("review approval", () => {
       "prospect_publish_refused",
       "prospect_report_run_refused",
       "document_sample_guard",
+      // Dispute packages (D3a-2): lapse triggers, written by the change that makes a package lapse.
+      "dispute_lapse_on_draft_event",
+      "dispute_lapse_on_finding_status",
+      "dispute_lapse_on_finding_authorization",
+      "dispute_lapse_on_contact",
+      "dispute_lapse_on_selection",
+      "dispute_lapse_on_authorization",
+      "dispute_lapse_on_legal_name",
+      "dispute_lapse_on_approver_removal",
       // E3b-1a: report export guard and the sample report link helpers, called only from other definer functions.
       "sample_report_export_guard",
       "sample_report_link_until",

@@ -7,6 +7,10 @@ locals {
   # The sender address can also be a verified email address identity (audits@ is one, for Cognito). SES
   # authorizes a send against the email address identity when both exist, so the policy names both.
   sample_audit_ses_address_arn = "arn:aws:ses:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:identity/${var.sample_audit_from}"
+  dispute_ses_identity_arn     = "arn:aws:ses:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:identity/${element(split("@", var.dispute_from), 1)}"
+  # SES authorizes against the email address identity when the address is verified on its own as well as through
+  # its domain (audits@ is, for Cognito), so the statement names both.
+  dispute_ses_address_arn = "arn:aws:ses:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:identity/${var.dispute_from}"
 }
 
 # Presign PutObject, HeadObject the incoming copy source, and CopyObject onto documents/ and evidence/.
@@ -68,6 +72,31 @@ data "aws_iam_policy_document" "web" {
       "${local.bucket_arn}/authorizations/*",
       "${local.bucket_arn}/disputes/representation/*",
     ]
+  }
+
+  # D3a-2: the frozen copies a customer approves (disputes/packages/<customer>/<package>/), copied from
+  # documents/ and authorizations/ with If-None-Match, and read back by the version id each attachment row pins.
+  statement {
+    sid       = "DisputePackageFiles"
+    effect    = "Allow"
+    actions   = ["s3:PutObject", "s3:GetObject", "s3:GetObjectVersion"]
+    resources = ["${local.bucket_arn}/disputes/packages/*"]
+  }
+
+  # D3a-2: customer notices (approval requested), with a portal link and no dispute content. Only through the
+  # domain identity verified by hand in SES, and only as the one configured sender. D3a-3's carrier emails use
+  # the same statement.
+  statement {
+    sid       = "SendDisputeEmail"
+    effect    = "Allow"
+    actions   = ["ses:SendEmail"]
+    resources = [local.dispute_ses_identity_arn, local.dispute_ses_address_arn]
+
+    condition {
+      test     = "StringEquals"
+      variable = "ses:FromAddress"
+      values   = [var.dispute_from]
+    }
   }
 
   # The worker writes reports. The web app only streams a stored file. No DeleteObject.
@@ -176,6 +205,16 @@ data "aws_iam_policy_document" "portal" {
     effect    = "Allow"
     actions   = ["s3:GetObject", "s3:GetObjectVersion"]
     resources = ["${local.bucket_arn}/samples/incoming/*"]
+  }
+
+  # D3a-2: an approver previews the exact attachment copies of a dispute package before approving. The key
+  # cannot tell customers apart: portal_dispute_attachment decides which copy a signed-in approver may read,
+  # and the route reads only the version id that row pins. Nothing under documents/ or authorizations/.
+  statement {
+    sid       = "ReadDisputePackageCopies"
+    effect    = "Allow"
+    actions   = ["s3:GetObject", "s3:GetObjectVersion"]
+    resources = ["${local.bucket_arn}/disputes/packages/*"]
   }
 
   # Sample audit emails: the staff notification and, once switched on, the confirmation to the submitter.

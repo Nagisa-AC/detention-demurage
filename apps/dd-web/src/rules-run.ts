@@ -29,12 +29,22 @@ export type RulesInvoiceAmount = {
   superseded_by: string;
 };
 
+/** One invoice's result for one of R1–R5 in one count. `missing` is the rule's own reason, when it gave one. */
+export type RulesOutcome = {
+  invoice_id: string;
+  rule: RunReport["invoices"][number]["outcomes"][number]["rule"];
+  outcome: RunReport["invoices"][number]["outcomes"][number]["outcome"];
+  missing?: string;
+};
+
 export type RulesSummary = {
   failed: false;
   settings_version: number;
   invoice_ids: string[];
   not_evaluable: { day0: RunReport["not_evaluable"]; day1: RunReport["not_evaluable"] };
   needs_info: { day0: RunReport["needs_info"]; day1: RunReport["needs_info"] };
+  /** Every invoice's R1–R5 outcome, so a report can say which checks ran and which could not. */
+  outcomes: { day0: RulesOutcome[]; day1: RulesOutcome[] };
   total_disputable: { day0: RunReport["total_disputable"]; day1: RunReport["total_disputable"] };
   invoices: { day0: RulesInvoiceAmount[]; day1: RulesInvoiceAmount[] };
   reissue_link_ids: string[];
@@ -207,6 +217,7 @@ async function prepareChecks(sql: ReviewSql, customerId: string): Promise<Prepar
       invoice_ids: built.map((invoice) => invoice.id),
       not_evaluable: { day0: day0.not_evaluable, day1: day1.not_evaluable },
       needs_info: { day0: day0.needs_info, day1: day1.needs_info },
+      outcomes: { day0: outcomesOf(day0, byNumber), day1: outcomesOf(day1, byNumber) },
       total_disputable: { day0: day0.total_disputable, day1: day1.total_disputable },
       total_defense: { day0: day0.total_defense, day1: day1.total_defense },
       invoices: { day0: invoiceAmounts(day0, byNumber), day1: invoiceAmounts(day1, byNumber) },
@@ -253,6 +264,21 @@ function rewriteExact(text: string, printed: ReadonlyMap<string, string>): strin
     if (id !== "" && next.includes(id)) next = next.split(id).join(number);
   }
   return next;
+}
+
+function outcomesOf(report: RunReport, byNumber: ReadonlyMap<string, string>): RulesOutcome[] {
+  const rows = report.invoices.flatMap((invoice) => {
+    const invoiceId = byNumber.get(invoice.invoice_id);
+    if (invoiceId === undefined) throw new RulesInputError(`No invoice for ${invoice.invoice_id}.`);
+    return invoice.outcomes.map((item): RulesOutcome => ({
+      invoice_id: invoiceId,
+      rule: item.rule,
+      outcome: item.outcome,
+      ...(item.missing === undefined ? {} : { missing: item.missing }),
+    }));
+  });
+  rows.sort((left, right) => left.invoice_id.localeCompare(right.invoice_id) || left.rule.localeCompare(right.rule));
+  return rows;
 }
 
 function invoiceAmounts(report: RunReport, byNumber: ReadonlyMap<string, string>): RulesInvoiceAmount[] {

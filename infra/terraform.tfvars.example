@@ -12,6 +12,8 @@ portal_host       = "portal.example.com"
 portal_email_from = "codes@example.com"
 # Sender of sample audit emails. Verify its domain in SES (us-east-2) by hand first. dd-portal may send only as this address.
 sample_audit_from = "audits@example.com"
+# Sender of dispute emails (customer notices now, carrier emails from D3a-3). Same hand-verified SES domain. dd-web may send only as this address.
+dispute_from      = "audits@example.com"
 vpc_id      = "vpc-change-me"
 subnet_id   = "subnet-change-me"
 ami_id      = "ami-change-me"

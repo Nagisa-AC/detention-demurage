@@ -44,9 +44,13 @@ const styles = StyleSheet.create({
   stats: { flexDirection: "row", borderTopWidth: 0.75, borderTopColor: line, borderBottomWidth: 0.75, borderBottomColor: line, marginTop: 10, marginBottom: 12 },
   stat: { flex: 1, paddingTop: 8, paddingBottom: 8, paddingRight: 8 },
   statBorder: { borderLeftWidth: 0.75, borderLeftColor: line, paddingLeft: 10 },
-  statValue: { fontFamily: "Inter", fontWeight: 500, fontSize: 16, marginTop: 3 },
-  statMono: { fontFamily: "Mono", fontSize: 11, marginTop: 6 },
-  statNote: { fontSize: 7.5, color: mute, marginTop: 2 },
+  // The figure and its unit are separate boxes on one row, each with its own line height, so the note below
+  // starts under the figure's full height. A unit nested inside the figure's text made the note overlap it.
+  statFigure: { flexDirection: "row", alignItems: "flex-end", marginTop: 3 },
+  statValue: { fontFamily: "Inter", fontWeight: 500, fontSize: 16, lineHeight: 1.25 },
+  statUnit: { fontFamily: "Inter", fontWeight: 400, fontSize: 8, color: mute, lineHeight: 1.25, marginLeft: 3, marginBottom: 2 },
+  statMono: { fontFamily: "Mono", fontSize: 11, lineHeight: 1.25, marginTop: 6 },
+  statNote: { fontSize: 7.5, color: mute, lineHeight: 1.35, marginTop: 3 },
   th: { fontFamily: "Mono", fontSize: 6.5, color: mute, textTransform: "uppercase" },
   row: { flexDirection: "row", borderBottomWidth: 0.5, borderBottomColor: line2, paddingTop: 4, paddingBottom: 4, alignItems: "center" },
   cellInv: { width: 68, fontFamily: "Mono", fontSize: 8 },
@@ -146,8 +150,8 @@ function Front({ model }: { model: ReportBuild }) {
             </View>
           ))}
         </View>
-        <Text style={styles.letter}>{middle}</Text>
-        <Text style={styles.letter}>{close}</Text>
+        {middle === "" ? null : <Text style={styles.letter}>{middle}</Text>}
+        {close === "" ? null : <Text style={styles.letter}>{close}</Text>}
         <View style={styles.sign}>
           <Text style={styles.letter}>Sincerely,</Text>
           <Text style={styles.signName}>{model.signerName}</Text>
@@ -165,9 +169,12 @@ function Front({ model }: { model: ReportBuild }) {
           {model.stats.map((stat, index) => (
             <View key={stat.label} style={index === 0 ? styles.stat : [styles.stat, styles.statBorder]}>
               <Text style={styles.label}>{stat.label}</Text>
-              <Text style={stat.mono ? styles.statMono : styles.statValue}>
-                {stat.value} {stat.unit === "" ? "" : <Text style={styles.unit}>{stat.unit}</Text>}
-              </Text>
+              {stat.mono ? <Text style={styles.statMono}>{stat.value}</Text> : (
+                <View style={styles.statFigure}>
+                  <Text style={styles.statValue}>{stat.value}</Text>
+                  {stat.unit === "" ? null : <Text style={styles.statUnit}>{stat.unit}</Text>}
+                </View>
+              )}
               <Text style={styles.statNote}>{stat.note}</Text>
             </View>
           ))}
@@ -195,7 +202,7 @@ function Front({ model }: { model: ReportBuild }) {
             </View>
           </View>
         ))}
-        {model.total === null ? <Text style={styles.sub}>No findings.</Text> : (
+        {model.total === null ? <Text style={styles.sub}>{model.emptyFindings}</Text> : (
           <View style={styles.total}>
             <View style={styles.cellInv} />
             <Text style={[styles.totalText, { flex: 1 }]}>{model.total.label}</Text>
@@ -205,7 +212,7 @@ function Front({ model }: { model: ReportBuild }) {
           </View>
         )}
         {model.amberNote === null ? null : <Text style={styles.foot}>{model.amberNote}</Text>}
-        <Text style={[styles.h2, { marginTop: 12 }]}>Next steps</Text>
+        {model.steps.length === 0 ? null : <Text style={[styles.h2, { marginTop: 12 }]}>Next steps</Text>}
         {model.steps.map((step, index) => (
           <View key={step} style={styles.step}>
             <Text style={styles.stepNo}>{index + 1}</Text>
@@ -279,7 +286,12 @@ function Scope({ model }: { model: ReportBuild }) {
             <Text style={[styles.mono, { width: 80 }]}>{row.invoice}</Text>
             <Text style={{ width: 80, fontSize: 8.5 }}>{row.date}</Text>
             <Text style={{ width: 70, textAlign: "right", fontSize: 8.5 }}>{row.billed}</Text>
-            {row.tag ? <Text style={[styles.tag, { marginLeft: 12 }]}>{row.result}</Text> : <Text style={{ flex: 1, paddingLeft: 12, fontSize: 8.5 }}>{row.result}</Text>}
+            {row.tag ? (
+              // The tag may hold a long "Not checked: …" note: it wraps inside the column instead of running past it.
+              <View style={{ flex: 1, paddingLeft: 12, flexDirection: "row" }}>
+                <Text style={[styles.tag, { flexShrink: 1, lineHeight: 1.4 }]}>{row.result}</Text>
+              </View>
+            ) : <Text style={{ flex: 1, paddingLeft: 12, fontSize: 8.5 }}>{row.result}</Text>}
           </View>
         ))}
         <View style={styles.note}>

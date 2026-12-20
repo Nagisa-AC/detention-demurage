@@ -2,7 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  AMOUNT_UNDETERMINED,
   ELEMENT_KEYS,
+  R5_OVERLAP_UNDETERMINED,
   assignPresence,
   fixtureTruthSchema,
   catalogFromConfig,
@@ -22,9 +24,13 @@ import {
 } from "dd-core";
 import { describe, expect, it } from "vitest";
 import { renderReport } from "./assemble.js";
+import { renderFront, renderScope } from "./pdf.js";
 import { clipInvoicePage, renderClip } from "./exhibits.js";
 import { sumAmounts } from "./format.js";
-import { buildReport, csvCell, csvInvoiceTotals, NOT_AUDITED_TITLE, parseCsv, type ConventionSource, type SourceInvoice } from "./model.js";
+import { runOutcomes } from "./load.js";
+import { REPORT_FAILURES, ReportJobError } from "./reasons.js";
+import { citationFootnote, dateSpan, notCheckedReason, reviewedParagraph } from "./wording.js";
+import { buildReport, csvCell, csvInvoiceTotals, NOT_AUDITED_TITLE, parseCsv, type ConventionSource, type ReportOutcome, type SourceInvoice } from "./model.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 const fixtureDir = path.join(repoRoot, "fixtures/synthetic");
@@ -43,6 +49,7 @@ const files: Record<string, string> = {
 const ids = ["clean", "missing_elements", "late_37", "free_time_overbill", "arithmetic", "duplicate_a", "duplicate_b", "split_row"] as const;
 
 describe("report export", () => {
+
   it("matches the run totals in the PDF and the CSV, and the same run renders the same bytes", async () => {
     const model = harborReport();
     expect(model.convention).toBe("day1");
@@ -51,7 +58,8 @@ describe("report export", () => {
     expect(model.rows.map((row) => row.invoice)).toEqual(["SYN-1003", "SYN-1007", "SYN-1004", "SYN-1005", "SYN-1002"]);
     expect(model.rows.map((row) => row.dispute)).toEqual(["1,100.00", "600.00", "500.00", "500.00", "300.00"]);
     expect(model.rows.find((row) => row.invoice === "SYN-1004")?.amber).toBe(true);
-    expect(model.scope.find((row) => row.invoice === "SYN-1001")?.result).toBe("No findings");
+    // SYN-1001's free time falls outside the contract's February 2026 dates, so its free-time check could not run.
+    expect(model.scope.find((row) => row.invoice === "SYN-1001")?.result).toBe("Not checked: free time (the contract terms on file do not cover these dates)");
 
     const day1 = csvInvoiceTotals(model.csv, "in dispute (day 1)");
     const day0 = csvInvoiceTotals(model.csv, "in dispute (day 0)");
@@ -134,11 +142,11 @@ describe("report export", () => {
     const versionId = "00000000-0000-4000-8000-0000000000aa";
     const chosen = convention(day1);
     const model = buildReport({
-      firmName: "Tidemark Recovery",
+      firmName: "Tidemark",
       cityState: "New Haven, CT",
-      replyTo: "disputes@tidemark.example",
+      replyTo: "audits@tidemarkaudit.com",
       signerName: "Ibrahim Kebbeh",
-      signerTitle: "Principal",
+      signerTitle: "Founder",
       customerName: "Harbor Home Goods",
       reportNumber: "TMR-2026-001",
       runId: "8f3c1a20-6b14-4d55-9c0e-1a2b3c4d5e6f",
@@ -159,11 +167,11 @@ describe("report export", () => {
     expect(shown).not.toContain("400.00");
 
     const fallback = buildReport({
-      firmName: "Tidemark Recovery",
+      firmName: "Tidemark",
       cityState: "New Haven, CT",
-      replyTo: "disputes@tidemark.example",
+      replyTo: "audits@tidemarkaudit.com",
       signerName: "Ibrahim Kebbeh",
-      signerTitle: "Principal",
+      signerTitle: "Founder",
       customerName: "Harbor Home Goods",
       reportNumber: "TMR-2026-001",
       runId: "8f3c1a20-6b14-4d55-9c0e-1a2b3c4d5e6f",
@@ -181,11 +189,11 @@ describe("report export", () => {
     expect(latest).not.toContain("400.00");
 
     const unrecorded = buildReport({
-      firmName: "Tidemark Recovery",
+      firmName: "Tidemark",
       cityState: "New Haven, CT",
-      replyTo: "disputes@tidemark.example",
+      replyTo: "audits@tidemarkaudit.com",
       signerName: "Ibrahim Kebbeh",
-      signerTitle: "Principal",
+      signerTitle: "Founder",
       customerName: "Harbor Home Goods",
       reportNumber: "TMR-2026-001",
       runId: "8f3c1a20-6b14-4d55-9c0e-1a2b3c4d5e6f",
@@ -205,11 +213,11 @@ describe("report export", () => {
 
   it("keeps an old run's findings and totals, and hides closed findings only after a policy", () => {
     const shared = {
-      firmName: "Tidemark Recovery",
+      firmName: "Tidemark",
       cityState: "New Haven, CT",
-      replyTo: "disputes@tidemark.example",
+      replyTo: "audits@tidemarkaudit.com",
       signerName: "Ibrahim Kebbeh",
-      signerTitle: "Principal",
+      signerTitle: "Founder",
       customerName: "Harbor Home Goods",
       reportNumber: "TMR-2026-001",
       runId: "8f3c1a20-6b14-4d55-9c0e-1a2b3c4d5e6f",
@@ -241,16 +249,262 @@ describe("report export", () => {
   });
 });
 
+describe("sample report fixes", () => {
+  it("prints the firm profile's letterhead and refuses a placeholder address, so no .example address is ever in a built report", async () => {
+    const model = harborReport(undefined, { sample: true });
+    // Every page the report writes itself: the letter, summary, findings and scope. The exhibits are
+    // clips of the invoices as received (the synthetic fixtures print a carrier contact at .example).
+    const text = squash(`${await pdfText(await renderFront(model))} ${await pdfText(await renderScope(model))}`);
+    expect(text).toContain("TIDEMARK");
+    expect(text).toContain("audits@tidemarkaudit.com");
+    expect(text).toContain("Founder, Tidemark");
+    expect(text).not.toContain("Tidemark Recovery");
+    const { exhibits: _clips, ...written } = model;
+    for (const shown of [text, model.csv, JSON.stringify(written), JSON.stringify(_clips.map((item) => [item.who, item.caption]))]) {
+      expect(shown).not.toMatch(/\.example\b/i);
+    }
+    const whole = await pdfText(await renderReport(model));
+    expect(whole).not.toContain("tidemark.example");
+    for (const replyTo of ["disputes@tidemark.example", "ops@example.com", "a@firm.test"]) {
+      expect(() => harborReport(["clean"], { replyTo })).toThrow(ReportJobError);
+      expect(() => harborReport(["clean"], { replyTo })).toThrow(REPORT_FAILURES.firm);
+    }
+    expect(() => harborReport(["clean"], { cityState: "Write to x@tidemark.example" })).toThrow(REPORT_FAILURES.firm);
+  }, 60_000);
+
+  it("says Not checked for an invoice whose free-time check was skipped, and leaves that check out of Method when it ran nowhere", async () => {
+    // SYN-1001's free time is in January; the only contract version covers February 2026, so R3 does not run.
+    const skipped = harborReport(["clean"], { sample: true });
+    expect(skipped.scope).toEqual([
+      expect.objectContaining({ invoice: "SYN-1001", result: "Not checked: free time (the contract terms on file do not cover these dates)" }),
+    ]);
+    expect(skipped.scope[0]?.result).not.toContain("No findings");
+    expect(skipped.method).not.toContain("free time");
+    expect(skipped.method).toContain("The invoices were checked for the information the federal billing rules require, invoice timing, arithmetic, and days billed twice.");
+    expect(skipped.method).toContain("marked Not checked above");
+    const text = squash(await pdfText(await renderReport(skipped)));
+    expect(text).toContain("Not checked: free time (the contract terms on file do not cover these dates)");
+    expect(text).not.toContain("charges during free time");
+
+    // With SYN-1004 (February) the free-time check ran on one invoice: Method names it, SYN-1001 still says Not checked.
+    const both = harborReport(["clean", "free_time_overbill"]);
+    expect(both.method).toContain("charges during free time");
+    expect(both.method).toContain("The invoices were checked for");
+    expect(both.scope.find((row) => row.invoice === "SYN-1001")?.result).toBe("Not checked: free time (the contract terms on file do not cover these dates)");
+    expect(both.scope.find((row) => row.invoice === "SYN-1004")?.result).toBe("Finding 01");
+  }, 60_000);
+
+  it("keeps the full Method sentence when every check ran on every invoice", () => {
+    const model = harborReport(["free_time_overbill"]);
+    expect(model.method).toBe(
+      "Each invoice was checked for the information the federal billing rules require, invoice timing, charges during free time, arithmetic, and days billed twice. Every value used was read from the invoice and confirmed by a reviewer against the page before any check ran.",
+    );
+    expect(model.scope.map((row) => row.result)).toEqual(["Finding 01"]);
+  });
+
+  it("says no contract is on file only when there is none, and that the dates are not covered when a contract is", () => {
+    expect(notCheckedReason("R3", "needs_info", "no contract for this biller")).toBe("no contract terms on file");
+    expect(notCheckedReason("R3", "needs_info", "no contract version covers this free-time period")).toBe("the contract terms on file do not cover these dates");
+    expect(notCheckedReason("R3", "needs_info", "this free-time period spans two contract versions")).toBe("the period spans two contract versions");
+  });
+
+  it("reads a stored run's outcomes and refuses a run saved before outcomes were stored", () => {
+    const invoices = [{ id: "inv-1", number: "SYN-1001" }, { id: "inv-2", number: "SYN-1002" }];
+    const base = {
+      failed: false,
+      invoice_ids: ["inv-1", "inv-2"],
+      total_disputable: { day0: [], day1: [] },
+      invoices: { day0: [], day1: [] },
+      not_evaluable: { day0: [], day1: [] },
+      needs_info: {
+        day0: [],
+        day1: [{ invoice_id: "SYN-1001", invoice_db_id: "inv-1", rule: "R3", missing: "no contract for this biller" }],
+      },
+    };
+    const stored = runOutcomes({
+      ...base,
+      outcomes: {
+        day0: [],
+        day1: [
+          { invoice_id: "inv-1", rule: "R2", outcome: "not_applicable" },
+          { invoice_id: "inv-1", rule: "R3", outcome: "needs_info", missing: "no contract for this biller" },
+          { invoice_id: "inv-2", rule: "R3", outcome: "none" },
+        ],
+      },
+    }, "day1", invoices);
+    expect(stored).toEqual([
+      { invoiceNumber: "SYN-1001", rule: "R2", outcome: "not_applicable" },
+      { invoiceNumber: "SYN-1001", rule: "R3", outcome: "needs_info", missing: "no contract for this biller" },
+      { invoiceNumber: "SYN-1002", rule: "R3", outcome: "none" },
+    ]);
+    // An older run has notes but no outcomes. Its notes are not read: nothing is assumed about which checks ran.
+    expect(runOutcomes(base, "day1", invoices)).toBeNull();
+    expect(runOutcomes({ ...base, outcomes: { day1: [] } }, "day1", invoices)).toBeNull();
+    expect(runOutcomes({ ...base, outcomes: { day0: [], day1: [{ invoice_id: "inv-1", rule: "R3", outcome: "skipped" }] } }, "day1", invoices)).toBeNull();
+    expect(runOutcomes({ ...base, outcomes: { day0: [], day1: [{ invoice_id: "inv-1", rule: "R3", outcome: "unknown" }] } }, "day1", invoices)).toBeNull();
+  });
+
+  for (const [rule, missing] of [
+    ["R1", `Confirmed absent: bill of lading number. ${AMOUNT_UNDETERMINED}`],
+    ["R5", R5_OVERLAP_UNDETERMINED],
+  ] as const) {
+    it(`says Finding identified, amount unconfirmed when ${rule} identifies an issue without an amount, and counts nothing for it`, async () => {
+      // SYN-1004 has a counted free-time finding; SYN-1001 has none. The run stores needs_info for the rule on
+      // SYN-1001 and no amount, as runRules does for an issue whose amount it cannot establish.
+      const plain = harborReport(["free_time_overbill", "clean"]);
+      const unconfirmed = harborReport(["free_time_overbill", "clean"], {}, [{ invoice: "SYN-1001", rule, outcome: "needs_info", missing }]);
+      const row = unconfirmed.scope.find((item) => item.invoice === "SYN-1001");
+      expect(row?.result).toBe("Finding identified, amount unconfirmed · Not checked: free time (the contract terms on file do not cover these dates)");
+      expect(row?.result).not.toContain("No findings");
+      // Nothing is counted for it: totals, findings rows, the CSV and the letter's figures are the same.
+      expect(unconfirmed.total).toEqual(plain.total);
+      expect(unconfirmed.rows).toEqual(plain.rows);
+      expect(unconfirmed.stats).toEqual(plain.stats);
+      expect(unconfirmed.csv).toBe(plain.csv);
+      // The check ran, so Method still names it.
+      expect(unconfirmed.method).toBe(plain.method);
+
+      // Alone, with every other check run: the row is the unconfirmed finding, and no amount appears anywhere.
+      const alone = harborReport(["clean"], {}, [
+        { invoice: "SYN-1001", rule, outcome: "needs_info", missing },
+        { invoice: "SYN-1001", rule: "R3", outcome: "none" },
+      ]);
+      expect(alone.scope.map((item) => item.result)).toEqual(["Finding identified, amount unconfirmed"]);
+      expect(alone.total).toBeNull();
+      expect(alone.rows).toEqual([]);
+      expect(alone.emptyFindings).toBe("No findings with an established amount. Scope lists the rest.");
+      const text = squash(await pdfText(await renderReport(alone)));
+      expect(text).toContain("Finding identified, amount unconfirmed");
+      expect(text).not.toContain("No findings.");
+      expect(harborReport(["clean"], {}, [{ invoice: "SYN-1001", rule: "R3", outcome: "none" }]).scope.map((item) => item.result)).toEqual(["No findings"]);
+    }, 60_000);
+  }
+
+  it("keeps Not checked for a free-time check skipped for date coverage beside an unconfirmed finding, from a real rules run", () => {
+    // No outcome staged. SYN-1001 goes to runRules with its printed total confirmed absent, so runRules itself reports R1 as
+    // needs_info (an issue with no established amount). Its free time is in January and the contract covers
+    // February only, so R3 is still skipped for date coverage.
+    const model = harborReport(["clean", "free_time_overbill"], {}, [], ["SYN-1001"]);
+    const row = model.scope.find((item) => item.invoice === "SYN-1001");
+    expect(row?.result).toContain("Finding identified, amount unconfirmed · Not checked:");
+    expect(row?.result).toContain("free time (the contract terms on file do not cover these dates)");
+    expect(row?.result).not.toContain("No findings");
+    // Nothing is counted for SYN-1001: the total is SYN-1004's finding alone.
+    expect(model.total?.dispute).toBe("500.00");
+    expect(model.rows.map((item) => item.invoice)).toEqual(["SYN-1004"]);
+    // And the plain real run of the full set still marks both date-coverage skips.
+    const full = harborReport();
+    for (const number of ["SYN-1001", "SYN-1006"]) {
+      expect(full.scope.find((item) => item.invoice === number)?.result).toBe("Not checked: free time (the contract terms on file do not cover these dates)");
+    }
+  });
+
+  it("does not tell the customer the invoices are clear, or invite a dispute, when no finding has an amount but something is open", async () => {
+    const open = "We identified no confirmed overcharge amount. See the Scope section for findings and checks requiring additional information.";
+    const cleared = "None contain charges that can be disputed";
+    // A skipped check (real run: SYN-1001's free time is not covered by the contract), an unconfirmed R1
+    // finding from a real run (total confirmed absent), and an unconfirmed finding alone (stored outcome).
+    const cases = [
+      harborReport(["clean"], { sample: true }),
+      harborReport(["clean"]),
+      harborReport(["clean"], { sample: true }, [], ["SYN-1001"]),
+      harborReport(["clean"], {}, [
+        { invoice: "SYN-1001", rule: "R5", outcome: "needs_info", missing: R5_OVERLAP_UNDETERMINED },
+        { invoice: "SYN-1001", rule: "R3", outcome: "none" },
+      ]),
+    ];
+    for (const model of cases) {
+      expect(model.rows).toEqual([]);
+      expect(model.letter[0]).toContain(open);
+      const written = [...model.letter, ...model.steps].join(" ");
+      expect(written).not.toContain(cleared);
+      expect(written).not.toContain("None of these invoices contain a charge that can be disputed");
+      expect(written).not.toContain("these charges");
+      expect(written).not.toContain("these disputes");
+      expect(model.steps).toEqual([]);
+      const text = squash(await pdfText(await renderFront(model)));
+      expect(text).toContain(open);
+      expect(text).not.toContain(cleared);
+      expect(text).not.toContain("these charges");
+      expect(text).not.toContain("Next steps");
+    }
+    expect(cases[0]?.letter[2]).toBe("We have not contacted Sample Line Logistics, and no amount has been disputed or recovered.");
+    expect(cases[1]?.letter[2]).toBe("");
+
+    // Every check ran and none identified an issue: the letter still says so, and still invites no dispute.
+    const clear = harborReport(["clean"], { sample: true }, [{ invoice: "SYN-1001", rule: "R3", outcome: "none" }]);
+    expect(clear.letter[0]).toContain(cleared);
+    expect(clear.letter[0]).not.toContain(open);
+    expect(clear.letter[1]).toBe("None of these invoices contain a charge that can be disputed under those rules.");
+    expect([...clear.letter, ...clear.steps].join(" ")).not.toContain("these charges");
+
+    // With a quantified finding the letter and the invitation are unchanged.
+    const found = harborReport(["clean", "free_time_overbill"], { sample: true });
+    expect(found.letter[0]).toContain("One contains charges that can be disputed");
+    expect(found.letter[2]).toContain("If you would like us to dispute these charges for you");
+    expect(found.steps).toHaveLength(3);
+  }, 60_000);
+
+  it("writes one invoice in the singular and a single date as a date, not a range", async () => {
+    expect(reviewedParagraph(1, "Sample Line Logistics", "January 20, 2026")).toBe(
+      "We have reviewed the one demurrage invoice you sent from Sample Line Logistics, dated January 20, 2026.",
+    );
+    expect(reviewedParagraph(8, "Sample Line Logistics", null)).toBe("We have reviewed the eight demurrage invoices you sent from Sample Line Logistics.");
+    expect(reviewedParagraph(2, "Sample Line Logistics", null)).toContain("the two demurrage invoices");
+
+    expect(dateSpan(["2026-01-20"])).toBe("January 20, 2026");
+    expect(dateSpan(["2026-01-20", "2026-01-20", "2026-01-20"])).toBe("January 20, 2026");
+    expect(dateSpan(["2026-01-25", "2026-01-20"])).toBe("January 20 to 25, 2026");
+    expect(dateSpan(["2026-01-20", "2026-06-20", "2026-03-15"])).toBe("January 20 to June 20, 2026");
+    expect(dateSpan(["2025-12-30", "2026-01-20"])).toBe("December 30, 2025 to January 20, 2026");
+    expect(dateSpan([])).toBeNull();
+    expect(dateSpan(["", "not a date"])).toBeNull();
+
+    // One invoice, from a real run, in the model and in the printed letter.
+    const one = harborReport(["free_time_overbill"], { sample: true });
+    expect(one.letter[0]).toContain("We have reviewed the one demurrage invoice you sent from Sample Line Logistics, dated February 25, 2026.");
+    const text = squash(await pdfText(await renderFront(one)));
+    expect(text).toContain("the one demurrage invoice you sent");
+    expect(text).not.toContain("one demurrage invoices");
+    expect(text).not.toContain("February 25 to February 25");
+
+    // Eight invoices across one year keep the plural and the range.
+    expect(harborReport().letter[0]).toContain("We have reviewed the eight demurrage invoices you sent from Sample Line Logistics, dated January 20 to June 20, 2026.");
+  }, 60_000);
+
+  it("names each source once in a footnote", () => {
+    const schedule = "Sample Line Logistics demurrage schedule SL-1";
+    expect(citationFootnote([schedule, schedule])).toBe(`${schedule}, as cited on the invoice`);
+    expect(citationFootnote(["46 CFR 541.5", "46 CFR 541.5"])).toBe("46 CFR 541.5");
+    expect(citationFootnote(["46 CFR 541.6(b)(4)", "46 CFR 541.6(b)(4)", "46 CFR 541.6(e)(1)"])).toBe("46 CFR 541.6(b)(4), (e)(1)");
+    const model = harborReport();
+    for (const note of model.footnotes) {
+      const parts = note.text.split(", as cited on the invoice").filter((part) => part.trim() !== "");
+      expect(new Set(parts).size, note.text).toBe(parts.length);
+    }
+    expect(model.footnotes.map((note) => note.text)).not.toContain(`${schedule}, as cited on the invoice, ${schedule}, as cited on the invoice`);
+  });
+
+  it("names the invoice that carries the largest item first", () => {
+    const duplicate = harborReport(["duplicate_a", "duplicate_b"]);
+    expect(duplicate.letter[1]).toContain("The largest item is 600.00 on SYN-1007 for days already billed on SYN-1006.");
+    const late = harborReport();
+    expect(late.letter[1]).toContain("The largest item is SYN-1003, issued 37 days after the charges ended, beyond the 30 days the rules allow.");
+    const free = harborReport(["free_time_overbill"]);
+    expect(free.letter[1]).toContain("The largest item is 500.00 on SYN-1004 charged during free time.");
+  });
+});
+
 // 18:35 UTC on November 18, 2026 is 1:35 PM Eastern (EST).
 const COVERAGE = "Covers invoices approved as of November 18, 2026, 1:35 PM ET. Invoices received after that will be in a later report.";
 
 describe("not audited", () => {
   const base = {
-    firmName: "Tidemark Recovery",
+    firmName: "Tidemark",
     cityState: "New Haven, CT",
-    replyTo: "disputes@tidemark.example",
+    replyTo: "audits@tidemarkaudit.com",
     signerName: "Signer",
-    signerTitle: "Principal",
+    signerTitle: "Founder",
     customerName: "Harbor Home Goods",
     reportNumber: "TMR-2026-001",
     runId: "8f3c1a20-6b14-4d55-9c0e-1a2b3c4d5e6f",
@@ -381,14 +635,33 @@ function storedConvention(): ConventionSource {
     total: [{ currency: "USD", amount: "10.00" }],
     invoices: [{ number: "SYN-1", disputable: "10.00", currency: "USD", doNotPursue: false, supersededBy: "" }],
     findings: [finding("Open line", "open"), finding("Expired line", "expired")],
+    outcomes: ["R1", "R2", "R3", "R4", "R5"].map((rule) => ({ invoiceNumber: "SYN-1", rule, outcome: rule === "R3" ? "finding" as const : "none" as const })),
   };
 }
 
-function harborReport(only?: readonly (typeof ids)[number][]) {
+/** `stored` replaces the run's outcome for an invoice and rule in both counts, as a stored run would hold it. */
+function harborReport(
+  only?: readonly (typeof ids)[number][],
+  overrides: Partial<Parameters<typeof buildReport>[0]> = {},
+  stored: readonly { invoice: string; rule: string; outcome: ReportOutcome["outcome"]; missing?: string }[] = [],
+  /**
+   * Invoices given to runRules with the printed total recorded as confirmed absent (the fixture PDFs all print
+   * one, so the reviewed element is set here). No outcome is staged: runRules decides them all.
+   */
+  totalAbsent: readonly string[] = [],
+) {
   const config = recordedCarriers(loadCustomerConfig(harborPath));
   const chosen = only === undefined ? [...ids] : ids.filter((id) => only.includes(id));
   const loaded = chosen.map((id) => load(id));
-  const invoices = loaded.map((entry) => (entry.invoice.invoice_number === "SYN-1002" ? reviewedMissing(entry) : entry.invoice));
+  const reviewed = (entry: ReturnType<typeof load>): RunInvoice => {
+    if (totalAbsent.includes(entry.invoice.invoice_number)) {
+      // A reviewer's real confirmed-absent decision (from SYN-1002's review), recorded on this invoice's total.
+      const total = reviewedMissing(load("missing_elements")).elements.free_time_start;
+      return { ...entry.invoice, elements: { ...entry.invoice.elements, total_due: total } };
+    }
+    return entry.invoice.invoice_number === "SYN-1002" ? reviewedMissing(entry) : entry.invoice;
+  };
+  const invoices = loaded.map(reviewed);
   const parties = Object.fromEntries(invoices.map((invoice) => [invoice.invoice_number, "sample_line"]));
   const catalog = catalogFromConfig(config);
   const day1 = runRules(invoices, config, "day1", parties, [], catalog);
@@ -402,11 +675,11 @@ function harborReport(only?: readonly (typeof ids)[number][]) {
     })),
   }));
   return buildReport({
-    firmName: "Tidemark Recovery",
+    firmName: "Tidemark",
     cityState: "New Haven, CT",
-    replyTo: "disputes@tidemark.example",
+    replyTo: "audits@tidemarkaudit.com",
     signerName: "Ibrahim Kebbeh",
-    signerTitle: "Principal",
+    signerTitle: "Founder",
     customerName: "Harbor Home Goods",
     reportNumber: "TMR-2026-001",
     runId: "8f3c1a20-6b14-4d55-9c0e-1a2b3c4d5e6f",
@@ -414,10 +687,25 @@ function harborReport(only?: readonly (typeof ids)[number][]) {
     coveredAt: "2026-11-18T18:35:00.000Z",
     feeLabel: "25%",
     rates,
-    day0: convention(day0),
-    day1: convention(day1),
-    invoices: loaded.map((entry) => sourceInvoice(entry.invoice.invoice_number === "SYN-1002" ? reviewedMissing(entry) : entry.invoice, entry.truth.billing_party)),
+    day0: withOutcomes(convention(day0), stored),
+    day1: withOutcomes(convention(day1), stored),
+    invoices: loaded.map((entry) => sourceInvoice(reviewed(entry), entry.truth.billing_party)),
+    ...overrides,
   });
+}
+
+function withOutcomes(
+  source: ConventionSource,
+  stored: readonly { invoice: string; rule: string; outcome: ReportOutcome["outcome"]; missing?: string }[],
+): ConventionSource {
+  return {
+    ...source,
+    outcomes: source.outcomes.map((row) => {
+      const swap = stored.find((item) => item.invoice === row.invoiceNumber && item.rule === row.rule);
+      if (swap === undefined) return row;
+      return { invoiceNumber: row.invoiceNumber, rule: row.rule, outcome: swap.outcome, ...(swap.missing === undefined ? {} : { missing: swap.missing }) };
+    }),
+  };
 }
 
 function convention(report: RunReport): ConventionSource {
@@ -442,6 +730,12 @@ function convention(report: RunReport): ConventionSource {
       explain: finding.explain,
       evidence: finding.evidence.map((item) => ({ page: item.page, field: item.field })),
     })),
+    outcomes: report.invoices.flatMap((invoice) => invoice.outcomes.map((item) => ({
+      invoiceNumber: invoice.invoice_id,
+      rule: item.rule,
+      outcome: item.outcome,
+      ...(item.missing === undefined ? {} : { missing: item.missing }),
+    }))),
   };
 }
 
@@ -573,6 +867,11 @@ function pagesFromTruth(truth: FixtureTruth): PageExtraction[] {
     }
     return pageExtractionSchema.parse(value);
   });
+}
+
+/** PDF text with runs of spaces collapsed: monospaced tags come out of the extractor with wide gaps. */
+function squash(text: string): string {
+  return text.replace(/\s+/g, " ");
 }
 
 async function pdfText(bytes: Uint8Array): Promise<string> {

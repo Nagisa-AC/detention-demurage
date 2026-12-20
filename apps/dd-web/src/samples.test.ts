@@ -9,7 +9,7 @@ import { SettingsForm } from "./app/(signed-in)/customers/settings-form";
 import { ExpiredSample } from "./app/(signed-in)/expired-sample";
 import { SampleDetailView, SamplesView } from "./app/(signed-in)/samples/samples-view";
 import { partyInConfig, partyOptions } from "./billing-party";
-import { ageLabel, businessDaysSince, type SampleDetail, type SampleRow } from "./samples";
+import { ageLabel, businessDaysSince, configIdFromName, type SampleDetail, type SampleRow } from "./samples";
 import {
   addCarrier,
   carrierMarkProblems,
@@ -382,5 +382,21 @@ describe("sample audit pages", () => {
     expect(expired).not.toContain("Waiting to be read");
     expect(expired).not.toContain("Open the prospect");
     expect(expired).not.toContain(`/customers/${CUSTOMER}`);
+  });
+});
+
+describe("the config id the Make customer form starts with", () => {
+  it("comes from the company name and fits the config id rule", () => {
+    expect(configIdFromName("Blue Heron Imports")).toBe("blue_heron_imports");
+    expect(configIdFromName("  Acme Imports, Inc.  ")).toBe("acme_imports_inc");
+    expect(configIdFromName("3M Trading & Co")).toBe("m_trading_co");
+    expect(configIdFromName("Café Nómada LLC")).toBe("cafe_nomada_llc");
+    expect(configIdFromName("A")).toBe("");
+    expect(configIdFromName("!!!")).toBe("");
+    const long = configIdFromName("x".repeat(70) + " y");
+    expect(long).toHaveLength(63);
+    for (const name of ["Blue Heron Imports", "Acme Imports, Inc.", "3M Trading & Co", "Café Nómada LLC"]) {
+      expect(configIdFromName(name)).toMatch(/^[a-z][a-z0-9_]{1,62}$/);
+    }
   });
 });

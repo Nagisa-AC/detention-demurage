@@ -46,7 +46,7 @@ export function AuthScreen({
           ABOUT
         )
       }
-      foot="© Tidemark Recovery"
+      foot="© Tidemark"
     >
       {children}
     </SplitScreen>

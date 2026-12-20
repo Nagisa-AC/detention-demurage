@@ -35,7 +35,7 @@
 -- Rollout: stop the worker, terraform apply (worker: put, read, list and delete under samples/converting/; dd-web:
 -- read a staged copy at its version), apply this migration, merge, deploy the worker. In the window the old web build
 -- has no "Make customer" button and reads report keys as before, which is right until a conversion runs; the old
--- worker never claims a conversion. Sorts after 20261222120000_dispute_packages.
+-- worker never claims a conversion. Sorts after 20261226120000_dispute_packages.
 
 -- ---------------------------------------------------------------------------------------------------
 -- Tables
@@ -1337,24 +1337,29 @@ AS $fn$
   ]::text[]
 $fn$;
 
--- As before, plus ReportExportLocation: written only once the Customer row is a customer, so a prospect has none.
--- D3a-2's tables (20261222120000_dispute_packages) are kept exactly as that migration classified them.
-DO $$
-DECLARE
-  v_list text[];
-BEGIN
-  EXECUTE 'SELECT sample_purge_empty_tables()' INTO v_list;
-  IF 'ReportExportLocation' = ANY (v_list) THEN
-    RAISE EXCEPTION 'ReportExportLocation is already classified.';
-  END IF;
-  EXECUTE format(
-    $f$CREATE OR REPLACE FUNCTION sample_purge_empty_tables() RETURNS text[]
-       LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, public
-       AS %L$f$,
-    'SELECT ' || quote_literal((v_list || ARRAY['ReportExportLocation'])::text) || '::text[]'
-  );
-END
-$$;
+-- As before (20261226120000_dispute_packages, which lists D3a-1's and D3a-2's tables), plus ReportExportLocation:
+-- written only once the Customer row is a customer, so a prospect has none.
+CREATE OR REPLACE FUNCTION sample_purge_empty_tables() RETURNS text[]
+LANGUAGE sql
+IMMUTABLE
+SET search_path = pg_catalog, public
+AS $fn$
+  SELECT ARRAY[
+    'PortalUser', 'PortalUpload', 'LedgerEntry', 'FeeInvoice', 'Case', 'CaseLine', 'Submission',
+    'FindingAuthorization', 'FindingSubmission', 'FindingDelivery', 'CarrierDisputeContact', 'DisputeCommunication',
+    'DisputeDraftVersion', 'DisputeDraftFinding', 'DisputeDraftEvidence', 'DisputeDraftAttachment',
+    'DisputeDraftAttachmentFinding', 'DisputeDraftEvent', 'Evidence', 'EvidenceTrip', 'InvoiceUnpaid',
+    -- D3a-1 (20261219120000_dispute_representation).
+    'CustomerLegalName', 'CustomerAuthorization', 'CustomerAuthorizationRevocation', 'DisputeApprover',
+    'DisputeApproverRemoval', 'CarrierRepresentationEvidence', 'CarrierRepresentation',
+    -- D3a-2 (20261226120000_dispute_packages).
+    'DisputeRecipientSelection', 'DisputePackage', 'DisputePackageFinding', 'DisputePackageAttachment',
+    'DisputePackageApproval', 'DisputePackageChangeRequest', 'DisputePackageDecline', 'DisputePackageWithdrawal',
+    'DisputePackageLapse', 'DisputeCustomerNotice',
+    -- E3b-1b (this migration).
+    'ReportExportLocation'
+  ]::text[]
+$fn$;
 
 -- ---------------------------------------------------------------------------------------------------
 -- Grants

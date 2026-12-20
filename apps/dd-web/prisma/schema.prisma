@@ -1719,3 +1719,213 @@ model ReportExportLocation {
   @@index([customerId])
   @@map("ReportExportLocation")
 }
+
+/// Staff's choice of recipient when a draft's recipient reads "confirm" (D3a-2). Append-only chain per communication.
+/// Written only by select_dispute_recipient; dd_app reads it through staff_dispute_packages.
+model DisputeRecipientSelection {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId      String   @map("customer_id") @db.Uuid
+  invoiceId       String   @map("invoice_id") @db.Uuid
+  communicationId String   @map("communication_id") @db.Uuid
+  draftVersionId  String   @map("draft_version_id") @db.Uuid
+  kind            String
+  contactId       String?  @map("contact_id") @db.Uuid
+  email           String
+  reason          String
+  selectedBySub   String   @map("selected_by_sub")
+  selectedByName  String   @map("selected_by_name")
+  selectedAt      DateTime @default(dbgenerated("clock_timestamp()")) @map("selected_at") @db.Timestamptz(6)
+  supersedesId    String?  @unique @map("supersedes_id") @db.Uuid
+  auditEventId    String   @map("audit_event_id") @db.Uuid
+
+  @@unique([id, customerId], map: "DisputeRecipientSelection_id_customer_key")
+  @@index([customerId])
+  @@index([contactId])
+  @@map("DisputeRecipientSelection")
+}
+
+/// The exact email a customer approves (D3a-2): text with footer reference, recipient, findings, amount,
+/// frozen attachment copies, legal name, authorization and deadline decision. Immutable; written only by
+/// prepare_dispute_package. Its material is hashed and every customer action names that hash.
+model DisputePackage {
+  id                   String   @id @db.Uuid
+  customerId           String   @map("customer_id") @db.Uuid
+  invoiceId            String   @map("invoice_id") @db.Uuid
+  communicationId      String   @map("communication_id") @db.Uuid
+  draftVersionId       String   @map("draft_version_id") @db.Uuid
+  templateVersion      String   @map("template_version")
+  kind                 String
+  rootPackageId        String   @map("root_package_id") @db.Uuid
+  reference            String
+  subject              String
+  body                 String
+  channel              String
+  recipientEmail       String   @map("recipient_email")
+  recipientSource      String   @map("recipient_source")
+  recipientContactId   String?  @map("recipient_contact_id") @db.Uuid
+  recipientSelectionId String?  @map("recipient_selection_id") @db.Uuid
+  requestedAmount      Decimal? @map("requested_amount") @db.Decimal(12, 2)
+  requestedCurrency    String   @map("requested_currency") @db.Char(3)
+  amountState          String   @map("amount_state")
+  amountReason         String?  @map("amount_reason")
+  legalNameId          String   @map("legal_name_id") @db.Uuid
+  legalNameText        String   @map("legal_name_text")
+  billedPartyText      String   @map("billed_party_text")
+  authorizationId      String   @map("authorization_id") @db.Uuid
+  deadlineKind         String   @map("deadline_kind")
+  deadlineLastDay      DateTime? @map("deadline_last_day") @db.Date
+  deadlineTimeZone     String?  @map("deadline_time_zone")
+  deadlineCutoffAt     DateTime? @map("deadline_cutoff_at") @db.Timestamptz(6)
+  deadlineNote         String?  @map("deadline_note")
+  choices              Json     @db.JsonB
+  material             Json     @db.JsonB
+  materialSha256       String   @map("material_sha256") @db.Char(64)
+  staffNote            String?  @map("staff_note")
+  preparedBySub        String   @map("prepared_by_sub")
+  preparedByName       String   @map("prepared_by_name")
+  preparedAt           DateTime @default(dbgenerated("clock_timestamp()")) @map("prepared_at") @db.Timestamptz(6)
+  auditEventId         String   @map("audit_event_id") @db.Uuid
+
+  @@unique([id, customerId], map: "DisputePackage_id_customer_key")
+  @@unique([id, customerId, invoiceId], map: "DisputePackage_id_customer_invoice_key")
+  @@index([customerId])
+  @@index([communicationId])
+  @@map("DisputePackage")
+}
+
+model DisputePackageFinding {
+  packageId       String @map("package_id") @db.Uuid
+  customerId      String @map("customer_id") @db.Uuid
+  invoiceId       String @map("invoice_id") @db.Uuid
+  findingStatusId String @map("finding_status_id") @db.Uuid
+  authorizationId String @map("authorization_id") @db.Uuid
+
+  @@id([packageId, findingStatusId])
+  @@index([customerId])
+  @@index([findingStatusId])
+  @@map("DisputePackageFinding")
+}
+
+/// A frozen copy under disputes/packages/<customer>/<package>/, pinned by S3 version id and SHA-256.
+model DisputePackageAttachment {
+  id               String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  packageId        String  @map("package_id") @db.Uuid
+  customerId       String  @map("customer_id") @db.Uuid
+  position         Int
+  role             String
+  sourceDocumentId String? @map("source_document_id") @db.Uuid
+  authorizationId  String? @map("authorization_id") @db.Uuid
+  sourceSha256     String  @map("source_sha256") @db.VarChar(64)
+  copyKey          String  @unique(map: "DisputePackageAttachment_key_key") @map("copy_key")
+  copyVersionId    String  @map("copy_version_id")
+  copySha256       String  @map("copy_sha256") @db.VarChar(64)
+  filename         String
+  bytes            Int
+
+  @@unique([id, packageId, customerId], map: "DisputePackageAttachment_id_package_key")
+  @@unique([packageId, position], map: "DisputePackageAttachment_position_key")
+  @@index([customerId])
+  @@map("DisputePackageAttachment")
+}
+
+model DisputePackageApproval {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  packageId      String   @unique(map: "DisputePackageApproval_package_key") @map("package_id") @db.Uuid
+  customerId     String   @map("customer_id") @db.Uuid
+  materialSha256 String   @map("material_sha256") @db.Char(64)
+  portalUserId   String   @map("portal_user_id") @db.Uuid
+  approverId     String   @map("approver_id") @db.Uuid
+  cognitoSub     String   @map("cognito_sub")
+  email          String
+  at             DateTime @default(dbgenerated("clock_timestamp()")) @db.Timestamptz(6)
+  auditEventId   String   @map("audit_event_id") @db.Uuid
+
+  @@index([customerId])
+  @@index([approverId])
+  @@map("DisputePackageApproval")
+}
+
+model DisputePackageChangeRequest {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  packageId      String   @unique(map: "DisputePackageChangeRequest_package_key") @map("package_id") @db.Uuid
+  customerId     String   @map("customer_id") @db.Uuid
+  materialSha256 String   @map("material_sha256") @db.Char(64)
+  portalUserId   String   @map("portal_user_id") @db.Uuid
+  cognitoSub     String   @map("cognito_sub")
+  email          String
+  note           String
+  at             DateTime @default(dbgenerated("clock_timestamp()")) @db.Timestamptz(6)
+  auditEventId   String   @map("audit_event_id") @db.Uuid
+
+  @@index([customerId])
+  @@map("DisputePackageChangeRequest")
+}
+
+model DisputePackageDecline {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  packageId      String   @unique(map: "DisputePackageDecline_package_key") @map("package_id") @db.Uuid
+  customerId     String   @map("customer_id") @db.Uuid
+  materialSha256 String   @map("material_sha256") @db.Char(64)
+  portalUserId   String   @map("portal_user_id") @db.Uuid
+  cognitoSub     String   @map("cognito_sub")
+  email          String
+  reason         String?
+  at             DateTime @default(dbgenerated("clock_timestamp()")) @db.Timestamptz(6)
+  auditEventId   String   @map("audit_event_id") @db.Uuid
+
+  @@index([customerId])
+  @@map("DisputePackageDecline")
+}
+
+/// The customer's withdrawal, from the portal or recorded by staff with the instruction's reference.
+model DisputePackageWithdrawal {
+  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  packageId        String   @unique(map: "DisputePackageWithdrawal_package_key") @map("package_id") @db.Uuid
+  customerId       String   @map("customer_id") @db.Uuid
+  materialSha256   String   @map("material_sha256") @db.Char(64)
+  portalUserId     String?  @map("portal_user_id") @db.Uuid
+  cognitoSub       String?  @map("cognito_sub")
+  email            String?
+  staffSub         String?  @map("staff_sub")
+  staffName        String?  @map("staff_name")
+  instructionRef   String?  @map("instruction_ref")
+  afterSendStarted Boolean  @default(false) @map("after_send_started")
+  at               DateTime @default(dbgenerated("clock_timestamp()")) @db.Timestamptz(6)
+  auditEventId     String   @map("audit_event_id") @db.Uuid
+
+  @@index([customerId])
+  @@map("DisputePackageWithdrawal")
+}
+
+/// Written by the change that makes a package's approval no longer hold, in that change's transaction. Permanent.
+model DisputePackageLapse {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  packageId  String   @unique(map: "DisputePackageLapse_package_key") @map("package_id") @db.Uuid
+  customerId String   @map("customer_id") @db.Uuid
+  reason     String
+  detail     String?
+  at         DateTime @default(dbgenerated("clock_timestamp()")) @db.Timestamptz(6)
+
+  @@index([customerId])
+  @@map("DisputePackageLapse")
+}
+
+/// One customer notice attempt (approval requested in D3a-2). A failed notice may be sent again as a new row.
+model DisputeCustomerNotice {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId   String   @map("customer_id") @db.Uuid
+  packageId    String   @map("package_id") @db.Uuid
+  kind         String
+  portalUserId String   @map("portal_user_id") @db.Uuid
+  email        String
+  state        String
+  sesMessageId String?  @map("ses_message_id")
+  error        String?
+  actor        String
+  at           DateTime @default(dbgenerated("clock_timestamp()")) @db.Timestamptz(6)
+  auditEventId String   @map("audit_event_id") @db.Uuid
+
+  @@index([customerId])
+  @@index([packageId, at], map: "DisputeCustomerNotice_package_id_idx")
+  @@map("DisputeCustomerNotice")
+}

@@ -600,3 +600,19 @@ export function purgeOverdue(deadline: string | null, now: Date = new Date()): b
 
 /** What the page shows in place of details the 12-month deletion removed. */
 export const DETAILS_DELETED = "Deleted after 12 months";
+
+/**
+ * The config id the "Make customer" form starts with, from the company name: lower case, letters, digits and
+ * underscores, starting with a letter, at most 63 characters. Staff can change it. "" when nothing usable is left.
+ */
+export function configIdFromName(name: string): string {
+  const id = name
+    .normalize("NFKD")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^[^a-z]+/, "")
+    .replace(/_+$/, "")
+    .slice(0, 63)
+    .replace(/_+$/, "");
+  return id.length >= 2 ? id : "";
+}

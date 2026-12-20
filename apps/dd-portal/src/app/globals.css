@@ -347,3 +347,15 @@ html[data-theme="dark"] .strip { border-color: var(--tm-header-link); background
   .signed-in > header button[aria-expanded] { padding: 0 10px; }
   table.report-rows > thead > tr > th, table.report-rows > tbody > tr > td { padding-left: 12px; padding-right: 12px; }
 }
+
+/* Dispute packages (D3a-2). */
+.dispute-list { margin: 0; padding: 0; list-style: none; }
+.dispute-list li { display: grid; gap: 2px; padding: 14px 18px; border-bottom: 1px solid var(--tm-line-2); }
+.dispute-list li:last-child { border-bottom: 0; }
+.dispute-list a { color: var(--tm-ink); text-decoration: none; }
+.dispute-list a:hover { text-decoration: underline; }
+.dispute-list a:focus-visible { outline: 2px solid var(--tm-focus); outline-offset: 2px; border-radius: 2px; }
+.dispute-list span { color: var(--tm-mute); font-size: 13px; }
+.dispute-email { margin: 0; color: var(--tm-ink); font: 400 14px/1.6 var(--tm-font-sans), Inter, sans-serif; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dispute-box > p, .dispute-box > ul, .dispute-box p.lede { margin: 0; }
+.dispute-box > ul { padding-left: 20px; }

@@ -6,6 +6,7 @@ import { ruleLabel } from "../../../findings-view";
 import { formatAmount } from "../../../review-format";
 import { formatSavedAt } from "../../../settings";
 import { draftRow, FAILURES } from "./dispute-drafts-view";
+import { DisputePackagesSection } from "./dispute-packages-view";
 import titles from "./dispute-contacts.module.css";
 import styles from "./dispute-draft-preview.module.css";
 
@@ -326,6 +327,7 @@ export function DisputeDraftPreviewView({ customerName, preview }: { customerNam
         </Notice>
       )}
       {version === null ? null : <Draft customerId={customerId} version={version} current={status.current} />}
+      <DisputePackagesSection preview={preview} current={status.current} />
       {preview.excluded.length === 0 ? null : (
         <ListPanel title="Findings left out (latest checks)" side={`${preview.excluded.length}`} className={styles.below}>
           <p className={`${styles.text} ${styles.mute}`}>These are from the latest checks. They are not necessarily the findings left out of the draft shown above.</p>

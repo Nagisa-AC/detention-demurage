@@ -2,7 +2,7 @@
 
 import { useId } from "react";
 import { Button, Notice } from "ui";
-import type { SampleConversionRow } from "../../../samples";
+import { configIdFromName, type SampleConversionRow } from "../../../samples";
 import { useKeptForm } from "../kept-form";
 import { cancelConversion, makeCustomer, retryConversion, type SampleFormState } from "./sample-actions";
 import styles from "./samples.module.css";
@@ -43,7 +43,7 @@ export function SampleConversionPanel({
             <label className={styles.label} htmlFor={`${base}-config`}>
               Config id
             </label>
-            <input id={`${base}-config`} className={styles.linkInput} name="configId" placeholder="harbor_home" required maxLength={63} />
+            <input id={`${base}-config`} className={styles.linkInput} name="configId" defaultValue={configIdFromName(company)} required maxLength={63} />
           </div>
           <div>
             <label className={styles.label} htmlFor={`${base}-agreement`}>

@@ -122,8 +122,11 @@ export function ReportFlow({
           <div className={styles.flowRow}>
             <span className={styles.flowNum}>2</span>
             <span className={styles.flowText}>
-              Share the report with the requester from <a href="/samples">Sample audits</a>. A sample report can be built
-              until day 16.
+              {/* One box: flowText is a flex column, so loose text and the link would each get their own line. */}
+              <span>
+                Share the report with the requester from <a href="/samples">Sample audits</a>. A sample report can be built
+                until day 16.
+              </span>
             </span>
           </div>
         ) : null}

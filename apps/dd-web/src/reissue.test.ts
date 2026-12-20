@@ -71,6 +71,8 @@ describe("reissue links", () => {
       [mine.rows[0]?.pid],
     );
     await owner.query(`TRUNCATE TABLE
+      "DisputeCustomerNotice", "DisputePackageLapse", "DisputePackageWithdrawal", "DisputePackageDecline", "DisputePackageChangeRequest", "DisputePackageApproval",
+      "DisputePackageAttachment", "DisputePackageFinding", "DisputePackage", "DisputeRecipientSelection",
       "DisputeDraftEvent", "DisputeDraftAttachmentFinding", "DisputeDraftAttachment", "DisputeDraftEvidence", "DisputeDraftFinding", "DisputeDraftVersion", "DisputeCommunication", "CarrierDisputeContact",
       "CarrierRepresentation", "CarrierRepresentationEvidence", "DisputeApproverRemoval", "DisputeApprover", "CustomerAuthorizationRevocation", "CustomerAuthorization", "CustomerLegalName",
       "ManualEntry", "InvoiceReread", "InvoiceSetAside", "InvoiceUnpaid", "InvoiceReissue", "DocumentConflict", "ContainerEvent", "EvidenceTrip", "Evidence",
@@ -1119,7 +1121,7 @@ async function seedFirm(): Promise<void> {
   if ((existing.rows[0]?.n ?? 0) > 0) return;
   await app.query(
     `INSERT INTO "FirmProfileVersion" (version, firm_name, city_state, reply_to, signer_name, signer_title, created_by)
-     VALUES (1, 'North Bay', 'Cleveland, OH', 'reply@example.com', 'Ada', 'Counsel', 'Ada')`,
+     VALUES (1, 'North Bay', 'Cleveland, OH', 'reply@northbayaudit.com', 'Ada', 'Counsel', 'Ada')`,
   );
 }
 
