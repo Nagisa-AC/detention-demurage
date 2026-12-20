@@ -20,6 +20,7 @@
 .rows > li { padding: 12px 20px; border-bottom: 1px solid var(--tm-line-2); font-size: 13.5px; line-height: 1.55; overflow-wrap: anywhere; }
 .rows > li:last-child { border-bottom: 0; }
 .rows strong { display: block; font-weight: 600; color: var(--tm-ink); }
+.ref { font-weight: 600; color: var(--tm-ink); }
 .rows span { color: var(--tm-mute); }
 .rows a { color: inherit; }
 .rows a:focus-visible { outline: 2px solid var(--tm-focus); outline-offset: 2px; }

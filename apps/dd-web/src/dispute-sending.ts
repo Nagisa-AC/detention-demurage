@@ -141,7 +141,7 @@ export async function sendDisputePackage(
     try {
       const saved = await sql.query<{ state: "submitted" | "failed" | "outcome_unknown" }>(
         `SELECT record_dispute_send_result($1::uuid, $2::uuid, $3, $4, $5, $6) AS state`,
-        [attemptId, input.customerId, outcome, messageId, code, code === null ? null : `SES: ${code}`],
+        [attemptId, input.customerId, outcome, messageId, code, outcome === "rejected" ? "SES refused the email" : outcome === "unknown" ? "no certain answer from SES" : null],
       );
       const state = saved.rows[0]?.state ?? "outcome_unknown";
       return { ok: true, attemptId, state, message: resultMessage(state, material.reference) };

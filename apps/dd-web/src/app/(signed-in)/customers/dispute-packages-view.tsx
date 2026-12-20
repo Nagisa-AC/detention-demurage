@@ -102,10 +102,12 @@ function deadlineText(item: StaffPackage): string {
 }
 
 function attemptLine(attempt: StaffAttempt): string {
-  const parts = [`Sent by ${attempt.startedBy}, ${formatSavedAt(attempt.startedAt)}, to ${attempt.recipientEmail}: ${ATTEMPT_STATES[attempt.state]}`];
+  // A submitted attempt with an error was uncertain first and confirmed by staff from the email they found.
+  const state = attempt.state === "submitted" && attempt.errorCode !== null ? "confirmed sent from the email found" : ATTEMPT_STATES[attempt.state];
+  const parts = [`Sent by ${attempt.startedBy}, ${formatSavedAt(attempt.startedAt)}, to ${attempt.recipientEmail}: ${state}`];
   if (attempt.sesMessageId !== null) parts.push(`SES id ${attempt.sesMessageId}`);
   if (attempt.observedMessageId !== null) parts.push(`Message-ID ${attempt.observedMessageId}`);
-  if (attempt.errorCode !== null) parts.push(`${attempt.errorCode}${attempt.errorText === null ? "" : `: ${attempt.errorText}`}`);
+  if (attempt.errorCode !== null) parts.push(`SES answer: ${attempt.errorCode}${attempt.errorText === null ? "" : `, ${attempt.errorText}`}`);
   return `${parts.join(". ")}.`;
 }
 
@@ -122,7 +124,7 @@ function UncertainPanel({ customerId, invoiceId, item, attempt }: { customerId: 
       </p>
       <ol className={styles.text}>
         <li>
-          In the audits@ mailbox, search All Mail and Spam for <strong>{item.reference}</strong>. Every send is copied there.
+          In the audits@ mailbox, search All Mail and Spam for <span className={styles.ref}>{item.reference}</span>. Every send is copied there.
         </li>
         <li>If a copy is there, compare its Message-ID{attempt.sesMessageId === null ? "" : ` with ${attempt.sesMessageId}`} and confirm below.</li>
         <li>
@@ -189,7 +191,7 @@ function Package({ customerId, invoiceId, item }: { customerId: string; invoiceI
           attempt.evidence.map((found) => (
             <li key={`${attempt.id}-${found.at}`}>
               Confirmed by {found.by}, {formatSavedAt(found.at)}: {BASES[found.basis] ?? found.basis}, found in {found.foundIn === "bcc_copy" ? "the audits@ copy" : "the carrier's email"}
-              {found.note === null ? "." : `. ${found.note}`}
+              {found.note === null ? "." : `. ${found.note}${/[.!?]$/.test(found.note) ? "" : "."}`}
             </li>
           )),
         )}
@@ -264,7 +266,7 @@ export function DisputePackagesSection({ preview, current }: { preview: DraftPre
           <PrepareForm customerId={customerId} invoiceId={invoiceId} versionId={version.id} related={related} afterDecline={afterDecline} />
         </div>
       ) : null}
-      {!current ? <p className={styles.text}>A package can be prepared only from a current draft.</p> : null}
+      {!current && !sendStarted ? <p className={styles.text}>A package can be prepared only from a current draft.</p> : null}
       <ul className={styles.rows}>
         {packages.packages.map((item) => (
           <Package key={item.id} customerId={customerId} invoiceId={invoiceId} item={item} />

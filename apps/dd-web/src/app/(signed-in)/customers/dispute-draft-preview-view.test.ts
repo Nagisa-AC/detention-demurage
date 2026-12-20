@@ -145,7 +145,8 @@ describe("Dispute email preview", () => {
 
   it("says it is a draft and offers nothing to edit, approve or send", () => {
     const html = render(preview({ state: state({ state: "stale", reason: "inputs_changed", work: true }) }));
-    expect(textOf(html)).toContain("This is a draft. It has not been approved or sent.");
+    // D3a-3: packages are now sent from this page, so the notice no longer says nothing here sends.
+    expect(textOf(html)).toContain("This is a draft. The draft itself is never sent.");
     expect(html).not.toMatch(/<(form|button|input|textarea|select)\b/);
     expect(textOf(html)).not.toMatch(/\b(Approve|Send|Edit|Save)\b/);
   });
@@ -461,7 +462,7 @@ describe("Dispute packages on the preview", () => {
     expect(text).toContain("Send outcome uncertain");
     expect(text).toContain("search All Mail and Spam for TM-5TYWF9NPR9");
     expect(text).toContain("Confirm it was sent");
-    expect(text).toContain("outcome uncertain. TimeoutError: SES did not answer.");
+    expect(text).toContain("outcome uncertain. SES answer: TimeoutError, SES did not answer.");
     expect(text).not.toContain("Not sent");
     expect(html).not.toContain("Acknowledge the risk");
     expect(html).not.toContain("Prepare a resend");
@@ -492,6 +493,12 @@ describe("Dispute packages on the preview", () => {
     const text = textOf(html);
     expect(text).toContain("Sent to the carrier");
     expect(text).toContain("accepted by SES. SES id 0100018c-abc.");
+    // Uncertain first, then confirmed by staff from the email they found: not "accepted by SES".
+    const settled = pkg({ state: "submitted", attempts: [attempt({ state: "submitted", submissionWritten: true, evidence: [{ basis: "only_attempt", foundIn: "bcc_copy", observedMessageId: null, note: null, by: "Ada", at: "2026-12-19T16:00:00Z" }] })] });
+    const settledText = textOf(render(preview({ packages: { selection: null, packages: [settled] } })));
+    expect(settledText).toContain("confirmed sent from the email found");
+    expect(settledText).not.toContain("accepted by SES");
+    expect(settledText).toContain("Only send for this reference, found in the audits@ copy.");
     expect(html).not.toContain("Confirm it was sent");
     expect(html).not.toContain("Prepare for customer approval");
     // A package whose only attempt SES refused can be prepared again (nothing reached the carrier).
