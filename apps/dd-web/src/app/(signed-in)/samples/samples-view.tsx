@@ -11,6 +11,7 @@ import {
   type SampleRow,
   type SampleStage,
 } from "../../../samples";
+import { SampleConversionPanel } from "./sample-conversion";
 import { SampleDecisionForm } from "./sample-decision-form";
 import { SampleReportPanel } from "./sample-report-share";
 import styles from "./samples.module.css";
@@ -127,6 +128,10 @@ export function SampleDetailView({ detail, now = new Date() }: { detail: SampleD
   }
   if (detail.filesDeletedAt !== null) facts.push(["Files and data deleted", `${formatSavedAt(detail.filesDeletedAt)}`]);
   if (detail.detailsDeletedAt !== null) facts.push(["Details deleted", `${formatSavedAt(detail.detailsDeletedAt)}`]);
+  // A conversion that is open or done freezes the prospect; a cancelled or failed one does not.
+  const converting = detail.conversions.some((item) => item.state === "queued" || item.state === "copying" || item.state === "done");
+  const convertBy = new Date(new Date(detail.receivedAt).getTime() + 26 * 86_400_000);
+  const canConvert = detail.stage === "processing" && detail.customerId !== null && !converting && convertBy.getTime() > now.getTime();
   const canProcess =
     detail.filesPassed > 0 && detail.deadlines !== null && new Date(detail.deadlines.processBy).getTime() > now.getTime();
   return (
@@ -203,7 +208,17 @@ export function SampleDetailView({ detail, now = new Date() }: { detail: SampleD
               </>
             )}
           </Panel>
-          {detail.report === null || detail.customerId === null || detail.email === null || detail.stage !== "processing" ? null : (
+          {detail.customerId === null || detail.stage !== "processing" || (!canConvert && detail.conversions.length === 0) ? null : (
+            <Panel title="Customer" side={converting ? STATE_SIDE[detail.conversions[0]?.state ?? "queued"] : `Until ${formatSavedAt(convertBy.toISOString())}`}>
+              <SampleConversionPanel
+                submissionId={detail.id}
+                company={detail.company ?? ""}
+                canStart={canConvert}
+                conversions={detail.conversions}
+              />
+            </Panel>
+          )}
+          {detail.report === null || detail.customerId === null || detail.email === null || detail.stage !== "processing" || converting ? null : (
             <Panel title="Sample report" side={detail.report.latest === null ? "Not built" : detail.report.latest.number}>
               <SampleReportPanel
                 submissionId={detail.id}
@@ -219,6 +234,14 @@ export function SampleDetailView({ detail, now = new Date() }: { detail: SampleD
     </>
   );
 }
+
+const STATE_SIDE: Record<SampleDetail["conversions"][number]["state"], string> = {
+  queued: "Queued",
+  copying: "Copying files",
+  done: "Customer",
+  failed: "Failed",
+  cancelled: "Cancelled",
+};
 
 function Matches({ detail }: { detail: SampleDetail }) {
   const { matches } = detail;

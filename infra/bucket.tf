@@ -102,8 +102,9 @@ resource "aws_s3_bucket_lifecycle_configuration" "documents" {
 
   # The checked copies. Deleted 30 days after the copy was made. On this versioned bucket that adds a
   # delete marker, and the data itself goes one day later, so a file is gone about 31 days after it was
-  # sent (S3 runs lifecycle once a day). E3 moves a converted prospect's files out of samples/ before
-  # then, so those are kept.
+  # sent (S3 runs lifecycle once a day). A conversion (E3b-1b) copies a prospect's files to
+  # samples/converting/ and then to documents/ before then, so a converted customer's files are kept.
+  # samples/converting/ has no lifecycle rule: the day-30 purge or the conversion's own move deletes it.
   # The one-day noncurrent rule cannot remove a checked copy early: nothing is ever signed for this
   # prefix and the bucket policy refuses any write here that is not a server-side copy, so a kept key
   # has one version until it expires.

@@ -165,6 +165,11 @@ describe("review approval", () => {
       "sample_purge_due_at",
       "sample_purge_insert_guard",
       "sample_purge_prospect",
+      // E3b-1b conversion: the writer proof its row guard reads, and helpers called only from the conversion functions.
+      "sample_conversion_writing",
+      "sample_conversion_manifest",
+      "sample_conversion_lock",
+      "sample_conversion_held",
     ];
     const functions = await owner.query<{
       name: string;
