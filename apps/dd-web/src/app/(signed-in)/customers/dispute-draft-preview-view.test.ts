@@ -399,7 +399,7 @@ describe("Dispute packages on the preview", () => {
       expiresAt: "2027-01-07T05:00:00Z", lapseReason: null, preparedAt: "2026-12-18T21:00:00Z", preparedBy: "Ada",
       recipientEmail: "disputes@sample-line.example", recipientSource: "directory", requestedAmount: "100.00", currency: "USD", amountState: "established",
       deadline: { kind: "printed_open", lastDay: "2027-01-07", timeZone: null, cutoffAt: "2027-01-07T05:00:00Z", note: null },
-      legalName: "Harbor Home Goods LLC", staffNote: null, attachments: [], approval: null, changeRequest: null, decline: null, withdrawal: null, notices: [],
+      legalName: "Harbor Home Goods LLC", staffNote: null, attachments: [], approval: null, changeRequest: null, decline: null, withdrawal: null, notices: [], unnotified: [],
       ...over,
     };
   }
@@ -422,5 +422,20 @@ describe("Dispute packages on the preview", () => {
     expect(html).not.toContain('value="user-b"');
     const closed = render(preview({ packages: { selection: null, packages: [pkg({ state: "declined", notices: [notice("a", false)] })] } }));
     expect(closed).not.toContain("Send again");
+  });
+
+  it("offers Send notice to an approver with no notice recorded, so staff can recover when notifying stopped with an error", () => {
+    const html = render(preview({ packages: { selection: null, packages: [pkg({ unnotified: [{ portalUserId: "user-c", email: "c@harbor.test" }] })] } }));
+    const text = textOf(html);
+    expect(text).toContain("Approval notice to c@harbor.test: not sent yet");
+    expect(text).toContain("Send notice to c@harbor.test");
+    expect(html).toContain('value="user-c"');
+    expect(html).not.toContain("Send again");
+  });
+
+  it("tells staff about Send notice, not only Send again, when notifying stopped with an error", async () => {
+    const { NOTICES_STOPPED } = await import("../../../dispute-packages");
+    expect(NOTICES_STOPPED).toContain("Send notice");
+    expect(NOTICES_STOPPED).toMatch(/^Prepared, but/);
   });
 });

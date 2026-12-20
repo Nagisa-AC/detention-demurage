@@ -101,7 +101,20 @@ function Package({ customerId, invoiceId, item }: { customerId: string; invoiceI
             Approval notice to {notice.email}: {notice.state === "sent" ? "sent" : `failed (${notice.error ?? "no reason"})`}, {formatSavedAt(notice.at)}
           </li>
         ))}
+        {item.unnotified.map((person) => (
+          <li key={`unnotified-${person.portalUserId}`}>Approval notice to {person.email}: not sent yet</li>
+        ))}
       </ul>
+      {item.unnotified.map((person) => (
+        <ResendNoticeForm
+          key={`unnotified-${person.portalUserId}`}
+          customerId={customerId}
+          invoiceId={invoiceId}
+          packageId={item.id}
+          portalUserId={person.portalUserId}
+          label={`Send notice to ${person.email}`}
+        />
+      ))}
       {retry.map((notice) => (
         <ResendNoticeForm key={notice.portalUserId} customerId={customerId} invoiceId={invoiceId} packageId={item.id} portalUserId={notice.portalUserId} />
       ))}

@@ -49,11 +49,20 @@ export type StaffPackage = {
   decline: { email: string; at: string; reason: string | null } | null;
   withdrawal: { email: string | null; byStaff: boolean; at: string; reference: string | null } | null;
   notices: StaffNotice[];
+  /** Active approvers with no notice recorded for a package still awaiting approval. The page offers Send notice. */
+  unnotified: { portalUserId: string; email: string }[];
 };
 
 export type StaffSelection = { id: string; draftVersionId: string; kind: string; contactId: string | null; email: string; reason: string; by: string; at: string };
 
 export type StaffPackages = { selection: StaffSelection | null; packages: StaffPackage[] };
+
+/**
+ * Telling the approvers threw after the package was prepared. Some notices may not be recorded, so there may be no
+ * failed notice to Send again; each active approver without one gets Send notice on the package (unnotified).
+ */
+export const NOTICES_STOPPED =
+  "Prepared, but telling the approvers stopped with an error. Use Send notice or Send again on the package for anyone not told yet.";
 
 export type PackageResult = { ok: true; id: string } | { ok: false; message: string };
 
@@ -164,6 +173,11 @@ function packageOf(item: unknown): StaffPackage | null {
       const noticeState = text(row, "state");
       if (noticeId === null || (noticeState !== "sent" && noticeState !== "failed")) return [];
       return [{ id: noticeId, portalUserId: text(row, "portal_user_id") ?? "", email: text(row, "email") ?? "", state: noticeState, error: text(row, "error"), at: text(row, "at") ?? "", resend: field(row, "resend") === true }];
+    }),
+    unnotified: list(field(item, "unnotified")).flatMap((row) => {
+      const portalUserId = text(row, "portal_user_id");
+      const email = text(row, "email");
+      return portalUserId === null || email === null ? [] : [{ portalUserId, email }];
     }),
   };
 }

@@ -3059,6 +3059,43 @@ describe("dispute drafts (D1a)", () => {
       expect(await send(d.w.customerId, dPkg, d.userId)).toEqual({ sent: 0, failed: 0 });
       expect(calls).toHaveLength(1);
     }, 120_000);
+
+    it("lists an approver with no recorded notice when notifying throws first, and Send notice recovers", async () => {
+      const r = await ready("notice-throws");
+      const id = await prepared(r);
+      const unnotified = async () => (await readStaffPackages(sqlOf(app), r.w.customerId, inv(r.w, 0))).packages[0]?.unnotified;
+      // Before anyone is told, the approver is listed as not told yet.
+      expect(await unnotified()).toEqual([{ portalUserId: r.userId, email: `${r.sub}@example.com` }]);
+      // Notifying throws before any notice is recorded (here: the record call itself fails).
+      const broken: ReviewSql = {
+        async query(text, values) {
+          if (text.includes("record_dispute_notice")) throw new Error("connection lost");
+          return sqlOf(app).query(text, values);
+        },
+      };
+      await expect(sendApprovalNotices(broken, { customerId: r.w.customerId, packageId: id, actor: ADA.name, mailer: null, origin: null })).rejects.toThrow("connection lost");
+      const view = (await readStaffPackages(sqlOf(app), r.w.customerId, inv(r.w, 0))).packages[0];
+      // No failed notice exists, so there is no Send again; the approver is offered Send notice instead.
+      expect(view?.notices).toEqual([]);
+      expect(view?.unnotified.map((p) => p.portalUserId)).toEqual([r.userId]);
+      // Send notice is the existing resend path (only = that person). Once a notice is recorded, sent or failed,
+      // the approver leaves the list; a failure moves to Send again.
+      expect(await sendApprovalNotices(sqlOf(app), { customerId: r.w.customerId, packageId: id, actor: ADA.name, mailer: null, origin: null, only: r.userId })).toEqual({ sent: 0, failed: 1 });
+      expect(await unnotified()).toEqual([]);
+      expect((await readStaffPackages(sqlOf(app), r.w.customerId, inv(r.w, 0))).packages[0]?.notices.map((n) => n.resend)).toEqual([true]);
+
+      // Never for a closed package or an approver who is no longer active.
+      const closed = await ready("notice-throws-closed");
+      const closedPkg = await prepared(closed);
+      const closedSha = (await pkgRow(closedPkg)).material_sha256;
+      await asPortal(closed.account, (d) => d.decline(closedPkg, closedSha, null));
+      expect((await pkgState(closedPkg)).state).toBe("declined");
+      expect((await readStaffPackages(sqlOf(app), closed.w.customerId, inv(closed.w, 0))).packages[0]?.unnotified).toEqual([]);
+      const gone = await ready("notice-throws-gone");
+      await prepared(gone);
+      expect((await removeApprover(sqlOf(app), { customerId: gone.w.customerId, approverId: gone.approverId, reason: "Left the company", staff: ADA })).ok).toBe(true);
+      expect((await readStaffPackages(sqlOf(app), gone.w.customerId, inv(gone.w, 0))).packages[0]?.unnotified).toEqual([]);
+    }, 120_000);
   });
 
   // -------------------------------------------------------------------------

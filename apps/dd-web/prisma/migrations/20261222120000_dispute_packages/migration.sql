@@ -1760,6 +1760,15 @@ AS $$
                                                 AND (dispute_package_state(p.id, p_at)->>'state') IS NOT DISTINCT FROM 'awaiting_approval'
                                                 AND dispute_approver_active(p_customer, n.portal_user_id, p_at) IS TRUE) ORDER BY n.at, n.id)
           FROM "DisputeCustomerNotice" n WHERE n.package_id = p.id
+        ), '[]'::jsonb),
+        -- unnotified: active approvers with no notice recorded for the package (for example when notifying stopped
+        -- with an error before anything was recorded). Empty unless the package is still awaiting approval, as in
+        -- staff_dispute_notice_recipients. The page offers Send notice for each.
+        'unnotified', COALESCE((
+          SELECT jsonb_agg(a ORDER BY a->>'email', a->>'portal_user_id')
+          FROM jsonb_array_elements(staff_dispute_notice_recipients(p_customer, p.id, p_at)->'approvers') a
+          WHERE NOT EXISTS (SELECT 1 FROM "DisputeCustomerNotice" n
+                            WHERE n.package_id = p.id AND n.portal_user_id = (a->>'portal_user_id')::uuid)
         ), '[]'::jsonb)
       ) ORDER BY p.prepared_at DESC, p.id DESC)
       FROM "DisputePackage" p WHERE p.customer_id = p_customer AND p.invoice_id = p_invoice

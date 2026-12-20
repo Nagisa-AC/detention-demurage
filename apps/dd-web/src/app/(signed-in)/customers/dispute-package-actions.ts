@@ -5,6 +5,7 @@ import { portalOrigin, sesDisputeMailer } from "portal/dispute-mail";
 import { DRAFT_WRITER } from "../../../dispute-drafts";
 import { s3PackageObjects } from "../../../dispute-packages-s3";
 import {
+  NOTICES_STOPPED,
   prepareDisputePackage,
   recordStaffWithdrawal,
   selectDisputeRecipient,
@@ -55,7 +56,9 @@ export async function preparePackageAction(_previous: PackageFormState, formData
   try {
     notices = (await withReviewDb((sql) => notify(sql, customerId, packageId, result.staff.name))) ?? notices;
   } catch {
-    return { ok: true, message: "Prepared. The approvers could not be told; use Send again." };
+    // Nothing may have been recorded, so there may be no failed notice to Send again. Each active approver
+    // without a recorded notice gets Send notice on the package instead (staff_dispute_packages unnotified).
+    return { ok: true, message: NOTICES_STOPPED };
   }
   revalidatePath(`/customers/${customerId}/dispute-drafts/${invoiceId}`);
   if (notices.sent === 0 && notices.failed === 0) return { ok: true, message: "Prepared. No active approver to tell." };
@@ -110,7 +113,7 @@ export async function resendNoticeAction(_previous: PackageFormState, formData: 
   if (outcome === null) return { message: NOT_CONFIGURED };
   revalidatePath(`/customers/${customerId}/dispute-drafts/${invoiceId}`);
   if (outcome.sent > 0) return { ok: true, message: "Sent." };
-  if (outcome.failed > 0) return { message: "It failed again. The failure is recorded." };
+  if (outcome.failed > 0) return { message: "It failed. The failure is recorded." };
   return { message: "Nothing was sent. The package is no longer waiting for approval, or that person is no longer an active approver." };
 }
 

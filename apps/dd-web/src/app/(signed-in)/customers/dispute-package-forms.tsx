@@ -149,7 +149,19 @@ export function WithdrawalForm({ customerId, invoiceId, packageId }: { customerI
   );
 }
 
-export function ResendNoticeForm({ customerId, invoiceId, packageId, portalUserId }: { customerId: string; invoiceId: string; packageId: string; portalUserId: string }) {
+export function ResendNoticeForm({
+  customerId,
+  invoiceId,
+  packageId,
+  portalUserId,
+  label = "Send again",
+}: {
+  customerId: string;
+  invoiceId: string;
+  packageId: string;
+  portalUserId: string;
+  label?: string;
+}) {
   const [state, form, pending] = useKeptForm(resendNoticeAction, initial, done);
   return (
     <form {...form}>
@@ -158,7 +170,7 @@ export function ResendNoticeForm({ customerId, invoiceId, packageId, portalUserI
       <input type="hidden" name="packageId" value={packageId} />
       <input type="hidden" name="portalUserId" value={portalUserId} />
       <Button type="submit" variant="secondary" disabled={pending}>
-        Send again
+        {label}
       </Button>
       <FormStatus state={state} />
     </form>
