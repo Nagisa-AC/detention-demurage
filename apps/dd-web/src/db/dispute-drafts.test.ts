@@ -6,7 +6,9 @@ import { fileURLToPath } from "node:url";
 import { ELEMENT_KEYS, fillDisputeTemplate, parseMoney } from "dd-core";
 import { Client } from "pg";
 import { resolvePortalCustomer, withPortalDisputes, type PortalAccount, type PortalDisputes } from "portal";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { recipientState } from "../contact-routing";
 import { addDisputeContact, readDisputeContacts, retireDisputeContact, type ContactChargeType } from "../dispute-contacts";
 import { draftStates } from "../dispute-drafts";
@@ -20,6 +22,7 @@ import {
   type DeadlineInput,
   type PackageObjects,
   type PackageResult,
+  type StaffPackage,
 } from "../dispute-packages";
 import {
   addApprover,
@@ -51,6 +54,19 @@ import {
 } from "../dispute-sending";
 import type { CarrierEmail, CarrierMailer } from "portal/dispute-mail";
 import { appDatabaseUrl, testDatabaseUrl } from "./guard";
+
+// The staff panel's server actions need Next's request scope; the panel is rendered from what the database reads.
+vi.mock("../app/(signed-in)/customers/dispute-package-actions", () => ({
+  preparePackageAction: async () => ({ message: "" }),
+  selectRecipientAction: async () => ({ message: "" }),
+  recordWithdrawalAction: async () => ({ message: "" }),
+  resendNoticeAction: async () => ({ message: "" }),
+  sendPackageAction: async () => ({ message: "" }),
+  settleSendAction: async () => ({ message: "" }),
+  acknowledgeResendAction: async () => ({ message: "" }),
+  prepareResendAction: async () => ({ message: "" }),
+}));
+const { DisputePackagesSection } = await import("../app/(signed-in)/customers/dispute-packages-view");
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./test-role";
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -3644,6 +3660,116 @@ describe("dispute drafts (D1a)", () => {
         });
         expect((await settle("subject")).ok).toBe(true);
         expect(await historyCount(r.statusId)).toEqual({ submissions: 1, deliveries: 1 });
+      }, 120_000);
+
+      /** The staff panel for one package, rendered from what the staff reader returns for it. */
+      async function staffPanel(r: SendReady, packageId: string): Promise<{ html: string; text: string; item: StaffPackage }> {
+        const read = await readStaffPackages(sqlOf(app), r.w.customerId, inv(r.w, 0));
+        const item = required(read.packages.find((p) => p.id === packageId));
+        const preview = { customerId: r.w.customerId, invoiceId: inv(r.w, 0), invoiceNumber: "", state: null, version: null, history: [], events: [], excluded: [], packages: { selection: null, packages: [item] } };
+        const html = renderToStaticMarkup(createElement(DisputePackagesSection, { preview, current: false }));
+        return { html, text: html.replace(/<[^>]+>/g, " ").replace(/&quot;/g, '"').replace(/&#x27;/g, "'").replace(/\s+/g, " "), item };
+      }
+
+      /** An uncertain first send, 25 hours old, with the risk acknowledged and a resend approved in the portal. */
+      async function approvedResend(name: string): Promise<{ r: SendReady; s: ReturnType<typeof ses>; first: { id: string; submission_id: string }; resendId: string }> {
+        const r = await sendReady(name);
+        const s = ses("unknown");
+        expect(await send(r, s)).toMatchObject({ ok: true, state: "outcome_unknown" });
+        const first = required((await attempts(r.packageId))[0]);
+        await age(first.id, "25 hours");
+        expect((await acknowledgeResendRisk(sqlOf(app), { customerId: r.w.customerId, attemptId: first.id, confirmed: true, staff: ADA })).ok).toBe(true);
+        const prepared2 = await prepareResendPackage(sqlOf(app), { customerId: r.w.customerId, attemptId: first.id, templateVersion: TEMPLATE, staff: ADA }, resendObjects);
+        if (!prepared2.ok) throw new Error(prepared2.message);
+        await approveInPortal(r, prepared2.id);
+        return { r, s, first, resendId: prepared2.id };
+      }
+
+      async function statusEvents(statusId: string): Promise<number> {
+        const row = await owner.query<{ n: number }>(`SELECT count(*)::int AS n FROM "AuditEvent" WHERE action = 'finding_status' AND payload->>'finding_status_id' = $1`, [statusId]);
+        return required(row.rows[0]).n;
+      }
+
+      it("after SES refuses the resend, the first send is the only one again: staff and database both offer only_attempt, and the used resend shows no Send", async () => {
+        const { r, s, first, resendId } = await approvedResend("send-resend-refused");
+        s.outcome = "rejected";
+        expect(await send(r, s, { packageId: resendId })).toMatchObject({ ok: true, state: "failed" });
+        expect(s.calls).toHaveLength(2);
+        expect((await attempts(resendId)).map((a) => a.state)).toEqual(["failed"]);
+
+        // The resend package still reads approved (a refused send keeps the approval), but it is used: no Send.
+        const resendPanel = await staffPanel(r, resendId);
+        expect(resendPanel.item.state).toBe("approved");
+        expect(resendPanel.html).not.toContain("Send to carrier");
+        expect(resendPanel.text).toContain("SES refused this resend. A dispute is resent only once, so it cannot be sent again.");
+        // The database refuses it too, before SES.
+        s.outcome = "accepted";
+        expect(await send(r, s, { packageId: resendId })).toEqual({ ok: false, message: "This send was already resent once." });
+        expect(s.calls).toHaveLength(2);
+
+        // The first send: one send that did not fail, so the form offers "only this send" and not the subject.
+        const original = await staffPanel(r, r.packageId);
+        const attempt = required(original.item.attempts[0]);
+        expect(attempt).toMatchObject({ id: first.id, state: "outcome_unknown", otherSends: 0, submissionWritten: false });
+        expect(original.html).toContain("Confirm it was sent");
+        expect(original.html).toContain('value="only_attempt"');
+        expect(original.html).not.toContain('value="subject"');
+        expect(original.text).not.toContain("you may resend once");
+        // The database agrees: the subject is refused, only_attempt is accepted.
+        const settle = (basis: string) => settleDisputeSend(sqlOf(app), { customerId: r.w.customerId, attemptId: first.id, basis, messageId: "", foundIn: "bcc_copy", note: "", staff: ADA });
+        expect(await settle("subject")).toEqual({ ok: false, message: "This dispute was sent once. Confirm it as the only send." });
+        expect(await settle("reference_only")).toEqual({ ok: false, message: "This dispute was sent once. Confirm it as the only send." });
+        expect((await settle("only_attempt")).ok).toBe(true);
+        expect(await findingStatus(r.statusId)).toEqual({ status: "disputed", submission_id: first.submission_id });
+        expect(await historyCount(r.statusId)).toEqual({ submissions: 1, deliveries: 1 });
+        const settled = await staffPanel(r, r.packageId);
+        expect(settled.item.state).toBe("submitted");
+        expect(settled.html).not.toContain("Confirm it was sent");
+      }, 120_000);
+
+      it("after the resend is accepted, the first send keeps its confirmation form, and confirming it writes no second history", async () => {
+        const { r, s, first, resendId } = await approvedResend("send-resend-accepted");
+        s.outcome = "accepted";
+        expect(await send(r, s, { packageId: resendId })).toMatchObject({ ok: true, state: "submitted" });
+        expect(await historyCount(r.statusId)).toEqual({ submissions: 1, deliveries: 1 });
+        const events = await statusEvents(r.statusId);
+        const money = await owner.query(`SELECT * FROM "FindingStatus" WHERE id = $1`, [r.statusId]);
+
+        // The resend package is sent: no Send, no form.
+        const resendPanel = await staffPanel(r, resendId);
+        expect(resendPanel.item.state).toBe("submitted");
+        expect(resendPanel.html).not.toContain("Send to carrier");
+        expect(resendPanel.html).not.toContain("Confirm it was sent");
+
+        // The first send is still uncertain: its form stays, with the two-send choices the database accepts.
+        const original = await staffPanel(r, r.packageId);
+        expect(required(original.item.attempts[0])).toMatchObject({ id: first.id, state: "outcome_unknown", otherSends: 1, submissionWritten: true });
+        expect(original.html).toContain("Confirm it was sent");
+        expect(original.html).toContain('value="subject"');
+        expect(original.html).not.toContain('value="only_attempt"');
+        expect(original.text).toContain("The dispute is already confirmed as sent.");
+        expect(original.text).not.toContain("you may resend once");
+        expect(original.html).not.toContain("Acknowledge the risk");
+        expect(original.html).not.toContain("Prepare a resend");
+
+        const settle = (basis: string) => settleDisputeSend(sqlOf(app), { customerId: r.w.customerId, attemptId: first.id, basis, messageId: "", foundIn: "bcc_copy", note: "", staff: ADA });
+        expect(await settle("only_attempt")).toEqual({
+          ok: false,
+          message: 'This dispute was sent twice. Use the Message-ID or the subject ("Resent: " or not) to say which one you found.',
+        });
+        // The reference alone confirms the submission, already confirmed: nothing more is written.
+        expect((await settle("reference_only")).ok).toBe(true);
+        expect((await settle("subject")).ok).toBe(true);
+        expect((await attempts(r.packageId))[0]).toMatchObject({ id: first.id, state: "submitted" });
+        // Both sends confirmed; the finding's history, status and amounts are as the resend left them.
+        expect(await historyCount(r.statusId)).toEqual({ submissions: 1, deliveries: 1 });
+        expect(await statusEvents(r.statusId)).toBe(events);
+        expect((await owner.query(`SELECT * FROM "FindingStatus" WHERE id = $1`, [r.statusId])).rows).toEqual(money.rows);
+        expect(await findingStatus(r.statusId)).toEqual({ status: "disputed", submission_id: first.submission_id });
+        const settled = await staffPanel(r, r.packageId);
+        expect(settled.item.state).toBe("submitted");
+        expect(settled.html).not.toContain("Confirm it was sent");
+        expect(s.calls).toHaveLength(2);
       }, 120_000);
     });
 

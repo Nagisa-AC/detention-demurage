@@ -443,7 +443,7 @@ describe("Dispute packages on the preview", () => {
     id: "22222222-2222-4222-8222-222222222222", state: "outcome_unknown", resendOfAttemptId: null, recipientEmail: "disputes@sample-line.example",
     startedBy: "Ada", startedAt: "2026-12-19T15:00:00Z", finishedAt: "2026-12-19T15:00:10Z", sesMessageId: null, observedMessageId: null,
     errorCode: "TimeoutError", errorText: "SES did not answer", submissionWritten: false, resendAfter: "2026-12-20T15:00:00Z",
-    acknowledgment: null, resentByAttemptId: null, canAcknowledge: false, canPrepareResend: false, evidence: [], ...over,
+    acknowledgment: null, resentByAttemptId: null, otherSends: 0, canAcknowledge: false, canPrepareResend: false, evidence: [], ...over,
   });
 
   it("offers Send to carrier only on an approved package with current checks and no hold", () => {
@@ -478,10 +478,15 @@ describe("Dispute packages on the preview", () => {
     const ready = render(preview({ packages: { selection: null, packages: [pkg({ state: "outcome_unknown", attempts: [attempt({ canPrepareResend: true, acknowledgment: { by: "Ada", at: "2026-12-20T16:00:00Z" } })] })] } }));
     expect(ready).toContain("Prepare a resend for customer approval");
     expect(textOf(ready)).toContain("Duplicate risk acknowledged by Ada");
-    // Two sends for one reference: the subject can tell them apart, "only this send" cannot.
-    const two = render(preview({ packages: { selection: null, packages: [pkg({ state: "outcome_unknown", attempts: [attempt({ resentByAttemptId: "33333333-3333-4333-8333-333333333333" })] })] } }));
+    // Two sends that did not fail, as the database counts them: the subject can tell them apart, "only this send" cannot.
+    const two = render(preview({ packages: { selection: null, packages: [pkg({ state: "outcome_unknown", attempts: [attempt({ resentByAttemptId: "33333333-3333-4333-8333-333333333333", otherSends: 1 })] })] } }));
     expect(two).toContain('value="subject"');
     expect(two).not.toContain('value="only_attempt"');
+    // A resend SES refused does not count: the first send is the only one again.
+    const refused = render(preview({ packages: { selection: null, packages: [pkg({ state: "outcome_unknown", attempts: [attempt({ resentByAttemptId: "33333333-3333-4333-8333-333333333333", otherSends: 0 })] })] } }));
+    expect(refused).toContain('value="only_attempt"');
+    expect(refused).not.toContain('value="subject"');
+    expect(textOf(refused)).not.toContain("you may resend once");
   });
 
   it("shows a sent package's history and offers no new package once a send started", () => {

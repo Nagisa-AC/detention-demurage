@@ -67,6 +67,11 @@ const DEADLINES: Readonly<Record<string, string>> = {
 
 const ROLES: Readonly<Record<string, string>> = { invoice: "Invoice", related_invoice: "Related invoice", authorization: "Authorization" };
 
+/** A resend package whose one send was made: the database allows one resend attempt per uncertain send. */
+export function resendUsed(item: StaffPackage): boolean {
+  return item.kind === "resend" && item.attempts.length > 0;
+}
+
 /** The lines that say where a package stands. */
 export function packageNotes(item: StaffPackage): string[] {
   const notes: string[] = [];
@@ -80,6 +85,9 @@ export function packageNotes(item: StaffPackage): string[] {
   if (item.decline !== null) notes.push(`${item.decline.email} declined, ${formatSavedAt(item.decline.at)}${item.decline.reason === null ? "." : `: ${item.decline.reason}`}`);
   if (item.hold && item.state !== "submitted") notes.push("On hold: the customer's authorization is not current or no longer covers this carrier. Nothing can be sent.");
   if (item.kind === "resend") notes.push("Resend of an uncertain send. The subject starts with \"Resent: \" and keeps the same reference.");
+  if (resendUsed(item) && item.attempts.every((attempt) => attempt.state === "failed")) {
+    notes.push("SES refused this resend. A dispute is resent only once, so it cannot be sent again. Keep searching audits@ for the first send.");
+  }
   if (item.withdrawal?.afterSendStarted === true) {
     notes.push("The withdrawal came after the send started. Tell the carrier by hand from audits@ that the dispute is withdrawn.");
   }
@@ -116,7 +124,9 @@ function attemptLine(attempt: StaffAttempt): string {
  * copy, one resend: acknowledge the duplicate risk, then prepare a "Resent: " package for fresh approval.
  */
 function UncertainPanel({ customerId, invoiceId, item, attempt }: { customerId: string; invoiceId: string; item: StaffPackage; attempt: StaffAttempt }) {
-  const twoSends = item.kind === "resend" || attempt.resentByAttemptId !== null;
+  // The settle's own count: a resend that SES refused leaves the original the only send (only_attempt).
+  const twoSends = attempt.otherSends > 0;
+  const resendable = attempt.resendOfAttemptId === null && attempt.resentByAttemptId === null && !attempt.submissionWritten;
   return (
     <div className={styles.pad}>
       <p className={styles.text}>
@@ -127,11 +137,16 @@ function UncertainPanel({ customerId, invoiceId, item, attempt }: { customerId: 
           In the audits@ mailbox, search All Mail and Spam for <span className={styles.ref}>{item.reference}</span>. Every send is copied there.
         </li>
         <li>If a copy is there, compare its Message-ID{attempt.sesMessageId === null ? "" : ` with ${attempt.sesMessageId}`} and confirm below.</li>
-        <li>
-          If no copy turns up after 24 hours ({sendByText(attempt.resendAfter) ?? formatSavedAt(attempt.resendAfter)}), you may resend once, with the customer&apos;s fresh
-          approval.
-        </li>
+        {resendable ? (
+          <li>
+            If no copy turns up after 24 hours ({sendByText(attempt.resendAfter) ?? formatSavedAt(attempt.resendAfter)}), you may resend once, with the customer&apos;s fresh
+            approval.
+          </li>
+        ) : null}
       </ol>
+      {attempt.submissionWritten ? (
+        <p className={`${styles.text} ${styles.mute}`}>The dispute is already confirmed as sent. Confirming this send too records which emails went out; the findings do not change.</p>
+      ) : null}
       <SettleForm customerId={customerId} invoiceId={invoiceId} attemptId={attempt.id} twoSends={twoSends} />
       {attempt.canAcknowledge ? <AcknowledgeResendForm customerId={customerId} invoiceId={invoiceId} attemptId={attempt.id} /> : null}
       {attempt.acknowledgment === null ? null : (
@@ -150,8 +165,10 @@ function Package({ customerId, invoiceId, item }: { customerId: string; invoiceI
   // Send again only for a person's outstanding failed notice on a package still awaiting approval, to an active
   // approver: the reader decides (resend), and the send checks again.
   const retry = item.notices.filter((notice) => notice.resend);
-  const sendable = item.state === "approved" && !item.waitingForChecks && !item.hold;
-  const uncertain = item.attempts.filter((attempt) => attempt.state === "outcome_unknown" && !attempt.submissionWritten);
+  // A resend package sends once: after a send of it was refused, the database refuses another (one resend only).
+  const sendable = item.state === "approved" && !item.waitingForChecks && !item.hold && !resendUsed(item);
+  // Every uncertain send keeps its confirmation form, even once another send confirmed the dispute.
+  const uncertain = item.attempts.filter((attempt) => attempt.state === "outcome_unknown");
   return (
     <li>
       <strong>

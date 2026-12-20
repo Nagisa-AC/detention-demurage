@@ -243,7 +243,7 @@ describe("carrier email through SES (D3a-3)", () => {
     expect(carrierSendOutcome(error).outcome).toBe("unknown");
   });
 
-  it("calls an SES refusal rejected, and a timeout, network failure, 5xx or anything else unknown", () => {
+  it("calls an SES refusal rejected, and a timeout, network failure, 5xx, throttling or anything else unknown", () => {
     const sdk = (name: string, status?: number) => Object.assign(new Error(name), { name, $metadata: status === undefined ? {} : { httpStatusCode: status } });
     for (const [name, status] of [
       ["MessageRejected", 400],
@@ -251,7 +251,6 @@ describe("carrier email through SES (D3a-3)", () => {
       ["SendingPausedException", 400],
       ["BadRequestException", 400],
       ["NotFoundException", 404],
-      ["TooManyRequestsException", 429],
       ["LimitExceededException", 400],
       ["AccessDeniedException", 403],
       ["SomethingNew", 400],
@@ -261,6 +260,18 @@ describe("carrier email through SES (D3a-3)", () => {
     expect(carrierSendOutcome(sdk("InternalFailure", 500))).toEqual({ outcome: "unknown", code: "InternalFailure" });
     expect(carrierSendOutcome(sdk("MessageRejected", 503)).outcome).toBe("unknown");
     expect(carrierSendOutcome(sdk("RequestTimeout", 408)).outcome).toBe("unknown");
+    // Throttling and HTTP 429 are unknown (plan 3.6), whatever the name or status that comes with them.
+    for (const [name, status] of [
+      ["TooManyRequestsException", 429],
+      ["TooManyRequestsException", 400],
+      ["TooManyRequestsException", undefined],
+      ["Throttling", 400],
+      ["ThrottlingException", 400],
+      ["SomethingNew", 429],
+      ["MessageRejected", 429],
+    ] as const) {
+      expect(carrierSendOutcome(sdk(name, status)), `${name} ${status ?? ""}`).toEqual({ outcome: "unknown", code: name });
+    }
     expect(carrierSendOutcome(sdk("TimeoutError"))).toEqual({ outcome: "unknown", code: "TimeoutError" });
     expect(carrierSendOutcome(Object.assign(new Error("socket hang up"), { code: "ECONNRESET" })).outcome).toBe("unknown");
     expect(carrierSendOutcome(new Error("SES returned no message id."))).toEqual({ outcome: "unknown", code: "Error" });

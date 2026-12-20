@@ -128,7 +128,9 @@ export class MissingMessageId extends Error {
   }
 }
 
-/** SES errors that mean the email was not accepted, for certain. */
+const THROTTLING = new Set(["TooManyRequestsException", "TooManyRequests", "Throttling", "ThrottlingException"]);
+
+/** SES errors that mean the email was not accepted, for certain. Throttling is not one of them (plan 3.6). */
 const DEFINITE = new Set([
   "MessageRejected",
   "MailFromDomainNotVerifiedException",
@@ -143,10 +145,6 @@ const DEFINITE = new Set([
   "NotFound",
   "LimitExceededException",
   "LimitExceeded",
-  "TooManyRequestsException",
-  "TooManyRequests",
-  "Throttling",
-  "ThrottlingException",
   "AccessDeniedException",
   "AccessDenied",
   "InvalidParameterValue",
@@ -155,8 +153,8 @@ const DEFINITE = new Set([
 
 /**
  * What an SES failure says about the email. rejected: SES answered that it did not take it (a named refusal, or a
- * 4xx other than a timeout). unknown: a timeout, a network failure, a 5xx or anything else, so the email may or
- * may not have gone out.
+ * 4xx other than a timeout or 429). unknown: a timeout, a network failure, a 5xx, throttling or a 429, or anything
+ * else, so the email may or may not have gone out.
  */
 export function carrierSendOutcome(error: unknown): { outcome: "rejected" | "unknown"; code: string } {
   const name = typeof error === "object" && error !== null ? (error as { name?: unknown }).name : undefined;
@@ -164,6 +162,8 @@ export function carrierSendOutcome(error: unknown): { outcome: "rejected" | "unk
     typeof error === "object" && error !== null ? (error as { $metadata?: { httpStatusCode?: unknown } }).$metadata?.httpStatusCode : undefined;
   const code = typeof name === "string" && /^[A-Za-z]{1,80}$/.test(name) ? name : "Error";
   if (typeof status === "number" && status >= 500) return { outcome: "unknown", code };
+  // Throttling and any 429 read as unknown, as the plan says: one rule is easier to trust than a list of exceptions.
+  if (THROTTLING.has(code) || status === 429) return { outcome: "unknown", code };
   if (DEFINITE.has(code)) return { outcome: "rejected", code };
   if (typeof status === "number" && status >= 400 && status < 500 && status !== 408) return { outcome: "rejected", code };
   return { outcome: "unknown", code };

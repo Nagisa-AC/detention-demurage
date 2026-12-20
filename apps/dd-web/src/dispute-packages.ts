@@ -45,6 +45,8 @@ export type StaffAttempt = {
   resendAfter: string;
   acknowledgment: { by: string; at: string } | null;
   resentByAttemptId: string | null;
+  /** Other sends of the same logical submission that did not fail (dispute_other_sends, as the settle counts). */
+  otherSends: number;
   canAcknowledge: boolean;
   canPrepareResend: boolean;
   evidence: { basis: string; foundIn: string; observedMessageId: string | null; note: string | null; by: string; at: string }[];
@@ -249,6 +251,7 @@ function attemptOf(row: unknown): StaffAttempt | null {
     resendAfter: text(row, "resend_after") ?? "",
     acknowledgment: text(acknowledgment, "at") === null ? null : { by: text(acknowledgment, "by") ?? "", at: text(acknowledgment, "at") ?? "" },
     resentByAttemptId: text(row, "resent_by_attempt_id"),
+    otherSends: typeof field(row, "other_sends") === "number" ? (field(row, "other_sends") as number) : 0,
     canAcknowledge: field(row, "can_acknowledge") === true,
     canPrepareResend: field(row, "can_prepare_resend") === true,
     evidence: list(field(row, "evidence")).map((item) => ({

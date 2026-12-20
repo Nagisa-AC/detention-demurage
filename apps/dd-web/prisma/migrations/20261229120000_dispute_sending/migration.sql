@@ -1200,6 +1200,19 @@ AS $$
   FROM (SELECT regexp_replace(btrim(COALESCE(p_value, '')), '^<(.*)>$', '\1') AS v) x
 $$;
 
+-- How many other attempts of an attempt's logical submission did not fail. 0: the attempt is the only send, so
+-- only_attempt ties a found email to it; otherwise the Message-ID, the subject or the reference alone must. The
+-- settle and the staff reader both count here, so the form offers what the settle accepts.
+CREATE FUNCTION dispute_other_sends(p_attempt uuid) RETURNS integer
+LANGUAGE sql
+STABLE
+SET search_path = pg_catalog, public
+AS $$
+  SELECT count(*)::integer FROM "DisputeSendAttempt" a
+  JOIN "DisputeSendAttempt" x ON x.submission_id = a.submission_id AND x.id <> a.id AND x.state <> 'failed'
+  WHERE a.id = p_attempt
+$$;
+
 -- Staff found the email in audits@ (3.7). Confirms one attempt with evidence tied to it, or, with the reference
 -- alone, the logical submission only. There is no "not sent": a missing copy proves nothing.
 CREATE FUNCTION settle_dispute_send(
@@ -1257,8 +1270,7 @@ BEGIN
   IF v_effective = 'failed' THEN
     RAISE EXCEPTION 'SES refused this send, so it did not go out.';
   END IF;
-  SELECT count(*) INTO v_others FROM "DisputeSendAttempt" x
-  WHERE x.submission_id = a.submission_id AND x.id <> a.id AND x.state <> 'failed';
+  v_others := dispute_other_sends(a.id);
 
   IF p_basis = 'message_id' THEN
     IF v_observed IS NULL THEN
@@ -1666,6 +1678,7 @@ AS $$
     'resend_after', a.started_at + interval '24 hours',
     'acknowledgment', (SELECT jsonb_build_object('by', k.staff_name, 'at', k.at) FROM "DisputeResendAcknowledgment" k WHERE k.attempt_id = a.id),
     'resent_by_attempt_id', (SELECT r.id FROM "DisputeSendAttempt" r WHERE r.resend_of_attempt_id = a.id),
+    'other_sends', dispute_other_sends(a.id),
     'can_acknowledge', dispute_resend_refusal(a.id, p_at) IS NULL
                        AND NOT EXISTS (SELECT 1 FROM "DisputeResendAcknowledgment" k WHERE k.attempt_id = a.id),
     'can_prepare_resend', dispute_resend_refusal(a.id, p_at) IS NULL
@@ -1756,6 +1769,7 @@ REVOKE ALL ON FUNCTION dispute_followup_checks(uuid, timestamptz, jsonb, text) F
 REVOKE ALL ON FUNCTION dispute_send_locks(uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION dispute_resend_statement() FROM PUBLIC;
 REVOKE ALL ON FUNCTION dispute_resend_refusal(uuid, timestamptz) FROM PUBLIC;
+REVOKE ALL ON FUNCTION dispute_other_sends(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION begin_dispute_send(uuid, uuid, uuid, uuid, text, text, text, integer, jsonb, text, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION record_dispute_send_result(uuid, uuid, text, text, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION dispute_message_id(text) FROM PUBLIC;
