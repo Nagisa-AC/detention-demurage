@@ -10,6 +10,7 @@ import {
   CONTRACT_MISSING,
   FRAGMENTS_UNRESOLVED,
   NO_PRINTED_TOTAL,
+  PRINTED_MISSING,
   SET_BILLER_KIND,
   TOTAL_NEGATIVE,
   TOTAL_UNREADABLE,
@@ -87,6 +88,8 @@ export type ReportFindingInput = {
   amount: string;
   explain: string;
   evidence: readonly { page: number | null; field: string }[];
+  /** R3: "printed" when the free time came from the invoice itself. Absent or null otherwise. */
+  freeTimeBasis?: "contract" | "printed" | null;
 };
 
 export type CardCopy = {
@@ -334,7 +337,7 @@ const CHECK_NAME: Record<CheckRule, string> = {
  * The Method paragraph. It names only the checks that ran on at least one invoice.
  * `every` is true when every listed check ran on every invoice; `skipped` when one could not run on some invoice.
  */
-export function methodParagraph(ran: readonly CheckRule[] = CHECKS, every = true, skipped = false): string {
+export function methodParagraph(ran: readonly CheckRule[] = CHECKS, every = true, skipped = false, printed = false): string {
   const confirmed = "Every value used was read from the invoice and confirmed by a reviewer against the page before any check ran.";
   const listed = CHECKS.filter((rule) => ran.includes(rule)).map((rule) => CHECK_METHOD[rule]);
   if (listed.length === 0) return "None of the checks could run on these invoices. Each one is marked Not checked above.";
@@ -345,11 +348,34 @@ export function methodParagraph(ran: readonly CheckRule[] = CHECKS, every = true
       : `${listed.slice(0, -1).join(", ")}, and ${listed[listed.length - 1]}`;
   const opening = every && !skipped ? `Each invoice was checked for ${named}.` : `The invoices were checked for ${named}.`;
   const marked = skipped ? " A check that could not run on an invoice is marked Not checked above." : "";
-  return `${opening}${marked} ${confirmed}`;
+  const basis = printed && ran.includes("R3") ? ` ${PRINTED_METHOD}` : "";
+  return `${opening}${marked}${basis} ${confirmed}`;
+}
+
+/** Method sentence when any invoice's free time came from the invoice itself, not from contract terms. */
+export const PRINTED_METHOD =
+  "Where no contract terms covered an invoice, free time was checked against the free time printed on the invoice. That check finds charges inside the carrier's own stated free time. It does not confirm the free time a contract allows.";
+
+/** Scope note for an invoice whose free-time check used the free time printed on it. */
+export function printedBasisNote(): string {
+  return "Free time: checked against the free time printed on the invoice";
 }
 
 /** Why a check could not run, in a few plain words. A reason the rules engine did not give gets a general one. */
-export function notCheckedReason(rule: CheckRule, outcome: string, missing: string | undefined): string {
+export function notCheckedReason(rule: CheckRule, outcome: string, missing: string | undefined, printed?: string): string {
+  const contract = contractReason(missing);
+  // R3 fell back to the free time printed on the invoice and could not use that either.
+  if (rule === "R3" && contract !== null && isPrintedReason(printed)) return `${contract}, and ${printed}`;
+  if (contract !== null) return contract;
+  return otherReason(rule, outcome, missing);
+}
+
+/** Only the engine's own printed-free-time reasons are printed. Anything else is left out. */
+function isPrintedReason(value: string | undefined): value is string {
+  return Object.values(PRINTED_MISSING).some((reason) => reason === value);
+}
+
+function contractReason(missing: string | undefined): string | null {
   switch (missing) {
     case CONTRACT_MISSING.noContract:
       return "no contract terms on file";
@@ -360,6 +386,13 @@ export function notCheckedReason(rule: CheckRule, outcome: string, missing: stri
       return "the period spans two contract versions";
     case CONTRACT_MISSING.several:
       return "more than one contract applies";
+    default:
+      return null;
+  }
+}
+
+function otherReason(rule: CheckRule, outcome: string, missing: string | undefined): string {
+  switch (missing) {
     case FRAGMENTS_UNRESOLVED:
       return "a charge line could not be read";
     case TOTAL_UNREADABLE:
@@ -588,6 +621,10 @@ function r3Card(
   termsUnrecorded = false,
 ): CardCopy {
   const finding = findings[0];
+  if (finding?.freeTimeBasis === "printed") {
+    const printed = printedR3Card(finding, lines, mark);
+    if (printed !== null) return printed;
+  }
   const parsed = finding === undefined ? null : parseR3(finding.explain);
   const chargedFrom = earliest(lines.map((line) => line.chargedFrom));
   const cites = mark(finding?.citations ?? []);
@@ -631,6 +668,54 @@ function r3Card(
     calc,
     needles: parsed === null ? [] : [parsed.lastFree, parsed.availability, parsed.chargedTo, chargedFrom ?? ""].filter((item) => item !== ""),
     pages: pagesOf(findings),
+    extraInvoices: [],
+  };
+}
+
+/**
+ * R3 priced from the free time printed on the invoice. Says so, and says whether the invoice's printed
+ * rate tiers or only its billed rates were used. Null when the explanation is not in the engine's form.
+ */
+function printedR3Card(
+  finding: ReportFindingInput,
+  lines: readonly ReportLine[],
+  mark: (citations: readonly string[]) => string,
+): CardCopy | null {
+  const parsed = parsePrintedR3(finding.explain);
+  const chargedFrom = earliest(lines.map((line) => line.chargedFrom));
+  if (parsed === null || chargedFrom === null) return null;
+  const cites = mark(finding.citations);
+  const chargeableStart = addDays(parsed.lastFree, 1);
+  const contract = parsed.uncovered ? "The contract terms on file do not cover these dates." : "No contract terms were on file.";
+  const method = parsed.method === "tiers"
+    ? `Only ${longDate(chargeableStart)} to ${monthDay(parsed.chargedTo)} are chargeable, at the rate tiers printed on the invoice, expected ${formatAmount(parsed.expected)}.`
+    : `Only the days charged inside that free time are removed, at the rates billed for them, leaving ${formatAmount(parsed.expected)}.`;
+  const early = parsed.early === null
+    ? ""
+    : ` The printed free time starts ${longDate(parsed.early.start)}, before the container was available on ${longDate(parsed.early.availability)}. That is flagged for review, and no amount is based on it.`;
+  const body = `Based on the free time printed on the invoice, free time ends ${longDate(parsed.lastFree)}, yet charges begin ${longDate(chargedFrom)}. ${contract} ${method}${early}${cites}`;
+  const billedDays = billedDayCount(finding.actual);
+  return {
+    title: "Charges during free time",
+    tableTitle: "Charges during free time",
+    tableDetail: `Charged from ${shortMonthDay(chargedFrom)}; printed free time ends ${shortMonthDay(parsed.lastFree)}`,
+    body,
+    exhibit: `Printed free time ends ${monthDay(parsed.lastFree)}; charges begin ${monthDay(chargedFrom)}.`,
+    calc: [
+      {
+        label: `Billed ${shortRange(chargedFrom, parsed.chargedTo)}${billedDays === null ? "" : ` · ${billedDays} days`}`,
+        value: formatAmount(parsed.billed),
+        tag: false,
+      },
+      {
+        label: `Correct ${shortRange(chargeableStart, parsed.chargedTo)} · ${parsed.method === "tiers" ? "printed rate tiers" : "billed rates"}`,
+        value: formatAmount(parsed.expected),
+        tag: false,
+      },
+      { label: "Overcharge", value: formatAmount(finding.amount), tag: false },
+    ],
+    needles: [parsed.lastFree, parsed.chargedTo, chargedFrom],
+    pages: pagesOf([finding]),
     extraInvoices: [],
   };
 }
@@ -824,6 +909,28 @@ function parseR3(explain: string): { availability: string; lastFree: string; cha
     chargeable: Number(match[5]),
     expected: match[6],
     billed: match[7],
+  };
+}
+
+function parsePrintedR3(explain: string): {
+  lastFree: string;
+  uncovered: boolean;
+  chargedTo: string;
+  expected: string;
+  billed: string;
+  method: "tiers" | "billed";
+  early: { start: string; availability: string } | null;
+} | null {
+  const match = /^Based on the free time printed on the invoice, last free day (\d{4}-\d{2}-\d{2})\. (No contract terms are on file|The contract terms on file do not cover these dates)\. Charged through (\d{4}-\d{2}-\d{2}) is \d+ chargeable days?, expected ([\d.]+) [A-Z]{3} (at the rate tiers printed on the invoice|removing only the days charged inside the printed free time, at the rates billed for them)\. Billed ([\d.]+) [A-Z]{3}\.(?: The printed free time starts (\d{4}-\d{2}-\d{2}), before the container was available on (\d{4}-\d{2}-\d{2})\. That is flagged for review and no amount is based on it\.)?$/.exec(explain);
+  if (match?.[1] === undefined || match[3] === undefined || match[4] === undefined || match[5] === undefined || match[6] === undefined) return null;
+  return {
+    lastFree: match[1],
+    uncovered: match[2] !== "No contract terms are on file",
+    chargedTo: match[3],
+    expected: match[4],
+    billed: match[6],
+    method: match[5].startsWith("at the rate tiers") ? "tiers" : "billed",
+    early: match[7] !== undefined && match[8] !== undefined ? { start: match[7], availability: match[8] } : null,
   };
 }
 

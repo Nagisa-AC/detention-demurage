@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import {
   AMOUNT_UNDETERMINED,
   ELEMENT_KEYS,
+  PRINTED_MISSING,
   R5_OVERLAP_UNDETERMINED,
   assignPresence,
   fixtureTruthSchema,
@@ -29,7 +30,7 @@ import { clipInvoicePage, renderClip } from "./exhibits.js";
 import { sumAmounts } from "./format.js";
 import { runOutcomes } from "./load.js";
 import { REPORT_FAILURES, ReportJobError } from "./reasons.js";
-import { citationFootnote, dateSpan, notCheckedReason, reviewedParagraph } from "./wording.js";
+import { cardCopy, citationFootnote, dateSpan, notCheckedReason, PRINTED_METHOD, reviewedParagraph } from "./wording.js";
 import { buildReport, csvCell, csvInvoiceTotals, NOT_AUDITED_TITLE, parseCsv, type ConventionSource, type ReportOutcome, type SourceInvoice } from "./model.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
@@ -46,6 +47,8 @@ const files: Record<string, string> = {
   "SYN-1007": "duplicate_b.pdf",
   "SYN-1008": "split_row.pdf",
 };
+/** SYN-1001's free-time check when the contract does not cover its dates and its printed free time is in business days. */
+const NOT_COVERED = "Not checked: free time (the contract terms on file do not cover these dates, and free time is printed in business days)";
 const ids = ["clean", "missing_elements", "late_37", "free_time_overbill", "arithmetic", "duplicate_a", "duplicate_b", "split_row"] as const;
 
 describe("report export", () => {
@@ -58,8 +61,9 @@ describe("report export", () => {
     expect(model.rows.map((row) => row.invoice)).toEqual(["SYN-1003", "SYN-1007", "SYN-1004", "SYN-1005", "SYN-1002"]);
     expect(model.rows.map((row) => row.dispute)).toEqual(["1,100.00", "600.00", "500.00", "500.00", "300.00"]);
     expect(model.rows.find((row) => row.invoice === "SYN-1004")?.amber).toBe(true);
-    // SYN-1001's free time falls outside the contract's February 2026 dates, so its free-time check could not run.
-    expect(model.scope.find((row) => row.invoice === "SYN-1001")?.result).toBe("Not checked: free time (the contract terms on file do not cover these dates)");
+    // SYN-1001's free time falls outside the contract's February 2026 dates, so its free-time check used the
+    // free time printed on the invoice instead, and found nothing charged inside it.
+    expect(model.scope.find((row) => row.invoice === "SYN-1001")?.result).toBe("No findings · Free time: checked against the free time printed on the invoice");
 
     const day1 = csvInvoiceTotals(model.csv, "in dispute (day 1)");
     const day0 = csvInvoiceTotals(model.csv, "in dispute (day 0)");
@@ -273,24 +277,23 @@ describe("sample report fixes", () => {
   }, 60_000);
 
   it("says Not checked for an invoice whose free-time check was skipped, and leaves that check out of Method when it ran nowhere", async () => {
-    // SYN-1001's free time is in January; the only contract version covers February 2026, so R3 does not run.
-    const skipped = harborReport(["clean"], { sample: true });
-    expect(skipped.scope).toEqual([
-      expect.objectContaining({ invoice: "SYN-1001", result: "Not checked: free time (the contract terms on file do not cover these dates)" }),
-    ]);
+    // SYN-1001's free time is in January; the only contract version covers February 2026, and its printed free time
+    // reads business days here, so R3 does not run.
+    const skipped = harborReport(["clean"], { sample: true }, [], [], { printedBusinessDays: ["SYN-1001"] });
+    expect(skipped.scope).toEqual([expect.objectContaining({ invoice: "SYN-1001", result: NOT_COVERED })]);
     expect(skipped.scope[0]?.result).not.toContain("No findings");
     expect(skipped.method).not.toContain("free time");
     expect(skipped.method).toContain("The invoices were checked for the information the federal billing rules require, invoice timing, arithmetic, and days billed twice.");
     expect(skipped.method).toContain("marked Not checked above");
     const text = squash(await pdfText(await renderReport(skipped)));
-    expect(text).toContain("Not checked: free time (the contract terms on file do not cover these dates)");
+    expect(text).toContain(NOT_COVERED);
     expect(text).not.toContain("charges during free time");
 
     // With SYN-1004 (February) the free-time check ran on one invoice: Method names it, SYN-1001 still says Not checked.
-    const both = harborReport(["clean", "free_time_overbill"]);
+    const both = harborReport(["clean", "free_time_overbill"], {}, [], [], { printedBusinessDays: ["SYN-1001"] });
     expect(both.method).toContain("charges during free time");
     expect(both.method).toContain("The invoices were checked for");
-    expect(both.scope.find((row) => row.invoice === "SYN-1001")?.result).toBe("Not checked: free time (the contract terms on file do not cover these dates)");
+    expect(both.scope.find((row) => row.invoice === "SYN-1001")?.result).toBe(NOT_COVERED);
     expect(both.scope.find((row) => row.invoice === "SYN-1004")?.result).toBe("Finding 01");
   }, 60_000);
 
@@ -306,6 +309,67 @@ describe("sample report fixes", () => {
     expect(notCheckedReason("R3", "needs_info", "no contract for this biller")).toBe("no contract terms on file");
     expect(notCheckedReason("R3", "needs_info", "no contract version covers this free-time period")).toBe("the contract terms on file do not cover these dates");
     expect(notCheckedReason("R3", "needs_info", "this free-time period spans two contract versions")).toBe("the period spans two contract versions");
+  });
+
+  it("says when R3 also could not use the free time printed on the invoice, and prints only the engine's own reasons", () => {
+    expect(notCheckedReason("R3", "needs_info", "no contract for this biller", PRINTED_MISSING.none)).toBe(
+      "no contract terms on file, and the invoice does not print its free time",
+    );
+    expect(notCheckedReason("R3", "needs_info", "no contract version covers this free-time period", PRINTED_MISSING.conflict)).toBe(
+      "the contract terms on file do not cover these dates, and the free time printed on the invoice does not add up",
+    );
+    expect(notCheckedReason("R3", "needs_info", "no contract for this biller", "anything else")).toBe("no contract terms on file");
+  });
+
+  it("reports a free-time finding from the free time printed on the invoice, from a real run with no contract", async () => {
+    const model = harborReport(["free_time_overbill", "clean"], {}, [], [], { noContract: true, printedBusinessDays: [] });
+    // SYN-1004 prints its rate tiers, so both counts give 500.00 and the day count makes no difference.
+    expect(model.headline).toEqual([{ currency: "USD", amount: "500.00" }]);
+    expect(model.other).toEqual([{ currency: "USD", amount: "500.00" }]);
+    expect(model.rows.map((row) => [row.invoice, row.dispute, row.amber])).toEqual([["SYN-1004", "500.00", false]]);
+    const card = model.cards.find((item) => item.invoice === "SYN-1004");
+    expect(card?.body).toContain(
+      "Based on the free time printed on the invoice, free time ends February 14, 2026, yet charges begin February 13, 2026. No contract terms were on file. Only February 15, 2026 to February 20 are chargeable, at the rate tiers printed on the invoice, expected 1,100.00.",
+    );
+    expect(card?.calc.map((item) => item.label)).toContain("Correct Feb 15–20 · printed rate tiers");
+    expect(card?.body).not.toContain("terms used aren't recorded");
+    expect(model.scope.map((row) => row.result)).toEqual([
+      "No findings · Free time: checked against the free time printed on the invoice",
+      "Finding 01 · Free time: checked against the free time printed on the invoice",
+    ]);
+    expect(model.method).toContain(PRINTED_METHOD);
+    const text = squash(await pdfText(await renderReport(model)));
+    expect(text).toContain("Based on the free time printed on the invoice");
+    expect(text).toContain("checked against the free time printed on the invoice");
+
+    // With the contract, the same invoice keeps its contract wording and no printed note.
+    const contract = harborReport(["free_time_overbill"]);
+    expect(contract.method).not.toContain(PRINTED_METHOD);
+    expect(contract.scope.map((row) => row.result)).toEqual(["Finding 01"]);
+  }, 60_000);
+
+  it("says which method priced a printed finding, and flags free time that starts before availability", () => {
+    const lines = [
+      { id: "ln_1", container: "SLLU0000048", chargedFrom: "2026-02-13", chargedTo: "2026-02-16", days: 4, rate: "150.00", amount: "600.00" },
+      { id: "ln_2", container: "SLLU0000048", chargedFrom: "2026-02-17", chargedTo: "2026-02-20", days: 4, rate: "250.00", amount: "1000.00" },
+    ];
+    const finding = {
+      rule: "R3",
+      citations: [],
+      lineIds: ["ln_1", "ln_2"],
+      expected: "6 chargeable days, 1300.00 USD (after the last free day printed, 2026-02-14)",
+      actual: "billed 8 days, 1600.00 USD",
+      amount: "300.00",
+      explain:
+        "Based on the free time printed on the invoice, last free day 2026-02-14. No contract terms are on file. Charged through 2026-02-20 is 6 chargeable days, expected 1300.00 USD removing only the days charged inside the printed free time, at the rates billed for them. Billed 1600.00 USD. The printed free time starts 2026-02-08, before the container was available on 2026-02-10. That is flagged for review and no amount is based on it.",
+      evidence: [],
+      freeTimeBasis: "printed" as const,
+    };
+    const copy = cardCopy([finding], lines, [{ fromDay: 1, perDay: "999.00" }], () => "", true);
+    expect(copy.body).toBe(
+      "Based on the free time printed on the invoice, free time ends February 14, 2026, yet charges begin February 13, 2026. No contract terms were on file. Only the days charged inside that free time are removed, at the rates billed for them, leaving 1,300.00. The printed free time starts February 8, 2026, before the container was available on February 10, 2026. That is flagged for review, and no amount is based on it.",
+    );
+    expect(copy.calc.map((item) => item.label)).toContain("Correct Feb 15–20 · billed rates");
   });
 
   it("reads a stored run's outcomes and refuses a run saved before outcomes were stored", () => {
@@ -337,6 +401,22 @@ describe("sample report fixes", () => {
       { invoiceNumber: "SYN-1001", rule: "R3", outcome: "needs_info", missing: "no contract for this biller" },
       { invoiceNumber: "SYN-1002", rule: "R3", outcome: "none" },
     ]);
+    // R3's basis and printed reason are read when stored, and a malformed one refuses the run.
+    const printed = runOutcomes({
+      ...base,
+      outcomes: {
+        day0: [],
+        day1: [
+          { invoice_id: "inv-1", rule: "R3", outcome: "needs_info", missing: "no contract for this biller", printed: PRINTED_MISSING.none },
+          { invoice_id: "inv-2", rule: "R3", outcome: "none", basis: "printed" },
+        ],
+      },
+    }, "day1", invoices);
+    expect(printed).toEqual([
+      { invoiceNumber: "SYN-1001", rule: "R3", outcome: "needs_info", missing: "no contract for this biller", printed: PRINTED_MISSING.none },
+      { invoiceNumber: "SYN-1002", rule: "R3", outcome: "none", basis: "printed" },
+    ]);
+    expect(runOutcomes({ ...base, outcomes: { day0: [], day1: [{ invoice_id: "inv-2", rule: "R3", outcome: "none", basis: "tariff" }] } }, "day1", invoices)).toBeNull();
     // An older run has notes but no outcomes. Its notes are not read: nothing is assumed about which checks ran.
     expect(runOutcomes(base, "day1", invoices)).toBeNull();
     expect(runOutcomes({ ...base, outcomes: { day1: [] } }, "day1", invoices)).toBeNull();
@@ -351,10 +431,11 @@ describe("sample report fixes", () => {
     it(`says Finding identified, amount unconfirmed when ${rule} identifies an issue without an amount, and counts nothing for it`, async () => {
       // SYN-1004 has a counted free-time finding; SYN-1001 has none. The run stores needs_info for the rule on
       // SYN-1001 and no amount, as runRules does for an issue whose amount it cannot establish.
-      const plain = harborReport(["free_time_overbill", "clean"]);
-      const unconfirmed = harborReport(["free_time_overbill", "clean"], {}, [{ invoice: "SYN-1001", rule, outcome: "needs_info", missing }]);
+      const printedBusinessDays = { printedBusinessDays: ["SYN-1001"] };
+      const plain = harborReport(["free_time_overbill", "clean"], {}, [], [], printedBusinessDays);
+      const unconfirmed = harborReport(["free_time_overbill", "clean"], {}, [{ invoice: "SYN-1001", rule, outcome: "needs_info", missing }], [], printedBusinessDays);
       const row = unconfirmed.scope.find((item) => item.invoice === "SYN-1001");
-      expect(row?.result).toBe("Finding identified, amount unconfirmed · Not checked: free time (the contract terms on file do not cover these dates)");
+      expect(row?.result).toBe(`Finding identified, amount unconfirmed · ${NOT_COVERED}`);
       expect(row?.result).not.toContain("No findings");
       // Nothing is counted for it: totals, findings rows, the CSV and the letter's figures are the same.
       expect(unconfirmed.total).toEqual(plain.total);
@@ -384,18 +465,18 @@ describe("sample report fixes", () => {
     // No outcome staged. SYN-1001 goes to runRules with its printed total confirmed absent, so runRules itself reports R1 as
     // needs_info (an issue with no established amount). Its free time is in January and the contract covers
     // February only, so R3 is still skipped for date coverage.
-    const model = harborReport(["clean", "free_time_overbill"], {}, [], ["SYN-1001"]);
+    const model = harborReport(["clean", "free_time_overbill"], {}, [], ["SYN-1001"], { printedBusinessDays: ["SYN-1001"] });
     const row = model.scope.find((item) => item.invoice === "SYN-1001");
     expect(row?.result).toContain("Finding identified, amount unconfirmed · Not checked:");
-    expect(row?.result).toContain("free time (the contract terms on file do not cover these dates)");
+    expect(row?.result).toContain("free time (the contract terms on file do not cover these dates, and free time is printed in business days)");
     expect(row?.result).not.toContain("No findings");
     // Nothing is counted for SYN-1001: the total is SYN-1004's finding alone.
     expect(model.total?.dispute).toBe("500.00");
     expect(model.rows.map((item) => item.invoice)).toEqual(["SYN-1004"]);
     // And the plain real run of the full set still marks both date-coverage skips.
-    const full = harborReport();
+    const full = harborReport(undefined, {}, [], [], { printedBusinessDays: ["SYN-1001", "SYN-1006"] });
     for (const number of ["SYN-1001", "SYN-1006"]) {
-      expect(full.scope.find((item) => item.invoice === number)?.result).toBe("Not checked: free time (the contract terms on file do not cover these dates)");
+      expect(full.scope.find((item) => item.invoice === number)?.result).toBe(NOT_COVERED);
     }
   });
 
@@ -404,10 +485,11 @@ describe("sample report fixes", () => {
     const cleared = "None contain charges that can be disputed";
     // A skipped check (real run: SYN-1001's free time is not covered by the contract), an unconfirmed R1
     // finding from a real run (total confirmed absent), and an unconfirmed finding alone (stored outcome).
+    const printedBusinessDays = { printedBusinessDays: ["SYN-1001"] };
     const cases = [
-      harborReport(["clean"], { sample: true }),
-      harborReport(["clean"]),
-      harborReport(["clean"], { sample: true }, [], ["SYN-1001"]),
+      harborReport(["clean"], { sample: true }, [], [], printedBusinessDays),
+      harborReport(["clean"], {}, [], [], printedBusinessDays),
+      harborReport(["clean"], { sample: true }, [], ["SYN-1001"], printedBusinessDays),
       harborReport(["clean"], {}, [
         { invoice: "SYN-1001", rule: "R5", outcome: "needs_info", missing: R5_OVERLAP_UNDETERMINED },
         { invoice: "SYN-1001", rule: "R3", outcome: "none" },
@@ -649,17 +731,30 @@ function harborReport(
    * one, so the reviewed element is set here). No outcome is staged: runRules decides them all.
    */
   totalAbsent: readonly string[] = [],
+  extra: {
+    /**
+     * Invoices given to runRules with their printed free time reading "5 business days", so the printed free time
+     * cannot be used either (counting business days needs a holiday calendar). Every required element stays present.
+     */
+    printedBusinessDays?: readonly string[];
+    /** Run with no contract terms at all, so R3 can only use the free time printed on the invoice. */
+    noContract?: boolean;
+  } = {},
 ) {
-  const config = recordedCarriers(loadCustomerConfig(harborPath));
+  const loadedConfig = recordedCarriers(loadCustomerConfig(harborPath));
+  const config = extra.noContract === true ? { ...loadedConfig, contract_terms: [] } : loadedConfig;
   const chosen = only === undefined ? [...ids] : ids.filter((id) => only.includes(id));
   const loaded = chosen.map((id) => load(id));
   const reviewed = (entry: ReturnType<typeof load>): RunInvoice => {
-    if (totalAbsent.includes(entry.invoice.invoice_number)) {
-      // A reviewer's real confirmed-absent decision (from SYN-1002's review), recorded on this invoice's total.
-      const total = reviewedMissing(load("missing_elements")).elements.free_time_start;
-      return { ...entry.invoice, elements: { ...entry.invoice.elements, total_due: total } };
+    let invoice = entry.invoice.invoice_number === "SYN-1002" ? reviewedMissing(entry) : entry.invoice;
+    // A reviewer's real confirmed-absent decision (from SYN-1002's review), recorded on this invoice's element.
+    const absent = () => reviewedMissing(load("missing_elements")).elements.free_time_start;
+    if (totalAbsent.includes(invoice.invoice_number)) invoice = { ...invoice, elements: { ...invoice.elements, total_due: absent() } };
+    if (extra.printedBusinessDays?.includes(invoice.invoice_number) === true) {
+      const page = invoice.elements.free_time_days.page ?? 1;
+      invoice = { ...invoice, elements: { ...invoice.elements, free_time_days: { state: "present", text: "5 business days", page } } };
     }
-    return entry.invoice.invoice_number === "SYN-1002" ? reviewedMissing(entry) : entry.invoice;
+    return invoice;
   };
   const invoices = loaded.map(reviewed);
   const parties = Object.fromEntries(invoices.map((invoice) => [invoice.invoice_number, "sample_line"]));
@@ -729,14 +824,23 @@ function convention(report: RunReport): ConventionSource {
       amount: finding.disputable_amount,
       explain: finding.explain,
       evidence: finding.evidence.map((item) => ({ page: item.page, field: item.field })),
+      // As the rules run stores it: R3's basis from the invoice's R3 outcome.
+      freeTimeBasis: finding.rule === "R3" ? r3Basis(report, finding.invoice_id) : null,
     })),
     outcomes: report.invoices.flatMap((invoice) => invoice.outcomes.map((item) => ({
       invoiceNumber: invoice.invoice_id,
       rule: item.rule,
       outcome: item.outcome,
       ...(item.missing === undefined ? {} : { missing: item.missing }),
+      ...(item.basis === undefined ? {} : { basis: item.basis }),
+      ...(item.printed === undefined ? {} : { printed: item.printed }),
     }))),
   };
+}
+
+function r3Basis(report: RunReport, invoiceId: string): "contract" | "printed" | null {
+  const basis = report.invoices.find((invoice) => invoice.invoice_id === invoiceId)?.outcomes.find((item) => item.rule === "R3")?.basis;
+  return basis ?? null;
 }
 
 function sourceInvoice(invoice: RunInvoice, carrier: string): SourceInvoice {

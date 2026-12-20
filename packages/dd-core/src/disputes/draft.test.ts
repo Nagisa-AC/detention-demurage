@@ -12,6 +12,7 @@ import type { ContractCatalog } from "../contracts.js";
 import type { ElementValue, Finding } from "../schema.js";
 import {
   buildDisputeDraft,
+  PRINTED_DRAFT_REFUSED,
   disputeAmounts,
   informationState,
   type DisputeDraftInput,
@@ -450,6 +451,12 @@ Please review the invoice and let us know whether it can be corrected, reduced o
     ]) {
       expect(buildDisputeDraft({ ...input, findings: [...others, broken] }), JSON.stringify(broken)).toMatchObject({ ok: false, reason: "facts_unavailable" });
     }
+    // A finding based on the free time printed on the invoice has no dispute template yet: the draft says so plainly.
+    expect(buildDisputeDraft({ ...input, findings: [...others, { ...r3, contractVersionId: null, freeTimeBasis: "printed" }] })).toEqual({
+      ok: false,
+      reason: "facts_unavailable",
+      detail: `R3: ${PRINTED_DRAFT_REFUSED}.`,
+    });
     // An R2 in any other form (an upstream clock, say) stops the draft; it is never reworded.
     const r2 = found("R2", 2, ["ln_1", "ln_2"], "2675.00", "issued within 30 days of the upstream invoice", "issued 2026-04-20", ["invoice_date"]);
     expect(buildDisputeDraft({ ...input, findings: [r2] })).toMatchObject({ ok: false, reason: "facts_unavailable" });

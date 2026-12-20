@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -200,6 +201,24 @@ describe("contract versions", () => {
     await expect(
       app.query(`UPDATE "ContractVersion" SET superseded_by = '00000000-0000-4000-8000-000000000099' WHERE id = $1`, [firstId]),
     ).rejects.toThrow("A superseded version cannot be superseded twice.");
+  });
+
+  it("stores a free-time basis only on R3, contract with its version and printed with none", async () => {
+    const config = yearConfig("2026-02-01", "2026-02-28", 5);
+    const customerId = await customer(config);
+    await save(customerId, config, null);
+    const version = await owner.query<{ id: string }>(`SELECT id FROM "ContractVersion" WHERE customer_id = $1`, [customerId]);
+    const versionId = version.rows[0]?.id;
+    if (versionId === undefined) throw new Error("missing version");
+    // Allowed: an older row with no basis, a contract basis with its version, a printed basis with none.
+    await finding(customerId, versionId);
+    await finding(customerId, versionId, "contract");
+    await finding(customerId, null, "printed");
+    // Refused: a contract basis without a version, a printed basis with one, an unknown basis, a basis on another rule.
+    await expect(finding(customerId, null, "contract")).rejects.toThrow(/Finding_free_time_basis_check/);
+    await expect(finding(customerId, versionId, "printed")).rejects.toThrow(/Finding_free_time_basis_check/);
+    await expect(finding(customerId, null, "tariff")).rejects.toThrow(/Finding_free_time_basis_check/);
+    await expect(finding(customerId, null, "printed", "R4")).rejects.toThrow(/Finding_free_time_basis_check/);
   });
 
   it("ends a Jan 1–Dec 31 version on Mar 2 when the next version starts Mar 3", async () => {
@@ -498,10 +517,15 @@ async function save(customerId: string, config: CustomerConfig, change: "amendme
   if (!result.ok) throw new Error(result.problems.map((problem) => problem.message).join("; "));
 }
 
-async function finding(customerId: string, versionId: string): Promise<string> {
+async function finding(
+  customerId: string,
+  versionId: string | null,
+  basis: string | null = null,
+  rule = "R3",
+): Promise<string> {
   const document = await owner.query<{ id: string }>(
     `INSERT INTO "Document" (customer_id, sha256, byte_size) VALUES ($1, $2, 1) RETURNING id`,
-    [customerId, "a".repeat(64)],
+    [customerId, randomBytes(32).toString("hex")],
   );
   const invoice = await owner.query<{ id: string }>(
     `INSERT INTO "Invoice" (customer_id, document_id, invoice_number, billing_party, billed_party, currency, page_count)
@@ -516,12 +540,12 @@ async function finding(customerId: string, versionId: string): Promise<string> {
   const inserted = await owner.query<{ id: string }>(
     `INSERT INTO "Finding" (
        customer_id, invoice_id, processing_run_id, rule, rule_version, ground,
-       citations, line_ids, expected, actual, disputable_amount, currency, evidence, explain, contract_version_id
+       citations, line_ids, expected, actual, disputable_amount, currency, evidence, explain, contract_version_id, free_time_basis
      ) VALUES (
-       $1, $2, $3, 'R3', 3, 'billing_error',
-       '[]'::jsonb, '[]'::jsonb, 'expected', 'actual', 1, 'USD', '[]'::jsonb, 'explain', $4
+       $1, $2, $3, $6, 3, 'billing_error',
+       '[]'::jsonb, '[]'::jsonb, 'expected', 'actual', 1, 'USD', '[]'::jsonb, 'explain', $4, $5
      ) RETURNING id`,
-    [customerId, invoice.rows[0]?.id, run.rows[0]?.id, versionId],
+    [customerId, invoice.rows[0]?.id, run.rows[0]?.id, versionId, basis, rule],
   );
   const id = inserted.rows[0]?.id;
   if (id === undefined) throw new Error("no finding");

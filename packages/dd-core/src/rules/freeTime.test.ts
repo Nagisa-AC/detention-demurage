@@ -4,11 +4,12 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { loadCustomerConfig, type CustomerConfig } from "../config.js";
 import { ELEMENT_KEYS } from "../elements.js";
-import { dayCount } from "../normalize/dates.js";
+import { addDays, dayCount } from "../normalize/dates.js";
 import { assignPresence } from "../presence.js";
 import { startReview } from "../review.js";
 import { catalogFromConfig, CONTRACT_MISSING } from "../contracts.js";
 import { freeTime, type FreeInvoice, type FreeLine } from "./freeTime.js";
+import { parseRateTiers, PRINTED_MISSING } from "./printedFreeTime.js";
 import {
   fixtureTruthSchema,
   pageExtractionSchema,
@@ -86,6 +87,7 @@ describe("freeTime", () => {
     const day0 = judge(invoice, config, party, "day0");
     expect(day1).toEqual({
       outcome: "finding",
+      basis: "contract",
       contractVersionId: "cfg:sample_line:SC-SYNTH-001:1",
       convention_sensitive: true,
       findings: [
@@ -118,6 +120,7 @@ describe("freeTime", () => {
     });
     expect(day0).toEqual({
       outcome: "finding",
+      basis: "contract",
       contractVersionId: "cfg:sample_line:SC-SYNTH-001:1",
       convention_sensitive: true,
       findings: [
@@ -150,20 +153,23 @@ describe("freeTime", () => {
     });
   });
 
-  it("does not match the printed billing-party name, and does nothing without terms", () => {
+  it("does not match the printed billing-party name to a contract, and uses no contract terms without them", () => {
     const invoice = overbill();
     const config = harbor();
-    expect(judge(invoice, config, "Sample Line Logistics", "day1")).toEqual({
+    // No contract for the printed name: the check falls back to the free time printed on the invoice.
+    for (const result of [
+      judge(invoice, config, "Sample Line Logistics", "day1"),
+      judge(invoice, { contract_terms: [] }, party, "day1"),
+      judge(invoice, {}, party, "day0"),
+    ]) {
+      expect(result).toMatchObject({ outcome: "finding", basis: "printed", contractVersionId: null });
+    }
+    // With the printed free time confirmed absent too, R3 keeps the contract reason and says why printed was not used.
+    const bare = withElements(invoice, { free_time_end: absent("free_time_end"), free_time_start: absent("free_time_start") });
+    expect(judge(bare, {}, party, "day1")).toEqual({
       outcome: "needs_info",
       missing: CONTRACT_MISSING.noContract,
-    });
-    expect(judge(invoice, { contract_terms: [] }, party, "day1")).toEqual({
-      outcome: "needs_info",
-      missing: CONTRACT_MISSING.noContract,
-    });
-    expect(judge(invoice, {}, party, "day0")).toEqual({
-      outcome: "needs_info",
-      missing: CONTRACT_MISSING.noContract,
+      printed: PRINTED_MISSING.none,
     });
   });
 
@@ -212,10 +218,11 @@ describe("freeTime", () => {
     expect(judge(overbill(), tierCurrency, party, "day1")).toEqual({ outcome: "not_evaluable" });
   });
 
-  it("needs the contract version when the charge period is outside it", () => {
-    const missing = { outcome: "needs_info", missing: CONTRACT_MISSING.uncovered };
-    expect(judge(preparedInvoice("late_37"), harbor(), party, "day1")).toEqual(missing);
-    expect(judge(preparedInvoice("late_37"), harbor(), party, "day0")).toEqual(missing);
+  it("uses the printed free time when the contract does not cover the charge period", () => {
+    // late_37 charges only after its printed free time ends, so nothing is found.
+    const none = { outcome: "none", convention_sensitive: false, basis: "printed", contractVersionId: null, method: "tiers" };
+    expect(judge(preparedInvoice("late_37"), harbor(), party, "day1")).toEqual(none);
+    expect(judge(preparedInvoice("late_37"), harbor(), party, "day0")).toEqual(none);
   });
 
   it("does not price any other synthetic invoice under harbor_home", () => {
@@ -223,6 +230,7 @@ describe("freeTime", () => {
     for (const id of others) {
       const result = judge(truthInvoice(id), config, party, "day1");
       const quiet = result.outcome === "not_evaluable"
+        || (result.outcome === "none" && result.basis === "printed")
         || (result.outcome === "needs_info" && result.missing === CONTRACT_MISSING.uncovered);
       expect(quiet, id).toBe(true);
     }
@@ -300,6 +308,208 @@ describe("freeTime", () => {
   });
 });
 
+describe("freeTime from the free time printed on the invoice", () => {
+  const none = {};
+
+  it("SYN-1004 with no contract: printed tiers give 500.00 under both conventions", () => {
+    for (const convention of ["day1", "day0"] as const) {
+      const result = judge(overbill(), none, party, convention);
+      expect(result).toEqual({
+        outcome: "finding",
+        basis: "printed",
+        contractVersionId: null,
+        method: "tiers",
+        convention_sensitive: false,
+        findings: [
+          {
+            rule: "R3",
+            rule_version: 3,
+            ground: "billing_error",
+            citations: [citation],
+            invoice_id: "SYN-1004",
+            line_ids: ["ln_1", "ln_2"],
+            expected: "6 chargeable days, 1100.00 USD (after the last free day printed, 2026-02-14)",
+            actual: "billed 8 days, 1600.00 USD",
+            disputable_amount: "500.00",
+            currency: "USD",
+            convention,
+            evidence: [
+              { page: 1, field: "free_time_end" },
+              { page: 1, field: "rates" },
+              { page: 1, field: "applicable_rule" },
+              { page: 1, field: "charged_from" },
+              { page: 1, field: "charged_to" },
+              { page: 1, field: "amount" },
+              { page: 1, field: "charged_from" },
+              { page: 1, field: "charged_to" },
+              { page: 1, field: "amount" },
+            ],
+            explain:
+              "Based on the free time printed on the invoice, last free day 2026-02-14. No contract terms are on file. Charged through 2026-02-20 is 6 chargeable days, expected 1100.00 USD at the rate tiers printed on the invoice. Billed 1600.00 USD.",
+          },
+        ],
+      });
+    }
+  });
+
+  it("says when the contract on file does not cover the dates", () => {
+    const config = harbor();
+    const term = config.contract_terms?.[0];
+    if (term === undefined) throw new Error("harbor_home has terms");
+    term.valid_from = "2026-03-01";
+    term.valid_to = "2026-03-31";
+    const result = judge(overbill(), config, party, "day1");
+    expect(result).toMatchObject({ outcome: "finding", basis: "printed", findings: [{ disputable_amount: "500.00" }] });
+    if (result.outcome !== "finding") return;
+    expect(result.findings[0]?.explain).toContain("The contract terms on file do not cover these dates.");
+  });
+
+  it("tiers not printed: removes only the days charged inside printed free time, at the billed rate", () => {
+    const flat = withElements(overbill(), { rates: present("150.00 USD and 250.00 USD per day as billed") });
+    const result = judge(flat, none, party, "day1");
+    expect(result).toMatchObject({
+      outcome: "finding",
+      basis: "printed",
+      method: "billed",
+      findings: [{ disputable_amount: "300.00", expected: "6 chargeable days, 1300.00 USD (after the last free day printed, 2026-02-14)" }],
+    });
+    if (result.outcome !== "finding") return;
+    expect(result.findings[0]?.explain).toContain("removing only the days charged inside the printed free time, at the rates billed for them");
+    expect(result.findings[0]?.evidence).toContainEqual({ page: 1, field: "rate" });
+    // The same answer whatever the billed lines' own split suggests: tier boundaries are never read from the lines.
+    expect(judge(flat, none, party, "day0")).toMatchObject({ findings: [{ disputable_amount: "300.00" }] });
+  });
+
+  it("free time starting before availability: flagged, and only charges inside printed free time count", () => {
+    const early = withElements(overbill(), {
+      free_time_start: present("2026-02-08"),
+      free_time_days: present("7 days"),
+    });
+    const result = judge(early, none, party, "day1");
+    // Printed tiers are not re-applied here: only Feb 13 and 14, inside printed free time, at the billed 150.00.
+    expect(result).toMatchObject({
+      outcome: "finding",
+      basis: "printed",
+      method: "billed",
+      flag: PRINTED_MISSING.early,
+      findings: [{ disputable_amount: "300.00" }],
+    });
+    if (result.outcome !== "finding") return;
+    expect(result.findings[0]?.explain).toContain(
+      "The printed free time starts 2026-02-08, before the container was available on 2026-02-10. That is flagged for review and no amount is based on it.",
+    );
+    expect(judge(early, none, party, "day0")).toMatchObject({ findings: [{ disputable_amount: "300.00" }] });
+
+    // Nothing charged inside printed free time: no amount, and the mismatch is reported for review.
+    const after = withCharges(early, "2026-02-15");
+    expect(judge(after, none, party, "day1")).toEqual({
+      outcome: "needs_info",
+      missing: CONTRACT_MISSING.noContract,
+      printed: PRINTED_MISSING.early,
+    });
+  });
+
+  it("accepts a printed window that counts its start as day 0", () => {
+    const day0Window = withElements(overbill(), { free_time_end: present("2026-02-15") });
+    expect(judge(day0Window, none, party, "day1")).toMatchObject({
+      outcome: "finding",
+      findings: [{ disputable_amount: "750.00", expected: expect.stringContaining("after the last free day printed, 2026-02-15") }],
+    });
+  });
+
+  it("returns none when nothing is charged inside printed free time", () => {
+    expect(judge(withCharges(overbill(), "2026-02-15"), none, party, "day1")).toMatchObject({ outcome: "none", basis: "printed" });
+  });
+
+  it("is Not checked, with the contract reason kept, when printed values conflict or are missing", () => {
+    const cases: [FreeInvoice, string][] = [
+      [withElements(overbill(), { free_time_days: present("3 days") }), PRINTED_MISSING.conflict],
+      [withElements(overbill(), { free_time_end: present("2026-02-09"), free_time_start: absent("free_time_start") }), PRINTED_MISSING.conflict],
+      [withElements(overbill(), { free_time_days: present("5 working days") }), PRINTED_MISSING.business],
+      [withElements(overbill(), { charged_dates: present("2026-02-12 through 2026-02-20") }), PRINTED_MISSING.charged],
+      [withAmounts(overbill(), ["650.00", "1000.00"]), PRINTED_MISSING.lines],
+      [withElements(overbill(), { rates: present("175.00 USD per day") }), PRINTED_MISSING.rates],
+      [withElements(overbill(), { free_time_end: absent("free_time_end") }), PRINTED_MISSING.none],
+    ];
+    for (const [invoice, printed] of cases) {
+      expect(judge(invoice, none, party, "day1"), printed).toEqual({ outcome: "needs_info", missing: CONTRACT_MISSING.noContract, printed });
+    }
+  });
+
+  it("never falls back when the contract question itself is open", () => {
+    const config = harbor();
+    const term = config.contract_terms?.[0];
+    if (term === undefined || config.contract_terms === undefined) throw new Error("harbor_home has terms");
+    config.contract_terms.push(structuredClone(term));
+    expect(judge(overbill(), config, party, "day1")).toEqual({ outcome: "needs_info", missing: CONTRACT_MISSING.span });
+  });
+
+  it("never disputes more than the billed lines", () => {
+    const variants = [
+      overbill(),
+      withCharges(overbill(), "2026-02-10"),
+      withElements(overbill(), { rates: present("10.00 USD per day") }),
+      withElements(overbill(), { rates: present("150.00 USD per day for days 1-2, then 250.00 USD per day") }),
+    ];
+    for (const invoice of variants) {
+      const result = judge(invoice, none, party, "day1");
+      if (result.outcome !== "finding") continue;
+      for (const finding of result.findings) expect(Number(finding.disputable_amount)).toBeLessThanOrEqual(1600);
+    }
+  });
+});
+
+describe("parseRateTiers", () => {
+  it("reads tiers that say where they start and end", () => {
+    expect(parseRateTiers("150.00 USD per day for the first 4 charged days, then 250.00 USD per day", "USD")).toEqual([
+      { from_day: 1, to_day: 4, per_day: "150.00" },
+      { from_day: 5, per_day: "250.00" },
+    ]);
+    expect(parseRateTiers("USD 100.00 per day days 1-3; USD 200.00 per day day 4 onwards", "USD")).toEqual([
+      { from_day: 1, to_day: 3, per_day: "100.00" },
+      { from_day: 4, per_day: "200.00" },
+    ]);
+    expect(parseRateTiers("$75 per day for the first 2 days, $125 per day for the next 3 days, then $200 per day thereafter", "USD")).toEqual([
+      { from_day: 1, to_day: 2, per_day: "75.00" },
+      { from_day: 3, to_day: 5, per_day: "125.00" },
+      { from_day: 6, per_day: "200.00" },
+    ]);
+    expect(parseRateTiers("150.00 USD per day", "USD")).toEqual([{ from_day: 1, per_day: "150.00" }]);
+  });
+
+  it("refuses anything that does not print where each tier starts and ends", () => {
+    for (const text of [
+      "250.00 USD per day and 145.00 USD per day",
+      "150.00 USD per day for the first 4 days",
+      "150.00 USD per day days 2-4, then 250.00 USD per day",
+      "150.00 USD per day days 1-4, then 250.00 USD per day days 6-9, then 300.00 USD per day",
+      "150.00 EUR per day",
+      "see tariff",
+      "",
+    ]) {
+      expect(parseRateTiers(text, "USD"), text).toBeNull();
+    }
+  });
+});
+
+function present(text: string): FreeInvoice["elements"]["free_time_end"] {
+  return { state: "present", text, page: 1 };
+}
+
+/** Move every charge line so the first starts on `from`, keeping lengths and amounts. */
+function withCharges(invoice: FreeInvoice, from: string): FreeInvoice {
+  const first = invoice.lines[0];
+  if (first === undefined) throw new Error("the invoice has a line");
+  const shift = dayCount(first.charged_from, from, "day0");
+  const moved = mapLines(invoice, (line) => ({
+    ...line,
+    charged_from: addDays(line.charged_from, shift),
+    charged_to: addDays(line.charged_to, shift),
+  }));
+  const last = moved.lines[moved.lines.length - 1];
+  return withElements(moved, { charged_dates: present(`${from} through ${last?.charged_to ?? from}`) });
+}
+
 function harbor(): CustomerConfig {
   return structuredClone(loadCustomerConfig(harborPath));
 }
@@ -315,6 +525,29 @@ function judge(
 
 function overbill(): FreeInvoice {
   return preparedInvoice("free_time_overbill");
+}
+
+function withElements(invoice: FreeInvoice, changes: Partial<FreeInvoice["elements"]>): FreeInvoice {
+  return { ...invoice, elements: { ...invoice.elements, ...changes } as FreeInvoice["elements"] };
+}
+
+/** A reviewer-confirmed absent element, made through the review session like a real one. */
+function absent(key: (typeof ELEMENT_KEYS)[number]): FreeInvoice["elements"][typeof key] {
+  const { invoice } = prepared("free_time_overbill");
+  const stripped = structuredClone(invoice);
+  delete stripped.elements[key];
+  const session = startReview({
+    documentHash: "hash-absent",
+    invoice: stripped,
+    elements: assignPresence(stripped, "import"),
+    pages: 1,
+    name: "Reviewer",
+    at: "2026-11-09T22:50:00Z",
+  });
+  session.acknowledge(1);
+  session.confirmAbsent(key);
+  session.approveLines();
+  return session.finish().elements[key];
 }
 
 function withAmounts(invoice: FreeInvoice, amounts: readonly string[]): FreeInvoice {
@@ -341,9 +574,12 @@ function truthInvoice(id: string): FreeInvoice {
       charged_from: line.charged_from,
       charged_to: line.charged_to,
       amount: line.amount,
+      days: line.days,
+      rate: line.rate,
       from_page: linePage(line),
       to_page: linePage(line),
       amount_page: linePage(line),
+      rate_page: linePage(line),
     })),
   };
 }
@@ -373,6 +609,8 @@ function toLines(invoice: StitchedInvoice): FreeLine[] {
     from_page: line.charged_from?.page ?? 0,
     to_page: line.charged_to?.page ?? 0,
     amount_page: line.amount.page,
+    ...(line.days === undefined ? {} : { days: line.days.text }),
+    ...(line.rate === undefined ? {} : { rate: line.rate.text, rate_page: line.rate.page }),
   }));
 }
 

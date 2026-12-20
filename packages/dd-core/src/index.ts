@@ -125,6 +125,8 @@ export type { LateConfig, LateInvoice, LateResult } from "./rules/lateIssuance.j
 
 export { contractVersionUsed, freeTime } from "./rules/freeTime.js";
 export type { FreeInvoice, FreeLine, FreeResult } from "./rules/freeTime.js";
+export { PRINTED_BASIS_OPENING, PRINTED_MISSING, parseRateTiers } from "./rules/printedFreeTime.js";
+export type { PrintedMethod, PrintedMissing, RateTier } from "./rules/printedFreeTime.js";
 
 export { arithmetic } from "./rules/arithmetic.js";
 export type { ArithmeticInvoice, ArithmeticLine, ArithmeticResult } from "./rules/arithmetic.js";

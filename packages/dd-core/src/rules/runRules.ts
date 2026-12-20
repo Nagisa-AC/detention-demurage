@@ -95,6 +95,13 @@ export type RuleOutcome = {
   not_evaluable?: true;
   /** Why this rule stopped, or why its amount is not a recovery. It names no term value. */
   missing?: string;
+  /** R3 only: where the free time came from when the check ran. */
+  basis?: "contract" | "printed";
+  /**
+   * R3 only. With needs_info: why the free time printed on the invoice could not be used either.
+   * With a printed finding or none: a printed-free-time mismatch flagged for review.
+   */
+  printed?: string;
 };
 
 export type ReportElement = {
@@ -386,7 +393,13 @@ type Selection =
 
 function r3Outcome(free: FreeResult | { outcome: "not_applicable"; convention_sensitive: false }): RuleOutcome {
   if (free.outcome === "needs_info") {
-    return { rule: "R3", outcome: "needs_info", convention_sensitive: false, missing: free.missing };
+    return {
+      rule: "R3",
+      outcome: "needs_info",
+      convention_sensitive: false,
+      missing: free.missing,
+      ...(free.printed === undefined ? {} : { printed: free.printed }),
+    };
   }
   if (free.outcome === "not_evaluable") {
     return {
@@ -397,7 +410,8 @@ function r3Outcome(free: FreeResult | { outcome: "not_applicable"; convention_se
     };
   }
   if (free.outcome === "finding" || free.outcome === "none") {
-    return { rule: "R3", outcome: free.outcome, convention_sensitive: free.convention_sensitive };
+    const flag = free.basis === "printed" && free.flag !== undefined ? { printed: free.flag } : {};
+    return { rule: "R3", outcome: free.outcome, convention_sensitive: free.convention_sensitive, basis: free.basis, ...flag };
   }
   return { rule: "R3", outcome: free.outcome, convention_sensitive: false };
 }
@@ -860,6 +874,9 @@ function toFree(invoice: RunInvoice): FreeInvoice {
       from_page: line.from_page,
       to_page: line.to_page,
       amount_page: line.amount_page,
+      days: line.days,
+      rate: line.rate,
+      rate_page: line.rate_page,
     })),
   };
 }
