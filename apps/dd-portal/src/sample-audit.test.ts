@@ -131,17 +131,18 @@ describe("the switches", () => {
 
   it("builds the page's links only from a plain https URL and a plain address", () => {
     expect(sampleLinks({})).toEqual({ site: null, privacy: null, handling: null, book: null, email: null });
-    expect(sampleLinks({ SITE_URL: "https://www.tidemark.test", BOOK_CALL_URL: "https://cal.test/tidemark/intro", SAMPLE_AUDIT_FROM: "audits@tidemark.test" })).toEqual({
+    expect(sampleLinks({ SITE_URL: "https://www.tidemark.test", BOOK_CALL_URL: "https://cal.test/tidemark/intro", SAMPLE_AUDIT_FROM: "audits@tidemarkaudit.com" })).toEqual({
       site: "https://www.tidemark.test/",
       privacy: "https://www.tidemark.test/privacy",
       handling: "https://www.tidemark.test/invoice-handling",
       book: "https://cal.test/tidemark/intro",
-      email: "audits@tidemark.test",
+      email: "audits@tidemarkaudit.com",
     });
     for (const bad of ["javascript:alert(1)", "http://www.tidemark.test", "//evil.test", "www.tidemark.test", "https://user:pw@evil.test", ""]) {
       expect(sampleLinks({ SITE_URL: bad, BOOK_CALL_URL: bad }), bad).toMatchObject({ site: null, privacy: null, handling: null, book: null });
     }
-    for (const bad of ["Audits <audits@tidemark.test>", "audits@tidemark.test, x@evil.test", "audits"]) expect(sampleLinks({ SAMPLE_AUDIT_FROM: bad }).email, bad).toBeNull();
+    // A reserved placeholder address (.test, .example, example.com) is never shown as the contact address.
+    for (const bad of ["Audits <audits@tidemark.test>", "audits@tidemark.test, x@evil.test", "audits", "audits@tidemark.test", "disputes@tidemark.example", "ops@example.com"]) expect(sampleLinks({ SAMPLE_AUDIT_FROM: bad }).email, bad).toBeNull();
   });
 
   it("reads the global daily limit, falling back to 30", () => {

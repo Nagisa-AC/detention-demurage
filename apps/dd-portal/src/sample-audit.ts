@@ -10,6 +10,7 @@ import {
   SAMPLE_MIN_BYTES,
   SAMPLE_NAME_MAX,
 } from "portal/sample-limits";
+import { isPlaceholderAddress } from "dd-core/placeholder-address";
 import { confirmationMessage, isAddress, notificationMessage, type SampleMailer } from "portal/sample-mail";
 import { isSampleId, sampleIncomingKey, sampleKeptKey, type SampleStore } from "portal/sample-store";
 import { fileProblem } from "./upload-batch";
@@ -62,7 +63,7 @@ export type SampleLinks = { site: string | null; privacy: string | null; handlin
 /**
  * Where the public page points: the marketing site (SITE_URL), its privacy policy and invoice handling pages, the booking link
  * (BOOK_CALL_URL) and the audits address (SAMPLE_AUDIT_FROM). Each is null unless it is a plain https URL
- * or a plain address, so nothing odd from the environment becomes a link.
+ * or a plain, real address, so nothing odd from the environment becomes a link. The sign-in page's "Contact us" uses the address too.
  */
 export function sampleLinks(env: Env): SampleLinks {
   const site = httpsUrl(env.SITE_URL);
@@ -71,7 +72,8 @@ export function sampleLinks(env: Env): SampleLinks {
     privacy: site === null ? null : new URL("/privacy", site).toString(),
     handling: site === null ? null : new URL("/invoice-handling", site).toString(),
     book: httpsUrl(env.BOOK_CALL_URL),
-    email: isAddress(env.SAMPLE_AUDIT_FROM) ? env.SAMPLE_AUDIT_FROM : null,
+    // A reserved placeholder address (an .example or .test domain) is never shown as a contact address.
+    email: isAddress(env.SAMPLE_AUDIT_FROM) && !isPlaceholderAddress(env.SAMPLE_AUDIT_FROM) ? env.SAMPLE_AUDIT_FROM : null,
   };
 }
 
