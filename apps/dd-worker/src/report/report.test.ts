@@ -380,6 +380,71 @@ describe("sample report fixes", () => {
     }, 60_000);
   }
 
+  it("keeps Not checked for a free-time check skipped for date coverage beside an unconfirmed finding, from a real rules run", () => {
+    // No outcome staged. SYN-1001 goes to runRules with its printed total confirmed absent, so runRules itself reports R1 as
+    // needs_info (an issue with no established amount). Its free time is in January and the contract covers
+    // February only, so R3 is still skipped for date coverage.
+    const model = harborReport(["clean", "free_time_overbill"], {}, [], ["SYN-1001"]);
+    const row = model.scope.find((item) => item.invoice === "SYN-1001");
+    expect(row?.result).toContain("Finding identified, amount unconfirmed · Not checked:");
+    expect(row?.result).toContain("free time (the contract terms on file do not cover these dates)");
+    expect(row?.result).not.toContain("No findings");
+    // Nothing is counted for SYN-1001: the total is SYN-1004's finding alone.
+    expect(model.total?.dispute).toBe("500.00");
+    expect(model.rows.map((item) => item.invoice)).toEqual(["SYN-1004"]);
+    // And the plain real run of the full set still marks both date-coverage skips.
+    const full = harborReport();
+    for (const number of ["SYN-1001", "SYN-1006"]) {
+      expect(full.scope.find((item) => item.invoice === number)?.result).toBe("Not checked: free time (the contract terms on file do not cover these dates)");
+    }
+  });
+
+  it("does not tell the customer the invoices are clear, or invite a dispute, when no finding has an amount but something is open", async () => {
+    const open = "We identified no confirmed overcharge amount. See the Scope section for findings and checks requiring additional information.";
+    const cleared = "None contain charges that can be disputed";
+    // A skipped check (real run: SYN-1001's free time is not covered by the contract), an unconfirmed R1
+    // finding from a real run (total confirmed absent), and an unconfirmed finding alone (stored outcome).
+    const cases = [
+      harborReport(["clean"], { sample: true }),
+      harborReport(["clean"]),
+      harborReport(["clean"], { sample: true }, [], ["SYN-1001"]),
+      harborReport(["clean"], {}, [
+        { invoice: "SYN-1001", rule: "R5", outcome: "needs_info", missing: R5_OVERLAP_UNDETERMINED },
+        { invoice: "SYN-1001", rule: "R3", outcome: "none" },
+      ]),
+    ];
+    for (const model of cases) {
+      expect(model.rows).toEqual([]);
+      expect(model.letter[0]).toContain(open);
+      const written = [...model.letter, ...model.steps].join(" ");
+      expect(written).not.toContain(cleared);
+      expect(written).not.toContain("None of these invoices contain a charge that can be disputed");
+      expect(written).not.toContain("these charges");
+      expect(written).not.toContain("these disputes");
+      expect(model.steps).toEqual([]);
+      const text = squash(await pdfText(await renderFront(model)));
+      expect(text).toContain(open);
+      expect(text).not.toContain(cleared);
+      expect(text).not.toContain("these charges");
+      expect(text).not.toContain("Next steps");
+    }
+    expect(cases[0]?.letter[2]).toBe("We have not contacted Sample Line Logistics, and no amount has been disputed or recovered.");
+    expect(cases[1]?.letter[2]).toBe("");
+
+    // Every check ran and none identified an issue: the letter still says so, and still invites no dispute.
+    const clear = harborReport(["clean"], { sample: true }, [{ invoice: "SYN-1001", rule: "R3", outcome: "none" }]);
+    expect(clear.letter[0]).toContain(cleared);
+    expect(clear.letter[0]).not.toContain(open);
+    expect(clear.letter[1]).toBe("None of these invoices contain a charge that can be disputed under those rules.");
+    expect([...clear.letter, ...clear.steps].join(" ")).not.toContain("these charges");
+
+    // With a quantified finding the letter and the invitation are unchanged.
+    const found = harborReport(["clean", "free_time_overbill"], { sample: true });
+    expect(found.letter[0]).toContain("One contains charges that can be disputed");
+    expect(found.letter[2]).toContain("If you would like us to dispute these charges for you");
+    expect(found.steps).toHaveLength(3);
+  }, 60_000);
+
   it("names each source once in a footnote", () => {
     const schedule = "Sample Line Logistics demurrage schedule SL-1";
     expect(citationFootnote([schedule, schedule])).toBe(`${schedule}, as cited on the invoice`);
@@ -552,11 +617,24 @@ function harborReport(
   only?: readonly (typeof ids)[number][],
   overrides: Partial<Parameters<typeof buildReport>[0]> = {},
   stored: readonly { invoice: string; rule: string; outcome: ReportOutcome["outcome"]; missing?: string }[] = [],
+  /**
+   * Invoices given to runRules with the printed total recorded as confirmed absent (the fixture PDFs all print
+   * one, so the reviewed element is set here). No outcome is staged: runRules decides them all.
+   */
+  totalAbsent: readonly string[] = [],
 ) {
   const config = recordedCarriers(loadCustomerConfig(harborPath));
   const chosen = only === undefined ? [...ids] : ids.filter((id) => only.includes(id));
   const loaded = chosen.map((id) => load(id));
-  const invoices = loaded.map((entry) => (entry.invoice.invoice_number === "SYN-1002" ? reviewedMissing(entry) : entry.invoice));
+  const reviewed = (entry: ReturnType<typeof load>): RunInvoice => {
+    if (totalAbsent.includes(entry.invoice.invoice_number)) {
+      // A reviewer's real confirmed-absent decision (from SYN-1002's review), recorded on this invoice's total.
+      const total = reviewedMissing(load("missing_elements")).elements.free_time_start;
+      return { ...entry.invoice, elements: { ...entry.invoice.elements, total_due: total } };
+    }
+    return entry.invoice.invoice_number === "SYN-1002" ? reviewedMissing(entry) : entry.invoice;
+  };
+  const invoices = loaded.map(reviewed);
   const parties = Object.fromEntries(invoices.map((invoice) => [invoice.invoice_number, "sample_line"]));
   const catalog = catalogFromConfig(config);
   const day1 = runRules(invoices, config, "day1", parties, [], catalog);
@@ -584,7 +662,7 @@ function harborReport(
     rates,
     day0: withOutcomes(convention(day0), stored),
     day1: withOutcomes(convention(day1), stored),
-    invoices: loaded.map((entry) => sourceInvoice(entry.invoice.invoice_number === "SYN-1002" ? reviewedMissing(entry) : entry.invoice, entry.truth.billing_party)),
+    invoices: loaded.map((entry) => sourceInvoice(reviewed(entry), entry.truth.billing_party)),
     ...overrides,
   });
 }

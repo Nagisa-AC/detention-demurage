@@ -33,6 +33,7 @@ import {
   missingFileCaption,
   nextSteps,
   noAmountTag,
+  noConfirmedAmountSentence,
   noFindingsParagraph,
   noFindingsTag,
   unconfirmedTag,
@@ -46,6 +47,7 @@ import {
   reviewedParagraph,
   SAMPLE_AMOUNT_LABEL,
   sampleCloseParagraph,
+  sampleNoChargesCloseParagraph,
   sampleEnclosureLine,
   sampleLimitationsParagraph,
   sampleNextSteps,
@@ -329,10 +331,17 @@ export function buildReport(input: {
     ? null
     : largestTextFor(leadRule, chosenAmount.get(lead.invoice)?.disputable ?? "0.00", leadFindings, lead.invoice);
 
+  // No finding with an amount. The letter says none of the invoices contain a disputable charge only when
+  // every check ran and none identified an issue: an unconfirmed finding or a check that could not run is
+  // pointed to in Scope instead. Either way there are no charges to invite a dispute of.
+  const quantified = cards.length > 0;
+  const open = !quantified && (checks.unconfirmed.size > 0 || checks.skipped.size > 0);
   const letter = [
-    `${reviewedParagraph(input.invoices.length, carrier, span)} ${containSentence(cards.length)}`,
-    cards.length === 0 ? noFindingsParagraph() : largestParagraph(largestText),
-    sample ? sampleCloseParagraph(carrier) : approvalParagraph(carrier),
+    `${reviewedParagraph(input.invoices.length, carrier, span)} ${open ? noConfirmedAmountSentence() : containSentence(cards.length)}`,
+    quantified ? largestParagraph(largestText) : open ? "" : noFindingsParagraph(),
+    quantified
+      ? (sample ? sampleCloseParagraph(carrier) : approvalParagraph(carrier))
+      : (sample ? sampleNoChargesCloseParagraph(carrier) : ""),
   ];
 
   const headline = [...chosen.total];
@@ -455,7 +464,7 @@ export function buildReport(input: {
     total: totalRow(rows),
     emptyFindings: emptyFindingsText(checks.unconfirmed.size > 0),
     amberNote: rows.some((row) => row.amber) ? amberNote() : null,
-    steps: sample ? sampleNextSteps(carrier, input.feeLabel) : nextSteps(carrier, input.feeLabel),
+    steps: !quantified ? [] : sample ? sampleNextSteps(carrier, input.feeLabel) : nextSteps(carrier, input.feeLabel),
     cards,
     footnotes,
     exhibits,

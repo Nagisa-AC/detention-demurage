@@ -199,6 +199,14 @@ export function approvalParagraph(carrier: string): string {
   return `With your approval, we will submit these disputes to ${carrier} on your behalf and handle the correspondence. If nothing is recovered, there is no fee. To proceed, please reply to this letter confirming your approval.`;
 }
 
+/**
+ * In place of "None contain charges that can be disputed" when no finding has an amount but a finding is
+ * unconfirmed or a check could not run: the invoices are not cleared, so the letter does not say they are.
+ */
+export function noConfirmedAmountSentence(): string {
+  return "We identified no confirmed overcharge amount. See the Scope section for findings and checks requiring additional information.";
+}
+
 export function noFindingsParagraph(): string {
   return "None of these invoices contain a charge that can be disputed under those rules.";
 }
@@ -266,6 +274,11 @@ export function sampleNotice(): string {
 
 export function sampleCloseParagraph(carrier: string): string {
   return `We have not contacted ${carrier}, and no amount has been disputed or recovered. If you would like us to dispute these charges for you, reply to this letter and we will send our service agreement. If nothing is recovered, there is no fee.`;
+}
+
+/** The sample close when no finding has an amount: there are no charges to offer to dispute. */
+export function sampleNoChargesCloseParagraph(carrier: string): string {
+  return `We have not contacted ${carrier}, and no amount has been disputed or recovered.`;
 }
 
 export function sampleEnclosureLine(reportNumber: string): string {

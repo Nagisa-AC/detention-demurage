@@ -150,8 +150,8 @@ function Front({ model }: { model: ReportBuild }) {
             </View>
           ))}
         </View>
-        <Text style={styles.letter}>{middle}</Text>
-        <Text style={styles.letter}>{close}</Text>
+        {middle === "" ? null : <Text style={styles.letter}>{middle}</Text>}
+        {close === "" ? null : <Text style={styles.letter}>{close}</Text>}
         <View style={styles.sign}>
           <Text style={styles.letter}>Sincerely,</Text>
           <Text style={styles.signName}>{model.signerName}</Text>
@@ -212,7 +212,7 @@ function Front({ model }: { model: ReportBuild }) {
           </View>
         )}
         {model.amberNote === null ? null : <Text style={styles.foot}>{model.amberNote}</Text>}
-        <Text style={[styles.h2, { marginTop: 12 }]}>Next steps</Text>
+        {model.steps.length === 0 ? null : <Text style={[styles.h2, { marginTop: 12 }]}>Next steps</Text>}
         {model.steps.map((step, index) => (
           <View key={step} style={styles.step}>
             <Text style={styles.stepNo}>{index + 1}</Text>
