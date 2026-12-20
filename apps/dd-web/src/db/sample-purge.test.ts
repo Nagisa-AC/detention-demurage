@@ -770,7 +770,7 @@ describe("sample audit data purge", () => {
   });
 
   it("keeps the sample report tables on the purge list after D3a-2 redefines the must-be-empty list", async () => {
-    // 20261222120000_dispute_packages replaces sample_purge_empty_tables() after 20261221120000_sample_report_link.
+    // 20261226120000_dispute_packages replaces sample_purge_empty_tables() after 20261221120000_sample_report_link.
     // It must keep that migration's classification: report exports, links and open records are purged with the
     // prospect, and the D3a-2 package tables (refused for a prospect) must be empty.
     const lists = (await owner.query<{ purged: string[]; empty: string[] }>(`SELECT sample_purge_tables() AS purged, sample_purge_empty_tables() AS empty`)).rows[0];

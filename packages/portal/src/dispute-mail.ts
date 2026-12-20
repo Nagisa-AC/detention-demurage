@@ -1,5 +1,5 @@
 import { SESv2Client, SendEmailCommand } from "@aws-sdk/client-sesv2";
-import { isAddress } from "./sample-mail";
+import { SENDER_NAME, isAddress, mailbox } from "./sample-mail";
 
 const REGION = "us-east-2";
 
@@ -13,17 +13,21 @@ export type DisputeNotice = { to: string; subject: string; text: string };
 /** Sends one notice and returns SES's message id. Throws when SES refuses. */
 export type DisputeMailer = (notice: DisputeNotice) => Promise<string>;
 
-/** Null when no sender or portal address is configured. */
+/**
+ * Null when no sender or portal address is configured. The From header is `Tidemark <address>`, as for sample
+ * audit email. DISPUTE_FROM stays the bare address: SES reads the address part for the IAM ses:FromAddress condition.
+ */
 export function sesDisputeMailer(
   env: Record<string, string | undefined>,
   client: Pick<SESv2Client, "send"> = new SESv2Client({ region: REGION }),
 ): DisputeMailer | null {
   const from = env.DISPUTE_FROM;
   if (!isAddress(from)) return null;
+  const fromHeader = mailbox(SENDER_NAME, from);
   return async (notice) => {
     const out = await client.send(
       new SendEmailCommand({
-        FromEmailAddress: from,
+        FromEmailAddress: fromHeader,
         Destination: { ToAddresses: [notice.to] },
         Content: {
           Simple: {

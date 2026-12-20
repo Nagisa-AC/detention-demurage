@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { cutoffBasis, formatDeadlineDay, mustBeSentBy, sendByText } from "./dispute-deadline";
 import { approvalRequestedNotice, portalOrigin, sesDisputeMailer } from "./dispute-mail";
 import { s3DisputeStore } from "./dispute-store";
+import { isAddress } from "./sample-mail";
 import { isMaterialSha, isPackageId, parsePackageDetail, parsePackageList } from "./disputes";
 
 const ID = "11111111-1111-4111-8111-111111111111";
@@ -154,8 +155,28 @@ describe("dispute customer notices", () => {
     } as unknown as Pick<SESv2Client, "send">;
     const mailer = sesDisputeMailer({ DISPUTE_FROM: "audits@tidemark.test" }, client);
     expect(await mailer?.(approvalRequestedNotice("https://portal.tidemark.test", ID, "grace@harbor.test"))).toBe("ses-1");
-    expect(sent[0]?.input).toMatchObject({ FromEmailAddress: "audits@tidemark.test", Destination: { ToAddresses: ["grace@harbor.test"] } });
+    expect(sent[0]?.input).toMatchObject({ FromEmailAddress: "Tidemark <audits@tidemark.test>", Destination: { ToAddresses: ["grace@harbor.test"] } });
     const empty = sesDisputeMailer({ DISPUTE_FROM: "audits@tidemark.test" }, { send: async () => ({}) } as never);
     await expect(empty?.(approvalRequestedNotice("https://portal.tidemark.test", ID, "grace@harbor.test"))).rejects.toThrow("SES returned no message id.");
+  });
+
+  it("sends as Tidemark while the address part stays the bare sender the IAM ses:FromAddress condition names", async () => {
+    expect(sesDisputeMailer({ DISPUTE_FROM: "Tidemark <audits@tidemarkaudit.com>" })).toBeNull();
+    const sent: SendEmailCommand[] = [];
+    const client = {
+      send: async (command: SendEmailCommand) => {
+        sent.push(command);
+        return { MessageId: "ses-1" };
+      },
+    } as unknown as Pick<SESv2Client, "send">;
+    await sesDisputeMailer({ DISPUTE_FROM: "audits@tidemarkaudit.com" }, client)?.(approvalRequestedNotice("https://portal.tidemark.test", ID, "grace@harbor.test"));
+    const header = sent[0]?.input.FromEmailAddress ?? "";
+    expect(header).toBe("Tidemark <audits@tidemarkaudit.com>");
+    // RFC 5322 name-addr: display-name SP "<" addr-spec ">". SES takes ses:FromAddress from the addr-spec only.
+    const parsed = /^([^<>]+) <([^<>]+)>$/.exec(header);
+    expect(parsed?.[1]).toBe("Tidemark");
+    expect(parsed?.[2]).toBe("audits@tidemarkaudit.com");
+    expect(isAddress(parsed?.[2])).toBe(true);
+    expect(header).not.toMatch(/[\r\n]/);
   });
 });
