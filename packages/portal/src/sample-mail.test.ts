@@ -1,6 +1,6 @@
 import { SendEmailCommand, type SESv2Client } from "@aws-sdk/client-sesv2";
 import { describe, expect, it } from "vitest";
-import { confirmationMessage, isAddress, notificationMessage, oneLine, sesSampleMailer } from "./sample-mail";
+import { confirmationMessage, isAddress, mailbox, notificationMessage, oneLine, SENDER_NAME, sesSampleMailer } from "./sample-mail";
 
 const details = {
   submission_id: "11111111-1111-4111-8111-111111111111",
@@ -51,9 +51,33 @@ describe("sample audit emails", () => {
     const mailer = sesSampleMailer({ SAMPLE_AUDIT_FROM: "audits@tidemark.test" }, client);
     await mailer?.(confirmationMessage(details));
     expect(sent).toHaveLength(1);
-    expect(sent[0]?.input).toMatchObject({ FromEmailAddress: "audits@tidemark.test", Destination: { ToAddresses: ["dana@harborhome.com"] } });
+    expect(sent[0]?.input).toMatchObject({ FromEmailAddress: "Tidemark <audits@tidemark.test>", Destination: { ToAddresses: ["dana@harborhome.com"] } });
     expect(sent[0]?.input.Destination).toEqual({ ToAddresses: ["dana@harborhome.com"] });
     expect(sent[0]?.input.Content?.Simple?.Body?.Html).toBeUndefined();
+  });
+
+  it("sends as Tidemark while the address part stays the bare sender the IAM ses:FromAddress condition names", async () => {
+    const sent: SendEmailCommand[] = [];
+    const client = { send: async (command: SendEmailCommand) => void sent.push(command) } as unknown as SESv2Client;
+    await sesSampleMailer({ SAMPLE_AUDIT_FROM: "audits@tidemarkaudit.com" }, client)?.(notificationMessage(details, "audits@tidemarkaudit.com"));
+    const header = sent[0]?.input.FromEmailAddress ?? "";
+    expect(SENDER_NAME).toBe("Tidemark");
+    expect(header).toBe("Tidemark <audits@tidemarkaudit.com>");
+    // RFC 5322 name-addr: display-name SP "<" addr-spec ">". SES takes ses:FromAddress from the addr-spec only.
+    const parsed = /^([^<>]+) <([^<>]+)>$/.exec(header);
+    expect(parsed?.[1]).toBe("Tidemark");
+    expect(parsed?.[2]).toBe("audits@tidemarkaudit.com");
+    expect(isAddress(parsed?.[2])).toBe(true);
+    expect(header).not.toMatch(/[\r\n]/);
+  });
+
+  it("writes a sender name as an atom, a quoted string, or not at all", () => {
+    expect(mailbox("Tidemark", "a@b.co")).toBe("Tidemark <a@b.co>");
+    expect(mailbox("Tidemark Audit", "a@b.co")).toBe("Tidemark Audit <a@b.co>");
+    expect(mailbox("Tidemark, Inc.", "a@b.co")).toBe('"Tidemark, Inc." <a@b.co>');
+    expect(mailbox('Say "hi" \\ bye', "a@b.co")).toBe('"Say \\"hi\\" \\\\ bye" <a@b.co>');
+    for (const bad of ["", " Tidemark", "Tidemark ", "Tide\r\nBcc: x@y.zz", "Tidémark", "x".repeat(65)]) expect(() => mailbox(bad, "a@b.co"), bad).toThrow();
+    for (const bad of ["Audits <a@b.co>", "a@b.co, x@y.zz", "a"]) expect(() => mailbox("Tidemark", bad), bad).toThrow();
   });
 
   it("knows an address from a header", () => {

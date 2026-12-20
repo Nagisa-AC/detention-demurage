@@ -17,8 +17,9 @@ resource "aws_cognito_user_pool" "portal" {
   # EMAIL_OTP requires SES. COGNITO_DEFAULT cannot send that code.
   email_configuration {
     email_sending_account = "DEVELOPER"
-    from_email_address    = var.portal_email_from
-    source_arn            = local.portal_ses_identity_arn
+    # Inboxes show "Tidemark". Cognito accepts "Name <address>"; the SES identity below stays the bare address.
+    from_email_address = "Tidemark <${var.portal_email_from}>"
+    source_arn         = local.portal_ses_identity_arn
   }
 
   # Cognito requires PASSWORD in this list. The portal never offers password sign-in.
