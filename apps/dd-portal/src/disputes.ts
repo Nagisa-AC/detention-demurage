@@ -81,6 +81,10 @@ export const PACKAGE_STATE_LABELS: Readonly<Record<string, string>> = {
   changes_requested: "Changes requested",
   declined: "Declined",
   withdrawn: "Withdrawn",
+  sending: "Being sent",
+  // The customer sees an uncertain send as still being sent: staff confirm it from the audits@ copy.
+  outcome_unknown: "Being sent",
+  submitted: "Sent to the carrier",
 };
 
 export const ROLE_LABELS: Readonly<Record<string, string>> = { invoice: "Invoice", related_invoice: "Related invoice", authorization: "Your authorization" };

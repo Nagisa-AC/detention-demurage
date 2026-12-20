@@ -9,11 +9,12 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { appDatabaseUrl, testDatabaseUrl } from "./db/guard";
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./db/test-role";
 import { seedApproval } from "./db/test-approval";
-import { disputeFromSendGate, transitionFinding } from "./finding-status";
+import { transitionFinding } from "./finding-status";
 import { readInvoice, readQueue, recordBillingParty } from "./review-data";
 import { invoiceReviewReady, type FieldCheck, type FieldSnapshot, type ReviewReadyInput } from "./review-ready";
 import { insertSettingsVersion } from "./settings";
 import { TEST_DELIVERY } from "./test-delivery";
+import { sendByHandForTest } from "./test-send";
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const NOTE = "A line on this finding was corrected after it was disputed.";
@@ -123,10 +124,12 @@ describe("review approval", () => {
   });
 
   it("keeps definer functions owned outside dd_app and executable by dd_app", async () => {
-    // record_finding_send runs only inside record_finding_send_delivery, so a new send always has its delivery record.
+    // record_finding_send and record_finding_send_delivery are the owner's only (D3a-3 closed the by-hand send): a
+    // finding becomes disputed only through a D3 send (begin_dispute_send and record_dispute_send_result).
     // The *_unguarded review bodies run only behind their guards, which refuse a replaced original first.
     const DEFINER_NOT_FOR_APP = [
       "record_finding_send",
+      "record_finding_send_delivery",
       "record_element_state_unguarded",
       "apply_line_edits_unguarded",
       "acknowledge_invoice_page_unguarded",
@@ -165,6 +168,10 @@ describe("review approval", () => {
       "sample_purge_due_at",
       "sample_purge_insert_guard",
       "sample_purge_prospect",
+      // Dispute sending (D3a-3): trigger functions.
+      "dispute_package_after_send_guard",
+      "dispute_send_live_status_guard",
+      "dispute_send_live_authorization_guard",
     ];
     const functions = await owner.query<{
       name: string;
@@ -929,7 +936,7 @@ describe("review approval", () => {
       `INSERT INTO "Submission" (customer_id) VALUES ($1) RETURNING id`,
       [world.customerId],
     );
-    await expect(disputeFromSendGate(sqlOf(app), {
+    await expect(sendByHandForTest(sqlOf(owner), {
       delivery: TEST_DELIVERY,
       customerId: world.customerId,
       findingStatusId: statusId,

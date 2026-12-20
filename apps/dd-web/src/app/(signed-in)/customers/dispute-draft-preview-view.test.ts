@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { DraftPreview, PreviewVersion } from "../../../dispute-draft-preview";
 import type { DraftState } from "../../../dispute-drafts";
-import type { StaffPackage } from "../../../dispute-packages";
+import type { StaffAttempt, StaffPackage } from "../../../dispute-packages";
 
 vi.mock("./dispute-drafts-actions", () => ({ generateDraftsNow: async () => undefined }));
 vi.mock("./dispute-package-actions", () => ({
@@ -14,6 +14,10 @@ vi.mock("./dispute-package-actions", () => ({
   selectRecipientAction: async () => ({ message: "" }),
   recordWithdrawalAction: async () => ({ message: "" }),
   resendNoticeAction: async () => ({ message: "" }),
+  sendPackageAction: async () => ({ message: "" }),
+  settleSendAction: async () => ({ message: "" }),
+  acknowledgeResendAction: async () => ({ message: "" }),
+  prepareResendAction: async () => ({ message: "" }),
 }));
 
 const { DisputeDraftPreviewView, amountText, evidenceLines, evidenceText, previewStatus } = await import("./dispute-draft-preview-view");
@@ -400,6 +404,7 @@ describe("Dispute packages on the preview", () => {
       recipientEmail: "disputes@sample-line.example", recipientSource: "directory", requestedAmount: "100.00", currency: "USD", amountState: "established",
       deadline: { kind: "printed_open", lastDay: "2027-01-07", timeZone: null, cutoffAt: "2027-01-07T05:00:00Z", note: null },
       legalName: "Harbor Home Goods LLC", staffNote: null, attachments: [], approval: null, changeRequest: null, decline: null, withdrawal: null, notices: [], unnotified: [],
+      kind: "initial", resendOfAttemptId: null, hold: false, attempts: [],
       ...over,
     };
   }
@@ -431,6 +436,67 @@ describe("Dispute packages on the preview", () => {
     expect(text).toContain("Send notice to c@harbor.test");
     expect(html).toContain('value="user-c"');
     expect(html).not.toContain("Send again");
+  });
+
+  const attempt = (over: Partial<StaffAttempt> = {}): StaffAttempt => ({
+    id: "22222222-2222-4222-8222-222222222222", state: "outcome_unknown", resendOfAttemptId: null, recipientEmail: "disputes@sample-line.example",
+    startedBy: "Ada", startedAt: "2026-12-19T15:00:00Z", finishedAt: "2026-12-19T15:00:10Z", sesMessageId: null, observedMessageId: null,
+    errorCode: "TimeoutError", errorText: "SES did not answer", submissionWritten: false, resendAfter: "2026-12-20T15:00:00Z",
+    acknowledgment: null, resentByAttemptId: null, canAcknowledge: false, canPrepareResend: false, evidence: [], ...over,
+  });
+
+  it("offers Send to carrier only on an approved package with current checks and no hold", () => {
+    const approved = render(preview({ packages: { selection: null, packages: [pkg({ state: "approved", approval: { email: "a@harbor.test", at: "2026-12-19T14:00:00Z" } })] } }));
+    expect(approved).toContain("Send to carrier");
+    expect(textOf(approved)).toContain("Send this approved email to disputes@sample-line.example now");
+    for (const over of [{ state: "approved" as const, waitingForChecks: true }, { state: "approved" as const, hold: true }, { state: "awaiting_approval" as const }, { state: "submitted" as const }]) {
+      expect(render(preview({ packages: { selection: null, packages: [pkg(over)] } }))).not.toContain("Send to carrier");
+    }
+    expect(textOf(render(preview({ packages: { selection: null, packages: [pkg({ state: "approved", hold: true })] } })))).toContain("On hold: the customer's authorization is not current");
+  });
+
+  it("shows an uncertain send with the reference to search for, the settle form, and no resend before 24 hours", () => {
+    const html = render(preview({ packages: { selection: null, packages: [pkg({ state: "outcome_unknown", attempts: [attempt()] })] } }));
+    const text = textOf(html);
+    expect(text).toContain("Send outcome uncertain");
+    expect(text).toContain("search All Mail and Spam for TM-5TYWF9NPR9");
+    expect(text).toContain("Confirm it was sent");
+    expect(text).toContain("outcome uncertain. TimeoutError: SES did not answer.");
+    expect(text).not.toContain("Not sent");
+    expect(html).not.toContain("Acknowledge the risk");
+    expect(html).not.toContain("Prepare a resend");
+    // One send: "only this send" is offered, "subject" is not.
+    expect(html).toContain('value="only_attempt"');
+    expect(html).not.toContain('value="subject"');
+  });
+
+  it("offers the risk acknowledgment, then the resend package, as the reader allows", () => {
+    const ack = render(preview({ packages: { selection: null, packages: [pkg({ state: "outcome_unknown", attempts: [attempt({ canAcknowledge: true })] })] } }));
+    expect(ack).toContain("Acknowledge the risk");
+    expect(ack).not.toContain("Prepare a resend");
+    const ready = render(preview({ packages: { selection: null, packages: [pkg({ state: "outcome_unknown", attempts: [attempt({ canPrepareResend: true, acknowledgment: { by: "Ada", at: "2026-12-20T16:00:00Z" } })] })] } }));
+    expect(ready).toContain("Prepare a resend for customer approval");
+    expect(textOf(ready)).toContain("Duplicate risk acknowledged by Ada");
+    // Two sends for one reference: the subject can tell them apart, "only this send" cannot.
+    const two = render(preview({ packages: { selection: null, packages: [pkg({ state: "outcome_unknown", attempts: [attempt({ resentByAttemptId: "33333333-3333-4333-8333-333333333333" })] })] } }));
+    expect(two).toContain('value="subject"');
+    expect(two).not.toContain('value="only_attempt"');
+  });
+
+  it("shows a sent package's history and offers no new package once a send started", () => {
+    const sent = pkg({
+      state: "submitted",
+      attempts: [attempt({ state: "submitted", errorCode: null, errorText: null, sesMessageId: "0100018c-abc", submissionWritten: true })],
+    });
+    const html = render(preview({ packages: { selection: null, packages: [sent] } }));
+    const text = textOf(html);
+    expect(text).toContain("Sent to the carrier");
+    expect(text).toContain("accepted by SES. SES id 0100018c-abc.");
+    expect(html).not.toContain("Confirm it was sent");
+    expect(html).not.toContain("Prepare for customer approval");
+    // A package whose only attempt SES refused can be prepared again (nothing reached the carrier).
+    const failed = pkg({ state: "declined", attempts: [attempt({ state: "failed", errorCode: "MessageRejected" })] });
+    expect(render(preview({ packages: { selection: null, packages: [failed] } }))).toContain("Prepare for customer approval");
   });
 
   it("tells staff about Send notice, not only Send again, when notifying stopped with an error", async () => {

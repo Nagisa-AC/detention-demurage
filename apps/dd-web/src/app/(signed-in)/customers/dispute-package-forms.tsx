@@ -3,10 +3,14 @@
 import { Button, Field, Notice } from "ui";
 import { useKeptForm } from "../kept-form";
 import {
+  acknowledgeResendAction,
   preparePackageAction,
+  prepareResendAction,
   recordWithdrawalAction,
   resendNoticeAction,
   selectRecipientAction,
+  sendPackageAction,
+  settleSendAction,
   type PackageFormState,
 } from "./dispute-package-actions";
 import styles from "./dispute-contacts.module.css";
@@ -172,6 +176,105 @@ export function ResendNoticeForm({
       <Button type="submit" variant="secondary" disabled={pending}>
         {label}
       </Button>
+      <FormStatus state={state} />
+    </form>
+  );
+}
+
+/**
+ * Sends an approved package to the carrier (D3a-3). The box names the recipient; the database runs every check
+ * again under its locks, and SES is called once.
+ */
+export function SendForm({ customerId, invoiceId, packageId, recipient }: { customerId: string; invoiceId: string; packageId: string; recipient: string }) {
+  const [state, form, pending] = useKeptForm(sendPackageAction, initial, done);
+  return (
+    <form className={styles.form} {...form}>
+      <input type="hidden" name="customerId" value={customerId} />
+      <input type="hidden" name="invoiceId" value={invoiceId} />
+      <input type="hidden" name="packageId" value={packageId} />
+      <Field kind="checkbox" label={`Send this approved email to ${recipient} now`} name="confirmed" required />
+      <div className={styles.actions}>
+        <Button type="submit" variant="primary" disabled={pending}>
+          {pending ? "Sending…" : "Send to carrier"}
+        </Button>
+      </div>
+      <FormStatus state={state} />
+    </form>
+  );
+}
+
+const BASES = [
+  { value: "", label: "Choose" },
+  { value: "message_id", label: "Its Message-ID matches this send" },
+  { value: "only_attempt", label: "Its reference matches, and this is the only send" },
+  { value: "subject", label: "Its subject shows which send (\"Resent: \" or not)" },
+  { value: "reference_only", label: "Only the reference shows; it could be either send" },
+] as const;
+
+const FOUND_IN = [
+  { value: "bcc_copy", label: "The copy in audits@" },
+  { value: "carrier_email", label: "A carrier email that quotes it" },
+] as const;
+
+/** Staff found the email: record what ties it to this send. There is no "not sent". */
+export function SettleForm({ customerId, invoiceId, attemptId, twoSends }: { customerId: string; invoiceId: string; attemptId: string; twoSends: boolean }) {
+  const [state, form, pending] = useKeptForm(settleSendAction, initial, done);
+  const bases = BASES.filter((item) => item.value === "" || item.value === "message_id" || (twoSends ? item.value !== "only_attempt" : item.value === "only_attempt"));
+  return (
+    <form className={styles.form} {...form}>
+      <input type="hidden" name="customerId" value={customerId} />
+      <input type="hidden" name="invoiceId" value={invoiceId} />
+      <input type="hidden" name="attemptId" value={attemptId} />
+      <Field kind="select" label="Found in" name="foundIn" required options={FOUND_IN} />
+      <Field kind="select" label="What ties it to this send" name="basis" required options={bases} />
+      <Field kind="text" label="Message-ID header (if you can see it)" name="messageId" autoComplete="off" hint="Copy it from the message's headers, angle brackets included." />
+      <Field kind="text" label="Note (optional)" name="note" autoComplete="off" />
+      <div className={styles.actions}>
+        <Button type="submit" variant="primary" disabled={pending}>
+          Confirm it was sent
+        </Button>
+      </div>
+      <FormStatus state={state} />
+    </form>
+  );
+}
+
+/** After 24 hours with no copy found: staff accept the duplicate risk before a resend can be prepared. */
+export function AcknowledgeResendForm({ customerId, invoiceId, attemptId }: { customerId: string; invoiceId: string; attemptId: string }) {
+  const [state, form, pending] = useKeptForm(acknowledgeResendAction, initial, done);
+  return (
+    <form className={styles.form} {...form}>
+      <input type="hidden" name="customerId" value={customerId} />
+      <input type="hidden" name="invoiceId" value={invoiceId} />
+      <input type="hidden" name="attemptId" value={attemptId} />
+      <Field
+        kind="checkbox"
+        label="This email may already have reached the carrier. Sending again may create a duplicate dispute."
+        name="confirmed"
+        required
+      />
+      <div className={styles.actions}>
+        <Button type="submit" variant="secondary" disabled={pending}>
+          Acknowledge the risk
+        </Button>
+      </div>
+      <FormStatus state={state} />
+    </form>
+  );
+}
+
+export function PrepareResendForm({ customerId, invoiceId, attemptId }: { customerId: string; invoiceId: string; attemptId: string }) {
+  const [state, form, pending] = useKeptForm(prepareResendAction, initial, done);
+  return (
+    <form className={styles.form} {...form}>
+      <input type="hidden" name="customerId" value={customerId} />
+      <input type="hidden" name="invoiceId" value={invoiceId} />
+      <input type="hidden" name="attemptId" value={attemptId} />
+      <div className={styles.actions}>
+        <Button type="submit" variant="secondary" disabled={pending}>
+          Prepare a resend for customer approval
+        </Button>
+      </div>
       <FormStatus state={state} />
     </form>
   );

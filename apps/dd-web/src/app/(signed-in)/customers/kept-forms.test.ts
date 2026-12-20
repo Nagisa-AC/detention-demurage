@@ -18,7 +18,6 @@ vi.mock("./finding-status-actions", () => ({
   recordMoneyAction: refuse,
   recordReplyAction: refuse,
   reverseEntryAction: refuse,
-  sendFindingAction: refuse,
   validateFindingAction: refuse,
 }));
 vi.mock("../firm/save-firm", () => ({ saveFirm: refuse }));
@@ -35,7 +34,6 @@ const {
   RecordMoneyForm,
   RecordReplyForm,
   ReverseEntryForm,
-  SendFindingForm,
 } = await import("./finding-status-forms");
 const { FirmForm } = await import("../firm/firm-form");
 const { AddEventForm, AddUrlForm } = await import("./trip-forms");
@@ -217,17 +215,6 @@ describe("finding status forms keep what staff typed after a refusal", () => {
     expect(view.textContent).toContain("Refused for the test.");
     expect(valuesOf(view, ["amount", "reason"])).toEqual({ amount: "250.00", reason: "Carrier took the credit back" });
     expect(calls.sent[0]?.get("entryId")).toBe(SEND);
-  });
-
-  it("send starts from the dispute contact and today, and keeps every delivery field after a refusal", async () => {
-    const view = render(createElement(SendFindingForm, { ...ids, again: false, recipient: "disputes@line.example", today: "2026-12-03" }));
-    expect(valuesOf(view, ["recipient", "sentOn"])).toEqual({ recipient: "disputes@line.example", sentOn: "2026-12-03" });
-    expect(field(view, "sentOn").getAttribute("max")).toBe("2026-12-03");
-    act(() => root?.unmount());
-    await keepsAfterRefusal(
-      createElement(SendFindingForm, { ...ids, again: false, recipient: "disputes@line.example", today: "2026-12-03" }),
-      { channel: "mail", recipient: "Sample Line, 1 Pier Rd, Newark NJ", sentOn: "2026-12-02", reference: "Tracking 9400 1000", note: "Certified" },
-    );
   });
 
   it("adding a delivery record opens on request and keeps every field after a refusal", async () => {

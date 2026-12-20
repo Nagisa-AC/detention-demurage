@@ -17,7 +17,6 @@ import {
   recordMoneyAction,
   recordReplyAction,
   reverseEntryAction,
-  sendFindingAction,
   validateFindingAction,
 } from "./app/(signed-in)/customers/finding-status-actions";
 import { StatusPanel } from "./app/(signed-in)/customers/finding-status-panel";
@@ -26,7 +25,6 @@ import { approveInvoice, reviewAction, setBillingParty } from "./app/(signed-in)
 import { appDatabaseUrl, testDatabaseUrl } from "./db/guard";
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./db/test-role";
 import {
-  disputeFromSendGate,
   linkFinding,
   readAuthorization,
   readFindingMismatches,
@@ -51,6 +49,8 @@ import { encodeSession, setCookieReader } from "./session";
 import { carrierInvoiceCounts, insertSettingsVersion, saveCustomerSettings } from "./settings";
 import { draftFromConfig, settingsYaml as draftYaml } from "./settings-draft";
 import { TEST_DELIVERY } from "./test-delivery";
+import { sendByHandForTest } from "./test-send";
+import { parseDelivery } from "./delivery-input";
 
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 // Work the actions schedule for after the response (dispute drafts). There is no request here, so it is kept, and run where a test says.
@@ -196,7 +196,7 @@ describe("approve command", () => {
         { amount, by: ADA.sub, name: ADA.name, source: "customer", reference: "Email from Harbor, May 3" },
       ]);
 
-      expect(await sendFindingAction(initial, form({ ...ids, ...TEST_DELIVERY }))).toEqual(initial);
+      expect(await handSend({ ...ids, ...TEST_DELIVERY })).toEqual(initial);
       expect(await statusOf(statusId)).toBe("disputed");
       const [sent] = await sends(statusId);
 
@@ -612,7 +612,8 @@ describe("approve command", () => {
       expect(mismatches.filter((row) => row.customerId === world.customerId)).toEqual([
         { customerId: world.customerId, invoiceId: world.invoiceId, message: CHECKS_WAITING },
       ]);
-      await expect(send(world, statusId)).rejects.toThrow("Run the checks again first");
+      // D3a-3: the database refuses the send on the claim; "Run the checks again first" was the removed app gate's.
+      await expect(send(world, statusId)).rejects.toThrow("This finding no longer matches the authorized claim.");
     });
 
     it("notes a currency correction on every finding status that uses a corrected line", async () => {
@@ -844,10 +845,11 @@ describe("approve command", () => {
         const { statusId } = await approvedFinding(world, "20.00", "ln_1", item.finding);
         await item.after?.(world);
         expect((await readAuthorization(sqlOf(app), world.customerId, statusId))?.state).toBe("current");
-        const submission = await app.query<{ id: string }>(`INSERT INTO "Submission" (customer_id) VALUES ($1) RETURNING id`, [world.customerId]);
-        // record_finding_send_delivery is dd_app's only send. It runs record_finding_send's rules unchanged.
+        const submission = await owner.query<{ id: string }>(`INSERT INTO "Submission" (customer_id) VALUES ($1) RETURNING id`, [world.customerId]);
+        // The owner's by-hand send (D3a-3 closed it to dd_app) still runs record_finding_send's rules unchanged; they
+        // now live in finding_send_checks, which the D3 gate runs too.
         await expect(
-          app.query(
+          owner.query(
             `SELECT record_finding_send_delivery($1::uuid, $2::uuid, $3::uuid, 'sub-ada', 'Ada', 'email', 'disputes@sample-line.example', $4::date, 'Dispute', NULL)`,
             [world.customerId, statusId, submission.rows[0]?.id, required(nyToday.rows[0]?.day)],
           ),
@@ -928,13 +930,14 @@ describe("approve command", () => {
 
       // Send now records how it was delivered. The delivery fields are this PR's; the send steps are unchanged.
       const sendIds = { ...ids, ...TEST_DELIVERY };
-      expect(await sendFindingAction(initial, form(sendIds))).toEqual(initial);
+      expect(await handSend(sendIds)).toEqual(initial);
       expect(await statusOf(statusId)).toBe("disputed");
-      expect(await sendFindingAction(initial, form(sendIds))).toEqual({ message: "This finding was already sent with this authorization." });
-      // Validate, approve and send each scheduled the invoice's dispute draft; the two refused steps scheduled nothing.
+      expect(await handSend(sendIds)).toEqual({ message: "This finding was already sent with this authorization." });
+      // Validate and approve each scheduled the invoice's dispute draft; the refused step scheduled nothing. The send is
+      // the owner's by-hand send since D3a-3 (no server action), so it schedules nothing either.
       // The scheduled work runs on the real database and never throws. These checks are not published, so it writes nothing.
       const drafts = afterResponse.slice(scheduled);
-      expect(drafts).toHaveLength(3);
+      expect(drafts).toHaveLength(2);
       for (const work of drafts) await expect(work()).resolves.toBeUndefined();
       expect(await statusOf(statusId)).toBe("disputed");
 
@@ -942,7 +945,7 @@ describe("approve command", () => {
       const later = await insertFreshRun(world.customerId);
       await insertFinding(world, later, statusId, { amount: "30.00" });
       await reauthorize(world, statusId, later);
-      expect(await sendFindingAction(initial, form(sendIds))).toEqual(initial);
+      expect(await handSend(sendIds)).toEqual(initial);
       const [first, second] = await sends(statusId);
       const cap = async (send: string | undefined) =>
         (await app.query<{ cap: { amount: string } }>(`SELECT acceptance_cap($1::uuid, $2::uuid, $3::uuid) AS cap`, [world.customerId, statusId, send]))
@@ -1260,7 +1263,7 @@ describe("approve command", () => {
       ).toEqual({ message: "" });
       // Approved but not sent: no warning yet.
       expect(await readSentCarrier(sqlOf(app), world.customerId, world.invoiceId)).toBeNull();
-      expect(await sendFindingAction({ message: "" }, form({ ...ids, ...TEST_DELIVERY }))).toEqual({ message: "" });
+      expect(await handSend({ ...ids, ...TEST_DELIVERY })).toEqual({ message: "" });
       expect(await readSentCarrier(sqlOf(app), world.customerId, world.invoiceId)).toEqual({ id: "sample_line", name: null });
       expect(await setBillingParty(world.invoiceId, await revision(world.invoiceId), "cobalt_line", false)).toEqual({ message: "" });
       expect(await readSentCarrier(sqlOf(app), world.customerId, world.invoiceId)).toEqual({ id: "sample_line", name: null });
@@ -1698,8 +1701,9 @@ describe("approve command", () => {
       );
       return required(day.rows[0]?.day);
     }
+    // The by-hand Send form is gone (D3a-3); handSend runs the same field rules and record_finding_send_delivery.
     const sendForm = (customerId: string, findingStatusId: string, values: Record<string, string>) =>
-      sendFindingAction(initial, form({ customerId, findingStatusId, ...fields, ...values }));
+      handSend({ customerId, findingStatusId, sentOn: "", ...fields, ...values });
     const deliveryForm = (customerId: string, findingStatusId: string, findingSubmissionId: string, values: Record<string, string>) =>
       recordDeliveryAction(initial, form({ customerId, findingStatusId, findingSubmissionId, ...fields, ...values }));
     /** record_finding_delivery called straight as dd_app, with no TypeScript check in front of it. */
@@ -1753,14 +1757,15 @@ describe("approve command", () => {
         [world.customerId, world.invoiceId, "disputes@sample-line.example"],
       );
       await owner.query("COMMIT");
+      // The page no longer offers a by-hand Send form (D3a-3): sending is the approved dispute email's.
       const before = await panelOf(world, findingId);
-      expect(before).toContain('name="recipient" value="disputes@sample-line.example"');
-      expect(before).toContain(`max="${today}" required="" name="sentOn" value="${today}"`);
+      expect(before).not.toContain('name="sentOn"');
+      expect(before).toContain("To send, prepare the invoice&#x27;s dispute email for the customer&#x27;s approval.");
 
       // A refused delivery refuses the send: no send row, no delivery row, still approved.
       expect(await sendForm(world.customerId, statusId, { sentOn: today, recipient: " " })).toEqual({ message: NO_RECIPIENT });
       await expect(
-        app.query(
+        owner.query(
           `SELECT record_finding_send_delivery($1::uuid, $2::uuid, $3::uuid, 'sub-ada', 'Ada', 'email', 'x@y.example', $4::date, 'Ref', NULL)`,
           [world.customerId, statusId, randomUUID(), await newYorkDay(1)],
         ),
@@ -1797,9 +1802,15 @@ describe("approve command", () => {
       expect(after).toContain(`Recorded by ${ADA.name}`);
       expect(after).not.toContain("Not recorded as delivered.");
 
-      // dd_app has no send without a delivery record.
+      // dd_app has no by-hand send at all (D3a-3): neither record_finding_send nor record_finding_send_delivery.
       await expectDenied(
         app.query(`SELECT record_finding_send($1::uuid, $2::uuid, $3::uuid, 'sub-ada', 'Ada')`, [world.customerId, statusId, randomUUID()]),
+      );
+      await expectDenied(
+        app.query(
+          `SELECT record_finding_send_delivery($1::uuid, $2::uuid, $3::uuid, 'sub-ada', 'Ada', 'email', 'x@y.example', $4::date, 'Ref', NULL)`,
+          [world.customerId, statusId, randomUUID(), today],
+        ),
       );
     });
 
@@ -2154,9 +2165,41 @@ describe("approve command", () => {
     );
   }
 
+  /**
+   * The by-hand send that D3a-3 closed for dd_app ("Mark sent"): the old action's field rules, then
+   * record_finding_send_delivery as the owner. Returns the message the old action returned.
+   */
+  async function handSend(values: {
+    customerId: string;
+    findingStatusId: string;
+    channel: string;
+    recipient: string;
+    sentOn: string;
+    reference: string;
+    note?: string;
+  }): Promise<{ message: string }> {
+    const day = await owner.query<{ day: string }>(`SELECT (now() AT TIME ZONE 'America/New_York')::date::text AS day`);
+    const parsed = parseDelivery({ ...values, note: values.note ?? "" }, required(day.rows[0]?.day));
+    if (!parsed.ok) return { message: parsed.message };
+    try {
+      await sendByHandForTest(sqlOf(owner), {
+        customerId: values.customerId,
+        findingStatusId: values.findingStatusId,
+        actor: ADA.name,
+        sub: ADA.sub,
+        delivery: parsed.delivery,
+      });
+      return { message: "" };
+    } catch (error) {
+      const code = (error as { code?: unknown }).code;
+      if (code === "P0001" && error instanceof Error) return { message: error.message };
+      throw error;
+    }
+  }
+
   async function send(world: World, statusId: string): Promise<void> {
     const submission = await app.query<{ id: string }>(`INSERT INTO "Submission" (customer_id) VALUES ($1) RETURNING id`, [world.customerId]);
-    await disputeFromSendGate(sqlOf(app), {
+    await sendByHandForTest(sqlOf(owner), {
       delivery: TEST_DELIVERY,
       customerId: world.customerId,
       findingStatusId: statusId,

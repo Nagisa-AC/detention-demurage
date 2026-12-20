@@ -82,6 +82,15 @@ data "aws_iam_policy_document" "web" {
     resources = ["${local.bucket_arn}/disputes/packages/*"]
   }
 
+  # D3a-3: the exact MIME sent to a carrier (disputes/sent/<attempt>.eml), written once with If-None-Match before
+  # the send starts and read back by its version id. No DeleteObject.
+  statement {
+    sid       = "DisputeSentFiles"
+    effect    = "Allow"
+    actions   = ["s3:PutObject", "s3:GetObject", "s3:GetObjectVersion"]
+    resources = ["${local.bucket_arn}/disputes/sent/*"]
+  }
+
   # D3a-2: customer notices (approval requested), with a portal link and no dispute content. Only through the
   # domain identity verified by hand in SES, and only as the one configured sender. D3a-3's carrier emails use
   # the same statement.

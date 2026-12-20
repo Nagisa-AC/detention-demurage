@@ -22,7 +22,33 @@ export type PackageStateName =
   | "lapsed"
   | "changes_requested"
   | "declined"
-  | "withdrawn";
+  | "withdrawn"
+  | "sending"
+  | "outcome_unknown"
+  | "submitted";
+
+/** One send of a package to the carrier (D3a-3). state reads a stale 'sending' as outcome_unknown. */
+export type StaffAttempt = {
+  id: string;
+  state: "sending" | "submitted" | "failed" | "outcome_unknown";
+  resendOfAttemptId: string | null;
+  recipientEmail: string;
+  startedBy: string;
+  startedAt: string;
+  finishedAt: string | null;
+  sesMessageId: string | null;
+  observedMessageId: string | null;
+  errorCode: string | null;
+  errorText: string | null;
+  /** The logical submission already wrote its findings' history (they are disputed). */
+  submissionWritten: boolean;
+  resendAfter: string;
+  acknowledgment: { by: string; at: string } | null;
+  resentByAttemptId: string | null;
+  canAcknowledge: boolean;
+  canPrepareResend: boolean;
+  evidence: { basis: string; foundIn: string; observedMessageId: string | null; note: string | null; by: string; at: string }[];
+};
 
 export type StaffNotice = { id: string; portalUserId: string; email: string; state: "sent" | "failed"; error: string | null; at: string; resend: boolean };
 
@@ -47,10 +73,15 @@ export type StaffPackage = {
   approval: { email: string; at: string } | null;
   changeRequest: { email: string; at: string; note: string } | null;
   decline: { email: string; at: string; reason: string | null } | null;
-  withdrawal: { email: string | null; byStaff: boolean; at: string; reference: string | null } | null;
+  withdrawal: { email: string | null; byStaff: boolean; at: string; reference: string | null; afterSendStarted: boolean } | null;
   notices: StaffNotice[];
   /** Active approvers with no notice recorded for a package still awaiting approval. The page offers Send notice. */
   unnotified: { portalUserId: string; email: string }[];
+  kind: "initial" | "resend";
+  resendOfAttemptId: string | null;
+  /** Authorization hold (3.10): the customer's authorization is not current or no longer covers the carrier. */
+  hold: boolean;
+  attempts: StaffAttempt[];
 };
 
 export type StaffSelection = { id: string; draftVersionId: string; kind: string; contactId: string | null; email: string; reason: string; by: string; at: string };
@@ -167,7 +198,13 @@ function packageOf(item: unknown): StaffPackage | null {
     withdrawal:
       text(withdrawal, "at") === null
         ? null
-        : { email: text(withdrawal, "email"), byStaff: field(withdrawal, "by_staff") === true, at: text(withdrawal, "at") ?? "", reference: text(item, "withdrawal_ref") },
+        : {
+            email: text(withdrawal, "email"),
+            byStaff: field(withdrawal, "by_staff") === true,
+            at: text(withdrawal, "at") ?? "",
+            reference: text(item, "withdrawal_ref"),
+            afterSendStarted: field(withdrawal, "after_send_started") === true,
+          },
     notices: list(field(item, "notices")).flatMap((row) => {
       const noticeId = text(row, "id");
       const noticeState = text(row, "state");
@@ -179,6 +216,49 @@ function packageOf(item: unknown): StaffPackage | null {
       const email = text(row, "email");
       return portalUserId === null || email === null ? [] : [{ portalUserId, email }];
     }),
+    kind: text(item, "kind") === "resend" ? "resend" : "initial",
+    resendOfAttemptId: text(item, "resend_of_attempt_id"),
+    hold: field(state, "hold") === true,
+    attempts: list(field(item, "attempts")).flatMap((row) => {
+      const parsed = attemptOf(row);
+      return parsed === null ? [] : [parsed];
+    }),
+  };
+}
+
+const ATTEMPT_STATES: ReadonlySet<string> = new Set(["sending", "submitted", "failed", "outcome_unknown"]);
+
+function attemptOf(row: unknown): StaffAttempt | null {
+  const id = text(row, "id");
+  const state = text(row, "state");
+  if (id === null || state === null || !ATTEMPT_STATES.has(state)) return null;
+  const acknowledgment = field(row, "acknowledgment");
+  return {
+    id,
+    state: state as StaffAttempt["state"],
+    resendOfAttemptId: text(row, "resend_of_attempt_id"),
+    recipientEmail: text(row, "recipient_email") ?? "",
+    startedBy: text(row, "started_by") ?? "",
+    startedAt: text(row, "started_at") ?? "",
+    finishedAt: text(row, "finished_at"),
+    sesMessageId: text(row, "ses_message_id"),
+    observedMessageId: text(row, "observed_message_id"),
+    errorCode: text(row, "error_code"),
+    errorText: text(row, "error_text"),
+    submissionWritten: field(row, "submission_written") === true,
+    resendAfter: text(row, "resend_after") ?? "",
+    acknowledgment: text(acknowledgment, "at") === null ? null : { by: text(acknowledgment, "by") ?? "", at: text(acknowledgment, "at") ?? "" },
+    resentByAttemptId: text(row, "resent_by_attempt_id"),
+    canAcknowledge: field(row, "can_acknowledge") === true,
+    canPrepareResend: field(row, "can_prepare_resend") === true,
+    evidence: list(field(row, "evidence")).map((item) => ({
+      basis: text(item, "basis") ?? "",
+      foundIn: text(item, "found_in") ?? "",
+      observedMessageId: text(item, "observed_message_id"),
+      note: text(item, "note"),
+      by: text(item, "by") ?? "",
+      at: text(item, "at") ?? "",
+    })),
   };
 }
 

@@ -17,7 +17,7 @@ import {
   savedDecisionSchema,
   type ElementRecord,
 } from "dd-core";
-import { disputeFromSendGate, linkFinding, recordLedgerEntry, transitionFinding } from "../finding-status";
+import { linkFinding, recordLedgerEntry, transitionFinding } from "../finding-status";
 import { readQueue } from "../review-data";
 import type { PrismaClient } from "@prisma/client";
 import { appDatabaseUrl, testDatabaseUrl } from "./guard";
@@ -28,6 +28,7 @@ import { replayReview } from "../review-store";
 import { insertSettingsVersion, type SettingsSql } from "../settings";
 import { runCustomerChecks } from "../rules-run";
 import { TEST_DELIVERY } from "../test-delivery";
+import { sendByHandForTest } from "../test-send";
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -36,7 +37,7 @@ function withRecordedKinds(yaml: string): string {
   return `${yaml.trimEnd()}\nbilling_party_kinds:\n  sample_line: ocean_carrier\n  cobalt_line: ocean_carrier\n  northbay_line: ocean_carrier\n`;
 }
 const documentHash = createHash("sha256").update("synthetic-db-fixture").digest("hex");
-const appendOnly = ["Submission", "LedgerEntry", "FindingDelivery", "AuditEvent", "CustomerConfigVersion", "FirmProfileVersion", "ReportExport", "PortalUser", "Contract", "ContractTerm", "ContainerEvent", "Evidence", "EvidenceTrip", "InvoiceReissue", "InvoiceUnpaid", "DocumentConflict", "InvoiceReread", "InvoiceSetAside", "ManualEntry", "ReviewTime", "ChargeLineLink", "CarrierDisputeContact", "DisputeCommunication", "DisputeDraftVersion", "DisputeDraftFinding", "DisputeDraftEvidence", "DisputeDraftAttachment", "DisputeDraftAttachmentFinding", "DisputeDraftEvent", "CustomerLegalName", "CustomerAuthorization", "CustomerAuthorizationRevocation", "DisputeApprover", "DisputeApproverRemoval", "CarrierRepresentationEvidence", "CarrierRepresentation", "DisputeRecipientSelection", "DisputePackage", "DisputePackageFinding", "DisputePackageAttachment", "DisputePackageApproval", "DisputePackageChangeRequest", "DisputePackageDecline", "DisputePackageWithdrawal", "DisputePackageLapse", "DisputeCustomerNotice"] as const;
+const appendOnly = ["Submission", "LedgerEntry", "FindingDelivery", "AuditEvent", "CustomerConfigVersion", "FirmProfileVersion", "ReportExport", "PortalUser", "Contract", "ContractTerm", "ContainerEvent", "Evidence", "EvidenceTrip", "InvoiceReissue", "InvoiceUnpaid", "DocumentConflict", "InvoiceReread", "InvoiceSetAside", "ManualEntry", "ReviewTime", "ChargeLineLink", "CarrierDisputeContact", "DisputeCommunication", "DisputeDraftVersion", "DisputeDraftFinding", "DisputeDraftEvidence", "DisputeDraftAttachment", "DisputeDraftAttachmentFinding", "DisputeDraftEvent", "CustomerLegalName", "CustomerAuthorization", "CustomerAuthorizationRevocation", "DisputeApprover", "DisputeApproverRemoval", "CarrierRepresentationEvidence", "CarrierRepresentation", "DisputeRecipientSelection", "DisputePackage", "DisputePackageFinding", "DisputePackageAttachment", "DisputePackageApproval", "DisputePackageChangeRequest", "DisputePackageDecline", "DisputePackageWithdrawal", "DisputePackageLapse", "DisputeCustomerNotice", "DisputeSendAttempt", "DisputeResendAcknowledgment", "DisputeSendEvidence"] as const;
 const laterTables = ["Case", "CaseLine", "Submission", "LedgerEntry", "FeeInvoice", "ReportExport"] as const;
 const customerTables = [
   "AuditEvent",
@@ -64,6 +65,9 @@ const customerTables = [
   "DisputeApproverRemoval",
   "DisputeCommunication",
   "DisputeCustomerNotice",
+  "DisputeResendAcknowledgment",
+  "DisputeSendAttempt",
+  "DisputeSendEvidence",
   "DisputeDraftAttachment",
   "DisputeDraftAttachmentFinding",
   "DisputeDraftEvent",
@@ -156,6 +160,7 @@ describe("database", () => {
 
   beforeEach(async () => {
     await owner.query(`TRUNCATE TABLE
+      "DisputeSendEvidence", "DisputeResendAcknowledgment", "DisputeSendAttempt",
       "DisputeCustomerNotice", "DisputePackageLapse", "DisputePackageWithdrawal", "DisputePackageDecline", "DisputePackageChangeRequest", "DisputePackageApproval",
       "DisputePackageAttachment", "DisputePackageFinding", "DisputePackage", "DisputeRecipientSelection",
       "DisputeDraftEvent", "DisputeDraftAttachmentFinding", "DisputeDraftAttachment", "DisputeDraftEvidence", "DisputeDraftFinding", "DisputeDraftVersion", "DisputeCommunication", "CarrierDisputeContact",
@@ -926,7 +931,7 @@ describe("database", () => {
       [second.customerId],
     );
     const submissionId = requiredId(submission.rows[0]?.id, "submission");
-    await disputeFromSendGate(sql, {
+    await sendByHandForTest(ownerSql(), {
       delivery: TEST_DELIVERY,
       customerId: second.customerId,
       findingStatusId: second.statusId,
@@ -946,7 +951,7 @@ describe("database", () => {
       findingStatusId: second.statusId,
       step: { to: "rejected", actor: "Ada", sub: "sub-ada", findingSubmissionId: await latestSend(second.statusId), replyRef: "reply-2" },
     });
-    await disputeFromSendGate(sql, {
+    await sendByHandForTest(ownerSql(), {
       delivery: TEST_DELIVERY,
       customerId: second.customerId,
       findingStatusId: second.statusId,
@@ -1286,24 +1291,29 @@ describe("database", () => {
   });
 
   it("refuses a send unless the latest checks still leave the finding open", async () => {
-    const seeded = await seedStatusFinding("300.00", "300.00");
-    await reachApproved(seeded);
-    await setLimit(seeded, "expired", false, null, null);
-    await expect(send(seeded)).rejects.toThrow("outside the time limit");
-    await setLimit(seeded, "straddles", false, null, null);
-    await expect(send(seeded)).rejects.toThrow("both sides of a boundary");
-    await setLimit(seeded, "unknown", false, null, null);
-    await expect(send(seeded)).rejects.toThrow("could not be checked");
-    await setLimit(seeded, "contract", false, null, null);
-    await expect(send(seeded)).rejects.toThrow("FMC eligibility not assessed");
-    await setLimit(seeded, "expired", true, null, null);
-    await expect(send(seeded)).rejects.toThrow("Defense only — for review.");
-    await setLimit(seeded, null, false, null, null);
-    await expect(send(seeded)).rejects.toThrow("Not checked.");
-    await setLimit(seeded, "open", false, "terminal", null);
-    await expect(send(seeded, "2026-11-30")).rejects.toThrow("Estimated file-by is missing.");
-    await setLimit(seeded, "open", false, "terminal", "2026-11-29");
-    await expect(send(seeded, "2026-11-30")).rejects.toThrow("Estimated deadline passed.");
+    // D3a-3: the app's early send checks are gone with "Mark sent", so each rule is checked by the database. The
+    // time limit is part of the authorized claim, so each case is set before approval, as the on-time case below.
+    const cases: [string | null, boolean, string | null, string | null, string][] = [
+      ["expired", false, null, null, "outside the time limit"],
+      ["straddles", false, null, null, "both sides of a boundary"],
+      ["unknown", false, null, null, "could not be checked"],
+      ["contract", false, null, null, "FMC eligibility not assessed"],
+      ["expired", true, null, null, "Defense only — for review."],
+      [null, false, null, null, "Not checked."],
+      ["open", false, "terminal", null, "Estimated file-by is missing."],
+      ["open", false, "terminal", "2026-11-29", "Estimated deadline passed."],
+    ];
+    for (const [limit, defense, kind, fileBy, message] of cases) {
+      const seeded = await seedStatusFinding("300.00", "300.00");
+      await setLimit(seeded, limit, defense, kind, fileBy);
+      await reachApproved(seeded);
+      await expect(send(seeded), message).rejects.toThrow(message);
+    }
+    // Changed after approval, the claim no longer matches whatever the change was.
+    const changed = await seedStatusFinding("300.00", "300.00");
+    await reachApproved(changed);
+    await setLimit(changed, "expired", false, null, null);
+    await expect(send(changed)).rejects.toThrow("This finding no longer matches the authorized claim.");
 
     const failed = await seedStatusFinding("300.00", "300.00");
     await reachApproved(failed);
@@ -1312,7 +1322,8 @@ describe("database", () => {
        VALUES ($1, 'rules', clock_timestamp(), '{"failed":true}'::jsonb)`,
       [failed.customerId],
     );
-    await expect(send(failed)).rejects.toThrow("Run the checks again first");
+    // D3a-3: "Run the checks again first" was the removed app gate's message. The database refuses on the claim.
+    await expect(send(failed)).rejects.toThrow("This finding no longer matches the authorized claim.");
 
     const approvedLater = await seedStatusFinding("300.00", "300.00");
     await reachApproved(approvedLater);
@@ -1326,7 +1337,7 @@ describe("database", () => {
        VALUES ($1, 'Ada', 'review_decision', '{"outcome":"approved","document_hash":"abc"}'::jsonb)`,
       [approvedLater.customerId],
     );
-    await expect(send(approvedLater)).rejects.toThrow("Run the checks again first");
+    await expect(send(approvedLater)).rejects.toThrow("This finding no longer matches the authorized claim.");
 
     const missing = await seedStatusFinding("300.00", "300.00");
     await reachApproved(missing);
@@ -1336,7 +1347,8 @@ describe("database", () => {
       // A fresh run over the approved invoice that no longer produces this finding.
       [missing.customerId, JSON.stringify(freshRecords([missing.invoiceId]))],
     );
-    await expect(send(missing)).rejects.toThrow("not in the latest checks");
+    // D3a-3: the removed app gate said "not in the latest checks"; the database refuses on the claim first.
+    await expect(send(missing)).rejects.toThrow("This finding no longer matches the authorized claim.");
 
     const replaced = await seedStatusFinding("300.00", "300.00");
     await reachApproved(replaced);
@@ -1355,19 +1367,23 @@ describe("database", () => {
     const day = requiredId(today.rows[0]?.day, "today");
     await setLimit(onTime, "open", false, "terminal", day);
     await reachApproved(onTime);
-    await send(onTime, day);
+    await send(onTime);
     const status = await appQuery<{ status: string }>(`SELECT status FROM "FindingStatus" WHERE id = $1`, [onTime.statusId]);
     expect(status.rows[0]?.status).toBe("disputed");
   });
 
   it("refuses send outside the time limit or on a changed claim, refuses acceptance before a send, and leaves the finding approved", async () => {
+    // D3a-3: the time limit is part of the authorized claim, so an expired one is set before approval (the app's
+    // early check that read it after approval is gone with "Mark sent").
+    const expired = await seedStatusFinding("300.00", "300.00");
+    await setLimit(expired, "expired", false, null, null);
+    await reachApproved(expired);
+    await expect(send(expired)).rejects.toThrow("That finding is outside the time limit.");
     const seeded = await seedStatusFinding("300.00", "300.00");
     await reachApproved(seeded);
-    await setLimit(seeded, "expired", false, null, null);
-    await expect(send(seeded)).rejects.toThrow("That finding is outside the time limit.");
-    // The early check passes for its own date. The database finds the time limit differs from the authorized claim.
+    // The database finds the time limit differs from the authorized claim.
     await setLimit(seeded, "open", false, "terminal", "2026-11-30");
-    await expect(send(seeded, "2026-11-30")).rejects.toThrow("This finding no longer matches the authorized claim.");
+    await expect(send(seeded)).rejects.toThrow("This finding no longer matches the authorized claim.");
     await setLimit(seeded, "open", false, "ocean_carrier", null);
     const status = await appQuery<{ status: string }>(`SELECT status FROM "FindingStatus" WHERE id = $1`, [seeded.statusId]);
     expect(status.rows[0]?.status).toBe("approved");
@@ -1386,7 +1402,9 @@ describe("database", () => {
     await reachApproved(seeded);
     await appQuery(`UPDATE "ProcessingRun" SET page_records = page_records - 'money_policy' WHERE id = $1`, [seeded.runId]);
     const before = await appQuery<{ page_records: unknown }>(`SELECT page_records FROM "ProcessingRun" WHERE id = $1`, [seeded.runId]);
-    await expect(send(seeded)).rejects.toThrow("Run the checks again before authorizing an amount.");
+    // D3a-3: the run's money policy is part of the authorized claim; the database refuses the send on the claim
+    // (the app gate that said "Run the checks again before authorizing an amount." is gone).
+    await expect(send(seeded)).rejects.toThrow("This finding no longer matches the authorized claim.");
     await expect(
     transitionFinding(appSql(), {
       customerId: seeded.customerId,
@@ -1424,7 +1442,7 @@ describe("database", () => {
     [seeded.runId],
     );
     await ownerQuery(`UPDATE "FindingStatus" SET status = 'approved' WHERE id = $1`, [seeded.statusId]);
-    await expect(send(seeded)).rejects.toThrow("Run the checks again before authorizing an amount.");
+    await expect(send(seeded)).rejects.toThrow("This finding no longer matches the authorized claim.");
 
     await appQuery(
     `UPDATE "ProcessingRun" SET page_records = jsonb_set(page_records, '{money_policy}', '"money-v1"') WHERE id = $1`,
@@ -1439,7 +1457,8 @@ describe("database", () => {
     const seeded = await seedStatusFinding("300.00", "300.00");
     await reachApproved(seeded);
     await appQuery(`UPDATE "ProcessingRun" SET page_records = page_records - 'money_policy' WHERE id = $1`, [seeded.runId]);
-    await expect(send(seeded)).rejects.toThrow("Run the checks again before authorizing an amount.");
+    // D3a-3: refused by the database on the claim (the removed app gate said "Run the checks again ...").
+    await expect(send(seeded)).rejects.toThrow("This finding no longer matches the authorized claim.");
     // An acceptance recorded before H1, written as the owner: dd_app cannot set a money status directly.
     await ownerQuery(
       `UPDATE "FindingStatus" SET status = 'accepted', reply_ref = 'already', agreed_amount = 100, agreed_currency = 'USD' WHERE id = $1`,
@@ -1839,19 +1858,18 @@ async function reachApproved(seeded: { customerId: string; statusId: string }): 
   });
 }
 
-async function send(seeded: { customerId: string; statusId: string }, today?: string): Promise<void> {
+async function send(seeded: { customerId: string; statusId: string }): Promise<void> {
   const submission = await appQuery<{ id: string }>(
     `INSERT INTO "Submission" (customer_id) VALUES ($1) RETURNING id`,
     [seeded.customerId],
   );
-  await disputeFromSendGate(appSql(), {
+  await sendByHandForTest(ownerSql(), {
     delivery: TEST_DELIVERY,
     customerId: seeded.customerId,
     findingStatusId: seeded.statusId,
     actor: "Send gate",
     sub: "sub-send-gate",
     submissionId: requiredId(submission.rows[0]?.id, "submission"),
-    ...(today === undefined ? {} : { today }),
   });
 }
 
@@ -1907,7 +1925,7 @@ async function reachAccepted(
     `INSERT INTO "Submission" (customer_id) VALUES ($1) RETURNING id`,
     [seeded.customerId],
   );
-  await disputeFromSendGate(sql, {
+  await sendByHandForTest(ownerSql(), {
     delivery: TEST_DELIVERY,
     customerId: seeded.customerId,
     findingStatusId: seeded.statusId,
@@ -1950,6 +1968,16 @@ async function ledgerOf(seeded: { customerId: string; statusId: string }): Promi
       amount: row.amount,
       reversesId: row.reverses_entry_id,
     })),
+  };
+}
+
+/** The owner's connection: dd_app can no longer send by hand (D3a-3). */
+function ownerSql() {
+  return {
+    async query<T extends Record<string, unknown>>(text: string, values?: readonly unknown[]) {
+      const result = await ownerQuery<T>(text, values === undefined ? undefined : [...values]);
+      return { rows: result.rows };
+    },
   };
 }
 

@@ -189,9 +189,12 @@ describe("terraform plan", () => {
       "s3:GetObject",
       "s3:GetObject",
       "s3:GetObject",
+      "s3:GetObject",
       "s3:GetObjectVersion",
       "s3:GetObjectVersion",
       "s3:GetObjectVersion",
+      "s3:GetObjectVersion",
+      "s3:PutObject",
       "s3:PutObject",
       "s3:PutObject",
       "s3:PutObject",
@@ -201,6 +204,7 @@ describe("terraform plan", () => {
       "arn:aws:s3:::dd-recovery-plan-test/authorizations/*",
       "arn:aws:s3:::dd-recovery-plan-test/disputes/packages/*",
       "arn:aws:s3:::dd-recovery-plan-test/disputes/representation/*",
+      "arn:aws:s3:::dd-recovery-plan-test/disputes/sent/*",
       "arn:aws:s3:::dd-recovery-plan-test/documents/*",
       "arn:aws:s3:::dd-recovery-plan-test/evidence/*",
       "arn:aws:s3:::dd-recovery-plan-test/incoming/*",
@@ -211,21 +215,24 @@ describe("terraform plan", () => {
       "arn:aws:s3:::dd-recovery-plan-test/authorizations/*",
       "arn:aws:s3:::dd-recovery-plan-test/disputes/packages/*",
       "arn:aws:s3:::dd-recovery-plan-test/disputes/representation/*",
+      "arn:aws:s3:::dd-recovery-plan-test/disputes/sent/*",
       "arn:aws:s3:::dd-recovery-plan-test/documents/*",
       "arn:aws:s3:::dd-recovery-plan-test/evidence/*",
       "arn:aws:s3:::dd-recovery-plan-test/incoming/*",
     ]);
-    // D3a-1 and D3a-2: authorization, representation and package copies are read back by the version id their rows pin.
+    // D3a-1, D3a-2 and D3a-3: authorization, representation, package copies and sent MIME are read back by the version id their rows pin.
     expect(actions(web, "s3:GetObjectVersion").sort()).toEqual([
       "arn:aws:s3:::dd-recovery-plan-test/authorizations/*",
       "arn:aws:s3:::dd-recovery-plan-test/disputes/packages/*",
       "arn:aws:s3:::dd-recovery-plan-test/disputes/representation/*",
+      "arn:aws:s3:::dd-recovery-plan-test/disputes/sent/*",
       "arn:aws:s3:::dd-recovery-plan-test/samples/kept/*",
     ]);
-    // Nothing under disputes/ but the representation and package prefixes.
+    // Nothing under disputes/ but the representation, package and sent prefixes; no delete anywhere under disputes/.
     expect(web.flatMap((statement) => statement.resources).filter((arn) => arn.includes("/disputes/")).sort()).toEqual([
       "arn:aws:s3:::dd-recovery-plan-test/disputes/packages/*",
       "arn:aws:s3:::dd-recovery-plan-test/disputes/representation/*",
+      "arn:aws:s3:::dd-recovery-plan-test/disputes/sent/*",
     ]);
     const policy = String(resource("aws_s3_bucket_policy", "documents").policy);
     expect(policy).toContain("s3:if-none-match");

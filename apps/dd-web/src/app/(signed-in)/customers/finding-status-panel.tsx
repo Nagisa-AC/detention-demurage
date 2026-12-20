@@ -13,7 +13,6 @@ import {
   RecordMoneyForm,
   RecordReplyForm,
   ReverseEntryForm,
-  SendFindingForm,
   ValidateFindingForm,
 } from "./finding-status-forms";
 
@@ -41,10 +40,8 @@ export function StatusPanel({ customerId, finding }: { customerId: string; findi
   const authorized = view.authorized;
   const amount = (value: string | null, currency?: string) =>
     value === null ? "no amount" : `${formatAmount(value)} ${currency ?? authorized?.currency ?? finding.currency}`;
-  // Send needs a current authorization. Send again from disputed needs one newer than the last send.
-  const canSend =
-    view.state === "current" &&
-    (status === "approved" || status === "rejected" || (status === "disputed" && !view.sentIsCurrent));
+  // Sending happens only through a dispute email the customer approved (D3a-3), on the invoice's Dispute email page.
+  const sendHere = view.state === "current" && status === "approved";
   const sends = view.sends.map((send) => ({
     id: send.id,
     label: `${amount(send.amount, send.currency)}, sent ${formatSavedAt(send.at)} by ${send.byName}`,
@@ -82,7 +79,9 @@ export function StatusPanel({ customerId, finding }: { customerId: string; findi
       ) : null}
       {status === "identified" ? <ValidateFindingForm {...ids} /> : null}
       {status === "validated" ? <ApproveFindingForm {...ids} runId={finding.runId} choices={finding.approveChoices} /> : null}
-      {canSend ? <SendFindingForm {...ids} again={status === "disputed"} recipient={recipient} today={today} /> : null}
+      {sendHere ? (
+        <p className="why-body">To send, prepare the invoice's dispute email for the customer's approval. It is sent from the Dispute email page.</p>
+      ) : null}
       {status === "disputed" && sends.length > 0 ? <RecordReplyForm {...ids} sends={sends} /> : null}
       {view.state === "changed" && view.latestRunId !== null && ["approved", "disputed", "rejected"].includes(status) ? (
         <ReauthorizeForm customerId={customerId} findingStatusId={findingStatusId} runId={view.latestRunId} />
