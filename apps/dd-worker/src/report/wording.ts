@@ -336,8 +336,10 @@ export function methodParagraph(ran: readonly CheckRule[] = CHECKS, every = true
 export function notCheckedReason(rule: CheckRule, outcome: string, missing: string | undefined): string {
   switch (missing) {
     case CONTRACT_MISSING.noContract:
-    case CONTRACT_MISSING.uncovered:
       return "no contract terms on file";
+    // A contract is on file, but no version of it covers this invoice's free-time period.
+    case CONTRACT_MISSING.uncovered:
+      return "the contract terms on file do not cover these dates";
     case CONTRACT_MISSING.span:
       return "the period spans two contract versions";
     case CONTRACT_MISSING.several:

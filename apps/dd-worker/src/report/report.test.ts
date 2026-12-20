@@ -27,7 +27,7 @@ import { clipInvoicePage, renderClip } from "./exhibits.js";
 import { sumAmounts } from "./format.js";
 import { runOutcomes } from "./load.js";
 import { REPORT_FAILURES, ReportJobError } from "./reasons.js";
-import { citationFootnote } from "./wording.js";
+import { citationFootnote, notCheckedReason } from "./wording.js";
 import { buildReport, csvCell, csvInvoiceTotals, NOT_AUDITED_TITLE, parseCsv, type ConventionSource, type SourceInvoice } from "./model.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
@@ -56,8 +56,8 @@ describe("report export", () => {
     expect(model.rows.map((row) => row.invoice)).toEqual(["SYN-1003", "SYN-1007", "SYN-1004", "SYN-1005", "SYN-1002"]);
     expect(model.rows.map((row) => row.dispute)).toEqual(["1,100.00", "600.00", "500.00", "500.00", "300.00"]);
     expect(model.rows.find((row) => row.invoice === "SYN-1004")?.amber).toBe(true);
-    // SYN-1001 is dated outside the contract's February dates, so its free-time check could not run.
-    expect(model.scope.find((row) => row.invoice === "SYN-1001")?.result).toBe("Not checked: free time (no contract terms on file)");
+    // SYN-1001's free time falls outside the contract's February 2026 dates, so its free-time check could not run.
+    expect(model.scope.find((row) => row.invoice === "SYN-1001")?.result).toBe("Not checked: free time (the contract terms on file do not cover these dates)");
 
     const day1 = csvInvoiceTotals(model.csv, "in dispute (day 1)");
     const day0 = csvInvoiceTotals(model.csv, "in dispute (day 0)");
@@ -271,24 +271,24 @@ describe("sample report fixes", () => {
   }, 60_000);
 
   it("says Not checked for an invoice whose free-time check was skipped, and leaves that check out of Method when it ran nowhere", async () => {
-    // SYN-1001 is dated in January; the only contract covers February, so R3 needs the contract and does not run.
+    // SYN-1001's free time is in January; the only contract version covers February 2026, so R3 does not run.
     const skipped = harborReport(["clean"], { sample: true });
     expect(skipped.scope).toEqual([
-      expect.objectContaining({ invoice: "SYN-1001", result: "Not checked: free time (no contract terms on file)" }),
+      expect.objectContaining({ invoice: "SYN-1001", result: "Not checked: free time (the contract terms on file do not cover these dates)" }),
     ]);
     expect(skipped.scope[0]?.result).not.toContain("No findings");
     expect(skipped.method).not.toContain("free time");
     expect(skipped.method).toContain("The invoices were checked for the information the federal billing rules require, invoice timing, arithmetic, and days billed twice.");
     expect(skipped.method).toContain("marked Not checked above");
     const text = squash(await pdfText(await renderReport(skipped)));
-    expect(text).toContain("Not checked: free time (no contract terms on file)");
+    expect(text).toContain("Not checked: free time (the contract terms on file do not cover these dates)");
     expect(text).not.toContain("charges during free time");
 
     // With SYN-1004 (February) the free-time check ran on one invoice: Method names it, SYN-1001 still says Not checked.
     const both = harborReport(["clean", "free_time_overbill"]);
     expect(both.method).toContain("charges during free time");
     expect(both.method).toContain("The invoices were checked for");
-    expect(both.scope.find((row) => row.invoice === "SYN-1001")?.result).toBe("Not checked: free time (no contract terms on file)");
+    expect(both.scope.find((row) => row.invoice === "SYN-1001")?.result).toBe("Not checked: free time (the contract terms on file do not cover these dates)");
     expect(both.scope.find((row) => row.invoice === "SYN-1004")?.result).toBe("Finding 01");
   }, 60_000);
 
@@ -298,6 +298,12 @@ describe("sample report fixes", () => {
       "Each invoice was checked for the information the federal billing rules require, invoice timing, charges during free time, arithmetic, and days billed twice. Every value used was read from the invoice and confirmed by a reviewer against the page before any check ran.",
     );
     expect(model.scope.map((row) => row.result)).toEqual(["Finding 01"]);
+  });
+
+  it("says no contract is on file only when there is none, and that the dates are not covered when a contract is", () => {
+    expect(notCheckedReason("R3", "needs_info", "no contract for this biller")).toBe("no contract terms on file");
+    expect(notCheckedReason("R3", "needs_info", "no contract version covers this free-time period")).toBe("the contract terms on file do not cover these dates");
+    expect(notCheckedReason("R3", "needs_info", "this free-time period spans two contract versions")).toBe("the period spans two contract versions");
   });
 
   it("reads Not checked from a stored run's outcomes, and from its notes on a run saved before outcomes", () => {
