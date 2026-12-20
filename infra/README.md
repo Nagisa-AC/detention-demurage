@@ -65,7 +65,7 @@ If an older `terraform.tfvars` still has `aws_account_id`, `vercel_team_slug`, `
 
 The customer pool is `dd-portal` in us-east-2, separate from the staff pool. Only an admin can create users. Sign-in is a passkey, with an email one-time code as the other first factor. The AWS provider expresses both, so there is no console step for them. Cognito also requires `PASSWORD` in the factor list. A user can't sign in with a password unless one is set through forgot-password, which needs access to their email, the same bar as the email code. The app client has no secret. Set `portal_host` in `terraform.tfvars` to the portal hostname before you plan. Passkeys are bound to that host.
 
-Email codes use Amazon SES. `portal_email_from` is the sender address, and the pool's email configuration is `DEVELOPER` with that identity. Cognito is allowed `ses:SendEmail` and `ses:SendRawEmail` on that identity only, and only when the source is this user pool.
+Email codes use Amazon SES. `portal_email_from` is the sender address (bare; the pool sends as `Tidemark <portal_email_from>`), and the pool's email configuration is `DEVELOPER` with that identity. Cognito is allowed `ses:SendEmail` and `ses:SendRawEmail` on that identity only, and only when the source is this user pool.
 
 SES starts in the sandbox. Verify the sender address first, and verify every test recipient before a code can arrive. Each verification is one click in an email from Amazon. Request production access, and move the sender to a domain identity, before real customers use the portal.
 
@@ -115,7 +115,7 @@ On the portal's Vercel project, set:
 - `SAMPLE_AUDIT_INTAKE`: `on` to take submissions. Anything else and the page says the form is not available. Leave it off until staff can process a submission (E3, or a tested manual procedure).
 - `SAMPLE_AUDIT_IP_SALT` (Sensitive): a random secret of 32 characters or more, for example `openssl rand -hex 32`. Client addresses are stored only as an HMAC with it. Without it every submission is refused.
 - `SAMPLE_AUDIT_NOTIFY`: the staff address that hears about each received submission.
-- `SAMPLE_AUDIT_FROM`: the same address as `sample_audit_from`. The page also shows it as the address to email when the form is off or has had too many requests.
+- `SAMPLE_AUDIT_FROM`: the same address as `sample_audit_from`, with no display name. Emails go out as `Tidemark <SAMPLE_AUDIT_FROM>`. The page also shows it as the address to email when the form is off or has had too many requests.
 - `SITE_URL`: the marketing site, `https://…`. The logo links to it and the privacy policy link beside the checkbox is `SITE_URL/privacy`. A production deployment refuses submissions without it.
 - `BOOK_CALL_URL`: the booking link, `https://…`, the same value dd-site uses. Shown with the address when the form is off or has had too many requests.
 - `SAMPLE_AUDIT_CONFIRM_EMAILS`: `on` to email the submitter a confirmation. Leave it unset until SES has production access.

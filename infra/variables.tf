@@ -48,7 +48,7 @@ variable "ami_id" {
 
 variable "portal_email_from" {
   type        = string
-  description = "Verified SES address Cognito uses to send portal email codes. No display name."
+  description = "Verified SES address Cognito uses to send portal email codes. No display name: the pool adds Tidemark as the name."
 
   validation {
     condition     = can(regex("^[^@[:space:]]+@[^@[:space:]]+\\.[^@[:space:]]+$", var.portal_email_from))

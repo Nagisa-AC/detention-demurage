@@ -465,7 +465,8 @@ describe("terraform plan", () => {
     expect(passkey.user_verification).toBe("required");
     const email = block(pool, "email_configuration");
     expect(email.email_sending_account).toBe("DEVELOPER");
-    expect(email.from_email_address).toBe("codes@example.com");
+    // Cognito takes "Name <address>" here. The SES identity, its ARN and its policy stay on the bare address.
+    expect(email.from_email_address).toBe("Tidemark <codes@example.com>");
     expect(email.source_arn).toBe(`arn:aws:ses:us-east-2:${portalAccountId}:identity/codes@example.com`);
     expect(portalSesPolicyResources()).toEqual(["local.portal_ses_identity_arn"]);
     expect(resource("aws_ses_email_identity", "portal").email).toBe("codes@example.com");

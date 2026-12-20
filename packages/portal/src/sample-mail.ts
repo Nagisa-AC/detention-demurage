@@ -13,18 +13,26 @@ export type SampleEmailDetails = {
   files_rejected: number;
 };
 
+/** Display name on every sample audit email. SAMPLE_AUDIT_FROM stays the bare address. */
+export const SENDER_NAME = "Tidemark";
+
 export type SampleMessage = { to: string; subject: string; text: string };
 /** Sends one plain-text email from the configured sender. Throws when SES refuses. */
 export type SampleMailer = (message: SampleMessage) => Promise<void>;
 
-/** Null when no sender is configured. The credentials are the caller's: dd-portal's key, or a staff member's for a retry. */
+/**
+ * Null when no sender is configured. The credentials are the caller's: dd-portal's key, or a staff member's for a retry.
+ * The From header is `Tidemark <address>`. SES reads the address part for the IAM ses:FromAddress condition, so that
+ * condition still names the bare SAMPLE_AUDIT_FROM.
+ */
 export function sesSampleMailer(env: Record<string, string | undefined>, client: Pick<SESv2Client, "send"> = new SESv2Client({ region: REGION })): SampleMailer | null {
   const from = env.SAMPLE_AUDIT_FROM;
   if (!isAddress(from)) return null;
+  const fromHeader = mailbox(SENDER_NAME, from);
   return async (message) => {
     await client.send(
       new SendEmailCommand({
-        FromEmailAddress: from,
+        FromEmailAddress: fromHeader,
         Destination: { ToAddresses: [message.to] },
         Content: {
           Simple: {
@@ -39,6 +47,20 @@ export function sesSampleMailer(env: Record<string, string | undefined>, client:
 
 export function isAddress(value: string | undefined): value is string {
   return value !== undefined && value.length <= 254 && /^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/.test(value);
+}
+
+const ATOM = /^[A-Za-z0-9!#$%&'*+\-/=?^_`{|}~]+( [A-Za-z0-9!#$%&'*+\-/=?^_`{|}~]+)*$/;
+
+/**
+ * An RFC 5322 mailbox, `name <address>`. The name stays as atoms when it can and becomes a quoted string (with `\`
+ * and `"` escaped) when it holds other printable ASCII. Anything else throws: a non-ASCII name would need an RFC 2047
+ * encoded word, and no sender name here needs one.
+ */
+export function mailbox(name: string, address: string): string {
+  if (!isAddress(address)) throw new Error("A sender needs one plain email address.");
+  if (!/^[\x20-\x7e]{1,64}$/.test(name) || name.trim() !== name) throw new Error("A sender name must be 1 to 64 printable ASCII characters.");
+  const phrase = ATOM.test(name) ? name : `"${name.replace(/[\\"]/g, (char) => `\\${char}`)}"`;
+  return `${phrase} <${address}>`;
 }
 
 /** One line of plain text: control characters and line breaks become spaces. */
