@@ -1,5 +1,5 @@
 import { customerConfigSchema, isRuleSetId, MONEY_POLICY, ruleSetLabel, type CustomerConfig } from "dd-core";
-import type { ReportFindingSource, SourceInvoice } from "./model.js";
+import type { ReportFindingSource, ReportOutcome, SourceInvoice } from "./model.js";
 import { ReportJobError } from "./reasons.js";
 import { REPORT_SERIES, type RateBand } from "./wording.js";
 
@@ -96,6 +96,7 @@ type Convention = {
   total: { currency: string; amount: string }[];
   invoices: { number: string; disputable: string; currency: string; doNotPursue: boolean; supersededBy: string }[];
   findings: ReportFindingSource[];
+  outcomes: ReportOutcome[];
 };
 
 type Summary = {
@@ -105,7 +106,13 @@ type Summary = {
   invoice_ids: string[];
   total: { day0: { currency: string; amount: string }[]; day1: { currency: string; amount: string }[] };
   invoices: { day0: AmountRow[]; day1: AmountRow[] };
+  /** Stored R1–R5 outcomes. A run saved before they were stored is refused: checks must run again. */
+  outcomes: { day0: OutcomeRow[]; day1: OutcomeRow[] };
 };
+
+type OutcomeRow = { invoice_id: string; rule: string; outcome: ReportOutcome["outcome"]; missing?: string };
+
+const OUTCOMES = ["finding", "none", "not_evaluable", "not_applicable", "needs_info"] as const;
 
 type AmountRow = { invoice_id: string; disputable: string; do_not_pursue: boolean; superseded_by: string };
 
@@ -237,6 +244,11 @@ async function rulesRun(sql: Sql, customerId: string, runId: string): Promise<Su
   );
   const row = result.rows[0];
   if (row === undefined || row.finished_at === null) throw new ReportJobError("build");
+  // A run saved before per-check outcomes were stored cannot say which checks ran. Nothing is assumed:
+  // checks must run again.
+  if (isRecord(row.page_records) && row.page_records.failed === false && row.page_records.outcomes === undefined) {
+    throw new ReportJobError("results");
+  }
   const summary = parseSummary(row.page_records);
   if (summary === null) throw new ReportJobError("build");
   if (summary.moneyPolicy !== MONEY_POLICY) throw new ReportJobError("money");
@@ -451,7 +463,28 @@ function conventionOf(
       const { convention: chosen, ...rest } = finding;
       return chosen === convention ? [rest] : [];
     }),
+    outcomes: outcomesOf(summary, convention, invoices),
   };
+}
+
+/** The report's outcomes for a stored rules run summary, as the report job reads them. Null when the summary is refused. */
+export function runOutcomes(
+  pageRecords: unknown,
+  convention: "day0" | "day1",
+  invoices: readonly { id: string; number: string }[],
+): ReportOutcome[] | null {
+  const summary = parseSummary(pageRecords);
+  if (summary === null) return null;
+  return outcomesOf(summary, convention, new Map(invoices.map((invoice) => [invoice.id, invoice])));
+}
+
+/** The run's stored R1–R5 outcomes for one count, by printed invoice number. */
+function outcomesOf(summary: Summary, convention: "day0" | "day1", invoices: ReadonlyMap<string, { id: string; number: string }>): ReportOutcome[] {
+  return summary.outcomes[convention].flatMap((row) => {
+    const invoice = invoices.get(row.invoice_id);
+    if (invoice === undefined) return [];
+    return [{ invoiceNumber: invoice.number, rule: row.rule, outcome: row.outcome, ...(row.missing === undefined ? {} : { missing: row.missing }) }];
+  });
 }
 
 async function versionRatesOf(
@@ -511,7 +544,12 @@ function parseSummary(value: unknown): Summary | null {
   const invoices0 = parseAmounts(value.invoices.day0);
   const invoices1 = parseAmounts(value.invoices.day1);
   if (day0 === null || day1 === null || invoices0 === null || invoices1 === null) return null;
+  if (!isRecord(value.outcomes)) return null;
+  const outcomes0 = parseOutcomes(value.outcomes.day0);
+  const outcomes1 = parseOutcomes(value.outcomes.day1);
+  if (outcomes0 === null || outcomes1 === null) return null;
   return {
+    outcomes: { day0: outcomes0, day1: outcomes1 },
     settingsVersion,
     invoice_ids: value.invoice_ids,
     total: { day0, day1 },
@@ -529,6 +567,19 @@ function parseTotals(value: unknown): { currency: string; amount: string }[] | n
     totals.push({ currency: item.currency, amount: item.amount });
   }
   return totals;
+}
+
+function parseOutcomes(value: unknown): OutcomeRow[] | null {
+  if (!Array.isArray(value)) return null;
+  const rows: OutcomeRow[] = [];
+  for (const item of value) {
+    if (!isRecord(item) || typeof item.invoice_id !== "string" || typeof item.rule !== "string") return null;
+    const outcome = OUTCOMES.find((known) => known === item.outcome);
+    if (outcome === undefined) return null;
+    if (item.missing !== undefined && typeof item.missing !== "string") return null;
+    rows.push({ invoice_id: item.invoice_id, rule: item.rule, outcome, ...(typeof item.missing === "string" ? { missing: item.missing } : {}) });
+  }
+  return rows;
 }
 
 function parseAmounts(value: unknown): AmountRow[] | null {

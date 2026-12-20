@@ -1119,7 +1119,7 @@ async function seedFirm(): Promise<void> {
   if ((existing.rows[0]?.n ?? 0) > 0) return;
   await app.query(
     `INSERT INTO "FirmProfileVersion" (version, firm_name, city_state, reply_to, signer_name, signer_title, created_by)
-     VALUES (1, 'North Bay', 'Cleveland, OH', 'reply@example.com', 'Ada', 'Counsel', 'Ada')`,
+     VALUES (1, 'North Bay', 'Cleveland, OH', 'reply@northbayaudit.com', 'Ada', 'Counsel', 'Ada')`,
   );
 }
 

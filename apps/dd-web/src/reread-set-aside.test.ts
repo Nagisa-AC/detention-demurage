@@ -585,6 +585,26 @@ describe("re-read and set aside", () => {
       expect(puts.downloads).toEqual(2);
     });
 
+    it("blocks on a checks run saved before per-check results were stored, until checks run again", async () => {
+      const world = await customer("no-outcomes");
+      const approved = await complete(world, await document(world));
+      await approve(world, approved);
+      await runCustomerChecks(sqlOf(app), world.customerId);
+      expect(await readExportView(sqlOf(app), world.customerId)).toMatchObject({ phase: "ready", reason: null });
+      // An older run: per-invoice amounts and notes, no outcomes.
+      await owner.query(`UPDATE "ProcessingRun" SET page_records = page_records - 'outcomes' WHERE customer_id = $1 AND kind = 'rules'`, [world.customerId]);
+      expect(await readExportView(sqlOf(app), world.customerId)).toMatchObject({
+        phase: "blocked",
+        reason: "The latest checks run has no per-check results. Run checks again.",
+      });
+      expect(await enqueueReport(sqlOf(app), { customerId: world.customerId, actor: "Ada" })).toEqual({
+        ok: false,
+        reason: "The latest checks run has no per-check results. Run checks again.",
+      });
+      await runCustomerChecks(sqlOf(app), world.customerId);
+      expect(await readExportView(sqlOf(app), world.customerId)).toMatchObject({ phase: "ready", reason: null });
+    });
+
     it("still blocks when every invoice is set aside", async () => {
       const world = await customer("all-aside");
       const unreadable = await incomplete(world, await document(world));

@@ -12,6 +12,7 @@ export {
   parseCustomerConfig,
 } from "./config.js";
 export { stringifyCustomerConfig } from "./config-write.js";
+export { isPlaceholderAddress, placeholderAddressesIn } from "./placeholder-address.js";
 export {
   REAL_PDF_MAX_BYTES,
   REAL_PDF_MAX_PAGES,
@@ -85,6 +86,7 @@ export {
   REVIEW_POLICY,
   R5_OVERLAP_UNDETERMINED,
   RUN_CHECKS_FOR_MONEY,
+  RUN_CHECKS_FOR_RESULTS,
   SET_BILLER_KIND,
   TOTAL_NEGATIVE,
   TOTAL_UNREADABLE,

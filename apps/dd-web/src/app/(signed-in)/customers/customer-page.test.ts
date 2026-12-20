@@ -235,6 +235,19 @@ describe("reports flow", () => {
     expect(calls.published[0]?.get("customerId")).toBe(CUSTOMER);
   });
 
+  it("keeps a sample report's step 2 sentence in one box, so the link does not break it onto its own line", () => {
+    const page = render(createElement(ReportFlow, { customerId: CUSTOMER, exported: ready, publication: { state: "none", reason: null }, duplicate: null, sample: true }));
+    const link = page.querySelector('a[href="/samples"]');
+    const sentence = link?.parentElement;
+    expect(sentence?.textContent?.replace(/\s+/g, " ").trim()).toBe(
+      "Share the report with the requester from Sample audits. A sample report can be built until day 16.",
+    );
+    // The step's text column is a flex column: it must hold that one sentence box and no loose text beside it.
+    const column = sentence?.parentElement;
+    const parts = [...(column?.childNodes ?? [])].filter((node) => node.nodeType !== 3 || (node.textContent ?? "").trim() !== "");
+    expect(parts).toEqual([sentence]);
+  });
+
   it("keeps publish shut when the checks are not ready, and shows Published once done", () => {
     const blocked = render(
       createElement(ReportFlow, { customerId: CUSTOMER, exported: ready, publication: { state: "blocked", reason: "Run checks again." }, duplicate: null }),
