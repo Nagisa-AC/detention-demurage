@@ -340,7 +340,7 @@ describe("terraform plan", () => {
     expect(actions(portal, "s3:PutObject").filter((arn) => arn.includes("/disputes/"))).toEqual([]);
   });
 
-  it("lets dd-web send email only as the one dispute sender, through the hand-verified domain identity", () => {
+  it("lets dd-web send email only as the one dispute sender, through its domain or email address identity", () => {
     const raw = JSON.parse(String(resource("aws_iam_user_policy", "dd_web").policy)) as { Statement: RawStatement[] };
     const ses = raw.Statement.filter((statement) => [statement.Action].flat().some((action) => action.startsWith("ses:")));
     expect(ses).toHaveLength(1);
@@ -352,12 +352,16 @@ describe("terraform plan", () => {
     expect(ses[0]?.Condition).toEqual({ StringEquals: { "ses:FromAddress": "disputes@example.org" } });
   });
 
-  it("lets dd-portal send email only as the one sample audit sender, through the hand-verified domain identity", () => {
+  it("lets dd-portal send email only as the one sample audit sender, through its domain or email address identity", () => {
     const raw = portalPolicy();
     const ses = raw.Statement.filter((statement) => [statement.Action].flat().some((action) => action.startsWith("ses:")));
     expect(ses).toHaveLength(1);
     expect([ses[0]?.Action].flat()).toEqual(["ses:SendEmail"]);
-    expect([ses[0]?.Resource].flat()).toEqual([`arn:aws:ses:us-east-2:${portalAccountId}:identity/example.com`]);
+    // SES authorizes against the email address identity when the sender is also verified as an address.
+    expect([ses[0]?.Resource].flat().sort()).toEqual([
+      `arn:aws:ses:us-east-2:${portalAccountId}:identity/audits@example.com`,
+      `arn:aws:ses:us-east-2:${portalAccountId}:identity/example.com`,
+    ]);
     expect(ses[0]?.Condition).toEqual({ StringEquals: { "ses:FromAddress": "audits@example.com" } });
     // Terraform does not create or verify the domain identity.
     expect((plan.resource_changes ?? []).filter((change) => change.type.startsWith("aws_ses") && change.type.includes("domain"))).toEqual([]);

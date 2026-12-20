@@ -1,15 +1,14 @@
 /** Words for the public sample audit page. Shared by the page, the browser form and the server routes. No server imports. */
 
 /**
- * The confidentiality statement the sender must tick. PLACEHOLDER: the owner supplies the final wording.
+ * The confidentiality statement the sender must tick. Final wording, approved by the owner 2026-12-18.
  * Each submission stores `version` and the time it was accepted. A production deployment refuses to take
- * submissions while `final` is false, so the page cannot go live with this text.
- * When the final wording arrives: replace `text`, give it a new `version`, set `final: true`.
+ * submissions while `final` is false. If the wording ever changes: replace `text` and give it a new `version`.
  */
 export const SAMPLE_STATEMENT = {
-  version: "placeholder-2026-12-16",
-  final: false,
-  text: "I am allowed to share these invoices, and I agree that Tidemark may read them to prepare my sample audit. (Placeholder wording.)",
+  version: "final-2026-12-18",
+  final: true,
+  text: "I'm authorized to share these invoices. Tidemark may use them only to prepare my sample audit, and deletes them after 30 days unless we become a customer.",
 } as const;
 
 export const SAMPLE_HEADLINE = "Send us 5–10 invoices. We’ll show you what you overpaid.";

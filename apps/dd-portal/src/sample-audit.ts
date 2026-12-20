@@ -57,10 +57,10 @@ export function clientAddress(headers: Headers, env: Env): string | null {
   return env.NODE_ENV === "development" ? "127.0.0.1" : null;
 }
 
-export type SampleLinks = { site: string | null; privacy: string | null; book: string | null; email: string | null };
+export type SampleLinks = { site: string | null; privacy: string | null; handling: string | null; book: string | null; email: string | null };
 
 /**
- * Where the public page points: the marketing site (SITE_URL), its privacy policy, the booking link
+ * Where the public page points: the marketing site (SITE_URL), its privacy policy and invoice handling pages, the booking link
  * (BOOK_CALL_URL) and the audits address (SAMPLE_AUDIT_FROM). Each is null unless it is a plain https URL
  * or a plain address, so nothing odd from the environment becomes a link.
  */
@@ -69,6 +69,7 @@ export function sampleLinks(env: Env): SampleLinks {
   return {
     site,
     privacy: site === null ? null : new URL("/privacy", site).toString(),
+    handling: site === null ? null : new URL("/invoice-handling", site).toString(),
     book: httpsUrl(env.BOOK_CALL_URL),
     email: isAddress(env.SAMPLE_AUDIT_FROM) ? env.SAMPLE_AUDIT_FROM : null,
   };
