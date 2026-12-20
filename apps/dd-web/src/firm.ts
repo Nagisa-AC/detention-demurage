@@ -1,4 +1,5 @@
 import { Client } from "pg";
+import { isPlaceholderAddress } from "dd-core";
 import type { ReviewSql } from "./review-data";
 
 export type FirmProfile = {
@@ -85,6 +86,8 @@ export async function saveFirmProfile(sql: ReviewSql, input: {
     return { ok: false, message: "Keep each field to 80 characters." };
   }
   if (!EMAIL.test(replyTo) || replyTo.length > 120) return { ok: false, message: "Enter a reply-to email address." };
+  // Reports print this address, so a reserved placeholder such as name@firm.example is refused.
+  if (isPlaceholderAddress(replyTo)) return { ok: false, message: "Enter a real reply-to email address." };
 
   await sql.query("BEGIN");
   try {

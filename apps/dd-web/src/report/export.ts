@@ -23,6 +23,9 @@ export type ExportView = {
 /** The worker's and the database's sentence for a sample audit report past day 16. */
 export const SAMPLE_REPORT_CLOSED = "A sample audit report can only be built in the first 16 days.";
 
+/** The worker's sentence when the firm profile's reply-to is a reserved placeholder address. */
+export const FIRM_PLACEHOLDER = "Set a real reply-to email on the Firm page, then build the report again.";
+
 const FAILURES = new Set([
   "The report could not be built.",
   "The report could not be stored.",
@@ -30,6 +33,7 @@ const FAILURES = new Set([
   "An invoice was approved, set aside or replaced after the export was queued. Export again.",
   RUN_CHECKS_FOR_MONEY,
   SAMPLE_REPORT_CLOSED,
+  FIRM_PLACEHOLDER,
 ]);
 
 /** The worker's key for a report file. A sample audit prospect's report is under samples/reports/. */

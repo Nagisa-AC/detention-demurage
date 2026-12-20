@@ -78,6 +78,19 @@ describe("rules run", () => {
     expect(success.summary.inputs_loaded_at).toBe("2026-11-30T16:00:00.000Z");
     expect(success.summary.eligibility_revision).toBe("0");
     expect(success.summary.unpaid_decision_ids).toEqual([]);
+    // Every invoice's R1–R5 outcome, by database id, so a report can say which checks ran.
+    for (const convention of ["day0", "day1"] as const) {
+      const outcomes = success.summary.outcomes[convention];
+      expect(outcomes.map((row) => `${row.invoice_id} ${row.rule}`)).toEqual(
+        [clean.id, missing.id].flatMap((id) => ["R1", "R2", "R3", "R4", "R5"].map((rule) => `${id} ${rule}`)),
+      );
+      // This test catalog holds no contract for the biller, so R3 needs the contract on both invoices.
+      expect(outcomes.filter((row) => row.rule === "R3")).toEqual([
+        { invoice_id: clean.id, rule: "R3", outcome: "needs_info", missing: "no contract for this biller" },
+        { invoice_id: missing.id, rule: "R3", outcome: "needs_info", missing: "no contract for this biller" },
+      ]);
+      expect(outcomes.find((row) => row.invoice_id === missing.id && row.rule === "R1")?.outcome).toBe("finding");
+    }
     expect(success.summary.total_defense.day0).toEqual(success.summary.total_defense.day1);
     const day0Limits = success.findings.filter((finding) => finding.convention === "day0").map((finding) => finding.timeLimit);
     const day1Limits = success.findings.filter((finding) => finding.convention === "day1").map((finding) => finding.timeLimit);

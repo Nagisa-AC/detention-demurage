@@ -4,7 +4,17 @@
  * Callers fill numbers, dates, invoice numbers, and names. They do not write sentences.
  */
 
-import { addDays } from "dd-core";
+import {
+  addDays,
+  CAP_UNAVAILABLE,
+  CONTRACT_MISSING,
+  FRAGMENTS_UNRESOLVED,
+  NO_PRINTED_TOTAL,
+  SET_BILLER_KIND,
+  TOTAL_NEGATIVE,
+  TOTAL_UNREADABLE,
+  TOTAL_UNRESOLVED,
+} from "dd-core";
 import { formatAmount } from "./format.js";
 
 export const REPORT_SERIES = "TMR";
@@ -156,29 +166,33 @@ export function largestParagraph(text: string | null): string {
   return `${text} ${closer}`;
 }
 
-export function largestR2(gap: number): string {
+// Each "largest item" sentence names the invoice that carries the finding first. R5 then names the earlier invoice.
+
+/** `gap` is null when the days between are not recorded. */
+export function largestR2(invoice: string, gap: number | null): string {
+  if (gap === null) return `The largest item is ${invoice}, issued after the charges ended, beyond the ${ISSUANCE_LIMIT_DAYS} days the rules allow.`;
   const word = gap === 1 ? "day" : "days";
-  return `The largest item is an invoice issued ${gap} ${word} after the charges ended, beyond the ${ISSUANCE_LIMIT_DAYS} days the rules allow.`;
+  return `The largest item is ${invoice}, issued ${gap} ${word} after the charges ended, beyond the ${ISSUANCE_LIMIT_DAYS} days the rules allow.`;
 }
 
-export function largestR3(amount: string): string {
-  return `The largest item is ${formatAmount(amount)} charged during free time.`;
+export function largestR3(amount: string, invoice: string): string {
+  return `The largest item is ${formatAmount(amount)} on ${invoice} charged during free time.`;
 }
 
-export function largestR4(amount: string): string {
-  return `The largest item is ${formatAmount(amount)} that the invoice's own figures do not support.`;
+export function largestR4(amount: string, invoice: string): string {
+  return `The largest item is ${formatAmount(amount)} on ${invoice} that the invoice's own figures do not support.`;
 }
 
-export function largestR5(amount: string, earlier: string): string {
-  return `The largest item is ${formatAmount(amount)} for days already billed on ${earlier}.`;
+export function largestR5(amount: string, invoice: string, earlier: string): string {
+  return `The largest item is ${formatAmount(amount)} on ${invoice} for days already billed on ${earlier}.`;
 }
 
-export function largestR1(amount: string): string {
-  return `The largest item is ${formatAmount(amount)} on an invoice missing required information.`;
+export function largestR1(amount: string, invoice: string): string {
+  return `The largest item is ${formatAmount(amount)} on ${invoice}, an invoice missing required information.`;
 }
 
-export function largestManual(amount: string): string {
-  return `The largest item is ${formatAmount(amount)} recorded by a reviewer.`;
+export function largestManual(amount: string, invoice: string): string {
+  return `The largest item is ${formatAmount(amount)} on ${invoice}, recorded by a reviewer.`;
 }
 
 export function approvalParagraph(carrier: string): string {
@@ -278,8 +292,89 @@ export function exhibitIntro(): string {
   return "Each exhibit is part of the invoice as received. Outlines mark the items discussed.";
 }
 
-export function methodParagraph(): string {
-  return "Each invoice was checked for the information the federal billing rules require, invoice timing, charges during free time, arithmetic, and days billed twice. Every value used was read from the invoice and confirmed by a reviewer against the page before any check ran.";
+/** The five checks, in the order the Method paragraph and the scope table name them. */
+export const CHECKS = ["R1", "R2", "R3", "R4", "R5"] as const;
+export type CheckRule = (typeof CHECKS)[number];
+
+/** What each check looks for, as the Method paragraph says it. */
+const CHECK_METHOD: Record<CheckRule, string> = {
+  R1: "the information the federal billing rules require",
+  R2: "invoice timing",
+  R3: "charges during free time",
+  R4: "arithmetic",
+  R5: "days billed twice",
+};
+
+/** A check's short name in a scope table "Not checked" note. */
+const CHECK_NAME: Record<CheckRule, string> = {
+  R1: "required information",
+  R2: "invoice timing",
+  R3: "free time",
+  R4: "arithmetic",
+  R5: "days billed twice",
+};
+
+/**
+ * The Method paragraph. It names only the checks that ran on at least one invoice.
+ * `every` is true when every listed check ran on every invoice; `skipped` when one could not run on some invoice.
+ */
+export function methodParagraph(ran: readonly CheckRule[] = CHECKS, every = true, skipped = false): string {
+  const confirmed = "Every value used was read from the invoice and confirmed by a reviewer against the page before any check ran.";
+  const listed = CHECKS.filter((rule) => ran.includes(rule)).map((rule) => CHECK_METHOD[rule]);
+  if (listed.length === 0) return "None of the checks could run on these invoices. Each one is marked Not checked above.";
+  const named = listed.length === 1
+    ? listed[0] ?? ""
+    : listed.length === 2
+      ? `${listed[0]} and ${listed[1]}`
+      : `${listed.slice(0, -1).join(", ")}, and ${listed[listed.length - 1]}`;
+  const opening = every && !skipped ? `Each invoice was checked for ${named}.` : `The invoices were checked for ${named}.`;
+  const marked = skipped ? " A check that could not run on an invoice is marked Not checked above." : "";
+  return `${opening}${marked} ${confirmed}`;
+}
+
+/** Why a check could not run, in a few plain words. A reason the rules engine did not give gets a general one. */
+export function notCheckedReason(rule: CheckRule, outcome: string, missing: string | undefined): string {
+  switch (missing) {
+    case CONTRACT_MISSING.noContract:
+    case CONTRACT_MISSING.uncovered:
+      return "no contract terms on file";
+    case CONTRACT_MISSING.span:
+      return "the period spans two contract versions";
+    case CONTRACT_MISSING.several:
+      return "more than one contract applies";
+    case FRAGMENTS_UNRESOLVED:
+      return "a charge line could not be read";
+    case TOTAL_UNREADABLE:
+      return "the invoice total could not be read";
+    case TOTAL_NEGATIVE:
+      return "the invoice total is negative";
+    case TOTAL_UNRESOLVED:
+      return "the invoice total could not be confirmed";
+    case SET_BILLER_KIND:
+      return "the carrier's type is not set";
+    case NO_PRINTED_TOTAL:
+    case CAP_UNAVAILABLE:
+      return "no printed total to limit the amount";
+    default:
+      if (rule === "R2" && outcome === "needs_info") return "the date the time limit runs from is not on file";
+      return "the invoice does not show what this check needs";
+  }
+}
+
+/** The scope table note for checks that could not run, grouped by reason: "Not checked: free time (no contract terms on file)". */
+export function notCheckedText(items: readonly { rule: CheckRule; reason: string }[]): string {
+  const byReason = new Map<string, CheckRule[]>();
+  for (const item of items) {
+    const rules = byReason.get(item.reason) ?? [];
+    if (!rules.includes(item.rule)) rules.push(item.rule);
+    byReason.set(item.reason, rules);
+  }
+  const parts = [...byReason.entries()].map(([reason, rules]) => {
+    const names = CHECKS.filter((rule) => rules.includes(rule)).map((rule) => CHECK_NAME[rule]);
+    const joined = names.length <= 2 ? names.join(" and ") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+    return `${joined} (${reason})`;
+  });
+  return `Not checked: ${parts.join("; ")}`;
 }
 
 export function limitationsParagraph(): string {
@@ -342,7 +437,8 @@ export function footnoteText(citation: string): string {
 export function citationFootnote(citations: readonly string[]): string {
   const parts: string[] = [];
   const grouped = new Map<string, string[]>();
-  for (const citation of citations) {
+  // One footnote names each source once, however many findings on the invoice cite it.
+  for (const citation of new Set(citations.map((item) => item.trim()).filter((item) => item !== ""))) {
     const match = /^46 CFR (\d+(?:\.\d+)?)((?:\([^)]+\))+)$/.exec(citation);
     if (match?.[1] === undefined || match[2] === undefined) {
       parts.push(footnoteText(citation));

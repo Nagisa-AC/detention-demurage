@@ -82,7 +82,7 @@ describe("report job", () => {
       expect(row?.convention).toBe("day1");
       expect(row?.payload).toMatchObject({
         run_id: held.rulesRunId,
-        firm_profile_version: 1,
+        firm_profile_version: await currentFirm(),
         report_number: row?.report_number,
       });
       expect(row?.page_records).toMatchObject({ failed: false, rules_run_id: held.rulesRunId });
@@ -233,6 +233,29 @@ describe("report job", () => {
     }
   }, 60_000);
 
+  it("refuses a report queued on the seed firm profile, whose reply-to is a placeholder", async () => {
+    const fixture = new Uint8Array(fs.readFileSync(path.join(repoRoot, "fixtures/synthetic/clean.pdf")));
+    const held = await seed("job_seed_firm");
+    try {
+      const seedFirm = await pool.query<{ reply_to: string }>(`SELECT reply_to FROM "FirmProfileVersion" WHERE version = 1`);
+      expect(seedFirm.rows[0]?.reply_to).toBe("disputes@tidemark.example");
+      await owner.query(`DELETE FROM "ProcessingRun" WHERE id = $1`, [held.claimed.id]);
+      const old = await claimReport(held.customerId, held.rulesRunId, 1);
+      expect(await runReport({
+        pool,
+        claimed: old,
+        download: async () => fixture,
+        put: async () => { throw new Error("should not store"); },
+      })).toBe("finished");
+      const failed = await pool.query<{ page_records: { reason?: string } }>(`SELECT page_records FROM "ProcessingRun" WHERE id = $1`, [old.id]);
+      expect(failed.rows[0]?.page_records.reason).toBe(REPORT_FAILURES.firm);
+      const exports = await pool.query(`SELECT 1 FROM "ReportExport" WHERE customer_id = $1`, [held.customerId]);
+      expect(exports.rowCount).toBe(0);
+    } finally {
+      await clear();
+    }
+  }, 60_000);
+
   it("saves a fixed reason when the rules run is missing, and when the invoices are too large", async () => {
     const missing = await seed("job_missing");
     try {
@@ -326,14 +349,27 @@ describe("report job", () => {
 async function claimReport(
   customerId: string,
   rulesRunId: string,
+  firmVersion?: number,
 ): Promise<{ kind: "report"; id: string; customerId: string; attempts: number; leaseToken: string }> {
+  firmVersion ??= await currentFirm();
   const token = randomUUID();
   const report = await pool.query<{ id: string }>(
     `INSERT INTO "ProcessingRun" (customer_id, kind, attempts, lease_token, leased_at, page_records)
      VALUES ($1, 'report', 1, $2::uuid, now(), $3::jsonb || jsonb_build_object('scope', report_scope($1::uuid))) RETURNING id`,
-    [customerId, token, JSON.stringify({ rules_run_id: rulesRunId, firm_profile_version: 1, actor: "Ada" })],
+    [customerId, token, JSON.stringify({ rules_run_id: rulesRunId, firm_profile_version: firmVersion, actor: "Ada" })],
   );
   return { kind: "report", id: required(report.rows[0]?.id), customerId, attempts: 1, leaseToken: token };
+}
+
+/** The firm profile export queues: the latest version. Migration 20261224120000 replaced the seed's placeholders. */
+async function currentFirm(): Promise<number> {
+  const firm = await pool.query<{ version: number; reply_to: string }>(
+    `SELECT version, reply_to FROM "FirmProfileVersion" ORDER BY version DESC LIMIT 1`,
+  );
+  const row = firm.rows[0];
+  if (row === undefined) throw new Error("missing firm profile");
+  if (row.reply_to !== "audits@tidemarkaudit.com") throw new Error(`unexpected firm reply-to ${row.reply_to}`);
+  return row.version;
 }
 
 async function seed(configId: string, extra: Record<string, unknown> = {}): Promise<{ customerId: string; rulesRunId: string; claimed: { kind: "report"; id: string; customerId: string; attempts: number; leaseToken: string } }> {
@@ -393,13 +429,12 @@ async function seed(configId: string, extra: Record<string, unknown> = {}): Prom
     [customerId, JSON.stringify(summary)],
   );
   const rulesRunId = required(rules.rows[0]?.id);
-  const firm = await pool.query<{ version: number }>(`SELECT version FROM "FirmProfileVersion" WHERE version = 1`);
-  if (firm.rows[0]?.version !== 1) throw new Error("missing firm profile");
+  const firmVersion = await currentFirm();
   const token = randomUUID();
   const report = await pool.query<{ id: string }>(
     `INSERT INTO "ProcessingRun" (customer_id, kind, attempts, lease_token, leased_at, page_records)
      VALUES ($1, 'report', 1, $2::uuid, now(), $3::jsonb || jsonb_build_object('scope', report_scope($1::uuid))) RETURNING id`,
-    [customerId, token, JSON.stringify({ rules_run_id: rulesRunId, firm_profile_version: 1, actor: "Ada" })],
+    [customerId, token, JSON.stringify({ rules_run_id: rulesRunId, firm_profile_version: firmVersion, actor: "Ada" })],
   );
   return {
     customerId,

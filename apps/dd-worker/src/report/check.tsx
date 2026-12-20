@@ -7,7 +7,7 @@ export async function renderProbePage(): Promise<Uint8Array> {
   const bytes = await renderToBuffer(
     <Document>
       <Page size="LETTER">
-        <Text style={{ fontFamily: "Inter", fontSize: 12 }}>Tidemark Recovery</Text>
+        <Text style={{ fontFamily: "Inter", fontSize: 12 }}>Tidemark</Text>
       </Page>
     </Document>,
   );

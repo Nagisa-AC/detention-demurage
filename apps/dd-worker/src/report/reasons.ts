@@ -9,6 +9,7 @@ export const REPORT_FAILURES = {
   stale: "Checks have not run on every approved invoice. Run checks again.",
   changed: "An invoice was approved, set aside or replaced after the export was queued. Export again.",
   closed: "A sample audit report can only be built in the first 16 days.",
+  firm: "Set a real reply-to email on the Firm page, then build the report again.",
 } as const;
 
 export type ReportFailure = keyof typeof REPORT_FAILURES;

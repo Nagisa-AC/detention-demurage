@@ -1,5 +1,5 @@
 import { customerConfigSchema, isRuleSetId, MONEY_POLICY, ruleSetLabel, type CustomerConfig } from "dd-core";
-import type { ReportFindingSource, SourceInvoice } from "./model.js";
+import type { ReportFindingSource, ReportOutcome, SourceInvoice } from "./model.js";
 import { ReportJobError } from "./reasons.js";
 import { REPORT_SERIES, type RateBand } from "./wording.js";
 
@@ -96,6 +96,7 @@ type Convention = {
   total: { currency: string; amount: string }[];
   invoices: { number: string; disputable: string; currency: string; doNotPursue: boolean; supersededBy: string }[];
   findings: ReportFindingSource[];
+  outcomes: ReportOutcome[];
 };
 
 type Summary = {
@@ -105,7 +106,17 @@ type Summary = {
   invoice_ids: string[];
   total: { day0: { currency: string; amount: string }[]; day1: { currency: string; amount: string }[] };
   invoices: { day0: AmountRow[]; day1: AmountRow[] };
+  /** Stored R1–R5 outcomes. Null on a run saved before they were stored: notes stand in for them. */
+  outcomes: { day0: OutcomeRow[]; day1: OutcomeRow[] } | null;
+  notes: { day0: NoteRow[]; day1: NoteRow[] };
 };
+
+type OutcomeRow = { invoice_id: string; rule: string; outcome: ReportOutcome["outcome"]; missing?: string };
+
+/** A not_evaluable or needs_info note. invoice_db_id is absent on older runs; invoice_id is then the printed number. */
+type NoteRow = { kind: "not_evaluable" | "needs_info"; invoice_id: string; invoice_db_id: string | null; rule: string; missing?: string };
+
+const OUTCOMES = ["finding", "none", "not_evaluable", "not_applicable", "needs_info"] as const;
 
 type AmountRow = { invoice_id: string; disputable: string; do_not_pursue: boolean; superseded_by: string };
 
@@ -451,7 +462,49 @@ function conventionOf(
       const { convention: chosen, ...rest } = finding;
       return chosen === convention ? [rest] : [];
     }),
+    outcomes: outcomesOf(summary, convention, invoices),
   };
+}
+
+/** The report's outcomes for a stored rules run summary, as the report job reads them. Null when the summary is refused. */
+export function runOutcomes(
+  pageRecords: unknown,
+  convention: "day0" | "day1",
+  invoices: readonly { id: string; number: string }[],
+): ReportOutcome[] | null {
+  const summary = parseSummary(pageRecords);
+  if (summary === null) return null;
+  return outcomesOf(summary, convention, new Map(invoices.map((invoice) => [invoice.id, invoice])));
+}
+
+/**
+ * The run's R1–R5 outcomes for one count, by printed invoice number. A run saved before outcomes were stored
+ * gives only its notes: a check with a not_evaluable or needs_info note has that outcome, and every other check
+ * is "unknown", which the report reads as ran. Such a run cannot tell a check that does not apply from one that ran.
+ */
+function outcomesOf(summary: Summary, convention: "day0" | "day1", invoices: ReadonlyMap<string, { id: string; number: string }>): ReportOutcome[] {
+  if (summary.outcomes !== null) {
+    return summary.outcomes[convention].flatMap((row) => {
+      const invoice = invoices.get(row.invoice_id);
+      if (invoice === undefined) return [];
+      return [{ invoiceNumber: invoice.number, rule: row.rule, outcome: row.outcome, ...(row.missing === undefined ? {} : { missing: row.missing }) }];
+    });
+  }
+  const byNumber = new Map([...invoices.values()].map((invoice) => [invoice.number, invoice.id]));
+  const rows: ReportOutcome[] = [];
+  for (const id of summary.invoice_ids) {
+    const invoice = invoices.get(id);
+    if (invoice === undefined) continue;
+    for (const rule of ["R1", "R2", "R3", "R4", "R5"]) {
+      const note = summary.notes[convention].find((item) =>
+        item.rule === rule && (item.invoice_db_id ?? byNumber.get(item.invoice_id)) === id,
+      );
+      rows.push(note === undefined
+        ? { invoiceNumber: invoice.number, rule, outcome: "unknown" }
+        : { invoiceNumber: invoice.number, rule, outcome: note.kind, ...(note.missing === undefined ? {} : { missing: note.missing }) });
+    }
+  }
+  return rows;
 }
 
 async function versionRatesOf(
@@ -511,7 +564,20 @@ function parseSummary(value: unknown): Summary | null {
   const invoices0 = parseAmounts(value.invoices.day0);
   const invoices1 = parseAmounts(value.invoices.day1);
   if (day0 === null || day1 === null || invoices0 === null || invoices1 === null) return null;
+  let outcomes: Summary["outcomes"] = null;
+  if (value.outcomes !== undefined) {
+    if (!isRecord(value.outcomes)) return null;
+    const outcomes0 = parseOutcomes(value.outcomes.day0);
+    const outcomes1 = parseOutcomes(value.outcomes.day1);
+    if (outcomes0 === null || outcomes1 === null) return null;
+    outcomes = { day0: outcomes0, day1: outcomes1 };
+  }
+  const notes0 = parseNotes(value, "day0");
+  const notes1 = parseNotes(value, "day1");
+  if (notes0 === null || notes1 === null) return null;
   return {
+    outcomes,
+    notes: { day0: notes0, day1: notes1 },
     settingsVersion,
     invoice_ids: value.invoice_ids,
     total: { day0, day1 },
@@ -529,6 +595,43 @@ function parseTotals(value: unknown): { currency: string; amount: string }[] | n
     totals.push({ currency: item.currency, amount: item.amount });
   }
   return totals;
+}
+
+function parseOutcomes(value: unknown): OutcomeRow[] | null {
+  if (!Array.isArray(value)) return null;
+  const rows: OutcomeRow[] = [];
+  for (const item of value) {
+    if (!isRecord(item) || typeof item.invoice_id !== "string" || typeof item.rule !== "string") return null;
+    const outcome = OUTCOMES.find((known) => known === item.outcome);
+    if (outcome === undefined) return null;
+    if (item.missing !== undefined && typeof item.missing !== "string") return null;
+    rows.push({ invoice_id: item.invoice_id, rule: item.rule, outcome, ...(typeof item.missing === "string" ? { missing: item.missing } : {}) });
+  }
+  return rows;
+}
+
+/** The run's not_evaluable and needs_info notes for one count. A run without them has none. */
+function parseNotes(value: Record<string, unknown>, convention: "day0" | "day1"): NoteRow[] | null {
+  const rows: NoteRow[] = [];
+  for (const kind of ["not_evaluable", "needs_info"] as const) {
+    const group = value[kind];
+    if (group === undefined) continue;
+    if (!isRecord(group)) return null;
+    const list = group[convention];
+    if (list === undefined) continue;
+    if (!Array.isArray(list)) return null;
+    for (const item of list) {
+      if (!isRecord(item) || typeof item.invoice_id !== "string" || typeof item.rule !== "string") return null;
+      rows.push({
+        kind,
+        invoice_id: item.invoice_id,
+        invoice_db_id: typeof item.invoice_db_id === "string" ? item.invoice_db_id : null,
+        rule: item.rule,
+        ...(typeof item.missing === "string" ? { missing: item.missing } : {}),
+      });
+    }
+  }
+  return rows;
 }
 
 function parseAmounts(value: unknown): AmountRow[] | null {

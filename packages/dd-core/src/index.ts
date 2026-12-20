@@ -12,6 +12,7 @@ export {
   parseCustomerConfig,
 } from "./config.js";
 export { stringifyCustomerConfig } from "./config-write.js";
+export { isPlaceholderAddress, placeholderAddressesIn } from "./placeholder-address.js";
 export {
   REAL_PDF_MAX_BYTES,
   REAL_PDF_MAX_PAGES,
