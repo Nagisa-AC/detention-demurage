@@ -1,5 +1,5 @@
 import { GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
-import { customerConfigSchema, MONEY_POLICY, RUN_CHECKS_FOR_MONEY, type CustomerConfig } from "dd-core";
+import { customerConfigSchema, MONEY_POLICY, RUN_CHECKS_FOR_MONEY, RUN_CHECKS_FOR_RESULTS, type CustomerConfig } from "dd-core";
 import { readLatestFirm, type FirmProfile } from "../firm";
 import { uploadConfig, webS3 } from "../intake/aws";
 import { isUuid } from "../intake/limits";
@@ -32,6 +32,7 @@ const FAILURES = new Set([
   "This report is too large to build at once.",
   "An invoice was approved, set aside or replaced after the export was queued. Export again.",
   RUN_CHECKS_FOR_MONEY,
+  RUN_CHECKS_FOR_RESULTS,
   SAMPLE_REPORT_CLOSED,
   FIRM_PLACEHOLDER,
 ]);
@@ -214,6 +215,7 @@ function gateOf(input: {
     recorded: input.run?.state === "ok" && recorded,
     checksCurrent: input.run?.state === "ok" && recorded && input.run.fresh,
     moneyCurrent: input.run?.state === "ok" && input.run.moneyPolicy === MONEY_POLICY,
+    resultsRecorded: input.run?.state === "ok" && input.run.results,
     invoiceCount: inScope.length,
     approved: inScope.filter((invoice) => invoice.state === "approved").length,
     // Anything not approved and not set aside blocks, including an unknown state.
@@ -260,6 +262,8 @@ type RulesRun = {
   state: "running" | "failed" | "ok";
   summary: Summary | null;
   moneyPolicy: string | null;
+  /** True when the run stored each check's outcome per invoice. An older run did not. */
+  results: boolean;
   fresh: boolean;
 };
 
@@ -285,7 +289,7 @@ async function latestRulesRun(sql: ReviewSql, customerId: string): Promise<Rules
   if (row === undefined) return null;
   const moneyPolicy = isRecord(row.page_records) && typeof row.page_records.money_policy === "string" ? row.page_records.money_policy : null;
   if (isRecord(row.page_records) && row.page_records.failed === true) {
-    return { id: row.id, finishedAt: row.finished_at, state: "failed", summary: null, moneyPolicy, fresh: false };
+    return { id: row.id, finishedAt: row.finished_at, state: "failed", summary: null, moneyPolicy, results: false, fresh: false };
   }
   return {
     id: row.id,
@@ -293,6 +297,7 @@ async function latestRulesRun(sql: ReviewSql, customerId: string): Promise<Rules
     state: "ok",
     summary: parseSummary(row.page_records),
     moneyPolicy,
+    results: hasOutcomes(row.page_records),
     fresh: row.fresh === true,
   };
 }
@@ -330,6 +335,11 @@ async function pendingDocuments(sql: ReviewSql, customerId: string): Promise<num
     [customerId],
   );
   return result.rows[0]?.n ?? 0;
+}
+
+/** Whether a rules run stored each check's outcome per invoice, for both counts. */
+function hasOutcomes(value: unknown): boolean {
+  return isRecord(value) && isRecord(value.outcomes) && Array.isArray(value.outcomes.day0) && Array.isArray(value.outcomes.day1);
 }
 
 function parseSummary(value: unknown): Summary | null {

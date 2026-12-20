@@ -233,6 +233,36 @@ describe("report job", () => {
     }
   }, 60_000);
 
+  it("refuses a report on a rules run saved before per-check outcomes were stored, and tells staff to run checks again", async () => {
+    const fixture = new Uint8Array(fs.readFileSync(path.join(repoRoot, "fixtures/synthetic/clean.pdf")));
+    // The older run still has its not_evaluable and needs_info notes. They are not read in place of outcomes.
+    const held = await seed("job_no_outcomes");
+    try {
+      await pool.query(
+        `UPDATE "ProcessingRun"
+         SET page_records = (page_records - 'outcomes') || '{"needs_info":{"day0":[],"day1":[]},"not_evaluable":{"day0":[],"day1":[]}}'::jsonb
+         WHERE id = $1`,
+        [held.rulesRunId],
+      );
+      expect(await runReport({
+        pool,
+        claimed: held.claimed,
+        download: async () => fixture,
+        put: async () => { throw new Error("should not store"); },
+      })).toBe("finished");
+      const failed = await pool.query<{ page_records: { reason?: string; failed?: boolean } }>(
+        `SELECT page_records FROM "ProcessingRun" WHERE id = $1`,
+        [held.claimed.id],
+      );
+      expect(failed.rows[0]?.page_records).toMatchObject({ failed: true, reason: "The latest checks run has no per-check results. Run checks again." });
+      expect(failed.rows[0]?.page_records.reason).toBe(REPORT_FAILURES.results);
+      const exports = await pool.query(`SELECT id FROM "ReportExport" WHERE customer_id = $1`, [held.customerId]);
+      expect(exports.rows).toEqual([]);
+    } finally {
+      await clear();
+    }
+  }, 60_000);
+
   it("refuses a report queued on the seed firm profile, whose reply-to is a placeholder", async () => {
     const fixture = new Uint8Array(fs.readFileSync(path.join(repoRoot, "fixtures/synthetic/clean.pdf")));
     const held = await seed("job_seed_firm");
@@ -412,6 +442,10 @@ async function seed(configId: string, extra: Record<string, unknown> = {}): Prom
     invoices: {
       day0: [{ invoice_id: invoiceId, disputable: "0.00", do_not_pursue: false, superseded_by: "" }],
       day1: [{ invoice_id: invoiceId, disputable: "0.00", do_not_pursue: false, superseded_by: "" }],
+    },
+    outcomes: {
+      day0: ["R1", "R2", "R3", "R4", "R5"].map((rule) => ({ invoice_id: invoiceId, rule, outcome: "none" })),
+      day1: ["R1", "R2", "R3", "R4", "R5"].map((rule) => ({ invoice_id: invoiceId, rule, outcome: "none" })),
     },
   };
   await seedApproval(owner, customerId, {

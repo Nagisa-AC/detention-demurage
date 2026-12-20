@@ -2,7 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  AMOUNT_UNDETERMINED,
   ELEMENT_KEYS,
+  R5_OVERLAP_UNDETERMINED,
   assignPresence,
   fixtureTruthSchema,
   catalogFromConfig,
@@ -28,7 +30,7 @@ import { sumAmounts } from "./format.js";
 import { runOutcomes } from "./load.js";
 import { REPORT_FAILURES, ReportJobError } from "./reasons.js";
 import { citationFootnote, notCheckedReason } from "./wording.js";
-import { buildReport, csvCell, csvInvoiceTotals, NOT_AUDITED_TITLE, parseCsv, type ConventionSource, type SourceInvoice } from "./model.js";
+import { buildReport, csvCell, csvInvoiceTotals, NOT_AUDITED_TITLE, parseCsv, type ConventionSource, type ReportOutcome, type SourceInvoice } from "./model.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 const fixtureDir = path.join(repoRoot, "fixtures/synthetic");
@@ -306,7 +308,7 @@ describe("sample report fixes", () => {
     expect(notCheckedReason("R3", "needs_info", "this free-time period spans two contract versions")).toBe("the period spans two contract versions");
   });
 
-  it("reads Not checked from a stored run's outcomes, and from its notes on a run saved before outcomes", () => {
+  it("reads a stored run's outcomes and refuses a run saved before outcomes were stored", () => {
     const invoices = [{ id: "inv-1", number: "SYN-1001" }, { id: "inv-2", number: "SYN-1002" }];
     const base = {
       failed: false,
@@ -335,13 +337,48 @@ describe("sample report fixes", () => {
       { invoiceNumber: "SYN-1001", rule: "R3", outcome: "needs_info", missing: "no contract for this biller" },
       { invoiceNumber: "SYN-1002", rule: "R3", outcome: "none" },
     ]);
-    const old = runOutcomes(base, "day1", invoices);
-    expect(old?.filter((row) => row.outcome !== "unknown")).toEqual([
-      { invoiceNumber: "SYN-1001", rule: "R3", outcome: "needs_info", missing: "no contract for this biller" },
-    ]);
-    expect(old).toHaveLength(10);
+    // An older run has notes but no outcomes. Its notes are not read: nothing is assumed about which checks ran.
+    expect(runOutcomes(base, "day1", invoices)).toBeNull();
+    expect(runOutcomes({ ...base, outcomes: { day1: [] } }, "day1", invoices)).toBeNull();
     expect(runOutcomes({ ...base, outcomes: { day0: [], day1: [{ invoice_id: "inv-1", rule: "R3", outcome: "skipped" }] } }, "day1", invoices)).toBeNull();
+    expect(runOutcomes({ ...base, outcomes: { day0: [], day1: [{ invoice_id: "inv-1", rule: "R3", outcome: "unknown" }] } }, "day1", invoices)).toBeNull();
   });
+
+  for (const [rule, missing] of [
+    ["R1", `Confirmed absent: bill of lading number. ${AMOUNT_UNDETERMINED}`],
+    ["R5", R5_OVERLAP_UNDETERMINED],
+  ] as const) {
+    it(`says Finding identified, amount unconfirmed when ${rule} identifies an issue without an amount, and counts nothing for it`, async () => {
+      // SYN-1004 has a counted free-time finding; SYN-1001 has none. The run stores needs_info for the rule on
+      // SYN-1001 and no amount, as runRules does for an issue whose amount it cannot establish.
+      const plain = harborReport(["free_time_overbill", "clean"]);
+      const unconfirmed = harborReport(["free_time_overbill", "clean"], {}, [{ invoice: "SYN-1001", rule, outcome: "needs_info", missing }]);
+      const row = unconfirmed.scope.find((item) => item.invoice === "SYN-1001");
+      expect(row?.result).toBe("Finding identified, amount unconfirmed · Not checked: free time (the contract terms on file do not cover these dates)");
+      expect(row?.result).not.toContain("No findings");
+      // Nothing is counted for it: totals, findings rows, the CSV and the letter's figures are the same.
+      expect(unconfirmed.total).toEqual(plain.total);
+      expect(unconfirmed.rows).toEqual(plain.rows);
+      expect(unconfirmed.stats).toEqual(plain.stats);
+      expect(unconfirmed.csv).toBe(plain.csv);
+      // The check ran, so Method still names it.
+      expect(unconfirmed.method).toBe(plain.method);
+
+      // Alone, with every other check run: the row is the unconfirmed finding, and no amount appears anywhere.
+      const alone = harborReport(["clean"], {}, [
+        { invoice: "SYN-1001", rule, outcome: "needs_info", missing },
+        { invoice: "SYN-1001", rule: "R3", outcome: "none" },
+      ]);
+      expect(alone.scope.map((item) => item.result)).toEqual(["Finding identified, amount unconfirmed"]);
+      expect(alone.total).toBeNull();
+      expect(alone.rows).toEqual([]);
+      expect(alone.emptyFindings).toBe("No findings with an established amount. Scope lists the rest.");
+      const text = squash(await pdfText(await renderReport(alone)));
+      expect(text).toContain("Finding identified, amount unconfirmed");
+      expect(text).not.toContain("No findings.");
+      expect(harborReport(["clean"], {}, [{ invoice: "SYN-1001", rule: "R3", outcome: "none" }]).scope.map((item) => item.result)).toEqual(["No findings"]);
+    }, 60_000);
+  }
 
   it("names each source once in a footnote", () => {
     const schedule = "Sample Line Logistics demurrage schedule SL-1";
@@ -506,10 +543,16 @@ function storedConvention(): ConventionSource {
     total: [{ currency: "USD", amount: "10.00" }],
     invoices: [{ number: "SYN-1", disputable: "10.00", currency: "USD", doNotPursue: false, supersededBy: "" }],
     findings: [finding("Open line", "open"), finding("Expired line", "expired")],
+    outcomes: ["R1", "R2", "R3", "R4", "R5"].map((rule) => ({ invoiceNumber: "SYN-1", rule, outcome: rule === "R3" ? "finding" as const : "none" as const })),
   };
 }
 
-function harborReport(only?: readonly (typeof ids)[number][], overrides: Partial<Parameters<typeof buildReport>[0]> = {}) {
+/** `stored` replaces the run's outcome for an invoice and rule in both counts, as a stored run would hold it. */
+function harborReport(
+  only?: readonly (typeof ids)[number][],
+  overrides: Partial<Parameters<typeof buildReport>[0]> = {},
+  stored: readonly { invoice: string; rule: string; outcome: ReportOutcome["outcome"]; missing?: string }[] = [],
+) {
   const config = recordedCarriers(loadCustomerConfig(harborPath));
   const chosen = only === undefined ? [...ids] : ids.filter((id) => only.includes(id));
   const loaded = chosen.map((id) => load(id));
@@ -539,11 +582,25 @@ function harborReport(only?: readonly (typeof ids)[number][], overrides: Partial
     coveredAt: "2026-11-18T18:35:00.000Z",
     feeLabel: "25%",
     rates,
-    day0: convention(day0),
-    day1: convention(day1),
+    day0: withOutcomes(convention(day0), stored),
+    day1: withOutcomes(convention(day1), stored),
     invoices: loaded.map((entry) => sourceInvoice(entry.invoice.invoice_number === "SYN-1002" ? reviewedMissing(entry) : entry.invoice, entry.truth.billing_party)),
     ...overrides,
   });
+}
+
+function withOutcomes(
+  source: ConventionSource,
+  stored: readonly { invoice: string; rule: string; outcome: ReportOutcome["outcome"]; missing?: string }[],
+): ConventionSource {
+  return {
+    ...source,
+    outcomes: source.outcomes.map((row) => {
+      const swap = stored.find((item) => item.invoice === row.invoiceNumber && item.rule === row.rule);
+      if (swap === undefined) return row;
+      return { invoiceNumber: row.invoiceNumber, rule: row.rule, outcome: swap.outcome, ...(swap.missing === undefined ? {} : { missing: swap.missing }) };
+    }),
+  };
 }
 
 function convention(report: RunReport): ConventionSource {

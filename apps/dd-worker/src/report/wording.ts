@@ -410,6 +410,16 @@ export function noFindingsTag(): string {
   return "No findings";
 }
 
+/** Under an empty findings table. An issue without an established amount is not a row there; Scope names it. */
+export function emptyFindingsText(unconfirmed: boolean): string {
+  return unconfirmed ? "No findings with an established amount. Scope lists the rest." : "No findings.";
+}
+
+/** An R1 or R5 issue the rules identified whose amount could not be established. Never counted in a total. */
+export function unconfirmedTag(): string {
+  return "Finding identified, amount unconfirmed";
+}
+
 export function doNotPursueTag(): string {
   return "Do not pursue";
 }

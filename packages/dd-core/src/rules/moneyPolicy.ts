@@ -28,4 +28,7 @@ export const NO_PRINTED_TOTAL = `An amount was found, but it cannot be claimed b
 
 export const RUN_CHECKS_FOR_MONEY = "Run the checks again before authorizing an amount.";
 
+/** A report needs each check's stored result per invoice. A checks run saved before they were stored has none. */
+export const RUN_CHECKS_FOR_RESULTS = "The latest checks run has no per-check results. Run checks again.";
+
 export const CAP_UNAVAILABLE = "The printed amount could not be used as a cap. The checks are held.";

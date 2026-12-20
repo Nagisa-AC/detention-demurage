@@ -202,7 +202,7 @@ function Front({ model }: { model: ReportBuild }) {
             </View>
           </View>
         ))}
-        {model.total === null ? <Text style={styles.sub}>No findings.</Text> : (
+        {model.total === null ? <Text style={styles.sub}>{model.emptyFindings}</Text> : (
           <View style={styles.total}>
             <View style={styles.cellInv} />
             <Text style={[styles.totalText, { flex: 1 }]}>{model.total.label}</Text>

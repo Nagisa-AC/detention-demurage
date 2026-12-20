@@ -35,6 +35,8 @@ import {
   noAmountTag,
   noFindingsParagraph,
   noFindingsTag,
+  unconfirmedTag,
+  emptyFindingsText,
   notCheckedReason,
   notCheckedText,
   otherwiseMany,
@@ -91,17 +93,16 @@ export type ConventionSource = {
   invoices: readonly ReportInvoiceAmount[];
   findings: readonly ReportFindingSource[];
   /**
-   * Each invoice's R1–R5 outcome in this count, as the rules run stored it. "unknown" means the run did not
-   * record it (a run saved before outcomes were stored) and is read as ran. Left out, every check is read as
-   * having run on every invoice.
+   * Each invoice's R1–R5 outcome in this count, as the rules run stored it. A run saved before outcomes were
+   * stored is refused before the report is built (load.ts), so no check is ever assumed to have run.
    */
-  outcomes?: readonly ReportOutcome[];
+  outcomes: readonly ReportOutcome[];
 };
 
 export type ReportOutcome = {
   invoiceNumber: string;
   rule: string;
-  outcome: "finding" | "none" | "not_evaluable" | "not_applicable" | "needs_info" | "unknown";
+  outcome: "finding" | "none" | "not_evaluable" | "not_applicable" | "needs_info";
   missing?: string;
 };
 
@@ -157,6 +158,8 @@ export type ReportBuild = {
     amber: boolean;
   }[];
   total: { label: string; billed: string; correct: string; dispute: string } | null;
+  /** Shown under the findings table when it has no rows. */
+  emptyFindings: string;
   amberNote: string | null;
   steps: string[];
   cards: {
@@ -336,7 +339,7 @@ export function buildReport(input: {
   const otherTotal = [...other.total];
   const primary = headline[0];
   const otherPrimary = otherTotal[0];
-  const scopeRows = scopeOf(input.invoices, chosenAmount, cards, sample, checks.skipped);
+  const scopeRows = scopeOf(input.invoices, chosenAmount, cards, sample, checks);
   const differing = cards.filter((card) => card.amber);
   const otherwise = differing.length === 0 || otherPrimary === undefined
     ? null
@@ -450,6 +453,7 @@ export function buildReport(input: {
     ],
     rows,
     total: totalRow(rows),
+    emptyFindings: emptyFindingsText(checks.unconfirmed.size > 0),
     amberNote: rows.some((row) => row.amber) ? amberNote() : null,
     steps: sample ? sampleNextSteps(carrier, input.feeLabel) : nextSteps(carrier, input.feeLabel),
     cards,
@@ -561,7 +565,7 @@ function scopeOf(
   chosen: ReadonlyMap<string, ReportInvoiceAmount>,
   cards: readonly { number: string; invoice: string }[],
   sample: boolean,
-  skipped: ReadonlyMap<string, readonly { rule: CheckRule; reason: string }[]>,
+  checks: { skipped: ReadonlyMap<string, readonly { rule: CheckRule; reason: string }[]>; unconfirmed: ReadonlySet<string> },
 ): ReportBuild["scope"] {
   const cardOf = new Map(cards.map((card) => [card.invoice, card.number]));
   return [...invoices]
@@ -569,13 +573,18 @@ function scopeOf(
     .map((invoice) => {
       const amount = chosen.get(invoice.number);
       const card = cardOf.get(invoice.number);
-      const notChecked = skipped.get(invoice.number) ?? [];
-      const note = notChecked.length === 0 ? null : notCheckedText(notChecked);
+      const notChecked = checks.skipped.get(invoice.number) ?? [];
+      // An R1 or R5 issue whose amount is not established: named, never counted.
+      const notes = [
+        ...(checks.unconfirmed.has(invoice.number) ? [unconfirmedTag()] : []),
+        ...(notChecked.length === 0 ? [] : [notCheckedText(notChecked)]),
+      ];
+      const note = notes.length === 0 ? null : notes.join(" · ");
       const row = (result: string, tag: boolean) => ({ invoice: invoice.number, date: invoice.invoiceDate ?? "", billed: formatAmount(invoice.billed), result, tag });
       if (amount?.doNotPursue) return row(doNotPursueTag(), true);
       if (amount?.supersededBy) return row(supersededTag(amount.supersededBy), true);
       if (card !== undefined) return row(note === null ? findingResult(card) : `${findingResult(card)} · ${note}`, false);
-      // "No findings" only when every check that applies ran. A check that could not run is named instead.
+      // "No findings" only when every check that applies ran and none identified an issue.
       if (amount !== undefined && cents(amount.disputable) === 0) return row(note ?? noFindingsTag(), true);
       const noAmount = sample ? sampleNoAmountTag() : noAmountTag();
       return row(note === null ? noAmount : `${noAmount} · ${note}`, true);
@@ -583,18 +592,21 @@ function scopeOf(
 }
 
 /**
- * Which checks ran, and which could not run on which invoice. A check could not run when its outcome is
- * not_evaluable, or needs_info for R2 (no date to count from) or R3 (no contract terms). needs_info on R1 or R5
- * means the check ran and found something whose amount is not established, so it counts as ran.
+ * Which checks ran, which could not run on which invoice, and which invoices have an R1 or R5 issue whose
+ * amount is not established. A check could not run when its outcome is not_evaluable, or needs_info for R2
+ * (no date to count from) or R3 (no contract terms). needs_info on R1 or R5 means the check ran and identified
+ * an issue whose amount could not be established: it counts as ran, and the invoice is listed as unconfirmed.
+ * Its amount is never counted: the rules run records no disputable amount for it.
  * not_applicable is neither: the rules do not call for that check on that invoice.
  */
-function checksOf(outcomes: readonly ReportOutcome[] | undefined): {
+function checksOf(outcomes: readonly ReportOutcome[]): {
   ran: CheckRule[];
   every: boolean;
   skipped: Map<string, { rule: CheckRule; reason: string }[]>;
+  unconfirmed: Set<string>;
 } {
   const skipped = new Map<string, { rule: CheckRule; reason: string }[]>();
-  if (outcomes === undefined) return { ran: [...CHECKS], every: true, skipped };
+  const unconfirmed = new Set<string>();
   const ranOn = new Map<CheckRule, Set<string>>(CHECKS.map((rule) => [rule, new Set<string>()]));
   const numbers = new Set<string>();
   for (const item of outcomes) {
@@ -609,11 +621,12 @@ function checksOf(outcomes: readonly ReportOutcome[] | undefined): {
       continue;
     }
     if (item.outcome === "not_applicable") continue;
+    if (item.outcome === "needs_info") unconfirmed.add(item.invoiceNumber);
     ranOn.get(rule)?.add(item.invoiceNumber);
   }
   const ran = CHECKS.filter((rule) => (ranOn.get(rule)?.size ?? 0) > 0);
   const every = ran.every((rule) => [...numbers].every((number) => ranOn.get(rule)?.has(number) === true));
-  return { ran, every, skipped };
+  return { ran, every, skipped, unconfirmed };
 }
 
 function largestTextFor(rule: string | null, amount: string, findings: readonly ReportFindingSource[], invoice: string): string | null {
