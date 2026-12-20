@@ -11,6 +11,14 @@ import {
   type ContainerList,
   type ContainerRecord,
 } from "./containers";
+import {
+  isMaterialSha,
+  isPackageId,
+  parsePackageDetail,
+  parsePackageList,
+  type DisputeAttachmentCopy,
+  type PortalDisputes,
+} from "./disputes";
 import { buildOverview, type OverviewInvoiceRow, type OverviewMoney, type PortalOverview } from "./overview";
 import { verifyPortalIdToken } from "./verify";
 
@@ -349,6 +357,83 @@ export async function withPortalUploads<T>(account: PortalAccount, run: (uploads
     };
     return run(uploads);
   });
+}
+
+/**
+ * Dispute packages for the signed-in account (D3a-2). Same dd_portal connection and customer setting as the
+ * other portal paths; every call passes the verified sub, and the database resolves the customer and checks
+ * that the user is an active approver at that moment. Reads run in a read-only snapshot.
+ */
+export async function withPortalDisputes<T>(
+  account: PortalAccount,
+  run: (disputes: PortalDisputes) => Promise<T>,
+  mode: "read" | "write" = "read",
+): Promise<T> {
+  const sub = account.sub;
+  if (typeof sub !== "string" || sub.trim() === "" || sub.length > 256) throw new Error("The portal session has no sub.");
+  const ids = (packageId: string, sha?: string): void => {
+    if (!isPackageId(packageId)) throw new PortalDisputeRefused("That dispute was not found.");
+    if (sha !== undefined && !isMaterialSha(sha)) throw new PortalDisputeRefused("This email changed since you opened it. Reload the page.");
+  };
+  return inPortalTransaction(
+    account.customer,
+    async (client) => {
+      const disputes: PortalDisputes = {
+        list: async () => {
+          const result = await client.query<{ v: unknown }>(`SELECT portal_dispute_packages($1) AS v`, [sub]);
+          return parsePackageList(result.rows[0]?.v);
+        },
+        get: async (packageId) => {
+          if (!isPackageId(packageId)) return null;
+          const result = await client.query<{ v: unknown }>(`SELECT portal_dispute_package($1, $2::uuid) AS v`, [sub, packageId]);
+          return parsePackageDetail(result.rows[0]?.v);
+        },
+        attachment: async (packageId, attachmentId) => {
+          if (!isPackageId(packageId) || !isPackageId(attachmentId)) return null;
+          const result = await client.query<{ copy_key: string; copy_version_id: string; copy_sha256: string; bytes: number; filename: string }>(
+            `SELECT copy_key, copy_version_id, copy_sha256, bytes, filename FROM portal_dispute_attachment($1, $2::uuid, $3::uuid)`,
+            [sub, packageId, attachmentId],
+          );
+          const row = result.rows.length === 1 ? result.rows[0] : undefined;
+          if (row === undefined) return null;
+          const copy: DisputeAttachmentCopy = { key: row.copy_key, versionId: row.copy_version_id, sha256: row.copy_sha256, bytes: row.bytes, filename: row.filename };
+          return copy;
+        },
+        approve: async (packageId, sha, confirmed) => {
+          ids(packageId, sha);
+          await action(client, `SELECT portal_approve_dispute_package($1, $2::uuid, $3, $4)`, [sub, packageId, sha, confirmed]);
+        },
+        requestChanges: async (packageId, sha, note) => {
+          ids(packageId, sha);
+          await action(client, `SELECT portal_request_dispute_changes($1, $2::uuid, $3, $4)`, [sub, packageId, sha, note]);
+        },
+        decline: async (packageId, sha, reason) => {
+          ids(packageId, sha);
+          await action(client, `SELECT portal_decline_dispute_package($1, $2::uuid, $3, $4)`, [sub, packageId, sha, reason]);
+        },
+        withdraw: async (packageId, sha) => {
+          ids(packageId, sha);
+          await action(client, `SELECT portal_withdraw_dispute_approval($1, $2::uuid, $3)`, [sub, packageId, sha]);
+        },
+      };
+      return run(disputes);
+    },
+    mode === "read" ? "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY" : "BEGIN",
+  );
+}
+
+/** A refusal the customer may read: the database's own short sentence (P0001) or "not found" (42501). */
+export class PortalDisputeRefused extends Error {}
+
+async function action(client: Client, text: string, values: unknown[]): Promise<void> {
+  try {
+    await client.query(text, values);
+  } catch (error) {
+    const code = typeof error === "object" && error !== null ? (error as { code?: unknown }).code : undefined;
+    if (code === "42501") throw new PortalDisputeRefused("That dispute was not found.");
+    if (code === "P0001" && error instanceof Error && error.message.length <= 300) throw new PortalDisputeRefused(error.message);
+    throw error;
+  }
 }
 
 async function inPortalTransaction<T>(

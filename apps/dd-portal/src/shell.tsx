@@ -7,11 +7,12 @@ import { signOut } from "./app/sign-out-action";
 import { ThemeToggle } from "./theme-toggle";
 import type { ThemeName } from "./theme";
 
-/** Only pages that exist. Check before pay, Disputes, Recovered and Protect are not built yet. */
+/** Only pages that exist. Check before pay, Recovered and Protect are not built yet. */
 export const NAV = [
   { href: "/", label: "Overview" },
   { href: "/containers", label: "Containers" },
   { href: "/invoices", label: "Invoices" },
+  { href: "/disputes", label: "Disputes" },
   { href: "/reports", label: "Reports" },
   { href: "/upload", label: "Upload" },
 ] as const;

@@ -1,5 +1,6 @@
 import { routingCandidate, routingOf, type ContactRouting, type RoutingCandidate } from "./contact-routing";
 import { draftStates, DRAFT_WRITER, type DraftState, type DraftWriter } from "./dispute-drafts";
+import { readStaffPackages, type StaffPackages } from "./dispute-packages";
 import type { ReviewSql } from "./review-data";
 
 /**
@@ -39,6 +40,8 @@ export type PreviewEvidence = {
 };
 
 export type PreviewAttachment = {
+  /** The stored document, for choosing related invoices to attach to a package (D3a-2). */
+  documentId: string;
   role: string;
   suggested: boolean;
   reason: string;
@@ -47,7 +50,7 @@ export type PreviewAttachment = {
   findings: number[];
 };
 
-export type PreviewCandidate = RoutingCandidate & { verifiedAt: string | null; verifiedBy: string | null; sourceRef: string | null };
+export type PreviewCandidate = RoutingCandidate & { /** The contact row id, for choosing a recipient (D3a-2). */ id?: string | null; verifiedAt: string | null; verifiedBy: string | null; sourceRef: string | null };
 
 export type PreviewContact = {
   channel: string;
@@ -116,6 +119,8 @@ export type DraftPreview = {
   events: PreviewEvent[];
   /** Findings of the latest checks left out of a draft, with the reason. */
   excluded: PreviewExcluded[];
+  /** Customer approval packages for this invoice and the current recipient choice (D3a-2), read in the same snapshot. */
+  packages: StaffPackages;
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -191,6 +196,7 @@ async function readSnapshot(sql: ReviewSql, customerId: string, invoiceId: strin
   const basis = await sql.query<{ excluded: unknown }>(`SELECT dispute_draft_basis($1::uuid, $2::uuid)->'excluded' AS excluded`, [customerId, invoiceId]);
 
   const latest = versions.rows[0];
+  const packages = await readStaffPackages(sql, customerId, invoiceId);
   return {
     customerId,
     invoiceId,
@@ -210,6 +216,7 @@ async function readSnapshot(sql: ReviewSql, customerId: string, invoiceId: strin
       const reason = text(item, "reason");
       return findingId === null || reason === null ? [] : [{ findingId, reason }];
     }),
+    packages,
   };
 }
 
@@ -247,8 +254,8 @@ async function readVersion(sql: ReviewSql, customerId: string, row: VersionRow):
      ORDER BY e.finding_status_id, e.position`,
     [customerId, row.id],
   );
-  const attachments = await sql.query<{ role: string; suggested: boolean; reason: string; invoice_number: string; findings: number[] | null }>(
-    `SELECT a.role, a.suggested, a.reason, i.invoice_number,
+  const attachments = await sql.query<{ document_id: string; role: string; suggested: boolean; reason: string; invoice_number: string; findings: number[] | null }>(
+    `SELECT a.document_id, a.role, a.suggested, a.reason, i.invoice_number,
             (SELECT array_agg(f.position ORDER BY f.position)
              FROM "DisputeDraftAttachmentFinding" af
              JOIN "DisputeDraftFinding" f ON f.version_id = af.version_id AND f.finding_status_id = af.finding_status_id
@@ -298,6 +305,7 @@ async function readVersion(sql: ReviewSql, customerId: string, row: VersionRow):
       sectionPage: item.source_page,
     })),
     attachments: attachments.rows.map((item) => ({
+      documentId: item.document_id,
       role: item.role,
       suggested: item.suggested,
       reason: item.reason,
@@ -335,6 +343,7 @@ function contactOf(row: VersionRow): PreviewContact {
 function candidateOf(item: unknown): PreviewCandidate {
   return {
     ...routingCandidate(item),
+    id: text(item, "id"),
     verifiedAt: text(item, "verified_at"),
     verifiedBy: text(item, "verified_by_name"),
     sourceRef: text(item, "source_ref"),

@@ -1,0 +1,440 @@
+import { randomUUID } from "node:crypto";
+import { sendByText } from "portal/dispute-deadline";
+import { approvalRequestedNotice, type DisputeMailer } from "portal/dispute-mail";
+import { isUuid } from "./intake/limits";
+import { reviewMessage } from "./review-actions";
+import type { ReviewSql } from "./review-data";
+import type { Reviewer } from "./session";
+
+/**
+ * Dispute packages (D3a-2, docs/d3-dispute-sending.md 3.3 to 3.5): the exact email a customer approves, with
+ * frozen copies of its attachments. Staff choose a recipient when the draft needs one, prepare the package, and
+ * record a customer's withdrawal. Staff never approve: only an active approver does, in the portal. Every write
+ * goes through a database function that locks in one order and writes an AuditEvent; dd_app reads none of the
+ * package tables directly. Nothing here sends anything to a carrier. Customer notices carry a portal link only.
+ */
+
+export type PackageStateName =
+  | "awaiting_approval"
+  | "approved"
+  | "on_hold"
+  | "expired"
+  | "lapsed"
+  | "changes_requested"
+  | "declined"
+  | "withdrawn";
+
+export type StaffNotice = { id: string; portalUserId: string; email: string; state: "sent" | "failed"; error: string | null; at: string; resend: boolean };
+
+export type StaffPackage = {
+  id: string;
+  reference: string;
+  state: PackageStateName;
+  waitingForChecks: boolean;
+  expiresAt: string | null;
+  lapseReason: string | null;
+  preparedAt: string;
+  preparedBy: string;
+  recipientEmail: string;
+  recipientSource: string;
+  requestedAmount: string | null;
+  currency: string;
+  amountState: string;
+  deadline: { kind: string; lastDay: string | null; timeZone: string | null; cutoffAt: string | null; note: string | null };
+  legalName: string;
+  staffNote: string | null;
+  attachments: { id: string; role: string; filename: string; bytes: number }[];
+  approval: { email: string; at: string } | null;
+  changeRequest: { email: string; at: string; note: string } | null;
+  decline: { email: string; at: string; reason: string | null } | null;
+  withdrawal: { email: string | null; byStaff: boolean; at: string; reference: string | null } | null;
+  notices: StaffNotice[];
+  /** Active approvers with no notice recorded for a package still awaiting approval. The page offers Send notice. */
+  unnotified: { portalUserId: string; email: string }[];
+};
+
+export type StaffSelection = { id: string; draftVersionId: string; kind: string; contactId: string | null; email: string; reason: string; by: string; at: string };
+
+export type StaffPackages = { selection: StaffSelection | null; packages: StaffPackage[] };
+
+/**
+ * Telling the approvers threw after the package was prepared. Some notices may not be recorded, so there may be no
+ * failed notice to Send again; each active approver without one gets Send notice on the package (unnotified).
+ */
+export const NOTICES_STOPPED =
+  "Prepared, but telling the approvers stopped with an error. Use Send notice or Send again on the package for anyone not told yet.";
+
+export type PackageResult = { ok: true; id: string } | { ok: false; message: string };
+
+export type DeadlineInput = { kind: string; lastDay: string; timeZone: string; note: string };
+
+/** Copies one stored file into a package. The copy must not exist yet; returns its version id and SHA-256. */
+export type PackageObjects = {
+  copy(input: { sourceKey: string; sourceVersionId: string | null; destKey: string }): Promise<{ versionId: string | null; sha256: string | null; bytes: number | null }>;
+};
+
+type Source = {
+  role: string;
+  source_document_id: string | null;
+  authorization_id: string | null;
+  source_sha256: string;
+  source_key: string | null;
+  source_version_id: string | null;
+  bytes: number;
+  filename: string;
+};
+
+const CHANGED = "This changed since you opened it. Reload.";
+const DEADLINE_KINDS: ReadonlySet<string> = new Set(["printed_open", "conflicting_resolved", "no_deadline_found", "missed"]);
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+const ZONE = /^[A-Za-z_]+(\/[A-Za-z0-9_+-]+)+$/;
+
+/** The staff view of an invoice's packages, read at the database's clock. Writes nothing. */
+export async function readStaffPackages(sql: ReviewSql, customerId: string, invoiceId: string): Promise<StaffPackages> {
+  const result = await sql.query<{ v: unknown }>(`SELECT staff_dispute_packages($1::uuid, $2::uuid, clock_timestamp()) AS v`, [customerId, invoiceId]);
+  return parseStaffPackages(result.rows[0]?.v);
+}
+
+export function parseStaffPackages(value: unknown): StaffPackages {
+  const raw = field(value, "selection");
+  const selectionId = text(raw, "id");
+  return {
+    selection:
+      selectionId === null
+        ? null
+        : {
+            id: selectionId,
+            draftVersionId: text(raw, "draft_version_id") ?? "",
+            kind: text(raw, "kind") ?? "",
+            contactId: text(raw, "contact_id"),
+            email: text(raw, "email") ?? "",
+            reason: text(raw, "reason") ?? "",
+            by: text(raw, "by") ?? "",
+            at: text(raw, "at") ?? "",
+          },
+    packages: list(field(value, "packages")).flatMap((item) => {
+      const parsed = packageOf(item);
+      return parsed === null ? [] : [parsed];
+    }),
+  };
+}
+
+function packageOf(item: unknown): StaffPackage | null {
+  const id = text(item, "id");
+  const reference = text(item, "reference");
+  const state = field(item, "state");
+  const name = text(state, "state");
+  if (id === null || reference === null || name === null) return null;
+  const deadline = field(item, "deadline");
+  const amount = field(item, "requested_amount");
+  const approval = field(item, "approval");
+  const change = field(item, "change_request");
+  const decline = field(item, "decline");
+  const withdrawal = field(item, "withdrawal");
+  return {
+    id,
+    reference,
+    state: name as PackageStateName,
+    waitingForChecks: field(state, "waiting_for_checks") === true,
+    expiresAt: text(state, "expires_at"),
+    lapseReason: text(state, "lapse_reason"),
+    preparedAt: text(item, "prepared_at") ?? "",
+    preparedBy: text(item, "prepared_by") ?? "",
+    recipientEmail: text(item, "recipient_email") ?? "",
+    recipientSource: text(item, "recipient_source") ?? "",
+    requestedAmount: typeof amount === "number" || typeof amount === "string" ? String(amount) : null,
+    currency: text(item, "requested_currency") ?? "",
+    amountState: text(item, "amount_state") ?? "",
+    deadline: {
+      kind: text(deadline, "kind") ?? "",
+      lastDay: text(deadline, "last_day"),
+      timeZone: text(deadline, "time_zone"),
+      cutoffAt: text(deadline, "cutoff_at"),
+      note: text(item, "deadline_note"),
+    },
+    legalName: text(item, "legal_name") ?? "",
+    staffNote: text(item, "staff_note"),
+    attachments: list(field(item, "attachments")).flatMap((row) => {
+      const attachmentId = text(row, "id");
+      const bytes = field(row, "bytes");
+      return attachmentId === null || typeof bytes !== "number"
+        ? []
+        : [{ id: attachmentId, role: text(row, "role") ?? "", filename: text(row, "filename") ?? "", bytes }];
+    }),
+    approval: text(approval, "at") === null ? null : { email: text(approval, "email") ?? "", at: text(approval, "at") ?? "" },
+    changeRequest: text(change, "at") === null ? null : { email: text(change, "email") ?? "", at: text(change, "at") ?? "", note: text(change, "note") ?? "" },
+    decline: text(decline, "at") === null ? null : { email: text(decline, "email") ?? "", at: text(decline, "at") ?? "", reason: text(decline, "reason") },
+    withdrawal:
+      text(withdrawal, "at") === null
+        ? null
+        : { email: text(withdrawal, "email"), byStaff: field(withdrawal, "by_staff") === true, at: text(withdrawal, "at") ?? "", reference: text(item, "withdrawal_ref") },
+    notices: list(field(item, "notices")).flatMap((row) => {
+      const noticeId = text(row, "id");
+      const noticeState = text(row, "state");
+      if (noticeId === null || (noticeState !== "sent" && noticeState !== "failed")) return [];
+      return [{ id: noticeId, portalUserId: text(row, "portal_user_id") ?? "", email: text(row, "email") ?? "", state: noticeState, error: text(row, "error"), at: text(row, "at") ?? "", resend: field(row, "resend") === true }];
+    }),
+    unnotified: list(field(item, "unnotified")).flatMap((row) => {
+      const portalUserId = text(row, "portal_user_id");
+      const email = text(row, "email");
+      return portalUserId === null || email === null ? [] : [{ portalUserId, email }];
+    }),
+  };
+}
+
+/** The key of one frozen copy. prepare_dispute_package checks the prefix; the role and hash keep keys unique. */
+export function packageCopyKey(customerId: string, packageId: string, role: string, sha256: string): string {
+  return `disputes/packages/${customerId.toLowerCase()}/${packageId.toLowerCase()}/${role}-${sha256}.pdf`;
+}
+
+/** Plain checks before anything is copied, so a form mistake leaves no copy behind. Null when fine. */
+export function deadlineProblem(deadline: DeadlineInput): string | null {
+  if (!DEADLINE_KINDS.has(deadline.kind)) return "Choose what the deadline is.";
+  if (deadline.kind === "missed") return "The dispute window has passed. Late disputes are not sent.";
+  const note = oneLine(deadline.note);
+  if (deadline.kind !== "printed_open" && (note.length < 3 || note.length > 1000)) {
+    return "Say which sources you checked and what you followed, 3 to 1,000 characters.";
+  }
+  if (note.length > 1000) return "Keep the deadline note to 1,000 characters.";
+  if (deadline.kind === "printed_open" || deadline.kind === "conflicting_resolved") {
+    if (!ISO_DAY.test(deadline.lastDay)) return "Enter the last day to dispute as a date.";
+    const zone = deadline.timeZone.trim();
+    if (zone !== "" && !ZONE.test(zone)) return "Enter the time zone the carrier states, such as America/Los_Angeles, or leave it empty.";
+  }
+  return null;
+}
+
+/**
+ * Prepares a package from the current draft. The package id is made here, so the copies can live under it
+ * before the row exists. Each source file is copied with If-None-Match to disputes/packages/<customer>/<package>/
+ * and S3's SHA-256 of the copy must equal the source's. The database checks the copies against the draft again,
+ * under its locks. A refusal after copying leaves the copies unreferenced; nothing reads them.
+ */
+export async function prepareDisputePackage(
+  sql: ReviewSql,
+  input: {
+    customerId: string;
+    invoiceId: string;
+    versionId: string;
+    templateVersion: string;
+    relatedDocumentIds: string[];
+    deadline: DeadlineInput;
+    note: string;
+    staff: Reviewer;
+  },
+  objects: PackageObjects,
+  packageId: string = randomUUID(),
+): Promise<PackageResult> {
+  if (!isUuid(input.customerId) || !isUuid(input.invoiceId) || !isUuid(input.versionId) || !isUuid(packageId)) return { ok: false, message: CHANGED };
+  if (!input.relatedDocumentIds.every(isUuid)) return { ok: false, message: CHANGED };
+  const problem = deadlineProblem(input.deadline);
+  if (problem !== null) return { ok: false, message: problem };
+  const note = oneLine(input.note);
+  if (note !== "" && (note.length < 3 || note.length > 1000)) return { ok: false, message: "Keep the note to 3 to 1,000 characters." };
+
+  const sources = await sql.query<{ v: unknown }>(`SELECT staff_dispute_package_sources($1::uuid, $2::uuid, $3::uuid, $4::uuid[]) AS v`, [
+    input.customerId,
+    input.invoiceId,
+    input.versionId,
+    input.relatedDocumentIds,
+  ]);
+  const rows = list(sources.rows[0]?.v) as Source[];
+  if (!rows.some((row) => row.role === "authorization")) return { ok: false, message: "The customer's authorization is not on file for this draft." };
+  const attachments: Record<string, unknown>[] = [];
+  for (const row of rows) {
+    if (row.source_key === null || row.source_key === "") return { ok: false, message: "A file in this draft is not stored. Nothing was prepared." };
+    const destKey = packageCopyKey(input.customerId, packageId, row.role, row.source_sha256);
+    const copied = await objects.copy({ sourceKey: row.source_key, sourceVersionId: row.source_version_id, destKey });
+    if (copied.versionId === null || copied.versionId === "" || copied.versionId === "null") {
+      return { ok: false, message: "A copy was stored without a version. Nothing was prepared." };
+    }
+    if (copied.sha256 !== row.source_sha256 || (copied.bytes !== null && copied.bytes !== row.bytes)) {
+      return { ok: false, message: "A copied file does not match its source. Nothing was prepared." };
+    }
+    attachments.push({
+      role: row.role,
+      source_document_id: row.source_document_id,
+      authorization_id: row.authorization_id,
+      source_sha256: row.source_sha256,
+      copy_key: destKey,
+      copy_version_id: copied.versionId,
+      copy_sha256: copied.sha256,
+      filename: row.filename,
+      bytes: row.bytes,
+    });
+  }
+  return write(() =>
+    sql.query<{ id: string }>(
+      `SELECT (prepare_dispute_package($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6::uuid[], $7::jsonb, $8::jsonb, $9, $10, $11))->>'package_id' AS id`,
+      [
+        packageId,
+        input.customerId,
+        input.invoiceId,
+        input.versionId,
+        input.templateVersion,
+        input.relatedDocumentIds,
+        JSON.stringify({
+          kind: input.deadline.kind,
+          last_day: input.deadline.lastDay === "" ? null : input.deadline.lastDay,
+          time_zone: input.deadline.timeZone.trim() === "" ? null : input.deadline.timeZone.trim(),
+          note: oneLine(input.deadline.note) === "" ? null : oneLine(input.deadline.note),
+        }),
+        JSON.stringify(attachments),
+        note === "" ? null : note,
+        input.staff.sub,
+        input.staff.name,
+      ],
+    ),
+  );
+}
+
+/** Staff choose the recipient of a draft whose recipient reads "confirm". The database applies the rules. */
+export async function selectDisputeRecipient(
+  sql: ReviewSql,
+  input: {
+    customerId: string;
+    invoiceId: string;
+    versionId: string;
+    /** "invoice:<email>" for one of the invoice's own addresses, "contact:<id>" for a directory contact. */
+    choice: string;
+    reason: string;
+    replaces: string | null;
+    staff: Reviewer;
+  },
+): Promise<PackageResult> {
+  if (!isUuid(input.customerId) || !isUuid(input.invoiceId) || !isUuid(input.versionId)) return { ok: false, message: CHANGED };
+  if (input.replaces !== null && !isUuid(input.replaces)) return { ok: false, message: CHANGED };
+  const reason = oneLine(input.reason);
+  if (reason.length < 3 || reason.length > 500) return { ok: false, message: "Say why this recipient, 3 to 500 characters." };
+  let kind: "invoice_address" | "directory";
+  let contactId: string | null = null;
+  let email: string | null = null;
+  if (input.choice.startsWith("invoice:")) {
+    kind = "invoice_address";
+    email = input.choice.slice("invoice:".length);
+  } else if (input.choice.startsWith("contact:") && isUuid(input.choice.slice("contact:".length))) {
+    kind = "directory";
+    contactId = input.choice.slice("contact:".length);
+  } else {
+    return { ok: false, message: "Choose a recipient." };
+  }
+  return write(() =>
+    sql.query<{ id: string }>(`SELECT select_dispute_recipient($1::uuid, $2::uuid, $3::uuid, $4, $5::uuid, $6, $7, $8::uuid, $9, $10) AS id`, [
+      input.customerId,
+      input.invoiceId,
+      input.versionId,
+      kind,
+      contactId,
+      email,
+      reason,
+      input.replaces,
+      input.staff.sub,
+      input.staff.name,
+    ]),
+  );
+}
+
+/** Records the customer's instruction to withdraw an approval, with where it came from. Staff never approve. */
+export async function recordStaffWithdrawal(
+  sql: ReviewSql,
+  input: { customerId: string; packageId: string; instructionRef: string; staff: Reviewer },
+): Promise<PackageResult> {
+  if (!isUuid(input.customerId) || !isUuid(input.packageId)) return { ok: false, message: CHANGED };
+  const reference = oneLine(input.instructionRef);
+  if (reference.length < 3 || reference.length > 500) return { ok: false, message: "Say where the customer's instruction came from, 3 to 500 characters." };
+  return write(() =>
+    sql.query<{ id: string }>(`SELECT staff_record_dispute_withdrawal($1::uuid, $2::uuid, $3, $4, $5) AS id`, [
+      input.customerId,
+      input.packageId,
+      reference,
+      input.staff.sub,
+      input.staff.name,
+    ]),
+  );
+}
+
+export const NOTICES_NOT_SET_UP = "Customer emails are not set up.";
+
+/**
+ * Tells each active approver that a package is ready, or one approver again after a failure. One row per try,
+ * sent or failed; a failed notice can be sent again, a carrier email never can. Returns how many were sent.
+ * Nobody is told unless the package belongs to this customer and is still awaiting approval, and only active
+ * approvers are told (staff_dispute_notice_recipients checks both at the moment of reading).
+ */
+export async function sendApprovalNotices(
+  sql: ReviewSql,
+  input: { customerId: string; packageId: string; actor: string; mailer: DisputeMailer | null; origin: string | null; only?: string },
+): Promise<{ sent: number; failed: number }> {
+  const recipients = await sql.query<{ v: unknown }>(`SELECT staff_dispute_notice_recipients($1::uuid, $2::uuid, clock_timestamp()) AS v`, [input.customerId, input.packageId]);
+  const found = recipients.rows[0]?.v;
+  const sendBy = sendByText(text(found, "cutoff_at"));
+  const people = list(field(found, "approvers")).flatMap((item) => {
+    const id = text(item, "portal_user_id");
+    const email = text(item, "email");
+    return id === null || email === null || (input.only !== undefined && id !== input.only) ? [] : [{ id, email }];
+  });
+  let sent = 0;
+  let failed = 0;
+  for (const person of people) {
+    let messageId: string | null = null;
+    let error: string | null = null;
+    if (input.mailer === null || input.origin === null) {
+      error = NOTICES_NOT_SET_UP;
+    } else {
+      try {
+        messageId = await input.mailer(approvalRequestedNotice(input.origin, input.packageId, person.email, sendBy));
+      } catch (caught) {
+        error = sesError(caught);
+      }
+    }
+    await sql.query(`SELECT record_dispute_notice($1::uuid, $2::uuid, 'approval_requested', $3::uuid, $4, $5, $6, $7)`, [
+      input.customerId,
+      input.packageId,
+      person.id,
+      messageId === null ? "failed" : "sent",
+      messageId,
+      error,
+      input.actor,
+    ]);
+    if (messageId === null) failed += 1;
+    else sent += 1;
+  }
+  return { sent, failed };
+}
+
+/** A short reason without the address or message: the SES error name, or a fixed sentence. */
+function sesError(error: unknown): string {
+  const name = typeof error === "object" && error !== null ? (error as { name?: unknown }).name : undefined;
+  return typeof name === "string" && /^[A-Za-z]{1,80}$/.test(name) ? `SES refused: ${name}` : "SES refused the email.";
+}
+
+function oneLine(value: string): string {
+  return value.replace(/\s+/g, " ").trim();
+}
+
+async function write(run: () => Promise<{ rows: { id: string }[] }>): Promise<PackageResult> {
+  try {
+    const result = await run();
+    const id = result.rows[0]?.id;
+    if (id === undefined || id === null) return { ok: false, message: CHANGED };
+    return { ok: true, id };
+  } catch (error) {
+    const message = reviewMessage(error);
+    if (message !== null) return { ok: false, message };
+    throw error;
+  }
+}
+
+function field(value: unknown, key: string): unknown {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  return (value as Record<string, unknown>)[key];
+}
+
+function text(value: unknown, key: string): string | null {
+  const found = field(value, key);
+  return typeof found === "string" && found !== "" ? found : null;
+}
+
+function list(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}

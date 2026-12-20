@@ -55,6 +55,7 @@ beforeAll(async () => {
         "-var=portal_host=portal.example.com",
         "-var=portal_email_from=codes@example.com",
         "-var=sample_audit_from=audits@example.com",
+        "-var=dispute_from=disputes@example.org",
       ],
       env,
     );
@@ -187,13 +188,18 @@ describe("terraform plan", () => {
       "s3:GetObject",
       "s3:GetObject",
       "s3:GetObject",
+      "s3:GetObject",
+      "s3:GetObjectVersion",
       "s3:GetObjectVersion",
       "s3:GetObjectVersion",
       "s3:PutObject",
       "s3:PutObject",
+      "s3:PutObject",
+      "ses:SendEmail",
     ]);
     expect(actions(web, "s3:GetObject").sort()).toEqual([
       "arn:aws:s3:::dd-recovery-plan-test/authorizations/*",
+      "arn:aws:s3:::dd-recovery-plan-test/disputes/packages/*",
       "arn:aws:s3:::dd-recovery-plan-test/disputes/representation/*",
       "arn:aws:s3:::dd-recovery-plan-test/documents/*",
       "arn:aws:s3:::dd-recovery-plan-test/evidence/*",
@@ -203,19 +209,22 @@ describe("terraform plan", () => {
     ]);
     expect(actions(web, "s3:PutObject").sort()).toEqual([
       "arn:aws:s3:::dd-recovery-plan-test/authorizations/*",
+      "arn:aws:s3:::dd-recovery-plan-test/disputes/packages/*",
       "arn:aws:s3:::dd-recovery-plan-test/disputes/representation/*",
       "arn:aws:s3:::dd-recovery-plan-test/documents/*",
       "arn:aws:s3:::dd-recovery-plan-test/evidence/*",
       "arn:aws:s3:::dd-recovery-plan-test/incoming/*",
     ]);
-    // D3a-1: authorization and representation files are read back by the version id their rows pin.
+    // D3a-1 and D3a-2: authorization, representation and package copies are read back by the version id their rows pin.
     expect(actions(web, "s3:GetObjectVersion").sort()).toEqual([
       "arn:aws:s3:::dd-recovery-plan-test/authorizations/*",
+      "arn:aws:s3:::dd-recovery-plan-test/disputes/packages/*",
       "arn:aws:s3:::dd-recovery-plan-test/disputes/representation/*",
       "arn:aws:s3:::dd-recovery-plan-test/samples/kept/*",
     ]);
-    // Nothing under disputes/ but the representation prefix.
-    expect(web.flatMap((statement) => statement.resources).filter((arn) => arn.includes("/disputes/"))).toEqual([
+    // Nothing under disputes/ but the representation and package prefixes.
+    expect(web.flatMap((statement) => statement.resources).filter((arn) => arn.includes("/disputes/")).sort()).toEqual([
+      "arn:aws:s3:::dd-recovery-plan-test/disputes/packages/*",
       "arn:aws:s3:::dd-recovery-plan-test/disputes/representation/*",
     ]);
     const policy = String(resource("aws_s3_bucket_policy", "documents").policy);
@@ -264,6 +273,8 @@ describe("terraform plan", () => {
       "s3:GetObject",
       "s3:GetObject",
       "s3:GetObject",
+      "s3:GetObject",
+      "s3:GetObjectVersion",
       "s3:GetObjectVersion",
       "s3:ListBucket",
       "s3:PutObject",
@@ -272,6 +283,7 @@ describe("terraform plan", () => {
       "ses:SendEmail",
     ]);
     expect(actions(portal, "s3:GetObject").sort()).toEqual([
+      "arn:aws:s3:::dd-recovery-plan-test/disputes/packages/*",
       "arn:aws:s3:::dd-recovery-plan-test/reports/*",
       "arn:aws:s3:::dd-recovery-plan-test/samples/incoming/*",
       "arn:aws:s3:::dd-recovery-plan-test/samples/reports/*",
@@ -287,7 +299,7 @@ describe("terraform plan", () => {
 
   it("lets dd-portal put sample audit files, read only the incoming ones by version, and nothing else under samples/", () => {
     const portal = statements(String(resource("aws_iam_user_policy", "dd_portal").policy));
-    expect(actions(portal, "s3:GetObjectVersion")).toEqual(["arn:aws:s3:::dd-recovery-plan-test/samples/incoming/*"]);
+    expect(actions(portal, "s3:GetObjectVersion").filter((arn) => arn.includes("/samples/"))).toEqual(["arn:aws:s3:::dd-recovery-plan-test/samples/incoming/*"]);
     // No read of the kept copies, no delete, and no bare samples/* grant.
     const all = portal.flatMap((statement) => statement.resources);
     expect(all).not.toContain("arn:aws:s3:::dd-recovery-plan-test/samples/*");
@@ -315,6 +327,29 @@ describe("terraform plan", () => {
     const incoming = raw.Statement.find((statement) => statement.Sid === "PutIncomingSamples");
     expect([incoming?.Resource].flat()).toEqual(["arn:aws:s3:::dd-recovery-plan-test/samples/incoming/*"]);
     expect(incoming?.Condition).toBeUndefined();
+  });
+
+  it("lets dd-portal read dispute package copies only, by version, and nothing else under disputes/ or authorizations/", () => {
+    const portal = statements(String(resource("aws_iam_user_policy", "dd_portal").policy));
+    const disputes = portal.filter((statement) => statement.resources.some((arn) => arn.includes("/disputes/")));
+    expect(disputes).toHaveLength(1);
+    expect(disputes[0]?.actions.sort()).toEqual(["s3:GetObject", "s3:GetObjectVersion"]);
+    expect(disputes[0]?.resources).toEqual(["arn:aws:s3:::dd-recovery-plan-test/disputes/packages/*"]);
+    const all = portal.flatMap((statement) => statement.resources);
+    expect(all.filter((arn) => arn.includes("/authorizations/") || arn.includes("/documents/"))).toEqual([]);
+    expect(actions(portal, "s3:PutObject").filter((arn) => arn.includes("/disputes/"))).toEqual([]);
+  });
+
+  it("lets dd-web send email only as the one dispute sender, through its domain or email address identity", () => {
+    const raw = JSON.parse(String(resource("aws_iam_user_policy", "dd_web").policy)) as { Statement: RawStatement[] };
+    const ses = raw.Statement.filter((statement) => [statement.Action].flat().some((action) => action.startsWith("ses:")));
+    expect(ses).toHaveLength(1);
+    expect([ses[0]?.Action].flat()).toEqual(["ses:SendEmail"]);
+    expect([ses[0]?.Resource].flat().sort()).toEqual([
+      `arn:aws:ses:us-east-2:${portalAccountId}:identity/disputes@example.org`,
+      `arn:aws:ses:us-east-2:${portalAccountId}:identity/example.org`,
+    ]);
+    expect(ses[0]?.Condition).toEqual({ StringEquals: { "ses:FromAddress": "disputes@example.org" } });
   });
 
   it("lets dd-portal send email only as the one sample audit sender, through its domain or email address identity", () => {

@@ -6,8 +6,15 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { DraftPreview, PreviewVersion } from "../../../dispute-draft-preview";
 import type { DraftState } from "../../../dispute-drafts";
+import type { StaffPackage } from "../../../dispute-packages";
 
 vi.mock("./dispute-drafts-actions", () => ({ generateDraftsNow: async () => undefined }));
+vi.mock("./dispute-package-actions", () => ({
+  preparePackageAction: async () => ({ message: "" }),
+  selectRecipientAction: async () => ({ message: "" }),
+  recordWithdrawalAction: async () => ({ message: "" }),
+  resendNoticeAction: async () => ({ message: "" }),
+}));
 
 const { DisputeDraftPreviewView, amountText, evidenceLines, evidenceText, previewStatus } = await import("./dispute-draft-preview-view");
 
@@ -60,8 +67,8 @@ function version(over: Partial<PreviewVersion> = {}): PreviewVersion {
       { findingStatusId: "s-5", position: 1, kind: "related_invoice", invoiceNumber: "EXL-A", page: 1, elementKey: null, section: null, sectionPage: null },
     ],
     attachments: [
-      { role: "invoice", suggested: true, reason: "disputed_invoice", invoiceNumber: "EXL-1", findings: [1, 2] },
-      { role: "related_invoice", suggested: false, reason: "may_disclose_other_charges", invoiceNumber: "EXL-A", findings: [2] },
+      { documentId: "d-1", role: "invoice", suggested: true, reason: "disputed_invoice", invoiceNumber: "EXL-1", findings: [1, 2] },
+      { documentId: "d-a", role: "related_invoice", suggested: false, reason: "may_disclose_other_charges", invoiceNumber: "EXL-A", findings: [2] },
     ],
     ...over,
   };
@@ -80,6 +87,7 @@ function preview(over: Partial<DraftPreview> = {}): DraftPreview {
     ],
     events: [],
     excluded: [],
+    packages: { selection: null, packages: [] },
     ...over,
   };
 }
@@ -381,5 +389,53 @@ describe("Dispute email preview", () => {
     const here = path.dirname(fileURLToPath(import.meta.url));
     const page = readFileSync(path.join(here, "[customerId]/findings/[findingId]/page.tsx"), "utf8");
     expect(page).toContain("<a href={`/customers/${customerId}/dispute-drafts/${finding.invoiceId}`}>Dispute email</a>");
+  });
+});
+
+describe("Dispute packages on the preview", () => {
+  function pkg(over: Partial<StaffPackage> = {}): StaffPackage {
+    return {
+      id: "11111111-1111-4111-8111-111111111111", reference: "TM-5TYWF9NPR9", state: "awaiting_approval", waitingForChecks: false,
+      expiresAt: "2027-01-07T05:00:00Z", lapseReason: null, preparedAt: "2026-12-18T21:00:00Z", preparedBy: "Ada",
+      recipientEmail: "disputes@sample-line.example", recipientSource: "directory", requestedAmount: "100.00", currency: "USD", amountState: "established",
+      deadline: { kind: "printed_open", lastDay: "2027-01-07", timeZone: null, cutoffAt: "2027-01-07T05:00:00Z", note: null },
+      legalName: "Harbor Home Goods LLC", staffNote: null, attachments: [], approval: null, changeRequest: null, decline: null, withdrawal: null, notices: [], unnotified: [],
+      ...over,
+    };
+  }
+  const notice = (id: string, resend: boolean) => ({ id, portalUserId: `user-${id}`, email: `${id}@harbor.test`, state: "failed" as const, error: "SES refused: Throttling", at: "2026-12-18T21:01:00Z", resend });
+
+  it("shows the deadline as the actual send-by time in plain dates, never ISO", () => {
+    const text = textOf(render(preview({ packages: { selection: null, packages: [pkg()] } })));
+    expect(text).toContain("Deadline Must be sent by Jan 6, 2027, 11:59 PM ET. Printed on the invoice. Last day to dispute: Jan 7, 2027. No carrier time zone was entered, so the cutoff is the start of that day in New York.");
+    expect(text).not.toMatch(/2027-01-0\d/);
+    const zoned = textOf(render(preview({ packages: { selection: null, packages: [pkg({ deadline: { kind: "conflicting_resolved", lastDay: "2027-01-07", timeZone: "America/Los_Angeles", cutoffAt: "2027-01-08T08:00:00Z", note: "Invoice says 30 days; tariff says 45." } })] } })));
+    expect(zoned).toContain("Must be sent by Jan 8, 2027, 2:59 AM ET. Sources disagree, resolved by staff. Last day to dispute: Jan 7, 2027, until the end of that day in America/Los_Angeles.");
+    const none = textOf(render(preview({ packages: { selection: null, packages: [pkg({ deadline: { kind: "no_deadline_found", lastDay: null, timeZone: null, cutoffAt: null, note: "Nothing printed." } })] } })));
+    expect(none).toContain("Deadline No deadline found.");
+  });
+
+  it("offers Send again only for a notice the reader marks as outstanding on an eligible package", () => {
+    const html = render(preview({ packages: { selection: null, packages: [pkg({ notices: [notice("a", true), notice("b", false)] })] } }));
+    expect(html.match(/Send again/g)).toHaveLength(1);
+    expect(html).toContain('value="user-a"');
+    expect(html).not.toContain('value="user-b"');
+    const closed = render(preview({ packages: { selection: null, packages: [pkg({ state: "declined", notices: [notice("a", false)] })] } }));
+    expect(closed).not.toContain("Send again");
+  });
+
+  it("offers Send notice to an approver with no notice recorded, so staff can recover when notifying stopped with an error", () => {
+    const html = render(preview({ packages: { selection: null, packages: [pkg({ unnotified: [{ portalUserId: "user-c", email: "c@harbor.test" }] })] } }));
+    const text = textOf(html);
+    expect(text).toContain("Approval notice to c@harbor.test: not sent yet");
+    expect(text).toContain("Send notice to c@harbor.test");
+    expect(html).toContain('value="user-c"');
+    expect(html).not.toContain("Send again");
+  });
+
+  it("tells staff about Send notice, not only Send again, when notifying stopped with an error", async () => {
+    const { NOTICES_STOPPED } = await import("../../../dispute-packages");
+    expect(NOTICES_STOPPED).toContain("Send notice");
+    expect(NOTICES_STOPPED).toMatch(/^Prepared, but/);
   });
 });
