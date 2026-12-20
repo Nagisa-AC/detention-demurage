@@ -630,10 +630,14 @@ function r3Card(
   const cites = mark(finding?.citations ?? []);
   const formula = termsUnrecorded || parsed === null ? null : rateFormula(bands, parsed.chargeable, parsed.expected);
   const chargeableStart = parsed === null ? null : addDays(parsed.lastFree, 1);
+  // No chargeable day: say so, and never print a range that ends before it starts.
+  const noneChargeable = parsed !== null && chargeableStart !== null && (parsed.chargeable === 0 || chargeableStart > parsed.chargedTo);
   const body = termsUnrecorded
     ? `The terms used aren't recorded.${cites}`
     : parsed === null || chargedFrom === null || chargeableStart === null
     ? `The invoice bills days inside free time.${cites} ${finding?.explain ?? ""}`
+    : noneChargeable
+    ? `The invoice states free time ending ${longDate(parsed.lastFree)}, yet charges begin ${longDate(chargedFrom)}. ${NO_CHARGEABLE_DAY}${cites}`
     : `The invoice states free time ending ${longDate(parsed.lastFree)}, yet charges begin ${longDate(chargedFrom)}. Only ${longDate(chargeableStart)} to ${monthDay(parsed.chargedTo)} are chargeable${formula === null ? `, expected ${formatAmount(parsed.expected)}` : `, at ${formula.phrase}`}.${cites}`;
   const detail = parsed === null || chargedFrom === null
     ? "Charges during free time"
@@ -651,7 +655,9 @@ function r3Card(
           tag: false,
         },
         {
-          label: `Correct ${shortRange(chargeableStart, parsed.chargedTo)}${formula === null ? "" : ` · ${formula.compact}`}`,
+          label: noneChargeable
+            ? `Correct · ${NO_CHARGEABLE_LABEL}`
+            : `Correct ${shortRange(chargeableStart, parsed.chargedTo)}${formula === null ? "" : ` · ${formula.compact}`}`,
           value: formatAmount(parsed.expected),
           tag: false,
         },
@@ -672,6 +678,16 @@ function r3Card(
   };
 }
 
+/** R3 with every charged day inside free time. No range is printed: there is no chargeable day to start one. */
+const NO_CHARGEABLE_DAY = "None of the charged days is chargeable.";
+const NO_CHARGEABLE_LABEL = "no chargeable days";
+
+/** One day as a date, two or more as a range. Never a range that ends before it starts. */
+function dayOrRange(from: string, to: string): string {
+  if (to <= from) return longDate(from);
+  return `${longDate(from)} to ${longDate(to)}`;
+}
+
 /**
  * R3 priced from the free time printed on the invoice. Says so, and says whether the invoice's printed
  * rate tiers or only its billed rates were used. Null when the explanation is not in the engine's form.
@@ -686,14 +702,22 @@ function printedR3Card(
   if (parsed === null || chargedFrom === null) return null;
   const cites = mark(finding.citations);
   const chargeableStart = addDays(parsed.lastFree, 1);
+  // The chargeable days form one range after printed free time only when there is at least one and none was
+  // charged before the printed start. Otherwise no range is printed, so none can end before it starts.
+  const range = parsed.chargeable > 0 && chargeableStart <= parsed.chargedTo && parsed.before === null;
   const contract = parsed.uncovered ? "The contract terms on file do not cover these dates." : "No contract terms were on file.";
-  const method = parsed.method === "tiers"
+  const method = parsed.chargeable === 0
+    ? NO_CHARGEABLE_DAY
+    : range && parsed.method === "tiers"
     ? `Only ${longDate(chargeableStart)} to ${monthDay(parsed.chargedTo)} are chargeable, at the rate tiers printed on the invoice, expected ${formatAmount(parsed.expected)}.`
     : `Only the days charged inside that free time are removed, at the rates billed for them, leaving ${formatAmount(parsed.expected)}.`;
+  const before = parsed.before === null
+    ? ""
+    : ` The invoice charges ${dayOrRange(parsed.before.from, parsed.before.to)}, before its printed free time starts on ${longDate(parsed.before.start)}. That is flagged for review, and no amount is based on it.`;
   const early = parsed.early === null
     ? ""
     : ` The printed free time starts ${longDate(parsed.early.start)}, before the container was available on ${longDate(parsed.early.availability)}. That is flagged for review, and no amount is based on it.`;
-  const body = `Based on the free time printed on the invoice, free time ends ${longDate(parsed.lastFree)}, yet charges begin ${longDate(chargedFrom)}. ${contract} ${method}${early}${cites}`;
+  const body = `Based on the free time printed on the invoice, free time ends ${longDate(parsed.lastFree)}, yet charges begin ${longDate(chargedFrom)}. ${contract} ${method}${before}${early}${cites}`;
   const billedDays = billedDayCount(finding.actual);
   return {
     title: "Charges during free time",
@@ -708,7 +732,9 @@ function printedR3Card(
         tag: false,
       },
       {
-        label: `Correct ${shortRange(chargeableStart, parsed.chargedTo)} · ${parsed.method === "tiers" ? "printed rate tiers" : "billed rates"}`,
+        label: parsed.chargeable === 0
+          ? `Correct · ${NO_CHARGEABLE_LABEL}`
+          : `Correct${range ? ` ${shortRange(chargeableStart, parsed.chargedTo)}` : ""} · ${parsed.method === "tiers" ? "printed rate tiers" : "billed rates"}`,
         value: formatAmount(parsed.expected),
         tag: false,
       },
@@ -916,21 +942,27 @@ function parsePrintedR3(explain: string): {
   lastFree: string;
   uncovered: boolean;
   chargedTo: string;
+  chargeable: number;
   expected: string;
   billed: string;
   method: "tiers" | "billed";
+  before: { from: string; to: string; start: string } | null;
   early: { start: string; availability: string } | null;
 } | null {
-  const match = /^Based on the free time printed on the invoice, last free day (\d{4}-\d{2}-\d{2})\. (No contract terms are on file|The contract terms on file do not cover these dates)\. Charged through (\d{4}-\d{2}-\d{2}) is \d+ chargeable days?, expected ([\d.]+) [A-Z]{3} (at the rate tiers printed on the invoice|removing only the days charged inside the printed free time, at the rates billed for them)\. Billed ([\d.]+) [A-Z]{3}\.(?: The printed free time starts (\d{4}-\d{2}-\d{2}), before the container was available on (\d{4}-\d{2}-\d{2})\. That is flagged for review and no amount is based on it\.)?$/.exec(explain);
-  if (match?.[1] === undefined || match[3] === undefined || match[4] === undefined || match[5] === undefined || match[6] === undefined) return null;
+  const match = /^Based on the free time printed on the invoice, last free day (\d{4}-\d{2}-\d{2})\. (No contract terms are on file|The contract terms on file do not cover these dates)\. Charged through (\d{4}-\d{2}-\d{2}) is (\d+) chargeable days?, expected ([\d.]+) [A-Z]{3} (at the rate tiers printed on the invoice|removing only the days charged inside the printed free time, at the rates billed for them)\. Billed ([\d.]+) [A-Z]{3}\.(?: The invoice charges (\d{4}-\d{2}-\d{2}) to (\d{4}-\d{2}-\d{2}), before its printed free time starts on (\d{4}-\d{2}-\d{2})\. That is flagged for review and no amount is based on it\.)?(?: The printed free time starts (\d{4}-\d{2}-\d{2}), before the container was available on (\d{4}-\d{2}-\d{2})\. That is flagged for review and no amount is based on it\.)?$/.exec(explain);
+  if (match?.[1] === undefined || match[3] === undefined || match[4] === undefined || match[5] === undefined || match[6] === undefined || match[7] === undefined) {
+    return null;
+  }
   return {
     lastFree: match[1],
     uncovered: match[2] !== "No contract terms are on file",
     chargedTo: match[3],
-    expected: match[4],
-    billed: match[6],
-    method: match[5].startsWith("at the rate tiers") ? "tiers" : "billed",
-    early: match[7] !== undefined && match[8] !== undefined ? { start: match[7], availability: match[8] } : null,
+    chargeable: Number(match[4]),
+    expected: match[5],
+    billed: match[7],
+    method: match[6].startsWith("at the rate tiers") ? "tiers" : "billed",
+    before: match[8] !== undefined && match[9] !== undefined && match[10] !== undefined ? { from: match[8], to: match[9], start: match[10] } : null,
+    early: match[11] !== undefined && match[12] !== undefined ? { start: match[11], availability: match[12] } : null,
   };
 }
 

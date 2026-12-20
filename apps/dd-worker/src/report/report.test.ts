@@ -372,6 +372,73 @@ describe("sample report fixes", () => {
     expect(copy.calc.map((item) => item.label)).toContain("Correct Feb 15–20 · billed rates");
   });
 
+  it("says when days were charged before the printed free time starts, and prints no range for them", () => {
+    const lines = [
+      { id: "ln_1", container: "SLLU0000048", chargedFrom: "2026-02-13", chargedTo: "2026-02-16", days: 4, rate: "150.00", amount: "600.00" },
+      { id: "ln_2", container: "SLLU0000048", chargedFrom: "2026-02-17", chargedTo: "2026-02-20", days: 4, rate: "250.00", amount: "1000.00" },
+    ];
+    const copy = cardCopy([{
+      rule: "R3",
+      citations: [],
+      lineIds: ["ln_1", "ln_2"],
+      expected: "7 chargeable days, 1450.00 USD (after the last free day printed, 2026-02-14)",
+      actual: "billed 8 days, 1600.00 USD",
+      amount: "150.00",
+      explain:
+        "Based on the free time printed on the invoice, last free day 2026-02-14. No contract terms are on file. Charged through 2026-02-20 is 7 chargeable days, expected 1450.00 USD removing only the days charged inside the printed free time, at the rates billed for them. Billed 1600.00 USD. The invoice charges 2026-02-13 to 2026-02-13, before its printed free time starts on 2026-02-14. That is flagged for review and no amount is based on it.",
+      evidence: [],
+      freeTimeBasis: "printed",
+    }], lines, [], () => "");
+    expect(copy.body).toContain(
+      "The invoice charges February 13, 2026, before its printed free time starts on February 14, 2026. That is flagged for review, and no amount is based on it.",
+    );
+    // The kept days are not one range after printed free time, so the table names no range.
+    expect(copy.calc.map((item) => item.label)).toContain("Correct · billed rates");
+  });
+
+  it("says no day is chargeable, and never prints a reversed range, when every charged day is inside free time", () => {
+    const lines = [
+      { id: "ln_1", container: "SLLU0000048", chargedFrom: "2026-02-13", chargedTo: "2026-02-14", days: 2, rate: "150.00", amount: "300.00" },
+    ];
+    const reversed = /Feb 15[–-]14|February 15, 2026 to Feb(?:ruary)? 14/;
+    const printed = cardCopy([{
+      rule: "R3",
+      citations: [],
+      lineIds: ["ln_1"],
+      expected: "0 chargeable days, 0.00 USD (after the last free day printed, 2026-02-14)",
+      actual: "billed 2 days, 300.00 USD",
+      amount: "300.00",
+      explain:
+        "Based on the free time printed on the invoice, last free day 2026-02-14. No contract terms are on file. Charged through 2026-02-14 is 0 chargeable days, expected 0.00 USD at the rate tiers printed on the invoice. Billed 300.00 USD.",
+      evidence: [],
+      freeTimeBasis: "printed",
+    }], lines, [], () => "");
+    expect(printed.body).toBe(
+      "Based on the free time printed on the invoice, free time ends February 14, 2026, yet charges begin February 13, 2026. No contract terms were on file. None of the charged days is chargeable.",
+    );
+    expect(printed.calc.map((item) => [item.label, item.value])).toEqual([
+      ["Billed Feb 13–14 · 2 days", "300.00"],
+      ["Correct · no chargeable days", "0.00"],
+      ["Overcharge", "300.00"],
+    ]);
+    // The contract wording too.
+    const contract = cardCopy([{
+      rule: "R3",
+      citations: [],
+      lineIds: ["ln_1"],
+      expected: "0 chargeable days, 0.00 USD (counting 2026-02-10 as day 1)",
+      actual: "billed 2 days, 300.00 USD",
+      amount: "300.00",
+      explain: "Availability 2026-02-10, 5 free days, last free day 2026-02-14. Charged through 2026-02-14 is 0 chargeable days, expected 0.00 USD. Billed 300.00 USD.",
+      evidence: [],
+    }], lines, [{ fromDay: 1, toDay: 4, perDay: "150.00" }, { fromDay: 5, perDay: "250.00" }], () => "");
+    expect(contract.body).toBe("The invoice states free time ending February 14, 2026, yet charges begin February 13, 2026. None of the charged days is chargeable.");
+    expect(contract.calc.map((item) => item.label)).toContain("Correct · no chargeable days");
+    for (const copy of [printed, contract]) {
+      expect(`${copy.body} ${copy.calc.map((item) => item.label).join(" ")}`).not.toMatch(reversed);
+    }
+  });
+
   it("reads a stored run's outcomes and refuses a run saved before outcomes were stored", () => {
     const invoices = [{ id: "inv-1", number: "SYN-1001" }, { id: "inv-2", number: "SYN-1002" }];
     const base = {

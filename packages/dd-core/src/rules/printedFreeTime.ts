@@ -18,6 +18,7 @@ export const PRINTED_MISSING = {
   lines: "a charge line's days and rate do not match its amount",
   rates: "the rates printed do not match the rates billed",
   early: "the free time printed starts before the container was available",
+  before: "the invoice charges days before its printed free time starts",
 } as const;
 
 export type PrintedMissing = (typeof PRINTED_MISSING)[keyof typeof PRINTED_MISSING];
@@ -96,7 +97,11 @@ export function printedFreeTime(input: PrintedInput): PrintedResult {
 
   // Free time printed as starting before availability is flagged. No amount rests on re-counting it.
   const early = printed.start !== undefined && printed.start < input.availability;
-  const tiers = early ? null : printed.tiers;
+  // Days charged before a printed start are not inside printed free time: flagged, never counted as free.
+  // The window is only the printed start to the printed end, so only that overlap is counted.
+  const start = printed.start;
+  const before = start !== undefined && first.charged_from < start ? { from: first.charged_from, to: minDate(addDays(start, -1), last.charged_to) } : null;
+  const tiers = early || before !== null ? null : printed.tiers;
   if (tiers !== null && rated.some(({ rate }) => !tiers.some((tier) => new Decimal(tier.per_day).equals(rate)))) {
     return stop(PRINTED_MISSING.rates);
   }
@@ -110,7 +115,8 @@ export function printedFreeTime(input: PrintedInput): PrintedResult {
     billed = billed.plus(line.amount);
     let cursor = line.charged_from;
     while (cursor <= line.charged_to) {
-      if (cursor > printed.end) {
+      const insideWindow = cursor <= printed.end && (start === undefined || cursor >= start);
+      if (!insideWindow) {
         chargeable += 1;
         if (tiers === null) {
           expected = expected.plus(rate);
@@ -128,8 +134,11 @@ export function printedFreeTime(input: PrintedInput): PrintedResult {
     }
   }
 
-  const flag = early ? { flag: PRINTED_MISSING.early } : {};
-  if (early && inside === 0) return stop(PRINTED_MISSING.early);
+  const flagged = before !== null ? PRINTED_MISSING.before : early ? PRINTED_MISSING.early : undefined;
+  const flag = flagged === undefined ? {} : { flag: flagged };
+  // No billed day inside printed free time: nothing here is a free-time charge. A difference from the printed
+  // rate tiers alone is not reported as one, and a flagged mismatch is reported for review with no amount.
+  if (inside === 0) return flagged === undefined ? { outcome: "none", method } : stop(flagged);
   if (!billed.greaterThan(expected)) return { outcome: "none", method, ...flag };
 
   const expectedText = expected.toFixed(2);
@@ -166,6 +175,7 @@ export function printedFreeTime(input: PrintedInput): PrintedResult {
           currency,
           method,
           early: early && printed.start !== undefined ? { start: printed.start, availability: input.availability } : null,
+          before: before === null || start === undefined ? null : { ...before, start },
         }),
         convention: input.convention,
       }),
@@ -195,11 +205,15 @@ function printedExplain(facts: {
   currency: string;
   method: PrintedMethod;
   early: { start: string; availability: string } | null;
+  before: { from: string; to: string; start: string } | null;
 }): string {
   const early = facts.early === null
     ? ""
     : ` The printed free time starts ${facts.early.start}, before the container was available on ${facts.early.availability}. That is flagged for review and no amount is based on it.`;
-  return `${PRINTED_BASIS_OPENING}, last free day ${facts.end}. ${CONTRACT_NOTE[facts.contractMissing]}. Charged through ${facts.lastTo} is ${count(facts.chargeable, "chargeable day", "chargeable days")}, expected ${facts.expected} ${facts.currency} ${METHOD_PHRASE[facts.method]}. Billed ${facts.billed} ${facts.currency}.${early}`;
+  const before = facts.before === null
+    ? ""
+    : ` The invoice charges ${facts.before.from} to ${facts.before.to}, before its printed free time starts on ${facts.before.start}. That is flagged for review and no amount is based on it.`;
+  return `${PRINTED_BASIS_OPENING}, last free day ${facts.end}. ${CONTRACT_NOTE[facts.contractMissing]}. Charged through ${facts.lastTo} is ${count(facts.chargeable, "chargeable day", "chargeable days")}, expected ${facts.expected} ${facts.currency} ${METHOD_PHRASE[facts.method]}. Billed ${facts.billed} ${facts.currency}.${before}${early}`;
 }
 
 type Printed = {
@@ -379,6 +393,10 @@ function evidence(input: PrintedInput, printed: Printed, method: PrintedMethod, 
     if (method === "billed" && line.rate_page !== undefined) pages.push({ page: line.rate_page, field: "rate" });
   }
   return pages;
+}
+
+function minDate(left: string, right: string): string {
+  return left < right ? left : right;
 }
 
 function count(value: number, singular: string, plural: string): string {

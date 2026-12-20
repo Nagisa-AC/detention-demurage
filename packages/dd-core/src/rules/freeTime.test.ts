@@ -409,6 +409,69 @@ describe("freeTime from the free time printed on the invoice", () => {
     });
   });
 
+  it("does not count days charged before a printed start as inside printed free time: flagged, only the overlap counts", () => {
+    // Printed free time is Feb 14 only. Feb 13 is charged before it starts: flagged, not counted. Feb 14 is the
+    // only day inside printed free time, at its billed 150.00. The printed tiers are not re-applied here.
+    const late = withElements(overbill(), { free_time_start: present("2026-02-14"), free_time_days: present("1 day") });
+    const result = judge(late, none, party, "day1");
+    expect(result).toMatchObject({
+      outcome: "finding",
+      basis: "printed",
+      method: "billed",
+      flag: PRINTED_MISSING.before,
+      findings: [{ disputable_amount: "150.00", expected: "7 chargeable days, 1450.00 USD (after the last free day printed, 2026-02-14)" }],
+    });
+    if (result.outcome !== "finding") return;
+    expect(result.findings[0]?.explain).toContain(
+      "The invoice charges 2026-02-13 to 2026-02-13, before its printed free time starts on 2026-02-14. That is flagged for review and no amount is based on it.",
+    );
+
+    // Every charged day before the printed start: nothing overlaps, so no amount, and the mismatch is reported.
+    const first = overbill().lines[0];
+    if (first === undefined) throw new Error("overbill has a line");
+    const allBefore = withElements(
+      { ...late, lines: [{ ...first, charged_from: "2026-02-12", charged_to: "2026-02-13", days: "2", amount: "300.00" }] },
+      { charged_dates: present("2026-02-12 through 2026-02-13") },
+    );
+    expect(judge(allBefore, none, party, "day1")).toEqual({
+      outcome: "needs_info",
+      missing: CONTRACT_MISSING.noContract,
+      printed: PRINTED_MISSING.before,
+    });
+  });
+
+  it("reports no free-time finding without a billed day inside printed free time, whatever the printed tiers say", () => {
+    // Charges start the day after printed free time, but the carrier moved to 250.00 on day 5 while the printed
+    // tiers keep 150.00 through day 6. That is a rate-tier difference, not a free-time charge.
+    const after = withElements(withCharges(overbill(), "2026-02-15"), {
+      rates: present("150.00 USD per day for the first 6 charged days, then 250.00 USD per day"),
+    });
+    expect(judge(after, none, party, "day1")).toEqual({
+      outcome: "none",
+      convention_sensitive: false,
+      basis: "printed",
+      contractVersionId: null,
+      method: "tiers",
+    });
+  });
+
+  it("handles zero chargeable days: every charged day inside printed free time is disputed", () => {
+    const first = overbill().lines[0];
+    if (first === undefined) throw new Error("overbill has a line");
+    const inside = withElements(
+      { ...overbill(), lines: [{ ...first, charged_from: "2026-02-13", charged_to: "2026-02-14", days: "2", amount: "300.00" }] },
+      { charged_dates: present("2026-02-13 through 2026-02-14") },
+    );
+    const result = judge(inside, none, party, "day1");
+    expect(result).toMatchObject({
+      outcome: "finding",
+      method: "tiers",
+      findings: [{ disputable_amount: "300.00", expected: "0 chargeable days, 0.00 USD (after the last free day printed, 2026-02-14)" }],
+    });
+    if (result.outcome !== "finding") return;
+    expect(result.findings[0]?.explain).toContain("Charged through 2026-02-14 is 0 chargeable days, expected 0.00 USD");
+  });
+
   it("accepts a printed window that counts its start as day 0", () => {
     const day0Window = withElements(overbill(), { free_time_end: present("2026-02-15") });
     expect(judge(day0Window, none, party, "day1")).toMatchObject({
