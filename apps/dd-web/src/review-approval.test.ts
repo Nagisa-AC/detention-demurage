@@ -172,6 +172,11 @@ describe("review approval", () => {
       "dispute_package_after_send_guard",
       "dispute_send_live_status_guard",
       "dispute_send_live_authorization_guard",
+      // E3b-1b conversion: the writer proof its row guard reads, and helpers called only from the conversion functions.
+      "sample_conversion_writing",
+      "sample_conversion_manifest",
+      "sample_conversion_lock",
+      "sample_conversion_held",
     ];
     const functions = await owner.query<{
       name: string;

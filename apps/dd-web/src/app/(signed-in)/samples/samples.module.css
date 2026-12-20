@@ -39,6 +39,7 @@
 .actions { display: flex; justify-content: flex-end; }
 .share { display: flex; flex-direction: column; gap: 16px; }
 .share .list { padding-top: 16px; border-top: 1px solid var(--tm-line); }
+.share .list:first-child { padding-top: 0; border-top: 0; }
 .share .actions { justify-content: flex-start; gap: 8px; margin-top: 8px; }
 .mono { font-family: ui-monospace, monospace; }
 .check { display: flex; gap: 10px; align-items: flex-start; color: var(--tm-ink); font-size: 13.5px; line-height: 1.5; }

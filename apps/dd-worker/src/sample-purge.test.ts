@@ -93,12 +93,14 @@ describe("sample purge step", () => {
     expect(again.finishes()).toEqual([]);
   });
 
-  it("refuses any prefix but one sample's kept files or one prospect's sample reports, and any listed key outside the prefix", async () => {
-    for (const prefix of ["documents/", "reports/", `reports/${SUB}/`, "samples/", "samples/kept/", "samples/reports/", `samples/incoming/${SUB}/`, `samples/converting/${SUB}/`, `samples/kept/${SUB}`, `samples/reports/${SUB}`, `samples/kept/${SUB}/../`, `samples/reports/${SUB}/../`, ""]) {
+  it("refuses any prefix but one sample's kept files, sample reports or conversion copies, and any listed key outside the prefix", async () => {
+    for (const prefix of ["documents/", "reports/", `reports/${SUB}/`, `documents/${SUB}/`, "samples/", "samples/kept/", "samples/reports/", "samples/converting/", `samples/incoming/${SUB}/`, `samples/kept/${SUB}`, `samples/reports/${SUB}`, `samples/converting/${SUB}`, `samples/kept/${SUB}/../`, `samples/reports/${SUB}/../`, `samples/converting/${SUB}/../`, ""]) {
       expect(purgePrefixAllowed(prefix), prefix).toBe(false);
     }
     expect(purgePrefixAllowed(PREFIX)).toBe(true);
     expect(purgePrefixAllowed(`samples/reports/${SUB}/`)).toBe(true);
+    // E3b-1b: a failed or cancelled conversion's staged copies.
+    expect(purgePrefixAllowed(`samples/converting/${SUB}/`)).toBe(true);
     const objects = store([]);
     const db = database([{ target_submission: SUB, target_stage: "day30", target_prefixes: ["documents/"] }]);
     expect(await purgeDueSamples({ pool: db.pool, objects, log: () => undefined })).toEqual({ purged: 0, done: 0, failed: 1 });

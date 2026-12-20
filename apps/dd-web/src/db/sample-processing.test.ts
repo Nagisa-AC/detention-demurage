@@ -10,6 +10,7 @@ import { stringifyCustomerConfig } from "dd-core/config-write";
 import { appDatabaseUrl, testDatabaseUrl } from "./guard";
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./test-role";
 import { readContainers } from "../containers-data";
+import { recordAuthorization as recordSignedAuthorization, recordLegalName } from "../dispute-representation";
 import { sampleExpiredFor } from "../customer-label";
 import { loadFindingDetail, readFindingsBoard } from "../findings-data";
 import { transitionFinding } from "../finding-status";
@@ -37,7 +38,7 @@ const REVIEWER = "staff-sub-1";
 const ADA = { sub: REVIEWER, name: "Ada" };
 const CHANGED = "The repeat warnings changed. Review them again.";
 const MISSING_PDF = new Uint8Array(fs.readFileSync(path.resolve(webRoot, "../../fixtures/synthetic/missing_elements.pdf")));
-const SAMPLE_TABLES = `"SampleIntake", "SampleDecision", "SampleProspect", "SampleFile", "SampleSubmission"`;
+const SAMPLE_TABLES = `"ReportExportLocation", "SampleConversionCopy", "SampleConversion", "SampleIntake", "SampleDecision", "SampleProspect", "SampleFile", "SampleSubmission"`;
 
 type Seeded = { id: string; files: { id: string; key: string; version: string; bytes: Uint8Array }[] };
 
@@ -476,8 +477,30 @@ describe("sample audit processing database (E3a)", () => {
     expect(latest.rows[0]?.config.audit_parties).toEqual([]);
     expect(latest.rows[0]?.config.billing_parties).toEqual({ pursue: ["sample_line"], do_not_pursue: ["cobalt_line"] });
     expect(latest.rows[0]?.config.authorization?.covers).toEqual(["sample_line", "cobalt_line"]);
-    // That save is what opens dispute work.
+    // E3b-1b: settings alone no longer open dispute work. "On file" is the recorded authorization (D3a-1),
+    // current right now: customer_authorization_state(customer, now) = 'current'.
+    expect((await owner.query(`SELECT customer_may_dispute($1::uuid) AS ok`, [customer])).rows[0]).toEqual({ ok: false });
+    const staff = { name: "Ada", sub: "sub-ada" };
+    const name = await recordLegalName(sqlOf(app), { customerId: customer, replaces: null, legalName: "Sample Co LLC", aliases: "", source: "State registry entry", staff });
+    if (!name.ok) throw new Error(name.message);
+    const signed = await recordSignedAuthorization(sqlOf(app), {
+      customerId: customer,
+      file: { key: `authorizations/${customer}/${"a".repeat(64)}.pdf`, versionId: "v-1", sha256: "a".repeat(64), byteSize: 1200, contentType: "application/pdf" },
+      fields: {
+        replaces: null,
+        legalNameId: name.id,
+        signedOn: "2026-01-02",
+        validFrom: "2026-01-05",
+        validUntil: "2030-12-31",
+        covers: ["sample_line", "cobalt_line"],
+        signerName: "Grace Hopper",
+        signerTitle: "Controller",
+      },
+      staff,
+    });
+    if (!signed.ok) throw new Error(signed.message);
     expect((await owner.query(`SELECT customer_may_dispute($1::uuid) AS ok`, [customer])).rows[0]).toEqual({ ok: true });
+    expect((await owner.query(`SELECT sample_customer_authorized($1::uuid) AS ok`, [customer])).rows[0]).toEqual({ ok: true });
   });
 
   it("after day 30 nothing more is read or written for the prospect, and the queues skip it", async () => {
@@ -1160,9 +1183,21 @@ describe("sample audit processing database (E3a)", () => {
     // The only tables left open, and why: AuditEvent records the refusals and intake events themselves
     // (publishing is refused by its own trigger); the Sample* tables are written only by the database functions,
     // SamplePurge included (the purge's proof, written only by sample_purge_finish), and SampleReportLink (the staff
-    // link functions, which lock the prospect and refuse unless it is active).
+    // link functions, which lock the prospect and refuse unless it is active). The conversion tables (E3b-1b) have
+    // their own guard, sample_conversion_row_guard: only the conversion functions write them. ReportExportLocation
+    // is also refused for a prospect (the conversion writes it after the kind change).
     const open = tables.rows.filter((row) => !row.guarded && !row.refused).map((row) => row.table_name);
-    expect(open).toEqual(["AuditEvent", "SampleIntake", "SampleProspect", "SamplePurge", "SampleReportLink", "SampleReportOpen", "SampleSubmission"]);
+    expect(open).toEqual([
+      "AuditEvent",
+      "SampleConversion",
+      "SampleConversionCopy",
+      "SampleIntake",
+      "SampleProspect",
+      "SamplePurge",
+      "SampleReportLink",
+      "SampleReportOpen",
+      "SampleSubmission",
+    ]);
     // A table added later with a customer_id fails here until it is classified.
     expect(tables.rows.filter((row) => row.guarded && row.refused)).toEqual([]);
   });

@@ -8,7 +8,8 @@ export type PdfSource = {
   /** The stored key of one document of this customer. Manual entry reads the file before any invoice exists. */
   findDocumentKey?(customerId: string, documentId: string): Promise<string | null>;
   /**
-   * For a sample audit file (a key under samples/kept/): the S3 VersionId stored on this customer's document,
+   * For a sample audit file (a key under samples/kept/, or a converted customer's staged copy under
+   * samples/converting/): the S3 VersionId stored on this customer's document,
    * or null when there is none or the prospect has expired. The file is opened only at that version.
    */
   sampleVersion?(customerId: string, key: string): Promise<string | null>;
@@ -60,7 +61,11 @@ export async function findSampleVersion(sql: ReviewSql, customerId: string, key:
     `SELECT d.storage_version
      FROM "Document" d
      WHERE d.customer_id = $1 AND d.storage_key = $2 AND d.storage_version IS NOT NULL
-       AND sample_prospect_state(d.customer_id) = 'active'`,
+       AND (
+         sample_prospect_state(d.customer_id) = 'active'
+         -- A converted customer's document reads its staged copy until the worker moves it (E3b-1b).
+         OR (sample_prospect_state(d.customer_id) = 'converted' AND d.storage_key LIKE 'samples/converting/%')
+       )`,
     [customerId, key],
   );
   return result.rows[0]?.storage_version ?? null;
@@ -91,7 +96,7 @@ export function isDocumentKey(customerId: string, key: string): boolean {
 }
 
 export function isSampleKey(key: string): boolean {
-  return key.startsWith("samples/kept/") && !key.includes("..") && key.endsWith(".pdf");
+  return (key.startsWith("samples/kept/") || key.startsWith("samples/converting/")) && !key.includes("..") && key.endsWith(".pdf");
 }
 
 function productionSource(): PdfSource {

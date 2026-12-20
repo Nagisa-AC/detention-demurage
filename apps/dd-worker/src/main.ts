@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { GetObjectCommand, ListObjectVersionsCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { GetParameterCommand, SSMClient } from "@aws-sdk/client-ssm";
 import { fromInstanceMetadata } from "@aws-sdk/credential-providers";
 import { realPdfLimits } from "dd-core";
@@ -17,6 +17,7 @@ import { inspectPdf, readPdfPages } from "./pdf-text.js";
 import { intakeNext, serveOnce, type UploadObjects } from "./portal-intake.js";
 import { processDocument, sha256Hex } from "./process.js";
 import { documentReader, versionedGet } from "./object-read.js";
+import { conversionNext, type ConversionObjects } from "./sample-conversion.js";
 import { sampleIntakeNext, type SampleObjects } from "./sample-intake.js";
 import { hourlyPurge, purgeDueSamples, s3PurgeObjects } from "./sample-purge.js";
 import { acceptsRealDocuments } from "./real-documents.js";
@@ -52,8 +53,16 @@ export async function main(): Promise<void> {
     () => purgeDueSamples({ pool, objects: s3PurgeObjects(s3, bucket), log: (line) => console.info(line) }),
     (line) => console.info(line),
   );
+  const conversions = conversionObjects(s3, bucket);
   for (;;) {
     await purge();
+    // A sample audit becoming a customer (E3b-1b): one stage or move step per loop. A failure is logged and retried.
+    let converted = "idle";
+    try {
+      converted = await conversionNext({ pool, objects: conversions, log: (line) => console.info(line) });
+    } catch (error) {
+      console.info(`sample conversion could not run. ${error instanceof Error ? error.message : String(error)}`);
+    }
     const outcome = await serveOnce({
       intake: () =>
         intakeNext({
@@ -108,7 +117,7 @@ export async function main(): Promise<void> {
           log: (line) => console.info(line),
         }),
     });
-    if (outcome === "idle") await delay(5000);
+    if (outcome === "idle" && converted === "idle") await delay(5000);
   }
 }
 
@@ -145,6 +154,68 @@ function sampleObjects(s3: S3Client, bucket: string): SampleObjects {
       } catch (error) {
         const name = typeof error === "object" && error !== null && "name" in error ? String(error.name) : "";
         if (name === "NoSuchKey" || name === "NoSuchVersion" || name === "NotFound") return null;
+        throw error;
+      }
+    },
+  };
+}
+
+/**
+ * S3 for a conversion: read a sample file at its version, read a current object with its version, write once
+ * (If-None-Match: *, AES256), and list and delete the staged copies of one submission.
+ */
+function conversionObjects(s3: S3Client, bucket: string): ConversionObjects {
+  const purge = s3PurgeObjects(s3, bucket);
+  const nameOf = (error: unknown): string => (typeof error === "object" && error !== null && "name" in error ? String(error.name) : "");
+  const statusOf = (error: unknown): number | undefined =>
+    typeof error === "object" && error !== null && "$metadata" in error ? (error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode : undefined;
+  const missing = (error: unknown): boolean => ["NoSuchKey", "NoSuchVersion", "NotFound"].includes(nameOf(error));
+  const denied = (error: unknown): boolean => nameOf(error) === "AccessDenied" || statusOf(error) === 403;
+  return {
+    listVersions: purge.listVersions,
+    deleteVersions: purge.deleteVersions,
+    async getVersion(key, version) {
+      try {
+        const out = await s3.send(versionedGet(bucket, key, version));
+        return (await out.Body?.transformToByteArray()) ?? null;
+      } catch (error) {
+        if (missing(error)) return null;
+        throw error;
+      }
+    },
+    async getCurrent(key) {
+      try {
+        const out = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+        const bytes = await out.Body?.transformToByteArray();
+        return bytes === undefined ? null : { bytes, versionId: out.VersionId ?? null };
+      } catch (error) {
+        if (missing(error)) return null;
+        if (denied(error)) return "denied";
+        throw error;
+      }
+    },
+    async hasCurrent(key) {
+      // The worker has no s3:ListBucket, so a GET of a missing key is a 403. It does have ListBucketVersions on
+      // the sample prefixes (the purge's permission): a current object shows as a version that is latest, while an
+      // expired file shows only a delete marker.
+      const out = await s3.send(new ListObjectVersionsCommand({ Bucket: bucket, Prefix: key, MaxKeys: 1000 }));
+      return (out.Versions ?? []).some((item) => item.Key === key && item.IsLatest === true);
+    },
+    async putOnce(key, bytes, contentType) {
+      try {
+        const out = await s3.send(
+          new PutObjectCommand({
+            Bucket: bucket,
+            Key: key,
+            Body: bytes,
+            ContentType: contentType,
+            ServerSideEncryption: "AES256",
+            IfNoneMatch: "*",
+          }),
+        );
+        return { versionId: out.VersionId ?? null };
+      } catch (error) {
+        if (statusOf(error) === 412 || nameOf(error) === "PreconditionFailed") return "exists";
         throw error;
       }
     },

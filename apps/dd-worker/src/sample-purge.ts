@@ -29,10 +29,11 @@ export type PurgeSql = {
 export type PurgeOutcome = { purged: number; done: number; failed: number };
 
 /**
- * The only prefixes the purge may empty: one submission's kept sample files, and one prospect's sample reports
- * (E3b-1a). Checked here as well as in the database, so a wrong target can never reach documents/ or reports/.
+ * The only prefixes the purge may empty: one submission's kept sample files, one prospect's sample reports
+ * (E3b-1a), and one submission's conversion staging (E3b-1b). Checked here as well as in the database, so a wrong
+ * target can never reach documents/ or reports/.
  */
-const PURGE_PREFIX = /^samples\/(kept|reports)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/$/;
+const PURGE_PREFIX = /^samples\/(kept|reports|converting)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/$/;
 
 export function purgePrefixAllowed(prefix: string): boolean {
   return PURGE_PREFIX.test(prefix);

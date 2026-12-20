@@ -1800,6 +1800,8 @@ AS $fn$
     'DisputeRecipientSelection', 'DisputePackage', 'DisputePackageFinding', 'DisputePackageAttachment',
     'DisputePackageApproval', 'DisputePackageChangeRequest', 'DisputePackageDecline', 'DisputePackageWithdrawal',
     'DisputePackageLapse', 'DisputeCustomerNotice',
+    -- E3b-1b (20261227120000_sample_conversion).
+    'ReportExportLocation',
     -- D3a-3 (this migration).
     'DisputeSendAttempt', 'DisputeResendAcknowledgment', 'DisputeSendEvidence'
   ]::text[]

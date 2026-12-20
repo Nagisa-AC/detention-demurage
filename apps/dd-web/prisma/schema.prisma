@@ -55,6 +55,9 @@ model Customer {
   sampleReportLinks SampleReportLink[]
   sampleReportOpens SampleReportOpen[]
   sampleIntakes     SampleIntake[]
+  sampleConversions SampleConversion[]
+  sampleConversionCopies SampleConversionCopy[]
+  reportExportLocations  ReportExportLocation[]
 
   @@map("Customer")
 }
@@ -755,6 +758,7 @@ model ReportExport {
   processingRun ProcessingRun       @relation(fields: [processingRunId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   firmProfile   FirmProfileVersion  @relation(fields: [firmProfileId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   sampleLinks   SampleReportLink[]
+  locations     ReportExportLocation[]
 
   @@unique([series, year, sequence])
   @@index([customerId])
@@ -1401,6 +1405,7 @@ model SampleProspect {
   customer   Customer         @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   intakes    SampleIntake[]
   reportLinks SampleReportLink[]
+  conversions SampleConversion[]
 
   @@map("SampleProspect")
 }
@@ -1630,6 +1635,89 @@ model CarrierRepresentation {
   @@index([customerId])
   @@index([evidenceId])
   @@map("CarrierRepresentation")
+}
+
+// A request to make a sample audit prospect a customer (E3b-1b). Written only by the conversion functions.
+// At most one queued or copying conversion per prospect (partial unique index in the migration).
+model SampleConversion {
+  id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId       String    @map("customer_id") @db.Uuid
+  submissionId     String    @map("submission_id") @db.Uuid
+  displayName      String    @map("display_name")
+  configId         String    @map("config_id")
+  agreement        String
+  requestedBy      String    @map("requested_by")
+  requestedByName  String    @map("requested_by_name")
+  requestedAt      DateTime  @default(dbgenerated("clock_timestamp()")) @map("requested_at") @db.Timestamptz(6)
+  state            String    @default("queued")
+  manifest         Json      @db.JsonB
+  attempts         Int       @default(0)
+  leaseToken       String?   @map("lease_token") @db.Uuid
+  leasedAt         DateTime? @map("leased_at") @db.Timestamptz(6)
+  error            String?
+  endedBy          String?   @map("ended_by")
+  endedByName      String?   @map("ended_by_name")
+  finishedAt       DateTime? @map("finished_at") @db.Timestamptz(6)
+  movedAt          DateTime? @map("moved_at") @db.Timestamptz(6)
+  stagingClearedAt DateTime? @map("staging_cleared_at") @db.Timestamptz(6)
+  writerXid        Unsupported("xid8")? @map("writer_xid")
+
+  customer  Customer               @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  prospect  SampleProspect         @relation(fields: [submissionId], references: [submissionId], map: "SampleConversion_prospect_fkey", onDelete: Restrict, onUpdate: Restrict)
+  copies    SampleConversionCopy[]
+  locations ReportExportLocation[]
+
+  @@index([customerId])
+  @@index([submissionId], map: "SampleConversion_submission_idx")
+  @@index([state, requestedAt], map: "SampleConversion_queue_idx")
+  @@map("SampleConversion")
+}
+
+// One file a conversion copies, written before the staged copy is put in S3 (E3b-1b).
+model SampleConversionCopy {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  conversionId  String    @map("conversion_id") @db.Uuid
+  customerId    String    @map("customer_id") @db.Uuid
+  kind          String
+  sourceId      String    @map("source_id") @db.Uuid
+  sourceKey     String    @map("source_key")
+  sourceVersion String?   @map("source_version")
+  stageKey      String    @map("stage_key")
+  finalKey      String    @map("final_key")
+  sha256        String    @db.Char(64)
+  createdAt     DateTime  @default(dbgenerated("clock_timestamp()")) @map("created_at") @db.Timestamptz(6)
+  stagedVersion String?   @map("staged_version")
+  stagedAt      DateTime? @map("staged_at") @db.Timestamptz(6)
+  missingAt     DateTime? @map("missing_at") @db.Timestamptz(6)
+  movedAt       DateTime? @map("moved_at") @db.Timestamptz(6)
+
+  conversion SampleConversion @relation(fields: [conversionId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  customer   Customer         @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([conversionId, kind, sourceId], map: "SampleConversionCopy_file_key")
+  @@index([customerId])
+  @@map("SampleConversionCopy")
+}
+
+// Where a report's files are now, after a conversion (E3b-1b). The latest row wins; read through report_export_file().
+model ReportExportLocation {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  reportExportId String   @map("report_export_id") @db.Uuid
+  customerId     String   @map("customer_id") @db.Uuid
+  conversionId   String   @map("conversion_id") @db.Uuid
+  pdfKey         String?  @map("pdf_key")
+  csvKey         String?  @map("csv_key")
+  expired        Boolean  @default(false)
+  createdAt      DateTime @default(dbgenerated("clock_timestamp()")) @map("created_at") @db.Timestamptz(6)
+  sequence       BigInt   @default(autoincrement())
+
+  reportExport ReportExport     @relation(fields: [reportExportId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  customer     Customer         @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  conversion   SampleConversion @relation(fields: [conversionId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@index([reportExportId, sequence], map: "ReportExportLocation_export_idx")
+  @@index([customerId])
+  @@map("ReportExportLocation")
 }
 
 /// Staff's choice of recipient when a draft's recipient reads "confirm" (D3a-2). Append-only chain per communication.

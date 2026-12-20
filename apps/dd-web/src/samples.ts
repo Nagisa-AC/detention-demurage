@@ -77,6 +77,30 @@ export type SampleDetail = SampleRow & {
   matches: SampleMatches;
   /** The prospect's sample report and its private links (E3b-1a). Null before the sample was accepted. */
   report: SampleReportShare | null;
+  /** Requests to make the prospect a customer (E3b-1b), newest first. Empty before the sample was accepted. */
+  conversions: SampleConversionRow[];
+};
+
+/** One "Make customer" request and how far its copy has got. */
+export type SampleConversionRow = {
+  id: string;
+  state: "queued" | "copying" | "done" | "failed" | "cancelled";
+  displayName: string;
+  configId: string;
+  agreement: string;
+  requestedBy: string;
+  requestedAt: string;
+  attempts: number;
+  error: string | null;
+  endedBy: string | null;
+  finishedAt: string | null;
+  movedAt: string | null;
+  files: number;
+  staged: number;
+  moved: number;
+  missing: number;
+  /** The worker holds it right now: it cannot be cancelled until the lease ends. */
+  holding: boolean;
 };
 
 /** A private link to the prospect's report. The token is shown once when it is made and never stored. */
@@ -208,7 +232,89 @@ export async function readSampleDetail(sql: ReviewSql, id: string): Promise<Samp
         : { processBy: String(deadlines.process_by), exportBy: String(deadlines.export_by), expiresAt: String(deadlines.expires_at) },
     matches: matchesOf(extra.rows[0]?.matches, extra.rows[0]?.seen ?? ""),
     report: head.customer_id === null || head.prospect_state === "expired" ? null : await readReportShare(sql, head.customer_id, id),
+    conversions: head.customer_id === null ? [] : await readConversions(sql, id),
   };
+}
+
+async function readConversions(sql: ReviewSql, submissionId: string): Promise<SampleConversionRow[]> {
+  const rows = await sql.query<{
+    id: string;
+    state: SampleConversionRow["state"];
+    display_name: string;
+    config_id: string;
+    agreement: string;
+    requested_by_name: string;
+    requested_at: Date;
+    attempts: number;
+    error: string | null;
+    ended_by_name: string | null;
+    finished_at: Date | null;
+    moved_at: Date | null;
+    files: number;
+    staged: number;
+    moved: number;
+    missing: number;
+    holding: boolean;
+  }>(`SELECT * FROM staff_sample_conversions($1::uuid)`, [submissionId]);
+  return rows.rows.map((row) => ({
+    id: row.id,
+    state: row.state,
+    displayName: row.display_name,
+    configId: row.config_id,
+    agreement: row.agreement,
+    requestedBy: row.requested_by_name,
+    requestedAt: row.requested_at.toISOString(),
+    attempts: row.attempts,
+    error: row.error,
+    endedBy: row.ended_by_name,
+    finishedAt: row.finished_at?.toISOString() ?? null,
+    movedAt: row.moved_at?.toISOString() ?? null,
+    files: row.files,
+    staged: row.staged,
+    moved: row.moved,
+    missing: row.missing,
+    holding: row.holding === true,
+  }));
+}
+
+/**
+ * "Make customer": staff name the customer, its config id and where the agreement is recorded, and confirm the
+ * prospect agreed. The database checks the day-26 cutoff, that nothing is still running, and the config id.
+ */
+export async function requestConversion(
+  sql: ReviewSql,
+  input: { submissionId: string; reviewerSub: string; actor: string; displayName: string; configId: string; agreement: string; agreed: boolean },
+): Promise<SampleWrite> {
+  if (!UUID.test(input.submissionId)) return { ok: false, message: "That sample audit request was not found." };
+  try {
+    await sql.query(`SELECT staff_sample_convert($1::uuid, $2, $3, $4, $5, $6, $7)`, [
+      input.submissionId,
+      input.reviewerSub,
+      input.actor,
+      input.displayName,
+      input.configId.trim(),
+      input.agreement,
+      input.agreed,
+    ]);
+    return { ok: true, customerId: null };
+  } catch (error) {
+    return { ok: false, message: plainMessage(error) };
+  }
+}
+
+/** Cancel a conversion that has not finished, or retry a failed one. */
+export async function updateConversion(
+  sql: ReviewSql,
+  input: { conversionId: string; step: "cancel" | "retry"; reviewerSub: string; actor: string },
+): Promise<SampleWrite> {
+  if (!UUID.test(input.conversionId)) return { ok: false, message: "That conversion was not found." };
+  const fn = input.step === "cancel" ? "staff_sample_conversion_cancel" : "staff_sample_conversion_retry";
+  try {
+    await sql.query(`SELECT ${fn}($1::uuid, $2, $3)`, [input.conversionId, input.reviewerSub, input.actor]);
+    return { ok: true, customerId: null };
+  } catch (error) {
+    return { ok: false, message: plainMessage(error) };
+  }
 }
 
 async function readReportShare(sql: ReviewSql, customerId: string, submissionId: string): Promise<SampleReportShare> {
@@ -494,3 +600,20 @@ export function purgeOverdue(deadline: string | null, now: Date = new Date()): b
 
 /** What the page shows in place of details the 12-month deletion removed. */
 export const DETAILS_DELETED = "Deleted after 12 months";
+
+/**
+ * The config id the "Make customer" form starts with, from the company name: lower case, letters, digits and
+ * underscores, starting with a letter, at most 63 characters. Staff can change it. "" when nothing usable is left.
+ */
+export function configIdFromName(name: string): string {
+  const id = name
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^[^a-z]+/, "")
+    .replace(/_+$/, "")
+    .slice(0, 63)
+    .replace(/_+$/, "");
+  return id.length >= 2 ? id : "";
+}
