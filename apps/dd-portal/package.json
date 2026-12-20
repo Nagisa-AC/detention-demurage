@@ -12,6 +12,7 @@
     "decimal.js": "10.6.0",
     "next": "^16.4.6",
     "pdfjs-dist": "6.5.438",
+    "dd-core": "workspace:*",
     "portal": "workspace:*",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
