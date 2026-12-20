@@ -45,8 +45,13 @@ export type ClaimedConversion = {
 export type ConversionObjects = PurgeObjects & {
   /** The object at exactly this version (a sample key), or null when that version is not there. */
   getVersion(key: string, version: string): Promise<Uint8Array | null>;
-  /** The current object and its version, or null when the key holds none. */
-  getCurrent(key: string): Promise<{ bytes: Uint8Array; versionId: string | null } | null>;
+  /**
+   * The current object and its version, null when S3 says the key holds none, or "denied" when S3 refused the read.
+   * Without s3:ListBucket a GET of a missing key is a 403, not a 404, so "denied" says nothing about the file.
+   */
+  getCurrent(key: string): Promise<{ bytes: Uint8Array; versionId: string | null } | null | "denied">;
+  /** Whether a current object (not a delete marker) is at the key, by the scoped version listing the purge has. */
+  hasCurrent(key: string): Promise<boolean>;
   /** PutObject with If-None-Match: *, AES256. "exists" when the key already holds an object. */
   putOnce(key: string, bytes: Uint8Array, contentType: string): Promise<{ versionId: string | null } | "exists">;
 };
@@ -117,11 +122,13 @@ async function stage(deps: { pool: ConversionSql; objects: ConversionObjects }, 
       if (bytes === null) throw new Error("A sample file is missing.");
     } else {
       const found = await deps.objects.getCurrent(copy.source_key);
-      if (found === null) {
-        // The sample report's 14-day lifecycle came first. The report stays listed with no file.
+      if (found === null || (found === "denied" && !(await deps.objects.hasCurrent(copy.source_key)))) {
+        // The sample report's 14-day lifecycle came first. The report stays listed with no file. A refused read
+        // counts as missing only when the version listing shows no current object at the key.
         await deps.pool.query(`SELECT sample_conversion_staged($1::uuid, $2::uuid, $3::uuid, NULL, true)`, [job.id, lease, copy.id]);
         continue;
       }
+      if (found === "denied") throw new Error("S3 refused to read a sample report file that is still there.");
       bytes = found.bytes;
     }
     if (sha256Hex(bytes) !== copy.sha256) throw new Error("A file does not match its recorded sha256.");
@@ -175,6 +182,7 @@ async function writeOnce(
   let version: string | null;
   if (put === "exists") {
     const existing = await objects.getCurrent(key);
+    if (existing === "denied") throw new Error("S3 refused to read the object already at a conversion key.");
     if (existing === null || sha256Hex(existing.bytes) !== sha256) throw new Error("A different file is already stored at a conversion key.");
     version = existing.versionId;
   } else {

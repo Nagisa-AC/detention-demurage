@@ -994,7 +994,10 @@ BEGIN
         AND (s.finalized_at + interval '28 days' > clock_timestamp()) IS TRUE
         AND sample_prospect_state(v.customer_id) = 'converting'
       ) OR (
+        -- A move that failed waits 5 minutes before it is tried again (its release keeps leased_at), so one
+        -- conversion whose move keeps failing does not take every claim from the ones behind it.
         v.state = 'done' AND v.staging_cleared_at IS NULL
+        AND (v.leased_at IS NULL OR v.leased_at < clock_timestamp() - interval '5 minutes')
       )
     )
     AND (v.lease_token IS NULL OR v.leased_at < clock_timestamp() - interval '5 minutes')
@@ -1126,7 +1129,8 @@ END
 $fn$;
 
 -- The worker gives a conversion back after an error: the lease is released and the error kept (no file names, no
--- contents). The claim moves it to failed after its third attempt.
+-- contents). A stage is claimed again at once and the claim moves it to failed after its third attempt. A move
+-- (state done) keeps leased_at as the time of the failure: the claim waits 5 minutes before trying it again.
 CREATE FUNCTION sample_conversion_release(p_conversion uuid, p_lease uuid, p_error text) RETURNS void
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -1134,7 +1138,9 @@ SET search_path = pg_catalog, public
 AS $fn$
 BEGIN
   UPDATE "SampleConversion"
-  SET lease_token = NULL, leased_at = NULL, error = left(coalesce(p_error, 'The copy failed.'), 300),
+  SET lease_token = NULL,
+      leased_at = CASE WHEN state = 'done' THEN clock_timestamp() END,
+      error = left(coalesce(p_error, 'The copy failed.'), 300),
       writer_xid = pg_current_xact_id()
   WHERE id = p_conversion AND lease_token = p_lease;
 END

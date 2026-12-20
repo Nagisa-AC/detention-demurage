@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { GetObjectCommand, ListObjectVersionsCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { GetParameterCommand, SSMClient } from "@aws-sdk/client-ssm";
 import { fromInstanceMetadata } from "@aws-sdk/credential-providers";
 import { realPdfLimits } from "dd-core";
@@ -166,10 +166,11 @@ function sampleObjects(s3: S3Client, bucket: string): SampleObjects {
  */
 function conversionObjects(s3: S3Client, bucket: string): ConversionObjects {
   const purge = s3PurgeObjects(s3, bucket);
-  const missing = (error: unknown): boolean => {
-    const name = typeof error === "object" && error !== null && "name" in error ? String(error.name) : "";
-    return name === "NoSuchKey" || name === "NoSuchVersion" || name === "NotFound";
-  };
+  const nameOf = (error: unknown): string => (typeof error === "object" && error !== null && "name" in error ? String(error.name) : "");
+  const statusOf = (error: unknown): number | undefined =>
+    typeof error === "object" && error !== null && "$metadata" in error ? (error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode : undefined;
+  const missing = (error: unknown): boolean => ["NoSuchKey", "NoSuchVersion", "NotFound"].includes(nameOf(error));
+  const denied = (error: unknown): boolean => nameOf(error) === "AccessDenied" || statusOf(error) === 403;
   return {
     listVersions: purge.listVersions,
     deleteVersions: purge.deleteVersions,
@@ -189,8 +190,16 @@ function conversionObjects(s3: S3Client, bucket: string): ConversionObjects {
         return bytes === undefined ? null : { bytes, versionId: out.VersionId ?? null };
       } catch (error) {
         if (missing(error)) return null;
+        if (denied(error)) return "denied";
         throw error;
       }
+    },
+    async hasCurrent(key) {
+      // The worker has no s3:ListBucket, so a GET of a missing key is a 403. It does have ListBucketVersions on
+      // the sample prefixes (the purge's permission): a current object shows as a version that is latest, while an
+      // expired file shows only a delete marker.
+      const out = await s3.send(new ListObjectVersionsCommand({ Bucket: bucket, Prefix: key, MaxKeys: 1000 }));
+      return (out.Versions ?? []).some((item) => item.Key === key && item.IsLatest === true);
     },
     async putOnce(key, bytes, contentType) {
       try {
@@ -206,11 +215,7 @@ function conversionObjects(s3: S3Client, bucket: string): ConversionObjects {
         );
         return { versionId: out.VersionId ?? null };
       } catch (error) {
-        const status = typeof error === "object" && error !== null && "$metadata" in error
-          ? (error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode
-          : undefined;
-        const name = typeof error === "object" && error !== null && "name" in error ? String(error.name) : "";
-        if (status === 412 || name === "PreconditionFailed") return "exists";
+        if (statusOf(error) === 412 || nameOf(error) === "PreconditionFailed") return "exists";
         throw error;
       }
     },

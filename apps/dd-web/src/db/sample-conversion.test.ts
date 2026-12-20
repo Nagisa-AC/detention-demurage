@@ -39,6 +39,11 @@ const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest(
 /** A versioned bucket in memory, with the conditional put the worker uses. Failures can be injected per call. */
 class Bucket implements ConversionObjects {
   objects = new Map<string, { versionId: string; bytes: Uint8Array }[]>();
+  /** Keys whose plain GET S3 refuses (403), as it does for any missing key when the caller has no s3:ListBucket. */
+  deniedGets = new Set<string>();
+  /** Keys whose current object is a delete marker (an expired file): the plain GET is refused, the listing has no latest version. */
+  expired = new Set<string>();
+  listings: string[] = [];
   failPuts = 0;
   puts: string[] = [];
   private counter = 0;
@@ -81,9 +86,15 @@ class Bucket implements ConversionObjects {
     return this.objects.get(key)?.find((item) => item.versionId === version)?.bytes ?? null;
   }
 
-  async getCurrent(key: string): Promise<{ bytes: Uint8Array; versionId: string | null } | null> {
+  async getCurrent(key: string): Promise<{ bytes: Uint8Array; versionId: string | null } | null | "denied"> {
+    if (this.deniedGets.has(key) || this.expired.has(key)) return "denied";
     const last = this.objects.get(key)?.at(-1);
     return last === undefined ? null : { bytes: last.bytes, versionId: last.versionId };
+  }
+
+  async hasCurrent(key: string): Promise<boolean> {
+    this.listings.push(key);
+    return !this.expired.has(key) && (this.objects.get(key)?.length ?? 0) > 0;
   }
 
   async putOnce(key: string, bytes: Uint8Array): Promise<{ versionId: string | null } | "exists"> {
@@ -240,8 +251,8 @@ describe("sample audit conversion (E3b-1b)", () => {
   const stateOf = async (customer: string) => (await owner.query<{ s: string | null }>(`SELECT sample_prospect_state($1::uuid) AS s`, [customer])).rows[0]?.s;
 
   const conversion = async (id: string) =>
-    (await owner.query<{ state: string; attempts: number; error: string | null; lease_token: string | null; moved_at: Date | null; staging_cleared_at: Date | null }>(
-      `SELECT state, attempts, error, lease_token, moved_at, staging_cleared_at FROM "SampleConversion" WHERE id = $1`,
+    (await owner.query<{ state: string; attempts: number; error: string | null; lease_token: string | null; leased_at: Date | null; moved_at: Date | null; staging_cleared_at: Date | null }>(
+      `SELECT state, attempts, error, lease_token, leased_at, moved_at, staging_cleared_at FROM "SampleConversion" WHERE id = $1`,
       [id],
     )).rows[0];
 
@@ -341,6 +352,42 @@ describe("sample audit conversion (E3b-1b)", () => {
     expect(await step()).toBe("idle");
     // The kept sample file is untouched (it follows the submission's own 12-month rule).
     expect(hashAt(sample.kept.key)).toBe(sha256(MISSING_PDF));
+  }, 120_000);
+
+  it("treats a refused report read as missing only when the version listing shows no current object", async () => {
+    const sample = await auditedSample();
+    const report = await reportFor(sample);
+    const pdfKey = `samples/reports/${sample.customer}/${report.id}.pdf`;
+    const csvKey = `samples/reports/${sample.customer}/${report.id}.csv`;
+    const id = await convert(sample);
+    // The lifecycle expired the PDF: S3 answers the GET with 403 (the worker has no s3:ListBucket). The listing,
+    // which the worker may make, shows no current object, so the file is missing and the conversion goes on.
+    bucket.expired.add(pdfKey);
+    // The CSV is still there, but S3 refuses its GET too. The listing shows it: that is not missing, and the
+    // conversion is not finished on a guess.
+    bucket.deniedGets.add(csvKey);
+    expect(await step()).toBe("retry");
+    expect((await conversion(id))?.error).toBe("S3 refused to read a sample report file that is still there.");
+    // (Copies are worked in kind order: the CSV came first and stopped the attempt.)
+    expect(bucket.listings).toEqual([csvKey]);
+    expect((await copies(id)).filter((row) => row.kind === "report_csv")).toMatchObject([{ missing: false, staged: false }]);
+    expect((await owner.query(`SELECT kind FROM "Customer" WHERE id = $1`, [sample.customer])).rows[0]).toEqual({ kind: "prospect" });
+    // Once the CSV reads, the PDF's refused read is checked against the listing, found missing, and the conversion
+    // finishes with the report kept and no file (both or neither).
+    bucket.deniedGets.delete(csvKey);
+    expect(await step()).toBe("converted");
+    expect(bucket.listings).toEqual([csvKey, pdfKey]);
+    expect((await copies(id)).filter((row) => row.kind === "report_pdf")).toMatchObject([{ missing: true }]);
+    expect(await reportFile(report.id, "pdf")).toBeNull();
+    expect(await reportFile(report.id, "csv")).toBeNull();
+    expect(await step()).toBe("moved");
+    // A sample file (a document) is never missing: a refused or absent read fails the attempt.
+    const other = await auditedSample("Other Co", "lee@other.com");
+    const otherId = await convert(other, "other_co");
+    bucket.objects.delete(other.kept.key);
+    expect(await step()).toBe("retry");
+    expect((await conversion(otherId))?.error).toBe("A sample file is missing.");
+    expect((await owner.query(`SELECT kind FROM "Customer" WHERE id = $1`, [other.customer])).rows[0]).toEqual({ kind: "prospect" });
   }, 120_000);
 
   it("keeps a report whose sample file already expired listed with no file, and still converts", async () => {
@@ -588,8 +635,49 @@ describe("sample audit conversion (E3b-1b)", () => {
     expect(await step()).toBe("retry");
     expect((await owner.query(`SELECT storage_key FROM "Document" WHERE id = $1`, [sample.documentId])).rows[0]?.storage_key).toBe(stageKey);
     bucket.objects.delete(finalKey);
+    // A failed move waits 5 minutes before the next try.
+    expect(await step()).toBe("idle");
+    await retryMoveNow(id);
     expect(await step()).toBe("moved");
     expect((await owner.query(`SELECT storage_key FROM "Document" WHERE id = $1`, [sample.documentId])).rows[0]?.storage_key).toBe(finalKey);
+  }, 120_000);
+
+  /** Five minutes pass for a failed move (its leased_at is the time of the failure). */
+  async function retryMoveNow(id: string): Promise<void> {
+    await owner.query(`SET session_replication_role = replica`);
+    await owner.query(`UPDATE "SampleConversion" SET leased_at = now() - interval '6 minutes' WHERE id = $1 AND state = 'done'`, [id]);
+    await owner.query(`SET session_replication_role = DEFAULT`);
+  }
+
+  it("lets another conversion move while one move keeps failing, and the failing one recovers later", async () => {
+    const a = await auditedSample();
+    const aId = await convert(a);
+    expect(await step()).toBe("converted");
+    // A's final key holds different bytes, so its move fails every time.
+    const aFinal = `documents/${a.customer}/${sha256(MISSING_PDF)}.pdf`;
+    bucket.add(aFinal, randomBytes(16));
+    expect(await step()).toBe("retry");
+    expect(await conversion(aId)).toMatchObject({ state: "done", lease_token: null });
+    expect((await conversion(aId))?.leased_at).not.toBeNull();
+    // A is the oldest conversion but is not claimed again for 5 minutes, so B converts and moves behind it.
+    const b = await auditedSample("Other Co", "lee@other.com");
+    const bId = await convert(b, "other_co");
+    expect(await step()).toBe("converted");
+    expect(await step()).toBe("moved");
+    expect((await conversion(bId))?.staging_cleared_at).not.toBeNull();
+    expect(await step()).toBe("idle");
+    expect((await owner.query(`SELECT storage_key FROM "Document" WHERE id = $1`, [a.documentId])).rows[0]?.storage_key).toMatch(/^samples\/converting\//);
+    // Five minutes later A is tried again and fails again (still waiting, B unaffected); with the stray object
+    // gone, the try after that recovers it.
+    await retryMoveNow(aId);
+    expect(await step()).toBe("retry");
+    expect(await step()).toBe("idle");
+    bucket.objects.delete(aFinal);
+    await retryMoveNow(aId);
+    expect(await step()).toBe("moved");
+    expect((await conversion(aId))?.staging_cleared_at).not.toBeNull();
+    expect((await owner.query(`SELECT storage_key FROM "Document" WHERE id = $1`, [a.documentId])).rows[0]).toEqual({ storage_key: aFinal });
+    expect(await step()).toBe("idle");
   }, 120_000);
 
   it("deletes only one submission's staged prefix", () => {
