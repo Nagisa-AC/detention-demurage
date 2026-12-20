@@ -85,6 +85,10 @@ export function printedFreeTime(input: PrintedInput): PrintedResult {
   const last = input.lines[input.lines.length - 1];
   if (first === undefined || last === undefined) return stop(PRINTED_MISSING.lines);
 
+  // Only the printed free days are counted: with no printed start, the window is the stated number of days
+  // ending on the printed last free day. A charge before that window cannot be placed reliably.
+  if (printed.floor !== undefined && first.charged_from < printed.floor) return stop(PRINTED_MISSING.conflict);
+
   const charged = printedChargedDates(input.elements);
   if (charged !== null && (charged.from !== first.charged_from || charged.to !== last.charged_to)) return stop(PRINTED_MISSING.charged);
 
@@ -221,6 +225,8 @@ type Printed = {
   endPage: number;
   start: string | undefined;
   startPage: number | undefined;
+  /** No printed start but printed days: the first of the stated free days, counted back from the printed end. */
+  floor: string | undefined;
   tiers: RateTier[] | null;
   ratesPage: number | undefined;
 };
@@ -246,11 +252,19 @@ function readPrinted(input: PrintedInput): Printed | { missing: PrintedMissing }
   if (daysView.state === "present") {
     const parsed = freeDays(daysView.text);
     if (parsed === "business") return { missing: PRINTED_MISSING.business };
-    if (parsed === null) return { missing: PRINTED_MISSING.conflict };
+    // Zero free days leaves no free day to charge inside, so a printed last free day contradicts it.
+    if (parsed === null || parsed === 0) return { missing: PRINTED_MISSING.conflict };
     days = parsed;
   }
 
-  if (end < input.availability && (start === undefined || start >= input.availability)) return { missing: PRINTED_MISSING.conflict };
+  // Free time ending before the container was available contradicts itself, whatever the printed start says.
+  if (end < input.availability) return { missing: PRINTED_MISSING.conflict };
+  let floor: string | undefined;
+  if (start === undefined && days !== undefined) {
+    floor = addDays(end, 1 - days);
+    // The stated days ending on the printed end would start before availability under either counting convention.
+    if (floor < input.availability) return { missing: PRINTED_MISSING.conflict };
+  }
   if (start !== undefined) {
     if (end < start) return { missing: PRINTED_MISSING.conflict };
     // A window printed start to end holds `days` counting both ends (Day 1), or counting the start as Day 0.
@@ -267,6 +281,7 @@ function readPrinted(input: PrintedInput): Printed | { missing: PrintedMissing }
     endPage: endView.page,
     start,
     startPage,
+    floor,
     tiers,
     ratesPage: ratesView.state === "present" ? ratesView.page : undefined,
   };

@@ -499,6 +499,53 @@ describe("freeTime from the free time printed on the invoice", () => {
     }
   });
 
+  it("with no printed start, counts no more free days than the invoice states", () => {
+    const noStart = (days: string) => withElements(overbill(), { free_time_start: absent("free_time_start"), free_time_days: present(days) });
+    const stop = { outcome: "needs_info", missing: CONTRACT_MISSING.noContract, printed: PRINTED_MISSING.conflict };
+
+    // 5 days ending Feb 14 start Feb 10: the charges from Feb 13 sit inside that window, the same 500.00 as SYN-1004.
+    // 3 days start Feb 12: still before the first charge, so the answer does not change.
+    for (const days of ["5 days", "3 days"]) {
+      for (const convention of ["day1", "day0"] as const) {
+        expect(judge(noStart(days), none, party, convention), days).toMatchObject({
+          outcome: "finding",
+          method: "tiers",
+          findings: [{ disputable_amount: "500.00" }],
+        });
+      }
+    }
+
+    // 1 day ending Feb 14 is Feb 14 alone. Feb 13 is charged before that window, so it cannot be placed: no amount.
+    // Before this check, Feb 13 and Feb 14 both counted as free, two free days where the invoice states one.
+    expect(judge(noStart("1 day"), none, party, "day1")).toEqual(stop);
+    // 7 days ending Feb 14 would start Feb 8, before the container was available on Feb 10: contradictory dates.
+    expect(judge(noStart("7 days"), none, party, "day1")).toEqual(stop);
+  });
+
+  it("never turns zero printed free days or contradictory dates into an amount", () => {
+    const stop = { outcome: "needs_info", missing: CONTRACT_MISSING.noContract, printed: PRINTED_MISSING.conflict };
+    const cases: [string, FreeInvoice][] = [
+      ["0 days, no start", withElements(overbill(), { free_time_start: absent("free_time_start"), free_time_days: present("0 days") })],
+      // Start and end on Feb 14 read as day 0 and a 0-day window, which the span check alone accepted.
+      ["0 days, start = end", withElements(overbill(), { free_time_start: present("2026-02-14"), free_time_days: present("0") })],
+      // Free time printed Feb 5 to 9 ends before the container was available on Feb 10. Feb 8 and 9 are charged:
+      // before this check that was an early-start flag with Feb 8 and 9 disputed.
+      [
+        "ends before availability",
+        withElements(withCharges(overbill(), "2026-02-08"), {
+          free_time_start: present("2026-02-05"),
+          free_time_end: present("2026-02-09"),
+          free_time_days: present("5 days"),
+        }),
+      ],
+    ];
+    for (const [name, invoice] of cases) {
+      for (const convention of ["day1", "day0"] as const) {
+        expect(judge(invoice, none, party, convention), name).toEqual(stop);
+      }
+    }
+  });
+
   it("never falls back when the contract question itself is open", () => {
     const config = harbor();
     const term = config.contract_terms?.[0];
