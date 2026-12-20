@@ -134,8 +134,10 @@ export function dateSpan(dates: readonly string[]): string | null {
   const first = usable[0];
   const last = usable[usable.length - 1];
   if (first === undefined || last === undefined) return null;
-  if (first.slice(0, 4) === last.slice(0, 4)) return `${monthDay(first)} to ${longDate(last)}`;
-  return `${longDate(first)} to ${longDate(last)}`;
+  // One date (one invoice, or every invoice dated the same day) is a date, not a range.
+  if (first === last) return longDate(first);
+  // "January 20 to 25, 2026" in one month, "January 20 to June 20, 2026" in one year, both years otherwise.
+  return monthSpan(first, last, true);
 }
 
 export function carrierPhrase(names: readonly string[]): string {
@@ -149,7 +151,8 @@ export function carrierPhrase(names: readonly string[]): string {
 export function reviewedParagraph(invoiceCount: number, carrier: string, span: string | null): string {
   const count = countWord(invoiceCount);
   const dated = span === null ? "" : `, dated ${span}`;
-  return `We have reviewed the ${count} demurrage invoices you sent from ${carrier}${dated}.`;
+  const noun = invoiceCount === 1 ? "invoice" : "invoices";
+  return `We have reviewed the ${count} demurrage ${noun} you sent from ${carrier}${dated}.`;
 }
 
 export function containSentence(findingInvoices: number): string {

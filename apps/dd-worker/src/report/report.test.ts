@@ -29,7 +29,7 @@ import { clipInvoicePage, renderClip } from "./exhibits.js";
 import { sumAmounts } from "./format.js";
 import { runOutcomes } from "./load.js";
 import { REPORT_FAILURES, ReportJobError } from "./reasons.js";
-import { citationFootnote, notCheckedReason } from "./wording.js";
+import { citationFootnote, dateSpan, notCheckedReason, reviewedParagraph } from "./wording.js";
 import { buildReport, csvCell, csvInvoiceTotals, NOT_AUDITED_TITLE, parseCsv, type ConventionSource, type ReportOutcome, type SourceInvoice } from "./model.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
@@ -443,6 +443,33 @@ describe("sample report fixes", () => {
     expect(found.letter[0]).toContain("One contains charges that can be disputed");
     expect(found.letter[2]).toContain("If you would like us to dispute these charges for you");
     expect(found.steps).toHaveLength(3);
+  }, 60_000);
+
+  it("writes one invoice in the singular and a single date as a date, not a range", async () => {
+    expect(reviewedParagraph(1, "Sample Line Logistics", "January 20, 2026")).toBe(
+      "We have reviewed the one demurrage invoice you sent from Sample Line Logistics, dated January 20, 2026.",
+    );
+    expect(reviewedParagraph(8, "Sample Line Logistics", null)).toBe("We have reviewed the eight demurrage invoices you sent from Sample Line Logistics.");
+    expect(reviewedParagraph(2, "Sample Line Logistics", null)).toContain("the two demurrage invoices");
+
+    expect(dateSpan(["2026-01-20"])).toBe("January 20, 2026");
+    expect(dateSpan(["2026-01-20", "2026-01-20", "2026-01-20"])).toBe("January 20, 2026");
+    expect(dateSpan(["2026-01-25", "2026-01-20"])).toBe("January 20 to 25, 2026");
+    expect(dateSpan(["2026-01-20", "2026-06-20", "2026-03-15"])).toBe("January 20 to June 20, 2026");
+    expect(dateSpan(["2025-12-30", "2026-01-20"])).toBe("December 30, 2025 to January 20, 2026");
+    expect(dateSpan([])).toBeNull();
+    expect(dateSpan(["", "not a date"])).toBeNull();
+
+    // One invoice, from a real run, in the model and in the printed letter.
+    const one = harborReport(["free_time_overbill"], { sample: true });
+    expect(one.letter[0]).toContain("We have reviewed the one demurrage invoice you sent from Sample Line Logistics, dated February 25, 2026.");
+    const text = squash(await pdfText(await renderFront(one)));
+    expect(text).toContain("the one demurrage invoice you sent");
+    expect(text).not.toContain("one demurrage invoices");
+    expect(text).not.toContain("February 25 to February 25");
+
+    // Eight invoices across one year keep the plural and the range.
+    expect(harborReport().letter[0]).toContain("We have reviewed the eight demurrage invoices you sent from Sample Line Logistics, dated January 20 to June 20, 2026.");
   }, 60_000);
 
   it("names each source once in a footnote", () => {
