@@ -341,12 +341,16 @@ describe("terraform plan", () => {
     expect(incoming?.Condition).toBeUndefined();
   });
 
-  it("lets dd-portal send email only as the one sample audit sender, through the hand-verified domain identity", () => {
+  it("lets dd-portal send email only as the one sample audit sender, through its domain or email address identity", () => {
     const raw = portalPolicy();
     const ses = raw.Statement.filter((statement) => [statement.Action].flat().some((action) => action.startsWith("ses:")));
     expect(ses).toHaveLength(1);
     expect([ses[0]?.Action].flat()).toEqual(["ses:SendEmail"]);
-    expect([ses[0]?.Resource].flat()).toEqual([`arn:aws:ses:us-east-2:${portalAccountId}:identity/example.com`]);
+    // SES authorizes against the email address identity when the sender is also verified as an address.
+    expect([ses[0]?.Resource].flat().sort()).toEqual([
+      `arn:aws:ses:us-east-2:${portalAccountId}:identity/audits@example.com`,
+      `arn:aws:ses:us-east-2:${portalAccountId}:identity/example.com`,
+    ]);
     expect(ses[0]?.Condition).toEqual({ StringEquals: { "ses:FromAddress": "audits@example.com" } });
     // Terraform does not create or verify the domain identity.
     expect((plan.resource_changes ?? []).filter((change) => change.type.startsWith("aws_ses") && change.type.includes("domain"))).toEqual([]);
@@ -450,7 +454,8 @@ describe("terraform plan", () => {
     expect(passkey.user_verification).toBe("required");
     const email = block(pool, "email_configuration");
     expect(email.email_sending_account).toBe("DEVELOPER");
-    expect(email.from_email_address).toBe("codes@example.com");
+    // Cognito takes "Name <address>" here. The SES identity, its ARN and its policy stay on the bare address.
+    expect(email.from_email_address).toBe("Tidemark <codes@example.com>");
     expect(email.source_arn).toBe(`arn:aws:ses:us-east-2:${portalAccountId}:identity/codes@example.com`);
     expect(portalSesPolicyResources()).toEqual(["local.portal_ses_identity_arn"]);
     expect(resource("aws_ses_email_identity", "portal").email).toBe("codes@example.com");

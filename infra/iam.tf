@@ -4,6 +4,9 @@ locals {
   bucket_arn              = "arn:aws:s3:::${var.bucket_name}"
   # The SES domain identity is verified by hand. Terraform only names it, from the sender's domain.
   sample_audit_ses_identity_arn = "arn:aws:ses:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:identity/${element(split("@", var.sample_audit_from), 1)}"
+  # The sender address can also be a verified email address identity (audits@ is one, for Cognito). SES
+  # authorizes a send against the email address identity when both exist, so the policy names both.
+  sample_audit_ses_address_arn = "arn:aws:ses:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:identity/${var.sample_audit_from}"
 }
 
 # Presign PutObject, HeadObject the incoming copy source, and CopyObject onto documents/ and evidence/.
@@ -176,12 +179,13 @@ data "aws_iam_policy_document" "portal" {
   }
 
   # Sample audit emails: the staff notification and, once switched on, the confirmation to the submitter.
-  # Only through the domain identity verified by hand in SES, and only as the one configured sender.
+  # Only through the sender's domain identity (verified by hand in SES) or its email address identity, and
+  # only as the one configured sender.
   statement {
     sid       = "SendSampleAuditEmail"
     effect    = "Allow"
     actions   = ["ses:SendEmail"]
-    resources = [local.sample_audit_ses_identity_arn]
+    resources = [local.sample_audit_ses_identity_arn, local.sample_audit_ses_address_arn]
 
     condition {
       test     = "StringEquals"
