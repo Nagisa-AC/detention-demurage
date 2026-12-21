@@ -174,10 +174,11 @@ export function printedFreeTime(input: PrintedInput): PrintedResult {
         citations: [input.citation],
         invoice_id: input.invoice_number,
         line_ids: input.lines.map((line) => line.id),
-        // With an unresolved day 0 the kept balance is not called chargeable: it still holds that day's charge.
-        expected: dayZero === null
+        // With an unresolved day 0 or charges before the printed start, the kept balance is not called chargeable:
+        // it still holds those charges.
+        expected: dayZero === null && before === null
           ? `${count(chargeable, "chargeable day", "chargeable days")}, ${expectedText} ${currency} (after the last free day printed, ${printed.end})`
-          : `${expectedText} ${currency} remaining after identified overcharges (last free day printed ${printed.end}; the ${dayZero} charge may be day 0)`,
+          : `${expectedText} ${currency} remaining after identified overcharges (last free day printed ${printed.end}${unresolvedNote(before, dayZero)})`,
         actual: `billed ${count(billedDays, "day", "days")}, ${billedText} ${currency}`,
         disputable_amount: disputable,
         currency,
@@ -231,15 +232,27 @@ function printedExplain(facts: {
     : ` The printed free time starts ${facts.early.start}, before the container was available on ${facts.early.availability}. That is flagged for review and no amount is based on it.`;
   const before = facts.before === null
     ? ""
-    : ` The invoice charges ${facts.before.from} to ${facts.before.to}, before its printed free time starts on ${facts.before.start}. That is flagged for review and no amount is based on it.`;
+    : ` The invoice charges ${facts.before.from} to ${facts.before.to}, before its printed free time starts on ${facts.before.start}. ${UNRESOLVED_FLAG}`;
   const dayZero = facts.dayZero === null
     ? ""
-    : ` The printed free time starts ${facts.dayZero.start}, one day more than its ${count(facts.dayZero.days, "free day", "free days")}, so that day may be day 0. The invoice charges it. That charge is flagged for review: no amount is based on it yet, and it may warrant additional recovery once verified.`;
-  // An unresolved day 0 stays in the balance, so the balance is what remains, never "chargeable" or "expected".
-  const balance = facts.dayZero === null
+    : ` The printed free time starts ${facts.dayZero.start}, one day more than its ${count(facts.dayZero.days, "free day", "free days")}, so that day may be day 0. The invoice charges it. ${UNRESOLVED_FLAG}`;
+  // An unresolved charge (day 0, or before the printed start) stays in the balance, so the balance is what
+  // remains, never "chargeable" or "expected".
+  const balance = facts.dayZero === null && facts.before === null
     ? ` is ${count(facts.chargeable, "chargeable day", "chargeable days")}, expected ${facts.expected} ${facts.currency}`
     : `, ${facts.expected} ${facts.currency} remains after the identified overcharges,`;
   return `${PRINTED_BASIS_OPENING}, last free day ${facts.end}. ${CONTRACT_NOTE[facts.contractMissing]}. Charged through ${facts.lastTo}${balance} ${METHOD_PHRASE[facts.method]}. Billed ${facts.billed} ${facts.currency}.${before}${dayZero}${early}`;
+}
+
+/** Said of a charge kept in the balance pending review: day 0, or charged before the printed start. */
+const UNRESOLVED_FLAG = "That charge is flagged for review: no amount is based on it yet, and it may warrant additional recovery once verified.";
+
+function unresolvedNote(before: { from: string; to: string } | null, dayZero: string | null): string {
+  const notes = [
+    ...(before === null ? [] : [`the ${before.from === before.to ? before.from : `${before.from} to ${before.to}`} charge before the printed start is unresolved`]),
+    ...(dayZero === null ? [] : [`the ${dayZero} charge may be day 0`]),
+  ];
+  return notes.map((note) => `; ${note}`).join("");
 }
 
 type Printed = {

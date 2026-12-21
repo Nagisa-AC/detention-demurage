@@ -245,16 +245,23 @@ export function findingsTotalLabel(billed: string, correct: string, remaining = 
   return remaining ? `Billed ${billed} → remaining after identified overcharges ${correct}` : `Billed ${billed} → correct ${correct}`;
 }
 
-/** The balance column's heading and card label: "remaining" whenever a possible day 0 charge is unresolved. */
+/** The balance column's heading and card label: "remaining" whenever a charge (day 0, or before the printed start) is unresolved. */
 export function balanceLabels(remaining: boolean): { header: string; card: string } {
   return remaining
     ? { header: "Billed → remaining", card: REMAINING_LABEL }
     : { header: "Billed → correct", card: "Correct" };
 }
 
-/** True when an R3 finding keeps a charge that may be day 0: its balance may hold further recovery. */
-export function unresolvedDayZero(findings: readonly Pick<ReportFindingInput, "rule" | "explain" | "freeTimeBasis">[]): boolean {
-  return findings.some((finding) => finding.rule === "R3" && finding.freeTimeBasis === "printed" && parsePrintedR3(finding.explain)?.dayZero != null);
+/**
+ * True when an R3 finding keeps a charge pending review (one that may be day 0, or one charged before the printed
+ * free-time start): its balance may hold further recovery.
+ */
+export function unresolvedCharge(findings: readonly Pick<ReportFindingInput, "rule" | "explain" | "freeTimeBasis">[]): boolean {
+  return findings.some((finding) => {
+    if (finding.rule !== "R3" || finding.freeTimeBasis !== "printed") return false;
+    const parsed = parsePrintedR3(finding.explain);
+    return parsed !== null && (parsed.dayZero !== null || parsed.before !== null);
+  });
 }
 
 export function billedNote(amount: string): string {
@@ -693,7 +700,7 @@ function r3Card(
 /** R3 with every charged day inside free time. No range is printed: there is no chargeable day to start one. */
 const NO_CHARGEABLE_DAY = "None of the charged days is chargeable.";
 const NO_CHARGEABLE_LABEL = "no chargeable days";
-/** The balance left when a possible day 0 charge is unresolved: never called correct or chargeable. */
+/** The balance left when a charge (day 0, or before the printed start) is unresolved: never called correct or chargeable. */
 const REMAINING_LABEL = "Remaining after identified overcharges";
 
 /** One day as a date, two or more as a range. Never a range that ends before it starts. */
@@ -720,7 +727,9 @@ function printedR3Card(
   // charged before the printed start. Otherwise no range is printed, so none can end before it starts.
   const range = parsed.chargeable !== null && parsed.chargeable > 0 && chargeableStart <= parsed.chargedTo && parsed.before === null;
   const contract = parsed.uncovered ? "The contract terms on file do not cover these dates." : "No contract terms were on file.";
-  const method = parsed.dayZero !== null
+  // A charge kept pending review (day 0, or before the printed start) stays in the balance: it is what remains.
+  const unresolved = parsed.dayZero !== null || parsed.before !== null;
+  const method = unresolved
     ? `Only the days charged inside that free time are removed, at the rates billed for them. ${formatAmount(parsed.expected)} remains after identified overcharges.`
     : parsed.chargeable === 0
     ? NO_CHARGEABLE_DAY
@@ -729,7 +738,7 @@ function printedR3Card(
     : `Only the days charged inside that free time are removed, at the rates billed for them, leaving ${formatAmount(parsed.expected)}.`;
   const before = parsed.before === null
     ? ""
-    : ` The invoice charges ${dayOrRange(parsed.before.from, parsed.before.to)}, before its printed free time starts on ${longDate(parsed.before.start)}. That is flagged for review, and no amount is based on it.`;
+    : ` The invoice charges ${dayOrRange(parsed.before.from, parsed.before.to)}, before its printed free time starts on ${longDate(parsed.before.start)}. That charge is flagged for review: no amount is based on it yet, and it may warrant additional recovery once verified.`;
   const dayZero = parsed.dayZero === null
     ? ""
     : ` The printed free time starts ${longDate(parsed.dayZero.start)}, one day more than its ${parsed.dayZero.days} free ${parsed.dayZero.days === 1 ? "day" : "days"}, so that day may be day 0. The invoice charges it. That charge is flagged for review: no amount is based on it yet, and it may warrant additional recovery once verified.`;
@@ -751,8 +760,8 @@ function printedR3Card(
         tag: false,
       },
       {
-        // An unresolved day 0 stays in this balance, so it is what remains, not a correct amount.
-        label: parsed.dayZero !== null
+        // An unresolved charge stays in this balance, so it is what remains, not a correct amount.
+        label: unresolved
           ? `${REMAINING_LABEL} · ${parsed.method === "tiers" ? "printed rate tiers" : "billed rates"}`
           : parsed.chargeable === 0
           ? `Correct · ${NO_CHARGEABLE_LABEL}`
@@ -964,7 +973,7 @@ function parsePrintedR3(explain: string): {
   lastFree: string;
   uncovered: boolean;
   chargedTo: string;
-  /** Null when an unresolved day 0 keeps the balance from being counted as chargeable days. */
+  /** Null when an unresolved charge keeps the balance from being counted as chargeable days. */
   chargeable: number | null;
   expected: string;
   billed: string;
@@ -978,7 +987,7 @@ function parsePrintedR3(explain: string): {
     String.raw`^Based on the free time printed on the invoice, last free day (?<lastFree>${date})\. (?<contract>No contract terms are on file|The contract terms on file do not cover these dates)\. Charged through (?<chargedTo>${date})` +
       String.raw`(?: is (?<chargeable>\d+) chargeable days?, expected (?<expected>[\d.]+) [A-Z]{3}|, (?<remaining>[\d.]+) [A-Z]{3} remains after the identified overcharges,)` +
       String.raw` (?<method>at the rate tiers printed on the invoice|removing only the days charged inside the printed free time, at the rates billed for them)\. Billed (?<billed>[\d.]+) [A-Z]{3}\.` +
-      String.raw`(?: The invoice charges (?<beforeFrom>${date}) to (?<beforeTo>${date}), before its printed free time starts on (?<beforeStart>${date})\. That is flagged for review and no amount is based on it\.)?` +
+      String.raw`(?: The invoice charges (?<beforeFrom>${date}) to (?<beforeTo>${date}), before its printed free time starts on (?<beforeStart>${date})\. That charge is flagged for review: no amount is based on it yet, and it may warrant additional recovery once verified\.)?` +
       String.raw`(?: The printed free time starts (?<zeroStart>${date}), one day more than its (?<zeroDays>\d+) free days?, so that day may be day 0\. The invoice charges it\. That charge is flagged for review: no amount is based on it yet, and it may warrant additional recovery once verified\.)?` +
       String.raw`(?: The printed free time starts (?<earlyStart>${date}), before the container was available on (?<earlyAvailability>${date})\. That is flagged for review and no amount is based on it\.)?$`,
   );
@@ -987,8 +996,11 @@ function parsePrintedR3(explain: string): {
   const { lastFree, contract, chargedTo, chargeable, expected, remaining, method, billed } = group;
   if (lastFree === undefined || contract === undefined || chargedTo === undefined || method === undefined || billed === undefined) return null;
   const zero = group.zeroStart !== undefined && group.zeroDays !== undefined ? { start: group.zeroStart, days: Number(group.zeroDays) } : null;
-  // The remaining-balance form goes with an unresolved day 0, and only with it.
-  if ((remaining !== undefined) !== (zero !== null)) return null;
+  const before = group.beforeFrom !== undefined && group.beforeTo !== undefined && group.beforeStart !== undefined
+    ? { from: group.beforeFrom, to: group.beforeTo, start: group.beforeStart }
+    : null;
+  // The remaining-balance form goes with an unresolved charge (day 0, or before the printed start), and only with one.
+  if ((remaining !== undefined) !== (zero !== null || before !== null)) return null;
   const balance = expected ?? remaining;
   if (balance === undefined) return null;
   return {
@@ -999,9 +1011,7 @@ function parsePrintedR3(explain: string): {
     expected: balance,
     billed,
     method: method.startsWith("at the rate tiers") ? "tiers" : "billed",
-    before: group.beforeFrom !== undefined && group.beforeTo !== undefined && group.beforeStart !== undefined
-      ? { from: group.beforeFrom, to: group.beforeTo, start: group.beforeStart }
-      : null,
+    before,
     dayZero: zero,
     early: group.earlyStart !== undefined && group.earlyAvailability !== undefined ? { start: group.earlyStart, availability: group.earlyAvailability } : null,
   };

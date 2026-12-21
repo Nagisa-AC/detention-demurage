@@ -407,7 +407,7 @@ describe("sample report fixes", () => {
     expect(copy.calc.map((item) => item.label)).toContain("Correct Feb 15–20 · billed rates");
   });
 
-  it("says when days were charged before the printed free time starts, and prints no range for them", () => {
+  it("says when days were charged before the printed free time starts, prints no range for them, and calls the balance remaining", async () => {
     const lines = [
       { id: "ln_1", container: "SLLU0000048", chargedFrom: "2026-02-13", chargedTo: "2026-02-16", days: 4, rate: "150.00", amount: "600.00" },
       { id: "ln_2", container: "SLLU0000048", chargedFrom: "2026-02-17", chargedTo: "2026-02-20", days: 4, rate: "250.00", amount: "1000.00" },
@@ -416,20 +416,40 @@ describe("sample report fixes", () => {
       rule: "R3",
       citations: [],
       lineIds: ["ln_1", "ln_2"],
-      expected: "7 chargeable days, 1450.00 USD (after the last free day printed, 2026-02-14)",
+      expected: "1450.00 USD remaining after identified overcharges (last free day printed 2026-02-14; the 2026-02-13 charge before the printed start is unresolved)",
       actual: "billed 8 days, 1600.00 USD",
       amount: "150.00",
+      // The engine's own explanation (freeTime.test.ts, the charges-before-a-printed-start test).
       explain:
-        "Based on the free time printed on the invoice, last free day 2026-02-14. No contract terms are on file. Charged through 2026-02-20 is 7 chargeable days, expected 1450.00 USD removing only the days charged inside the printed free time, at the rates billed for them. Billed 1600.00 USD. The invoice charges 2026-02-13 to 2026-02-13, before its printed free time starts on 2026-02-14. That is flagged for review and no amount is based on it.",
+        "Based on the free time printed on the invoice, last free day 2026-02-14. No contract terms are on file. Charged through 2026-02-20, 1450.00 USD remains after the identified overcharges, removing only the days charged inside the printed free time, at the rates billed for them. Billed 1600.00 USD. The invoice charges 2026-02-13 to 2026-02-13, before its printed free time starts on 2026-02-14. That charge is flagged for review: no amount is based on it yet, and it may warrant additional recovery once verified.",
       evidence: [],
       freeTimeBasis: "printed",
     }], lines, [], () => "");
     expect(copy.body).toContain(
-      "The invoice charges February 13, 2026, before its printed free time starts on February 14, 2026. That is flagged for review, and no amount is based on it.",
+      "Only the days charged inside that free time are removed, at the rates billed for them. 1,450.00 remains after identified overcharges. The invoice charges February 13, 2026, before its printed free time starts on February 14, 2026. That charge is flagged for review: no amount is based on it yet, and it may warrant additional recovery once verified.",
     );
-    // The kept days are not one range after printed free time, so the table names no range.
-    expect(copy.calc.map((item) => item.label)).toContain("Correct · billed rates");
-  });
+    // The kept days are not one range after printed free time, so the table names no range, and Feb 13 stays in
+    // the balance pending review, so it is not called correct.
+    expect(copy.calc.map((item) => item.label)).toContain("Remaining after identified overcharges · billed rates");
+    for (const words of [/\bcorrect\b/i, /chargeable/i]) {
+      expect(copy.body).not.toMatch(words);
+      for (const item of copy.calc) expect(item.label).not.toMatch(words);
+    }
+
+    // The same case from a real rules run, through the report and the PDF: SYN-1004 printing free time Feb 14
+    // only (start Feb 14, 1 day), with Feb 13 charged. Same amounts as the engine test.
+    const model = harborReport(["free_time_overbill", "clean"], {}, [], [], { noContract: true, printedStartFeb14: ["SYN-1004"] });
+    expect(model.rows.map((row) => [row.invoice, row.billed, row.correct, row.dispute])).toEqual([["SYN-1004", "1,600.00", "1,450.00", "150.00"]]);
+    expect(model.balanceHeader).toBe("Billed → remaining");
+    expect(model.total?.label).toBe("Billed 1,600.00 → remaining after identified overcharges 1,450.00");
+    expect(model.cards.find((item) => item.invoice === "SYN-1004")?.correctLabel).toBe("Remaining after identified overcharges");
+    const text = squash(await pdfText(await renderReport(model)));
+    expect(text).toContain("BILLED → REMAINING");
+    expect(text).toContain("REMAINING AFTER IDENTIFIED OVERCHARGES 1,450.00");
+    expect(text).toContain("may warrant additional recovery once verified");
+    expect(text).not.toMatch(/\bcorrect\b/i);
+    expect(text).not.toMatch(/chargeable/i);
+  }, 60_000);
 
   it("says when the charged start day may be day 0, and prints no range that would include it", () => {
     const lines = [
@@ -873,6 +893,8 @@ function harborReport(
      * printing one free day fewer, so the charged start day may be day 0. Amounts and rates are unchanged.
      */
     dayZero?: readonly string[];
+    /** Invoices given to runRules printing free time Feb 14 only (start Feb 14, "1 day"), so Feb 13 is charged before it. */
+    printedStartFeb14?: readonly string[];
   } = {},
 ) {
   const loadedConfig = recordedCarriers(loadCustomerConfig(harborPath));
@@ -887,6 +909,12 @@ function harborReport(
     if (extra.printedBusinessDays?.includes(invoice.invoice_number) === true) {
       const page = invoice.elements.free_time_days.page ?? 1;
       invoice = { ...invoice, elements: { ...invoice.elements, free_time_days: { state: "present", text: "5 business days", page } } };
+    }
+    if (extra.printedStartFeb14?.includes(invoice.invoice_number) === true) {
+      const start = invoice.elements.free_time_start;
+      const days = invoice.elements.free_time_days;
+      if (start.state !== "present" || days.state !== "present") throw new Error("the fixture prints its free-time start and days");
+      invoice = { ...invoice, elements: { ...invoice.elements, free_time_start: { ...start, value: "2026-02-14", text: "2026-02-14" }, free_time_days: { ...days, text: "1 day" } } };
     }
     if (extra.dayZero?.includes(invoice.invoice_number) === true) {
       const lines = invoice.lines.map((line) => ({ ...line, charged_from: addDays(line.charged_from, -3), charged_to: addDays(line.charged_to, -3) }));

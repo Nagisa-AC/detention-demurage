@@ -419,12 +419,17 @@ describe("freeTime from the free time printed on the invoice", () => {
       basis: "printed",
       method: "billed",
       flag: PRINTED_MISSING.before,
-      findings: [{ disputable_amount: "150.00", expected: "7 chargeable days, 1450.00 USD (after the last free day printed, 2026-02-14)" }],
+      findings: [{
+        disputable_amount: "150.00",
+        // Feb 13 stays in the balance pending review, so the balance is what remains, never "chargeable".
+        expected: "1450.00 USD remaining after identified overcharges (last free day printed 2026-02-14; the 2026-02-13 charge before the printed start is unresolved)",
+      }],
     });
     if (result.outcome !== "finding") return;
-    expect(result.findings[0]?.explain).toContain(
-      "The invoice charges 2026-02-13 to 2026-02-13, before its printed free time starts on 2026-02-14. That is flagged for review and no amount is based on it.",
+    expect(result.findings[0]?.explain).toBe(
+      "Based on the free time printed on the invoice, last free day 2026-02-14. No contract terms are on file. Charged through 2026-02-20, 1450.00 USD remains after the identified overcharges, removing only the days charged inside the printed free time, at the rates billed for them. Billed 1600.00 USD. The invoice charges 2026-02-13 to 2026-02-13, before its printed free time starts on 2026-02-14. That charge is flagged for review: no amount is based on it yet, and it may warrant additional recovery once verified.",
     );
+    expect(result.findings[0]?.explain).not.toMatch(/chargeable|expected/);
 
     // Every charged day before the printed start: nothing overlaps, so no amount, and the mismatch is reported.
     const first = overbill().lines[0];

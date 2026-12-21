@@ -21,7 +21,7 @@ import {
   findingsNote,
   findingsTotalLabel,
   balanceLabels,
-  unresolvedDayZero,
+  unresolvedCharge,
   largestManual,
   largestNote,
   largestParagraph,
@@ -167,7 +167,7 @@ export type ReportBuild = {
     amber: boolean;
   }[];
   total: { label: string; billed: string; correct: string; dispute: string } | null;
-  /** "Billed → remaining" when any card keeps an unresolved day 0 charge, else "Billed → correct". */
+  /** "Billed → remaining" when any card keeps an unresolved charge (day 0, or before the printed start), else "Billed → correct". */
   balanceHeader: string;
   /** Shown under the findings table when it has no rows. */
   emptyFindings: string;
@@ -183,7 +183,7 @@ export type ReportBuild = {
     exhibitRef: string;
     billed: string;
     correct: string;
-    /** "Correct", or "Remaining after identified overcharges" when a day 0 charge is unresolved. */
+    /** "Correct", or "Remaining after identified overcharges" when a charge (day 0, or before the printed start) is unresolved. */
     correctLabel: string;
     dispute: string;
     calc: CardCopy["calc"];
@@ -307,7 +307,7 @@ export function buildReport(input: {
       exhibitRef: amber ? `Exhibit ${letter} · day count on the scope page` : `Exhibit ${letter}`,
       billed: formatAmount(source.billed),
       correct,
-      correctLabel: balanceLabels(unresolvedDayZero(findings)).card,
+      correctLabel: balanceLabels(unresolvedCharge(findings)).card,
       dispute: formatAmount(amount.disputable),
       calc,
     });
@@ -331,7 +331,7 @@ export function buildReport(input: {
     };
   });
 
-  // Any card with an unresolved day 0 charge makes the balances "remaining", never "correct", across the report.
+  // Any card with an unresolved charge (day 0, or before the printed start) makes the balances "remaining", never "correct", across the report.
   const remaining = cards.some((card) => card.correctLabel !== balanceLabels(false).card);
   const checks = checksOf(chosen.outcomes);
   const carrier = carrierPhrase(input.invoices.map((invoice) => invoice.carrier));
