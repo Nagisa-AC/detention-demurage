@@ -558,11 +558,14 @@ describe("freeTime from the free time printed on the invoice", () => {
         basis: "printed",
         method: "billed",
         flag: PRINTED_MISSING.dayZero,
-        findings: [{ disputable_amount: "700.00", expected: "4 chargeable days, 900.00 USD (after the last free day printed, 2026-02-14)" }],
+        findings: [{
+          disputable_amount: "700.00",
+          expected: "900.00 USD remaining after identified overcharges (last free day printed 2026-02-14; the 2026-02-10 charge may be day 0)",
+        }],
       });
       if (result.outcome !== "finding") continue;
       expect(result.findings[0]?.explain).toBe(
-        "Based on the free time printed on the invoice, last free day 2026-02-14. No contract terms are on file. Charged through 2026-02-17 is 4 chargeable days, expected 900.00 USD removing only the days charged inside the printed free time, at the rates billed for them. Billed 1600.00 USD. The printed free time starts 2026-02-10, one day more than its 4 free days, so that day may be day 0. The invoice charges it. That is flagged for review and no amount is based on it.",
+        "Based on the free time printed on the invoice, last free day 2026-02-14. No contract terms are on file. Charged through 2026-02-17, 900.00 USD remains after the identified overcharges, removing only the days charged inside the printed free time, at the rates billed for them. Billed 1600.00 USD. The printed free time starts 2026-02-10, one day more than its 4 free days, so that day may be day 0. The invoice charges it. That charge is flagged for review: no amount is based on it yet, and it may warrant additional recovery once verified.",
       );
     }
 

@@ -20,6 +20,8 @@ import {
   findingResult,
   findingsNote,
   findingsTotalLabel,
+  balanceLabels,
+  unresolvedDayZero,
   largestManual,
   largestNote,
   largestParagraph,
@@ -165,6 +167,8 @@ export type ReportBuild = {
     amber: boolean;
   }[];
   total: { label: string; billed: string; correct: string; dispute: string } | null;
+  /** "Billed → remaining" when any card keeps an unresolved day 0 charge, else "Billed → correct". */
+  balanceHeader: string;
   /** Shown under the findings table when it has no rows. */
   emptyFindings: string;
   amberNote: string | null;
@@ -179,6 +183,8 @@ export type ReportBuild = {
     exhibitRef: string;
     billed: string;
     correct: string;
+    /** "Correct", or "Remaining after identified overcharges" when a day 0 charge is unresolved. */
+    correctLabel: string;
     dispute: string;
     calc: CardCopy["calc"];
   }[];
@@ -301,6 +307,7 @@ export function buildReport(input: {
       exhibitRef: amber ? `Exhibit ${letter} · day count on the scope page` : `Exhibit ${letter}`,
       billed: formatAmount(source.billed),
       correct,
+      correctLabel: balanceLabels(unresolvedDayZero(findings)).card,
       dispute: formatAmount(amount.disputable),
       calc,
     });
@@ -324,6 +331,8 @@ export function buildReport(input: {
     };
   });
 
+  // Any card with an unresolved day 0 charge makes the balances "remaining", never "correct", across the report.
+  const remaining = cards.some((card) => card.correctLabel !== balanceLabels(false).card);
   const checks = checksOf(chosen.outcomes);
   const carrier = carrierPhrase(input.invoices.map((invoice) => invoice.carrier));
   const span = dateSpan(input.invoices.map((invoice) => invoice.invoiceDate ?? "").filter((date) => date !== ""));
@@ -466,7 +475,8 @@ export function buildReport(input: {
       },
     ],
     rows,
-    total: totalRow(rows),
+    total: totalRow(rows, remaining),
+    balanceHeader: balanceLabels(remaining).header,
     emptyFindings: emptyFindingsText(checks.unconfirmed.size > 0),
     amberNote: rows.some((row) => row.amber) ? amberNote() : null,
     steps: !quantified ? [] : sample ? sampleNextSteps(carrier, input.feeLabel) : nextSteps(carrier, input.feeLabel),
@@ -565,13 +575,13 @@ export function csvFrom(input: {
   return `${lines.join("\n")}\n`;
 }
 
-function totalRow(rows: ReportBuild["rows"]): ReportBuild["total"] {
+function totalRow(rows: ReportBuild["rows"], remaining: boolean): ReportBuild["total"] {
   if (rows.length === 0) return null;
   const billed = sumAmounts(rows.map((row) => rawAmount(row.billed)));
   const correct = sumAmounts(rows.map((row) => rawAmount(row.correct)));
   const dispute = sumAmounts(rows.map((row) => rawAmount(row.dispute)));
   if (billed === null || correct === null || dispute === null) return null;
-  return { label: findingsTotalLabel(billed, correct), billed, correct, dispute };
+  return { label: findingsTotalLabel(billed, correct, remaining), billed, correct, dispute };
 }
 
 function scopeOf(

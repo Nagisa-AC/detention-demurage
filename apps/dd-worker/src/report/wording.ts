@@ -241,8 +241,20 @@ export function conventionNote(chosen: "day0" | "day1", otherAmount: string, sam
   return `${chosenLabel} count · ${otherLabel} gives ${formatAmount(otherAmount)}`;
 }
 
-export function findingsTotalLabel(billed: string, correct: string): string {
-  return `Billed ${billed} → correct ${correct}`;
+export function findingsTotalLabel(billed: string, correct: string, remaining = false): string {
+  return remaining ? `Billed ${billed} → remaining after identified overcharges ${correct}` : `Billed ${billed} → correct ${correct}`;
+}
+
+/** The balance column's heading and card label: "remaining" whenever a possible day 0 charge is unresolved. */
+export function balanceLabels(remaining: boolean): { header: string; card: string } {
+  return remaining
+    ? { header: "Billed → remaining", card: REMAINING_LABEL }
+    : { header: "Billed → correct", card: "Correct" };
+}
+
+/** True when an R3 finding keeps a charge that may be day 0: its balance may hold further recovery. */
+export function unresolvedDayZero(findings: readonly Pick<ReportFindingInput, "rule" | "explain" | "freeTimeBasis">[]): boolean {
+  return findings.some((finding) => finding.rule === "R3" && finding.freeTimeBasis === "printed" && parsePrintedR3(finding.explain)?.dayZero != null);
 }
 
 export function billedNote(amount: string): string {
@@ -681,6 +693,8 @@ function r3Card(
 /** R3 with every charged day inside free time. No range is printed: there is no chargeable day to start one. */
 const NO_CHARGEABLE_DAY = "None of the charged days is chargeable.";
 const NO_CHARGEABLE_LABEL = "no chargeable days";
+/** The balance left when a possible day 0 charge is unresolved: never called correct or chargeable. */
+const REMAINING_LABEL = "Remaining after identified overcharges";
 
 /** One day as a date, two or more as a range. Never a range that ends before it starts. */
 function dayOrRange(from: string, to: string): string {
@@ -704,9 +718,11 @@ function printedR3Card(
   const chargeableStart = addDays(parsed.lastFree, 1);
   // The chargeable days form one range after printed free time only when there is at least one and none was
   // charged before the printed start. Otherwise no range is printed, so none can end before it starts.
-  const range = parsed.chargeable > 0 && chargeableStart <= parsed.chargedTo && parsed.before === null && parsed.dayZero === null;
+  const range = parsed.chargeable !== null && parsed.chargeable > 0 && chargeableStart <= parsed.chargedTo && parsed.before === null;
   const contract = parsed.uncovered ? "The contract terms on file do not cover these dates." : "No contract terms were on file.";
-  const method = parsed.chargeable === 0
+  const method = parsed.dayZero !== null
+    ? `Only the days charged inside that free time are removed, at the rates billed for them. ${formatAmount(parsed.expected)} remains after identified overcharges.`
+    : parsed.chargeable === 0
     ? NO_CHARGEABLE_DAY
     : range && parsed.method === "tiers"
     ? `Only ${longDate(chargeableStart)} to ${monthDay(parsed.chargedTo)} are chargeable, at the rate tiers printed on the invoice, expected ${formatAmount(parsed.expected)}.`
@@ -716,7 +732,7 @@ function printedR3Card(
     : ` The invoice charges ${dayOrRange(parsed.before.from, parsed.before.to)}, before its printed free time starts on ${longDate(parsed.before.start)}. That is flagged for review, and no amount is based on it.`;
   const dayZero = parsed.dayZero === null
     ? ""
-    : ` The printed free time starts ${longDate(parsed.dayZero.start)}, one day more than its ${parsed.dayZero.days} free ${parsed.dayZero.days === 1 ? "day" : "days"}, so that day may be day 0. The invoice charges it. That is flagged for review, and no amount is based on it.`;
+    : ` The printed free time starts ${longDate(parsed.dayZero.start)}, one day more than its ${parsed.dayZero.days} free ${parsed.dayZero.days === 1 ? "day" : "days"}, so that day may be day 0. The invoice charges it. That charge is flagged for review: no amount is based on it yet, and it may warrant additional recovery once verified.`;
   const early = parsed.early === null
     ? ""
     : ` The printed free time starts ${longDate(parsed.early.start)}, before the container was available on ${longDate(parsed.early.availability)}. That is flagged for review, and no amount is based on it.`;
@@ -735,7 +751,10 @@ function printedR3Card(
         tag: false,
       },
       {
-        label: parsed.chargeable === 0
+        // An unresolved day 0 stays in this balance, so it is what remains, not a correct amount.
+        label: parsed.dayZero !== null
+          ? `${REMAINING_LABEL} · ${parsed.method === "tiers" ? "printed rate tiers" : "billed rates"}`
+          : parsed.chargeable === 0
           ? `Correct · ${NO_CHARGEABLE_LABEL}`
           : `Correct${range ? ` ${shortRange(chargeableStart, parsed.chargedTo)}` : ""} · ${parsed.method === "tiers" ? "printed rate tiers" : "billed rates"}`,
         value: formatAmount(parsed.expected),
@@ -945,7 +964,8 @@ function parsePrintedR3(explain: string): {
   lastFree: string;
   uncovered: boolean;
   chargedTo: string;
-  chargeable: number;
+  /** Null when an unresolved day 0 keeps the balance from being counted as chargeable days. */
+  chargeable: number | null;
   expected: string;
   billed: string;
   method: "tiers" | "billed";
@@ -953,21 +973,37 @@ function parsePrintedR3(explain: string): {
   dayZero: { start: string; days: number } | null;
   early: { start: string; availability: string } | null;
 } | null {
-  const match = /^Based on the free time printed on the invoice, last free day (\d{4}-\d{2}-\d{2})\. (No contract terms are on file|The contract terms on file do not cover these dates)\. Charged through (\d{4}-\d{2}-\d{2}) is (\d+) chargeable days?, expected ([\d.]+) [A-Z]{3} (at the rate tiers printed on the invoice|removing only the days charged inside the printed free time, at the rates billed for them)\. Billed ([\d.]+) [A-Z]{3}\.(?: The invoice charges (\d{4}-\d{2}-\d{2}) to (\d{4}-\d{2}-\d{2}), before its printed free time starts on (\d{4}-\d{2}-\d{2})\. That is flagged for review and no amount is based on it\.)?(?: The printed free time starts (\d{4}-\d{2}-\d{2}), one day more than its (\d+) free days?, so that day may be day 0\. The invoice charges it\. That is flagged for review and no amount is based on it\.)?(?: The printed free time starts (\d{4}-\d{2}-\d{2}), before the container was available on (\d{4}-\d{2}-\d{2})\. That is flagged for review and no amount is based on it\.)?$/.exec(explain);
-  if (match?.[1] === undefined || match[3] === undefined || match[4] === undefined || match[5] === undefined || match[6] === undefined || match[7] === undefined) {
-    return null;
-  }
+  const date = String.raw`\d{4}-\d{2}-\d{2}`;
+  const pattern = new RegExp(
+    String.raw`^Based on the free time printed on the invoice, last free day (?<lastFree>${date})\. (?<contract>No contract terms are on file|The contract terms on file do not cover these dates)\. Charged through (?<chargedTo>${date})` +
+      String.raw`(?: is (?<chargeable>\d+) chargeable days?, expected (?<expected>[\d.]+) [A-Z]{3}|, (?<remaining>[\d.]+) [A-Z]{3} remains after the identified overcharges,)` +
+      String.raw` (?<method>at the rate tiers printed on the invoice|removing only the days charged inside the printed free time, at the rates billed for them)\. Billed (?<billed>[\d.]+) [A-Z]{3}\.` +
+      String.raw`(?: The invoice charges (?<beforeFrom>${date}) to (?<beforeTo>${date}), before its printed free time starts on (?<beforeStart>${date})\. That is flagged for review and no amount is based on it\.)?` +
+      String.raw`(?: The printed free time starts (?<zeroStart>${date}), one day more than its (?<zeroDays>\d+) free days?, so that day may be day 0\. The invoice charges it\. That charge is flagged for review: no amount is based on it yet, and it may warrant additional recovery once verified\.)?` +
+      String.raw`(?: The printed free time starts (?<earlyStart>${date}), before the container was available on (?<earlyAvailability>${date})\. That is flagged for review and no amount is based on it\.)?$`,
+  );
+  const group = pattern.exec(explain)?.groups;
+  if (group === undefined) return null;
+  const { lastFree, contract, chargedTo, chargeable, expected, remaining, method, billed } = group;
+  if (lastFree === undefined || contract === undefined || chargedTo === undefined || method === undefined || billed === undefined) return null;
+  const zero = group.zeroStart !== undefined && group.zeroDays !== undefined ? { start: group.zeroStart, days: Number(group.zeroDays) } : null;
+  // The remaining-balance form goes with an unresolved day 0, and only with it.
+  if ((remaining !== undefined) !== (zero !== null)) return null;
+  const balance = expected ?? remaining;
+  if (balance === undefined) return null;
   return {
-    lastFree: match[1],
-    uncovered: match[2] !== "No contract terms are on file",
-    chargedTo: match[3],
-    chargeable: Number(match[4]),
-    expected: match[5],
-    billed: match[7],
-    method: match[6].startsWith("at the rate tiers") ? "tiers" : "billed",
-    before: match[8] !== undefined && match[9] !== undefined && match[10] !== undefined ? { from: match[8], to: match[9], start: match[10] } : null,
-    dayZero: match[11] !== undefined && match[12] !== undefined ? { start: match[11], days: Number(match[12]) } : null,
-    early: match[13] !== undefined && match[14] !== undefined ? { start: match[13], availability: match[14] } : null,
+    lastFree,
+    uncovered: contract !== "No contract terms are on file",
+    chargedTo,
+    chargeable: chargeable === undefined ? null : Number(chargeable),
+    expected: balance,
+    billed,
+    method: method.startsWith("at the rate tiers") ? "tiers" : "billed",
+    before: group.beforeFrom !== undefined && group.beforeTo !== undefined && group.beforeStart !== undefined
+      ? { from: group.beforeFrom, to: group.beforeTo, start: group.beforeStart }
+      : null,
+    dayZero: zero,
+    early: group.earlyStart !== undefined && group.earlyAvailability !== undefined ? { start: group.earlyStart, availability: group.earlyAvailability } : null,
   };
 }
 

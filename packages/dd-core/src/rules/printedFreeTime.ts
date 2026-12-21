@@ -174,7 +174,10 @@ export function printedFreeTime(input: PrintedInput): PrintedResult {
         citations: [input.citation],
         invoice_id: input.invoice_number,
         line_ids: input.lines.map((line) => line.id),
-        expected: `${count(chargeable, "chargeable day", "chargeable days")}, ${expectedText} ${currency} (after the last free day printed, ${printed.end})`,
+        // With an unresolved day 0 the kept balance is not called chargeable: it still holds that day's charge.
+        expected: dayZero === null
+          ? `${count(chargeable, "chargeable day", "chargeable days")}, ${expectedText} ${currency} (after the last free day printed, ${printed.end})`
+          : `${expectedText} ${currency} remaining after identified overcharges (last free day printed ${printed.end}; the ${dayZero} charge may be day 0)`,
         actual: `billed ${count(billedDays, "day", "days")}, ${billedText} ${currency}`,
         disputable_amount: disputable,
         currency,
@@ -231,8 +234,12 @@ function printedExplain(facts: {
     : ` The invoice charges ${facts.before.from} to ${facts.before.to}, before its printed free time starts on ${facts.before.start}. That is flagged for review and no amount is based on it.`;
   const dayZero = facts.dayZero === null
     ? ""
-    : ` The printed free time starts ${facts.dayZero.start}, one day more than its ${count(facts.dayZero.days, "free day", "free days")}, so that day may be day 0. The invoice charges it. That is flagged for review and no amount is based on it.`;
-  return `${PRINTED_BASIS_OPENING}, last free day ${facts.end}. ${CONTRACT_NOTE[facts.contractMissing]}. Charged through ${facts.lastTo} is ${count(facts.chargeable, "chargeable day", "chargeable days")}, expected ${facts.expected} ${facts.currency} ${METHOD_PHRASE[facts.method]}. Billed ${facts.billed} ${facts.currency}.${before}${dayZero}${early}`;
+    : ` The printed free time starts ${facts.dayZero.start}, one day more than its ${count(facts.dayZero.days, "free day", "free days")}, so that day may be day 0. The invoice charges it. That charge is flagged for review: no amount is based on it yet, and it may warrant additional recovery once verified.`;
+  // An unresolved day 0 stays in the balance, so the balance is what remains, never "chargeable" or "expected".
+  const balance = facts.dayZero === null
+    ? ` is ${count(facts.chargeable, "chargeable day", "chargeable days")}, expected ${facts.expected} ${facts.currency}`
+    : `, ${facts.expected} ${facts.currency} remains after the identified overcharges,`;
+  return `${PRINTED_BASIS_OPENING}, last free day ${facts.end}. ${CONTRACT_NOTE[facts.contractMissing]}. Charged through ${facts.lastTo}${balance} ${METHOD_PHRASE[facts.method]}. Billed ${facts.billed} ${facts.currency}.${before}${dayZero}${early}`;
 }
 
 type Printed = {
