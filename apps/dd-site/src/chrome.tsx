@@ -88,7 +88,7 @@ function SiteFooter() {
   return (
     <footer className={s.footer}>
       <Logo variant="on-dark" />
-      <span>New York, NY</span>
+      <span>New Haven, CT</span>
       <nav aria-label="Footer" className={s.footerNav}>
         {footerLinks.map((item) => (
           <a key={item.label} href={item.href}>{item.label}</a>
