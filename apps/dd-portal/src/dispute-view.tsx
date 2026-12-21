@@ -111,7 +111,13 @@ export function DisputeDetailView({ detail }: { detail: DisputePackageDetail }) 
       {detail.approval === null ? null : <p className="lede">Approved by {detail.approval.email}.</p>}
       {detail.changeRequest === null ? null : <p className="lede">{detail.changeRequest.email} asked for changes: {detail.changeRequest.note}</p>}
       {detail.decline === null ? null : <p className="lede">Declined by {detail.decline.email}.</p>}
-      {detail.withdrawal === null ? null : <p className="lede">Approval withdrawn.</p>}
+      {detail.withdrawal === null ? null : (
+        <p className="lede">
+          {detail.withdrawal.afterSendStarted
+            ? "Approval withdrawn after sending began. The carrier may already have this email. We will tell them it is withdrawn."
+            : "Approval withdrawn."}
+        </p>
+      )}
       {waiting ? <DecisionForms packageId={detail.id} sha={detail.materialSha256} carrier={detail.carrier} /> : null}
       {withdrawable ? <WithdrawForm packageId={detail.id} sha={detail.materialSha256} /> : null}
     </div>

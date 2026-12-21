@@ -1785,11 +1785,14 @@ model DisputePackage {
   preparedByName       String   @map("prepared_by_name")
   preparedAt           DateTime @default(dbgenerated("clock_timestamp()")) @map("prepared_at") @db.Timestamptz(6)
   auditEventId         String   @map("audit_event_id") @db.Uuid
+  resendOfAttemptId    String?  @map("resend_of_attempt_id") @db.Uuid
 
   @@unique([id, customerId], map: "DisputePackage_id_customer_key")
   @@unique([id, customerId, invoiceId], map: "DisputePackage_id_customer_invoice_key")
+  @@unique([id, communicationId], map: "DisputePackage_id_communication_key")
   @@index([customerId])
   @@index([communicationId])
+  @@index([resendOfAttemptId], map: "DisputePackage_resend_of_idx")
   @@map("DisputePackage")
 }
 
@@ -1928,4 +1931,74 @@ model DisputeCustomerNotice {
   @@index([customerId])
   @@index([packageId, at], map: "DisputeCustomerNotice_package_id_idx")
   @@map("DisputeCustomerNotice")
+}
+
+/// D3a-3 (docs/d3-dispute-sending.md 3.7): one carrier email send. Written only by begin_dispute_send,
+/// record_dispute_send_result and settle_dispute_send; state moves sending -> submitted | failed | outcome_unknown
+/// and outcome_unknown -> submitted. dd_app has no table access.
+model DisputeSendAttempt {
+  id                String    @id @db.Uuid
+  customerId        String    @map("customer_id") @db.Uuid
+  invoiceId         String    @map("invoice_id") @db.Uuid
+  communicationId   String    @map("communication_id") @db.Uuid
+  packageId         String    @map("package_id") @db.Uuid
+  submissionId      String    @map("submission_id") @db.Uuid
+  resendOfAttemptId String?   @map("resend_of_attempt_id") @db.Uuid
+  recipientEmail    String    @map("recipient_email")
+  mimeKey           String    @unique(map: "DisputeSendAttempt_mime_key_key") @map("mime_key")
+  mimeVersionId     String    @map("mime_version_id")
+  mimeSha256        String    @map("mime_sha256") @db.Char(64)
+  mimeBytes         Int       @map("mime_bytes")
+  sesMessageId      String?   @map("ses_message_id")
+  observedMessageId String?   @map("observed_message_id")
+  state             String
+  startedBySub      String    @map("started_by_sub")
+  startedByName     String    @map("started_by_name")
+  startedAt         DateTime  @map("started_at") @db.Timestamptz(6)
+  finishedAt        DateTime? @map("finished_at") @db.Timestamptz(6)
+  errorCode         String?   @map("error_code")
+  errorText         String?   @map("error_text")
+  auditEventId      String    @map("audit_event_id") @db.Uuid
+
+  @@unique([id, customerId], map: "DisputeSendAttempt_id_customer_key")
+  @@index([customerId])
+  @@index([packageId])
+  @@index([submissionId])
+  @@map("DisputeSendAttempt")
+}
+
+/// D3a-3: staff accepted the duplicate risk before a resend. One per attempt.
+model DisputeResendAcknowledgment {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId   String   @map("customer_id") @db.Uuid
+  attemptId    String   @unique(map: "DisputeResendAcknowledgment_attempt_key") @map("attempt_id") @db.Uuid
+  statement    String
+  staffSub     String   @map("staff_sub")
+  staffName    String   @map("staff_name")
+  at           DateTime @default(dbgenerated("clock_timestamp()")) @db.Timestamptz(6)
+  auditEventId String   @map("audit_event_id") @db.Uuid
+
+  @@index([customerId])
+  @@map("DisputeResendAcknowledgment")
+}
+
+/// D3a-3: what staff found in audits@ when settling a send.
+model DisputeSendEvidence {
+  id                String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId        String   @map("customer_id") @db.Uuid
+  communicationId   String   @map("communication_id") @db.Uuid
+  submissionId      String   @map("submission_id") @db.Uuid
+  attemptId         String?  @map("attempt_id") @db.Uuid
+  basis             String
+  foundIn           String   @map("found_in")
+  observedMessageId String?  @map("observed_message_id")
+  note              String?
+  staffSub          String   @map("staff_sub")
+  staffName         String   @map("staff_name")
+  at                DateTime @default(dbgenerated("clock_timestamp()")) @db.Timestamptz(6)
+  auditEventId      String   @map("audit_event_id") @db.Uuid
+
+  @@index([customerId])
+  @@index([submissionId])
+  @@map("DisputeSendEvidence")
 }

@@ -1,11 +1,21 @@
 import { FactList, ListPanel, StatusPill, type PillTone } from "ui";
 import { candidateLimits } from "../../../contact-routing";
 import type { DraftPreview } from "../../../dispute-draft-preview";
-import type { PackageStateName, StaffPackage } from "../../../dispute-packages";
+import type { PackageStateName, StaffAttempt, StaffPackage } from "../../../dispute-packages";
 import { cutoffBasis, mustBeSentBy, sendByText } from "portal/dispute-deadline";
 import { formatSavedAt } from "../../../settings";
 import { amountText } from "./dispute-draft-preview-view";
-import { PrepareForm, RecipientForm, ResendNoticeForm, WithdrawalForm, type RecipientChoice } from "./dispute-package-forms";
+import {
+  AcknowledgeResendForm,
+  PrepareForm,
+  PrepareResendForm,
+  RecipientForm,
+  ResendNoticeForm,
+  SendForm,
+  SettleForm,
+  WithdrawalForm,
+  type RecipientChoice,
+} from "./dispute-package-forms";
 import styles from "./dispute-draft-preview.module.css";
 
 export const PACKAGE_STATES: Readonly<Record<PackageStateName, { label: string; tone: PillTone }>> = {
@@ -17,7 +27,27 @@ export const PACKAGE_STATES: Readonly<Record<PackageStateName, { label: string; 
   changes_requested: { label: "Changes requested", tone: "bad" },
   declined: { label: "Declined", tone: "bad" },
   withdrawn: { label: "Withdrawn", tone: "neutral" },
+  sending: { label: "Sending", tone: "warn" },
+  outcome_unknown: { label: "Send outcome uncertain", tone: "bad" },
+  submitted: { label: "Sent to the carrier", tone: "good" },
 };
+
+const ATTEMPT_STATES: Readonly<Record<StaffAttempt["state"], string>> = {
+  sending: "sending",
+  submitted: "accepted by SES",
+  failed: "refused by SES, nothing was sent",
+  outcome_unknown: "outcome uncertain",
+};
+
+const BASES: Readonly<Record<string, string>> = {
+  message_id: "Message-ID matches",
+  subject: "Subject identifies the send",
+  only_attempt: "Only send for this reference",
+  reference_only: "Reference found, send not identified",
+};
+
+/** States where a send was started: no new package may be prepared for the invoice's communication. */
+const SEND_STARTED: ReadonlySet<PackageStateName> = new Set(["sending", "outcome_unknown", "submitted"]);
 
 const LAPSES: Readonly<Record<string, string>> = {
   material_changed: "The draft was written again with a different email.",
@@ -37,6 +67,11 @@ const DEADLINES: Readonly<Record<string, string>> = {
 
 const ROLES: Readonly<Record<string, string>> = { invoice: "Invoice", related_invoice: "Related invoice", authorization: "Authorization" };
 
+/** A resend package whose one send was made: the database allows one resend attempt per uncertain send. */
+export function resendUsed(item: StaffPackage): boolean {
+  return item.kind === "resend" && item.attempts.length > 0;
+}
+
 /** The lines that say where a package stands. */
 export function packageNotes(item: StaffPackage): string[] {
   const notes: string[] = [];
@@ -48,6 +83,14 @@ export function packageNotes(item: StaffPackage): string[] {
   if (item.approval !== null) notes.push(`Approved by ${item.approval.email}, ${formatSavedAt(item.approval.at)}.`);
   if (item.changeRequest !== null) notes.push(`${item.changeRequest.email} asked for changes, ${formatSavedAt(item.changeRequest.at)}: ${item.changeRequest.note}`);
   if (item.decline !== null) notes.push(`${item.decline.email} declined, ${formatSavedAt(item.decline.at)}${item.decline.reason === null ? "." : `: ${item.decline.reason}`}`);
+  if (item.hold && item.state !== "submitted") notes.push("On hold: the customer's authorization is not current or no longer covers this carrier. Nothing can be sent.");
+  if (item.kind === "resend") notes.push("Resend of an uncertain send. The subject starts with \"Resent: \" and keeps the same reference.");
+  if (resendUsed(item) && item.attempts.every((attempt) => attempt.state === "failed")) {
+    notes.push("SES refused this resend. A dispute is resent only once, so it cannot be sent again. Keep searching audits@ for the first send.");
+  }
+  if (item.withdrawal?.afterSendStarted === true) {
+    notes.push("The withdrawal came after the send started. Tell the carrier by hand from audits@ that the dispute is withdrawn.");
+  }
   if (item.withdrawal !== null) {
     notes.push(
       item.withdrawal.byStaff
@@ -66,12 +109,66 @@ function deadlineText(item: StaffPackage): string {
   return [`${by}.`, `${kind}.`, cutoffBasis(item.deadline)].filter((part) => part !== null).join(" ");
 }
 
+function attemptLine(attempt: StaffAttempt): string {
+  // A submitted attempt with an error was uncertain first and confirmed by staff from the email they found.
+  const state = attempt.state === "submitted" && attempt.errorCode !== null ? "confirmed sent from the email found" : ATTEMPT_STATES[attempt.state];
+  const parts = [`Sent by ${attempt.startedBy}, ${formatSavedAt(attempt.startedAt)}, to ${attempt.recipientEmail}: ${state}`];
+  if (attempt.sesMessageId !== null) parts.push(`SES id ${attempt.sesMessageId}`);
+  if (attempt.observedMessageId !== null) parts.push(`Message-ID ${attempt.observedMessageId}`);
+  if (attempt.errorCode !== null) parts.push(`SES answer: ${attempt.errorCode}${attempt.errorText === null ? "" : `, ${attempt.errorText}`}`);
+  return `${parts.join(". ")}.`;
+}
+
+/**
+ * An uncertain send (3.8): staff look for the reference in audits@ and say what they found. After 24 hours with no
+ * copy, one resend: acknowledge the duplicate risk, then prepare a "Resent: " package for fresh approval.
+ */
+function UncertainPanel({ customerId, invoiceId, item, attempt }: { customerId: string; invoiceId: string; item: StaffPackage; attempt: StaffAttempt }) {
+  // The settle's own count: a resend that SES refused leaves the original the only send (only_attempt).
+  const twoSends = attempt.otherSends > 0;
+  const resendable = attempt.resendOfAttemptId === null && attempt.resentByAttemptId === null && !attempt.submissionWritten;
+  return (
+    <div className={styles.pad}>
+      <p className={styles.text}>
+        <strong>We don&apos;t know whether this email reached the carrier.</strong> Do not send it another way.
+      </p>
+      <ol className={styles.text}>
+        <li>
+          In the audits@ mailbox, search All Mail and Spam for <span className={styles.ref}>{item.reference}</span>. Every send is copied there.
+        </li>
+        <li>If a copy is there, compare its Message-ID{attempt.sesMessageId === null ? "" : ` with ${attempt.sesMessageId}`} and confirm below.</li>
+        {resendable ? (
+          <li>
+            If no copy turns up after 24 hours ({sendByText(attempt.resendAfter) ?? formatSavedAt(attempt.resendAfter)}), you may resend once, with the customer&apos;s fresh
+            approval.
+          </li>
+        ) : null}
+      </ol>
+      {attempt.submissionWritten ? (
+        <p className={`${styles.text} ${styles.mute}`}>The dispute is already confirmed as sent. Confirming this send too records which emails went out; the findings do not change.</p>
+      ) : null}
+      <SettleForm customerId={customerId} invoiceId={invoiceId} attemptId={attempt.id} twoSends={twoSends} />
+      {attempt.canAcknowledge ? <AcknowledgeResendForm customerId={customerId} invoiceId={invoiceId} attemptId={attempt.id} /> : null}
+      {attempt.acknowledgment === null ? null : (
+        <p className={`${styles.text} ${styles.mute}`}>
+          Duplicate risk acknowledged by {attempt.acknowledgment.by}, {formatSavedAt(attempt.acknowledgment.at)}.
+        </p>
+      )}
+      {attempt.canPrepareResend ? <PrepareResendForm customerId={customerId} invoiceId={invoiceId} attemptId={attempt.id} /> : null}
+    </div>
+  );
+}
+
 function Package({ customerId, invoiceId, item }: { customerId: string; invoiceId: string; item: StaffPackage }) {
   const state = PACKAGE_STATES[item.state];
   const withdrawable = item.approval !== null && item.withdrawal === null;
   // Send again only for a person's outstanding failed notice on a package still awaiting approval, to an active
   // approver: the reader decides (resend), and the send checks again.
   const retry = item.notices.filter((notice) => notice.resend);
+  // A resend package sends once: after a send of it was refused, the database refuses another (one resend only).
+  const sendable = item.state === "approved" && !item.waitingForChecks && !item.hold && !resendUsed(item);
+  // Every uncertain send keeps its confirmation form, even once another send confirmed the dispute.
+  const uncertain = item.attempts.filter((attempt) => attempt.state === "outcome_unknown");
   return (
     <li>
       <strong>
@@ -104,7 +201,22 @@ function Package({ customerId, invoiceId, item }: { customerId: string; invoiceI
         {item.unnotified.map((person) => (
           <li key={`unnotified-${person.portalUserId}`}>Approval notice to {person.email}: not sent yet</li>
         ))}
+        {item.attempts.map((attempt) => (
+          <li key={attempt.id}>{attemptLine(attempt)}</li>
+        ))}
+        {item.attempts.flatMap((attempt) =>
+          attempt.evidence.map((found) => (
+            <li key={`${attempt.id}-${found.at}`}>
+              Confirmed by {found.by}, {formatSavedAt(found.at)}: {BASES[found.basis] ?? found.basis}, found in {found.foundIn === "bcc_copy" ? "the audits@ copy" : "the carrier's email"}
+              {found.note === null ? "." : `. ${found.note}${/[.!?]$/.test(found.note) ? "" : "."}`}
+            </li>
+          )),
+        )}
       </ul>
+      {sendable ? <SendForm customerId={customerId} invoiceId={invoiceId} packageId={item.id} recipient={item.recipientEmail} /> : null}
+      {uncertain.map((attempt) => (
+        <UncertainPanel key={attempt.id} customerId={customerId} invoiceId={invoiceId} item={item} attempt={attempt} />
+      ))}
       {item.unnotified.map((person) => (
         <ResendNoticeForm
           key={`unnotified-${person.portalUserId}`}
@@ -137,7 +249,8 @@ export function recipientChoices(preview: DraftPreview): RecipientChoice[] {
 
 /**
  * Customer approval (D3a-2). Staff choose the recipient when the draft needs a person to, prepare the exact
- * email with frozen attachment copies, and see what the customer did. Staff cannot approve. Nothing is sent.
+ * email with frozen attachment copies, and see what the customer did. Staff cannot approve. Sending (D3a-3): an
+ * approved package is sent once through SES; an uncertain send is settled from the audits@ copy.
  */
 export function DisputePackagesSection({ preview, current }: { preview: DraftPreview; current: boolean }) {
   const { customerId, invoiceId, version, packages } = preview;
@@ -146,10 +259,11 @@ export function DisputePackagesSection({ preview, current }: { preview: DraftPre
   const selection = packages.selection !== null && version !== null && packages.selection.draftVersionId === version.id ? packages.selection : null;
   const related = (version?.attachments ?? []).filter((item) => item.role === "related_invoice").map((item) => ({ documentId: item.documentId, invoiceNumber: item.invoiceNumber }));
   const afterDecline = packages.packages[0]?.state === "declined";
+  const sendStarted = packages.packages.some((item) => SEND_STARTED.has(item.state));
   return (
     <ListPanel title="Customer approval" side={`${packages.packages.length} ${packages.packages.length === 1 ? "package" : "packages"}`} className={styles.below}>
       <p className={`${styles.text} ${styles.mute}`}>
-        A package is the exact email, with copies of its attachments, that an approver named in the customer&apos;s authorization approves in the portal. Nothing is sent to the carrier from here.
+        A package is the exact email, with copies of its attachments, that an approver named in the customer&apos;s authorization approves in the portal. Once approved, staff send it to the carrier from here, once.
       </p>
       {current && version !== null && recipient?.kind === "confirm" ? (
         <div className={styles.pad}>
@@ -164,12 +278,12 @@ export function DisputePackagesSection({ preview, current }: { preview: DraftPre
       {current && version !== null && recipient?.kind === "missing" ? (
         <p className={styles.text}>No dispute contact on file fits this invoice. Add and verify one on Dispute contacts before preparing a package.</p>
       ) : null}
-      {current && version !== null && open === undefined && recipient?.kind !== "missing" && (recipient?.kind !== "confirm" || selection !== null) ? (
+      {current && version !== null && open === undefined && !sendStarted && recipient?.kind !== "missing" && (recipient?.kind !== "confirm" || selection !== null) ? (
         <div className={styles.pad}>
           <PrepareForm customerId={customerId} invoiceId={invoiceId} versionId={version.id} related={related} afterDecline={afterDecline} />
         </div>
       ) : null}
-      {!current ? <p className={styles.text}>A package can be prepared only from a current draft.</p> : null}
+      {!current && !sendStarted ? <p className={styles.text}>A package can be prepared only from a current draft.</p> : null}
       <ul className={styles.rows}>
         {packages.packages.map((item) => (
           <Package key={item.id} customerId={customerId} invoiceId={invoiceId} item={item} />

@@ -10,11 +10,12 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { loadPortalOverview, resolvePortalCustomer, withPortalMoney, type PortalAccount, type PortalOverview } from "portal";
 import { OverviewView } from "../../../dd-portal/src/overview-view";
-import { disputeFromSendGate, linkFinding, transitionFinding } from "../finding-status";
+import { linkFinding, transitionFinding } from "../finding-status";
 import { recordPublication } from "../publish";
 import { recordApproval, recordBillingParty, type ReviewSql } from "../review-data";
 import { insertSettingsVersion } from "../settings";
 import { TEST_DELIVERY } from "../test-delivery";
+import { sendByHandForTest } from "../test-send";
 import { appDatabaseUrl, testDatabaseUrl } from "./guard";
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./test-role";
 
@@ -773,7 +774,7 @@ describe("portal overview totals", () => {
   }
 
   async function send(w: World, statusId: string): Promise<void> {
-    await disputeFromSendGate(sqlOf(app), { delivery: TEST_DELIVERY, customerId: w.customerId, findingStatusId: statusId, actor: "Ada", sub: ADA.sub });
+    await sendByHandForTest(sqlOf(owner), { delivery: TEST_DELIVERY, customerId: w.customerId, findingStatusId: statusId, actor: "Ada", sub: ADA.sub });
   }
 
   async function sentFinding(w: World, invoiceId: string, line: string, amount: string, currency = "USD"): Promise<string> {

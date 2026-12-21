@@ -1,8 +1,8 @@
 import { GetObjectCommand, type S3Client } from "@aws-sdk/client-s3";
-import { SendEmailCommand, type SESv2Client } from "@aws-sdk/client-sesv2";
+import { SendEmailCommand, SESv2Client } from "@aws-sdk/client-sesv2";
 import { describe, expect, it } from "vitest";
 import { cutoffBasis, formatDeadlineDay, mustBeSentBy, sendByText } from "./dispute-deadline";
-import { approvalRequestedNotice, portalOrigin, sesDisputeMailer } from "./dispute-mail";
+import { approvalRequestedNotice, carrierSendOutcome, carrierSesConfig, portalOrigin, sesCarrierMailer, sesDisputeMailer } from "./dispute-mail";
 import { s3DisputeStore } from "./dispute-store";
 import { isAddress } from "./sample-mail";
 import { isMaterialSha, isPackageId, parsePackageDetail, parsePackageList } from "./disputes";
@@ -52,6 +52,16 @@ describe("dispute package parsing", () => {
     expect(parsePackageDetail({ ...DETAIL, state: { state: "sent" } })).toBeNull();
     expect(parsePackageDetail({ ...DETAIL, amount_state: "maybe" })).toBeNull();
     expect(parsePackageDetail(null)).toBeNull();
+  });
+
+  it("reads the send states and a withdrawal recorded after sending began (D3a-3)", () => {
+    for (const state of ["sending", "outcome_unknown", "submitted"]) {
+      expect(parsePackageDetail({ ...DETAIL, state: { ...SUMMARY.state, state } })?.state.state).toBe(state);
+    }
+    const after = parsePackageDetail({ ...DETAIL, withdrawal: { email: "a@harbor.test", by_staff: false, at: "2026-12-19T12:00:00Z", after_send_started: true } });
+    expect(after?.withdrawal).toEqual({ email: "a@harbor.test", byStaff: false, at: "2026-12-19T12:00:00Z", afterSendStarted: true });
+    const before = parsePackageDetail({ ...DETAIL, withdrawal: { email: "a@harbor.test", by_staff: false, at: "2026-12-19T12:00:00Z" } });
+    expect(before?.withdrawal?.afterSendStarted).toBe(false);
   });
 
   it("lists packages only for an approver", () => {
@@ -178,5 +188,94 @@ describe("dispute customer notices", () => {
     expect(parsed?.[2]).toBe("audits@tidemarkaudit.com");
     expect(isAddress(parsed?.[2])).toBe(true);
     expect(header).not.toMatch(/[\r\n]/);
+  });
+});
+
+describe("carrier email through SES (D3a-3)", () => {
+  const RAW = new TextEncoder().encode("From: x\r\n\r\nbody");
+  const EMAIL = { raw: RAW, to: "disputes@sample-line.example", attemptId: ID, reference: "TM-0123456789" };
+
+  it("sends the raw email as Tidemark to the carrier with a blind copy to audits@, tagged, and returns SES's id", async () => {
+    expect(sesCarrierMailer({})).toBeNull();
+    expect(sesCarrierMailer({ DISPUTE_FROM: "Tidemark <audits@tidemarkaudit.com>" })).toBeNull();
+    const sent: SendEmailCommand[] = [];
+    const client = {
+      send: async (command: SendEmailCommand) => {
+        sent.push(command);
+        return { MessageId: "0100018c-abc" };
+      },
+    } as unknown as Pick<SESv2Client, "send">;
+    expect(await sesCarrierMailer({ DISPUTE_FROM: "audits@tidemarkaudit.com" }, client)?.(EMAIL)).toBe("0100018c-abc");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.input).toEqual({
+      FromEmailAddress: "Tidemark <audits@tidemarkaudit.com>",
+      Destination: { ToAddresses: ["disputes@sample-line.example"], BccAddresses: ["audits@tidemarkaudit.com"] },
+      Content: { Raw: { Data: RAW } },
+      EmailTags: [
+        { Name: "tidemark_attempt", Value: ID },
+        { Name: "tidemark_ref", Value: "TM-0123456789" },
+      ],
+    });
+    const empty = sesCarrierMailer({ DISPUTE_FROM: "audits@tidemarkaudit.com" }, { send: async () => ({}) } as never);
+    await expect(empty?.(EMAIL)).rejects.toThrow("SES returned no message id.");
+  });
+
+  it("turns SDK retries off, so a failed call reaches SES once", async () => {
+    expect(carrierSesConfig()).toMatchObject({ maxAttempts: 1, region: "us-east-2" });
+    let calls = 0;
+    const client = new SESv2Client({
+      ...carrierSesConfig(),
+      credentials: { accessKeyId: "test", secretAccessKey: "test" },
+      requestHandler: {
+        // A dropped connection: the SDK's standard retry strategy retries this when maxAttempts allows.
+        handle: async () => {
+          calls += 1;
+          throw Object.assign(new Error("socket hang up"), { name: "TimeoutError", code: "ECONNRESET" });
+        },
+      },
+    });
+    const mailer = sesCarrierMailer({ DISPUTE_FROM: "audits@tidemarkaudit.com" }, client);
+    const error = await mailer?.(EMAIL).then(
+      () => null,
+      (caught: unknown) => caught,
+    );
+    expect(calls).toBe(1);
+    expect(carrierSendOutcome(error).outcome).toBe("unknown");
+  });
+
+  it("calls an SES refusal rejected, and a timeout, network failure, 5xx, throttling or anything else unknown", () => {
+    const sdk = (name: string, status?: number) => Object.assign(new Error(name), { name, $metadata: status === undefined ? {} : { httpStatusCode: status } });
+    for (const [name, status] of [
+      ["MessageRejected", 400],
+      ["AccountSuspendedException", 400],
+      ["SendingPausedException", 400],
+      ["BadRequestException", 400],
+      ["NotFoundException", 404],
+      ["LimitExceededException", 400],
+      ["AccessDeniedException", 403],
+      ["SomethingNew", 400],
+    ] as const) {
+      expect(carrierSendOutcome(sdk(name, status)), name).toEqual({ outcome: "rejected", code: name });
+    }
+    expect(carrierSendOutcome(sdk("InternalFailure", 500))).toEqual({ outcome: "unknown", code: "InternalFailure" });
+    expect(carrierSendOutcome(sdk("MessageRejected", 503)).outcome).toBe("unknown");
+    expect(carrierSendOutcome(sdk("RequestTimeout", 408)).outcome).toBe("unknown");
+    // Throttling and HTTP 429 are unknown (plan 3.6), whatever the name or status that comes with them.
+    for (const [name, status] of [
+      ["TooManyRequestsException", 429],
+      ["TooManyRequestsException", 400],
+      ["TooManyRequestsException", undefined],
+      ["Throttling", 400],
+      ["ThrottlingException", 400],
+      ["SomethingNew", 429],
+      ["MessageRejected", 429],
+    ] as const) {
+      expect(carrierSendOutcome(sdk(name, status)), `${name} ${status ?? ""}`).toEqual({ outcome: "unknown", code: name });
+    }
+    expect(carrierSendOutcome(sdk("TimeoutError"))).toEqual({ outcome: "unknown", code: "TimeoutError" });
+    expect(carrierSendOutcome(Object.assign(new Error("socket hang up"), { code: "ECONNRESET" })).outcome).toBe("unknown");
+    expect(carrierSendOutcome(new Error("SES returned no message id."))).toEqual({ outcome: "unknown", code: "Error" });
+    expect(carrierSendOutcome("weird")).toEqual({ outcome: "unknown", code: "Error" });
+    expect(carrierSendOutcome(sdk("bad name; with spaces", 400)).code).toBe("Error");
   });
 });

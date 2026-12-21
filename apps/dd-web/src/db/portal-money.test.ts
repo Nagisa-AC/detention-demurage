@@ -7,11 +7,12 @@ import { CONTRACT_MISSING, ELEMENT_KEYS } from "dd-core";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolvePortalCustomer, withPortalMoney, withPortalQuery, type PortalAccount, type PortalMoneyReads } from "portal";
-import { disputeFromSendGate, linkFinding, reauthorizeFinding, transitionFinding } from "../finding-status";
+import { linkFinding, reauthorizeFinding, transitionFinding } from "../finding-status";
 import { recordPublication } from "../publish";
 import { recordApproval, recordBillingParty, type ReviewSql } from "../review-data";
 import { insertSettingsVersion } from "../settings";
 import { TEST_DELIVERY } from "../test-delivery";
+import { sendByHandForTest } from "../test-send";
 import { appDatabaseUrl, testDatabaseUrl } from "./guard";
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./test-role";
 
@@ -766,7 +767,7 @@ describe("portal money statuses", () => {
   }
 
   async function send(w: World, statusId: string): Promise<void> {
-    await disputeFromSendGate(sqlOf(app), { delivery: TEST_DELIVERY, customerId: w.customerId, findingStatusId: statusId, actor: "Ada", sub: ADA.sub });
+    await sendByHandForTest(sqlOf(owner), { delivery: TEST_DELIVERY, customerId: w.customerId, findingStatusId: statusId, actor: "Ada", sub: ADA.sub });
   }
 
   async function sentFinding(w: World, amount: string): Promise<string> {

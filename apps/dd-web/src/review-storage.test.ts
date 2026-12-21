@@ -8,10 +8,11 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { appDatabaseUrl, testDatabaseUrl } from "./db/guard";
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./db/test-role";
 import { seedApproval } from "./db/test-approval";
-import { disputeFromSendGate, transitionFinding } from "./finding-status";
+import { transitionFinding } from "./finding-status";
 import { recordPublication } from "./publish";
 import type { ReviewSql } from "./review-data";
 import { TEST_DELIVERY } from "./test-delivery";
+import { sendByHandForTest } from "./test-send";
 
 let ownerDb!: Client;
 let appDb!: Client;
@@ -239,8 +240,9 @@ describe("review storage", () => {
     await authorize(world.customerId, statusId, older);
     await insertRun(world.customerId, true);
     const sql = sqlOf(app);
+    // The by-hand send is closed to dd_app (D3a-3); record_finding_send's own rules refuse it the same way.
     await expect(
-      disputeFromSendGate(sql, {
+      sendByHandForTest(sqlOf(owner), {
         delivery: TEST_DELIVERY,
         customerId: world.customerId,
         findingStatusId: statusId,
@@ -248,7 +250,7 @@ describe("review storage", () => {
         sub: "sub-send-gate",
         submissionId: await submission(world.customerId),
       }),
-    ).rejects.toThrow("Run the checks again first");
+    ).rejects.toThrow("This finding no longer matches the authorized claim.");
     await expect(
       transitionFinding(sql, {
         customerId: world.customerId,
@@ -282,71 +284,9 @@ describe("review storage", () => {
     ).rejects.toThrow("That finding is not in the latest checks.");
   });
 
-  it("does not deadlock a review against a send, in either order", async () => {
-    const first = await readyClaim(app, "send-review-first");
-    const firstSubmission = await submission(first.customerId);
-    const editor = await connectedApp(ownerUrl);
-    try {
-      await editor.query("BEGIN");
-      await editor.query(`SELECT apply_line_edits($1::uuid, $2::jsonb)`, [first.customerId, lineEdit(first.invoiceId, 0, "8.00")]);
-      const sending = caught(
-        disputeFromSendGate(sqlOf(app), {
-          delivery: TEST_DELIVERY,
-          customerId: first.customerId,
-          findingStatusId: first.statusId,
-          actor: "Send gate",
-          sub: "sub-send-gate",
-          submissionId: firstSubmission,
-        }),
-      );
-      await waitForLock("assert_fresh_rules_run");
-      await editor.query("COMMIT");
-      expect(String(await sending)).toMatch(/Run the checks again first/);
-      expect(await statusOf(first.statusId)).toBe("approved");
-    } finally {
-      await editor.query("ROLLBACK").catch(() => undefined);
-      await editor.end();
-    }
-
-    const second = await readyClaim(app, "send-first");
-    const secondSubmission = await submission(second.customerId);
-    const holder = await connectedApp(ownerUrl);
-    const reviewer = await connectedApp(ownerUrl);
-    try {
-      await holder.query("BEGIN");
-      await holder.query(`SELECT id FROM "FindingStatus" WHERE id = $1 FOR UPDATE`, [second.statusId]);
-      const sending = caught(
-        disputeFromSendGate(sqlOf(app), {
-          delivery: TEST_DELIVERY,
-          customerId: second.customerId,
-          findingStatusId: second.statusId,
-          actor: "Send gate",
-          sub: "sub-send-gate",
-          submissionId: secondSubmission,
-        }),
-      );
-      await waitForLock("FindingStatus");
-      const editing = reviewer.query(`SELECT apply_line_edits($1::uuid, $2::jsonb)`, [
-        second.customerId,
-        lineEdit(second.invoiceId, 0, "8.00"),
-      ]);
-      await waitForLock("apply_line_edits");
-      await holder.query("COMMIT");
-      expect(await sending).toBeUndefined();
-      await editing;
-      expect(await statusOf(second.statusId)).toBe("disputed");
-      expect(await revisionOf(second.invoiceId)).toBe("1");
-    } finally {
-      await holder.query("ROLLBACK").catch(() => undefined);
-      await reviewer.query("ROLLBACK").catch(() => undefined);
-      await holder.end();
-      await reviewer.end();
-    }
-  }, 30_000);
-
   it("does not deadlock a review against an acceptance, in either order", async () => {
     const first = await readyClaim(app, "accept-review-first");
-    await disputeFromSendGate(sqlOf(app), {
+    await sendByHandForTest(sqlOf(owner), {
       delivery: TEST_DELIVERY,
       customerId: first.customerId,
       findingStatusId: first.statusId,
@@ -375,7 +315,7 @@ describe("review storage", () => {
     }
 
     const second = await readyClaim(app, "accept-first");
-    await disputeFromSendGate(sqlOf(app), {
+    await sendByHandForTest(sqlOf(owner), {
       delivery: TEST_DELIVERY,
       customerId: second.customerId,
       findingStatusId: second.statusId,

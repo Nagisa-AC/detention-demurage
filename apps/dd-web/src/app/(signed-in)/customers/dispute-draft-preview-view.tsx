@@ -316,8 +316,8 @@ export function DisputeDraftPreviewView({ customerName, preview }: { customerNam
         }
         actions={<StatusPill tone={status.tone}>{status.label}</StatusPill>}
       />
-      <Notice tone="info" className={styles.notice} title="This is a draft. It has not been approved or sent.">
-        Nothing on this page edits, approves or sends it. Opening this page does not write or change a draft.
+      <Notice tone="info" className={styles.notice} title="This is a draft. The draft itself is never sent.">
+        Nothing on this page edits or approves it. Only a package the customer approved is sent, from Customer approval below. Opening this page does not write or change a draft.
       </Notice>
       {status.current ? null : (
         <Notice tone={status.tone === "bad" ? "error" : status.tone === "warn" ? "warn" : "info"} className={styles.notice} title={status.label}>

@@ -75,3 +75,96 @@ export function approvalRequestedNotice(origin: string, packageId: string, to: s
     ].join("\n"),
   };
 }
+
+/**
+ * Carrier dispute emails (D3a-3, docs/d3-dispute-sending.md 3.7). One SES call per attempt: the client never
+ * retries (maxAttempts 1) and gives up after about 10 seconds, so an attempt is never sent twice by the SDK.
+ */
+export function carrierSesConfig(): { region: string; maxAttempts: number; requestHandler: { requestTimeout: number; connectionTimeout: number } } {
+  return { region: REGION, maxAttempts: 1, requestHandler: { requestTimeout: 10_000, connectionTimeout: 5_000 } };
+}
+
+export function carrierSesClient(): SESv2Client {
+  return new SESv2Client(carrierSesConfig());
+}
+
+export type CarrierEmail = { raw: Uint8Array; to: string; attemptId: string; reference: string };
+
+/** Sends one raw carrier email and returns SES's message id. Throws whatever SES or the network threw. */
+export type CarrierMailer = (email: CarrierEmail) => Promise<string>;
+
+/**
+ * From `Tidemark <DISPUTE_FROM>`, To the carrier and a blind copy to DISPUTE_FROM (audits@) through the envelope
+ * only. Reply-To is in the raw message (buildDisputeMime); SES ignores ReplyToAddresses for raw content. Tags carry the attempt id and the TM reference for a later event pipeline; nothing reads them yet. Null
+ * when DISPUTE_FROM is not set.
+ */
+export function sesCarrierMailer(env: Record<string, string | undefined>, client: Pick<SESv2Client, "send"> = carrierSesClient()): CarrierMailer | null {
+  const from = env.DISPUTE_FROM;
+  if (!isAddress(from)) return null;
+  const fromHeader = mailbox(SENDER_NAME, from);
+  return async (email) => {
+    const out = await client.send(
+      new SendEmailCommand({
+        FromEmailAddress: fromHeader,
+        Destination: { ToAddresses: [email.to], BccAddresses: [from] },
+        Content: { Raw: { Data: email.raw } },
+        EmailTags: [
+          { Name: "tidemark_attempt", Value: email.attemptId },
+          { Name: "tidemark_ref", Value: email.reference },
+        ],
+      }),
+    );
+    const id = out.MessageId;
+    if (typeof id !== "string" || id === "" || id.length > 500) throw new MissingMessageId();
+    return id;
+  };
+}
+
+/** SES answered 200 without a message id: whether it took the email is unknown. */
+export class MissingMessageId extends Error {
+  constructor() {
+    super("SES returned no message id.");
+    this.name = "MissingMessageId";
+  }
+}
+
+const THROTTLING = new Set(["TooManyRequestsException", "TooManyRequests", "Throttling", "ThrottlingException"]);
+
+/** SES errors that mean the email was not accepted, for certain. Throttling is not one of them (plan 3.6). */
+const DEFINITE = new Set([
+  "MessageRejected",
+  "MailFromDomainNotVerifiedException",
+  "MailFromDomainNotVerified",
+  "AccountSuspendedException",
+  "AccountSuspended",
+  "SendingPausedException",
+  "SendingPaused",
+  "BadRequestException",
+  "BadRequest",
+  "NotFoundException",
+  "NotFound",
+  "LimitExceededException",
+  "LimitExceeded",
+  "AccessDeniedException",
+  "AccessDenied",
+  "InvalidParameterValue",
+  "ValidationException",
+]);
+
+/**
+ * What an SES failure says about the email. rejected: SES answered that it did not take it (a named refusal, or a
+ * 4xx other than a timeout or 429). unknown: a timeout, a network failure, a 5xx, throttling or a 429, or anything
+ * else, so the email may or may not have gone out.
+ */
+export function carrierSendOutcome(error: unknown): { outcome: "rejected" | "unknown"; code: string } {
+  const name = typeof error === "object" && error !== null ? (error as { name?: unknown }).name : undefined;
+  const status =
+    typeof error === "object" && error !== null ? (error as { $metadata?: { httpStatusCode?: unknown } }).$metadata?.httpStatusCode : undefined;
+  const code = typeof name === "string" && /^[A-Za-z]{1,80}$/.test(name) ? name : "Error";
+  if (typeof status === "number" && status >= 500) return { outcome: "unknown", code };
+  // Throttling and any 429 read as unknown, as the plan says: one rule is easier to trust than a list of exceptions.
+  if (THROTTLING.has(code) || status === 429) return { outcome: "unknown", code };
+  if (DEFINITE.has(code)) return { outcome: "rejected", code };
+  if (typeof status === "number" && status >= 400 && status < 500 && status !== 408) return { outcome: "rejected", code };
+  return { outcome: "unknown", code };
+}
