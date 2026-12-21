@@ -10,7 +10,7 @@ export const routes = [
   { path: "/protect", title: "Protect · Tidemark", description: "The cheapest charge is the one you never get. Alerts before free time runs out and evidence saved as it happens. Coming soon.", sitemap: true },
   { path: "/sample-audit", title: "Free sample audit · Tidemark", description: "Send us 5 to 10 invoices. A person reviews every one. Results in 3 business days.", sitemap: true },
   { path: "/sample-result", title: "Sample audit result · Tidemark", description: "An example sample audit: what a set of six invoices may not owe, and why.", sitemap: false },
-  { path: "/about", title: "About · Tidemark", description: "Tidemark is an independent New York company that audits container shipping charges for importers.", sitemap: true },
+  { path: "/about", title: "About · Tidemark", description: "Tidemark is an independent company that audits container shipping charges for importers.", sitemap: true },
   { path: "/book-a-call", title: "Book a call · Tidemark", description: "20 minutes. Bring one invoice. We check it live and tell you whether your backlog is worth auditing.", sitemap: true },
   { path: "/privacy", title: "Privacy · Tidemark", description: "How Tidemark handles the files and details you send us.", sitemap: true },
   { path: "/invoice-handling", title: "How we handle your invoices · Tidemark", description: "What Tidemark does with the invoices you send: how we use them, who sees them, where they are stored and when we delete them.", sitemap: true },
@@ -44,7 +44,7 @@ export function organizationJsonLd(siteUrl: string): string {
     url: `${siteUrl}/`,
     logo: `${siteUrl}/og.png`,
     description: "Independent audit of container shipping charges for U.S. importers.",
-    address: { "@type": "PostalAddress", addressLocality: "New York", addressRegion: "NY", addressCountry: "US" },
+    address: { "@type": "PostalAddress", addressLocality: "New Haven", addressRegion: "CT", addressCountry: "US" },
   });
 }
 
