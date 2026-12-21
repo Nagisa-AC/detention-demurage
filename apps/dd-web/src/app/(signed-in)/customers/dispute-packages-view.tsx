@@ -4,6 +4,7 @@ import type { DraftPreview } from "../../../dispute-draft-preview";
 import type { PackageStateName, StaffAttempt, StaffPackage } from "../../../dispute-packages";
 import { cutoffBasis, mustBeSentBy, sendByText } from "portal/dispute-deadline";
 import { formatSavedAt } from "../../../settings";
+import { FollowUp, PackageCorrespondence } from "./dispute-correspondence-view";
 import { amountText } from "./dispute-draft-preview-view";
 import {
   AcknowledgeResendForm,
@@ -84,6 +85,9 @@ export function packageNotes(item: StaffPackage): string[] {
   if (item.changeRequest !== null) notes.push(`${item.changeRequest.email} asked for changes, ${formatSavedAt(item.changeRequest.at)}: ${item.changeRequest.note}`);
   if (item.decline !== null) notes.push(`${item.decline.email} declined, ${formatSavedAt(item.decline.at)}${item.decline.reason === null ? "." : `: ${item.decline.reason}`}`);
   if (item.hold && item.state !== "submitted") notes.push("On hold: the customer's authorization is not current or no longer covers this carrier. Nothing can be sent.");
+  if (item.recipientBounced && (item.state === "awaiting_approval" || item.state === "approved" || item.state === "on_hold")) {
+    notes.push(`An email to ${item.recipientEmail} bounced, so nothing can be sent there. Correct the carrier's dispute contact, or verify the address on the bounce.`);
+  }
   if (item.kind === "resend") notes.push("Resend of an uncertain send. The subject starts with \"Resent: \" and keeps the same reference.");
   if (resendUsed(item) && item.attempts.every((attempt) => attempt.state === "failed")) {
     notes.push("SES refused this resend. A dispute is resent only once, so it cannot be sent again. Keep searching audits@ for the first send.");
@@ -166,7 +170,7 @@ function Package({ customerId, invoiceId, item }: { customerId: string; invoiceI
   // approver: the reader decides (resend), and the send checks again.
   const retry = item.notices.filter((notice) => notice.resend);
   // A resend package sends once: after a send of it was refused, the database refuses another (one resend only).
-  const sendable = item.state === "approved" && !item.waitingForChecks && !item.hold && !resendUsed(item);
+  const sendable = item.state === "approved" && !item.waitingForChecks && !item.hold && !item.recipientBounced && !resendUsed(item);
   // Every uncertain send keeps its confirmation form, even once another send confirmed the dispute.
   const uncertain = item.attempts.filter((attempt) => attempt.state === "outcome_unknown");
   return (
@@ -231,6 +235,7 @@ function Package({ customerId, invoiceId, item }: { customerId: string; invoiceI
         <ResendNoticeForm key={notice.portalUserId} customerId={customerId} invoiceId={invoiceId} packageId={item.id} portalUserId={notice.portalUserId} />
       ))}
       {withdrawable ? <WithdrawalForm customerId={customerId} invoiceId={invoiceId} packageId={item.id} /> : null}
+      <PackageCorrespondence customerId={customerId} invoiceId={invoiceId} item={item} />
     </li>
   );
 }
@@ -284,6 +289,7 @@ export function DisputePackagesSection({ preview, current }: { preview: DraftPre
         </div>
       ) : null}
       {!current && !sendStarted ? <p className={styles.text}>A package can be prepared only from a current draft.</p> : null}
+      {packages.packages.length === 0 ? null : <FollowUp customerId={customerId} invoiceId={invoiceId} followUp={packages.followUp} />}
       <ul className={styles.rows}>
         {packages.packages.map((item) => (
           <Package key={item.id} customerId={customerId} invoiceId={invoiceId} item={item} />

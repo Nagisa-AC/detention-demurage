@@ -5,7 +5,7 @@ import { FindingStatusError, newYorkDate } from "dd-core";
 import { normalizeAmount } from "../../../amount-input";
 import { parseDelivery } from "../../../delivery-input";
 import { scheduleDisputeDrafts } from "../../../dispute-drafts-hook";
-import { reauthorizeFinding, recordDelivery, recordLedgerEntry, transitionFinding } from "../../../finding-status";
+import { reauthorizeFinding, recordDelivery, recordLedgerEntry, recordedReplyRef, transitionFinding } from "../../../finding-status";
 import { withReviewDb } from "../../../review-data";
 import { ReviewerRequired, SIGN_IN_AGAIN, requireSession, reviewerOf, type Reviewer } from "../../../session";
 
@@ -103,12 +103,17 @@ export async function recordReplyAction(
   const outcome = text(formData, "outcome");
   if (ids === null) return { message: NOT_SAVED };
   if (!UUID.test(findingSubmissionId)) return { message: "Choose the send this reply answers." };
-  const replyRef = text(formData, "replyRef");
+  const typedRef = text(formData, "replyRef");
+  const correspondenceId = text(formData, "correspondenceId");
+  if (correspondenceId !== "" && !UUID.test(correspondenceId)) return { message: "Choose the recorded reply again." };
+  // A recorded reply names itself; the database refuses one that answers another dispute.
+  const reference = async (sql: Parameters<typeof transitionFinding>[0]) =>
+    correspondenceId === "" ? typedRef : recordedReplyRef(sql, { customerId: ids.customerId, findingSubmissionId, correspondenceId });
   if (outcome === "rejected") {
-    return save(ids.customerId, (sql) =>
+    return save(ids.customerId, async (sql) =>
       transitionFinding(sql, {
         ...ids,
-        step: { to: "rejected", actor: reviewer.name, sub: reviewer.sub, findingSubmissionId, replyRef },
+        step: { to: "rejected", actor: reviewer.name, sub: reviewer.sub, findingSubmissionId, replyRef: await reference(sql) },
       }),
     );
   }
@@ -116,7 +121,7 @@ export async function recordReplyAction(
   // 350 and 350.5 are stored as 350.00 and 350.50. dd-core still checks two decimals.
   const agreed = normalizeAmount(text(formData, "agreedAmount"));
   if (!agreed.ok) return { message: agreed.message };
-  return save(ids.customerId, (sql) =>
+  return save(ids.customerId, async (sql) =>
     transitionFinding(sql, {
       ...ids,
       step: {
@@ -124,7 +129,7 @@ export async function recordReplyAction(
         actor: reviewer.name,
         sub: reviewer.sub,
         findingSubmissionId,
-        replyRef,
+        replyRef: await reference(sql),
         agreedAmount: agreed.amount,
       },
     }),

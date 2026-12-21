@@ -1,4 +1,5 @@
 import { SESv2Client, SendEmailCommand } from "@aws-sdk/client-sesv2";
+import { formatDeadlineDay } from "./dispute-deadline";
 import { SENDER_NAME, isAddress, mailbox } from "./sample-mail";
 
 const REGION = "us-east-2";
@@ -72,6 +73,25 @@ export function approvalRequestedNotice(origin: string, packageId: string, to: s
       `${origin}/disputes/${packageId}`,
       "",
       "Nothing is sent to the carrier until an approver named in your authorization approves it.",
+    ].join("\n"),
+  };
+}
+
+/**
+ * An update about a sent dispute (D3a-4a): the carrier answered, or the customer has something to do, with the day
+ * it is due. Like every notice it carries a portal link and nothing about the dispute; the page shows the update.
+ */
+export function disputeUpdateNotice(origin: string, packageId: string, to: string, kind: "carrier_response" | "action_required", dueOn: string | null = null): DisputeNotice {
+  const action = kind === "action_required";
+  return {
+    to,
+    subject: action ? "A dispute needs something from you" : "An update on your dispute",
+    text: [
+      action ? "Tidemark needs something from you for a dispute with a carrier." : "There is an update on a dispute Tidemark sent for you.",
+      ...(action && dueOn !== null ? ["", `Please do this by ${formatDeadlineDay(dueOn)}.`] : []),
+      "",
+      action ? "Sign in to see the update and what is needed:" : "Sign in to read it:",
+      `${origin}/disputes/${packageId}`,
     ].join("\n"),
   };
 }

@@ -1,0 +1,105 @@
+"use client";
+
+import { useRouter } from "next/navigation";
+import { useState } from "react";
+
+const EXPIRES = "This upload was not accepted. The incoming object expires within a day.";
+const MAX_BYTES = 20 * 1024 * 1024;
+
+export type UploadKind = {
+  purpose: "authorization" | "carrier_evidence" | "correspondence";
+  types: readonly string[];
+  confirmPath: string;
+  /** Shown when no fitting file is chosen. */
+  choose: string;
+  /** Shown when it is recorded, unless the server says more. */
+  done: string;
+};
+
+/** Hashes the chosen file, PUTs it to incoming/ and asks the server to check and record it with the form's fields. */
+export function useFileUpload() {
+  const router = useRouter();
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState(false);
+  async function run(form: HTMLFormElement, kind: UploadKind, fields: Record<string, unknown>) {
+    if (busy) return;
+    setDone(false);
+    const input = form.elements.namedItem("file");
+    const file = input instanceof HTMLInputElement ? input.files?.[0] : undefined;
+    const contentType = file === undefined ? "" : fileType(file);
+    if (file === undefined || !kind.types.includes(contentType)) {
+      setMessage(kind.choose);
+      return;
+    }
+    if (file.size < 1 || file.size > MAX_BYTES) {
+      setMessage(file.size > MAX_BYTES ? "This file is over 20 MB. No upload was started." : "Choose a file.");
+      return;
+    }
+    setBusy(true);
+    setMessage("Checking the file.");
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+      const sha256 = [...digest].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+      const issued = await postJson("/api/representation-files", {
+        purpose: kind.purpose,
+        customerId: fields.customerId,
+        sha256,
+        byteSize: bytes.byteLength,
+        contentType,
+      });
+      if (!issued.ok) return setMessage(issued.message);
+      if (typeof issued.value.url !== "string" || typeof issued.value.uploadId !== "string") return setMessage("Upload is not configured.");
+      const put = await fetch(issued.value.url, {
+        method: "PUT",
+        headers: { "content-type": contentType, "x-amz-checksum-sha256": hexToBase64(sha256) },
+        body: bytes,
+      });
+      if (!put.ok) return setMessage(EXPIRES);
+      const confirmed = await postJson(kind.confirmPath, {
+        ...fields,
+        purpose: kind.purpose,
+        uploadId: issued.value.uploadId,
+        sha256,
+        byteSize: bytes.byteLength,
+        contentType,
+      });
+      if (!confirmed.ok) return setMessage(confirmed.message);
+      setDone(true);
+      setMessage(typeof confirmed.value.message === "string" ? confirmed.value.message : kind.done);
+      form.reset();
+      router.refresh();
+    } catch {
+      setMessage(EXPIRES);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return { message, busy, done, run };
+}
+
+/** Browsers do not all name the type of a saved email, so its extension does. */
+function fileType(file: File): string {
+  return file.name.toLowerCase().endsWith(".eml") ? "message/rfc822" : file.type;
+}
+
+async function postJson(path: string, body: unknown): Promise<{ ok: true; value: Record<string, unknown> } | { ok: false; message: string }> {
+  const response = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  let value: Record<string, unknown> = {};
+  try {
+    value = (await response.json()) as Record<string, unknown>;
+  } catch {
+    // No body: the status says enough.
+  }
+  if (!response.ok) return { ok: false, message: typeof value.error === "string" ? value.error : "This was not accepted. Sign in again if it keeps happening." };
+  return { ok: true, value };
+}
+
+function hexToBase64(hex: string): string {
+  const bytes = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < bytes.length; i += 1) bytes[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}

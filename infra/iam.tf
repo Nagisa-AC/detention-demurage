@@ -92,7 +92,16 @@ data "aws_iam_policy_document" "web" {
     resources = ["${local.bucket_arn}/disputes/sent/*"]
   }
 
-  # D3a-2: customer notices (approval requested), with a portal link and no dispute content. Only through the
+  # D3a-4a: saved carrier emails (disputes/correspondence/<customer>/<sha256>.eml), copied from incoming/ with
+  # If-None-Match and downloaded by the version id each row pins. No DeleteObject.
+  statement {
+    sid       = "DisputeCorrespondenceFiles"
+    effect    = "Allow"
+    actions   = ["s3:PutObject", "s3:GetObject", "s3:GetObjectVersion"]
+    resources = ["${local.bucket_arn}/disputes/correspondence/*"]
+  }
+
+  # D3a-2 and D3a-4a: customer notices (approval requested, dispute updates), with a portal link and no dispute content. Only through the
   # domain identity verified by hand in SES, and only as the one configured sender. D3a-3's carrier emails use
   # the same statement; they are sent with Content.Raw, so ses:SendRawEmail is allowed too.
   statement {

@@ -55,7 +55,12 @@ export type DisputePackageDetail = DisputePackageSummary & {
   decline: (DisputeActor & { reason: string | null }) | null;
   /** afterSendStarted: the send had already begun, so the carrier may have the email (D3a-3). */
   withdrawal: { email: string | null; byStaff: boolean; at: string; afterSendStarted: boolean } | null;
+  /** What Tidemark wrote for the customer after the email was sent, newest first (D3a-4a). */
+  updates: DisputeUpdate[];
 };
+
+/** dueOn is an ISO day, only with an action. */
+export type DisputeUpdate = { id: string; at: string; update: string; action: string | null; dueOn: string | null };
 
 export type DisputePackageList = { approver: boolean; packages: DisputePackageSummary[] };
 
@@ -151,6 +156,12 @@ export function parsePackageDetail(value: unknown): DisputePackageDetail | null 
       const at = text(raw, "at");
       return at === null ? null : { email: text(raw, "email"), byStaff: field(raw, "by_staff") === true, at, afterSendStarted: field(raw, "after_send_started") === true };
     })(),
+    updates: list(field(value, "updates")).flatMap((item) => {
+      const id = text(item, "id");
+      const at = text(item, "at");
+      const update = text(item, "update");
+      return id === null || at === null || update === null ? [] : [{ id, at, update, action: text(item, "action"), dueOn: text(item, "due_on") }];
+    }),
   };
 }
 

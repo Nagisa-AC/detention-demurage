@@ -8,6 +8,7 @@ import type { DraftPreview, PreviewVersion } from "../../../dispute-draft-previe
 import type { DraftState } from "../../../dispute-drafts";
 import type { StaffAttempt, StaffPackage } from "../../../dispute-packages";
 
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: () => undefined }) }));
 vi.mock("./dispute-drafts-actions", () => ({ generateDraftsNow: async () => undefined }));
 vi.mock("./dispute-package-actions", () => ({
   preparePackageAction: async () => ({ message: "" }),
@@ -18,6 +19,11 @@ vi.mock("./dispute-package-actions", () => ({
   settleSendAction: async () => ({ message: "" }),
   acknowledgeResendAction: async () => ({ message: "" }),
   prepareResendAction: async () => ({ message: "" }),
+  resolveBounceAction: async () => ({ message: "" }),
+  setFollowUpAction: async () => ({ message: "" }),
+  finishFollowUpAction: async () => ({ message: "" }),
+  resolveNoticeAction: async () => ({ message: "" }),
+  sendUpdateNoticeAction: async () => ({ message: "" }),
 }));
 
 const { DisputeDraftPreviewView, amountText, evidenceLines, evidenceText, previewStatus } = await import("./dispute-draft-preview-view");
@@ -91,7 +97,7 @@ function preview(over: Partial<DraftPreview> = {}): DraftPreview {
     ],
     events: [],
     excluded: [],
-    packages: { selection: null, packages: [] },
+    packages: { selection: null, followUp: null, packages: [] },
     ...over,
   };
 }
@@ -405,33 +411,33 @@ describe("Dispute packages on the preview", () => {
       recipientEmail: "disputes@sample-line.example", recipientSource: "directory", requestedAmount: "100.00", currency: "USD", amountState: "established",
       deadline: { kind: "printed_open", lastDay: "2027-01-07", timeZone: null, cutoffAt: "2027-01-07T05:00:00Z", note: null },
       legalName: "Harbor Home Goods LLC", staffNote: null, attachments: [], approval: null, changeRequest: null, decline: null, withdrawal: null, notices: [], unnotified: [],
-      kind: "initial", resendOfAttemptId: null, hold: false, attempts: [],
+      kind: "initial", resendOfAttemptId: null, hold: false, attempts: [], recipientBounced: false, correspondence: [],
       ...over,
     };
   }
   const notice = (id: string, resend: boolean) => ({ id, portalUserId: `user-${id}`, email: `${id}@harbor.test`, state: "failed" as const, error: "SES refused: Throttling", at: "2026-12-18T21:01:00Z", resend });
 
   it("shows the deadline as the actual send-by time in plain dates, never ISO", () => {
-    const text = textOf(render(preview({ packages: { selection: null, packages: [pkg()] } })));
+    const text = textOf(render(preview({ packages: { selection: null, followUp: null, packages: [pkg()] } })));
     expect(text).toContain("Deadline Must be sent by Jan 6, 2027, 11:59 PM ET. Printed on the invoice. Last day to dispute: Jan 7, 2027. No carrier time zone was entered, so the cutoff is the start of that day in New York.");
     expect(text).not.toMatch(/2027-01-0\d/);
-    const zoned = textOf(render(preview({ packages: { selection: null, packages: [pkg({ deadline: { kind: "conflicting_resolved", lastDay: "2027-01-07", timeZone: "America/Los_Angeles", cutoffAt: "2027-01-08T08:00:00Z", note: "Invoice says 30 days; tariff says 45." } })] } })));
+    const zoned = textOf(render(preview({ packages: { selection: null, followUp: null, packages: [pkg({ deadline: { kind: "conflicting_resolved", lastDay: "2027-01-07", timeZone: "America/Los_Angeles", cutoffAt: "2027-01-08T08:00:00Z", note: "Invoice says 30 days; tariff says 45." } })] } })));
     expect(zoned).toContain("Must be sent by Jan 8, 2027, 2:59 AM ET. Sources disagree, resolved by staff. Last day to dispute: Jan 7, 2027, until the end of that day in America/Los_Angeles.");
-    const none = textOf(render(preview({ packages: { selection: null, packages: [pkg({ deadline: { kind: "no_deadline_found", lastDay: null, timeZone: null, cutoffAt: null, note: "Nothing printed." } })] } })));
+    const none = textOf(render(preview({ packages: { selection: null, followUp: null, packages: [pkg({ deadline: { kind: "no_deadline_found", lastDay: null, timeZone: null, cutoffAt: null, note: "Nothing printed." } })] } })));
     expect(none).toContain("Deadline No deadline found.");
   });
 
   it("offers Send again only for a notice the reader marks as outstanding on an eligible package", () => {
-    const html = render(preview({ packages: { selection: null, packages: [pkg({ notices: [notice("a", true), notice("b", false)] })] } }));
+    const html = render(preview({ packages: { selection: null, followUp: null, packages: [pkg({ notices: [notice("a", true), notice("b", false)] })] } }));
     expect(html.match(/Send again/g)).toHaveLength(1);
     expect(html).toContain('value="user-a"');
     expect(html).not.toContain('value="user-b"');
-    const closed = render(preview({ packages: { selection: null, packages: [pkg({ state: "declined", notices: [notice("a", false)] })] } }));
+    const closed = render(preview({ packages: { selection: null, followUp: null, packages: [pkg({ state: "declined", notices: [notice("a", false)] })] } }));
     expect(closed).not.toContain("Send again");
   });
 
   it("offers Send notice to an approver with no notice recorded, so staff can recover when notifying stopped with an error", () => {
-    const html = render(preview({ packages: { selection: null, packages: [pkg({ unnotified: [{ portalUserId: "user-c", email: "c@harbor.test" }] })] } }));
+    const html = render(preview({ packages: { selection: null, followUp: null, packages: [pkg({ unnotified: [{ portalUserId: "user-c", email: "c@harbor.test" }] })] } }));
     const text = textOf(html);
     expect(text).toContain("Approval notice to c@harbor.test: not sent yet");
     expect(text).toContain("Send notice to c@harbor.test");
@@ -447,17 +453,17 @@ describe("Dispute packages on the preview", () => {
   });
 
   it("offers Send to carrier only on an approved package with current checks and no hold", () => {
-    const approved = render(preview({ packages: { selection: null, packages: [pkg({ state: "approved", approval: { email: "a@harbor.test", at: "2026-12-19T14:00:00Z" } })] } }));
+    const approved = render(preview({ packages: { selection: null, followUp: null, packages: [pkg({ state: "approved", approval: { email: "a@harbor.test", at: "2026-12-19T14:00:00Z" } })] } }));
     expect(approved).toContain("Send to carrier");
     expect(textOf(approved)).toContain("Send this approved email to disputes@sample-line.example now");
     for (const over of [{ state: "approved" as const, waitingForChecks: true }, { state: "approved" as const, hold: true }, { state: "awaiting_approval" as const }, { state: "submitted" as const }]) {
-      expect(render(preview({ packages: { selection: null, packages: [pkg(over)] } }))).not.toContain("Send to carrier");
+      expect(render(preview({ packages: { selection: null, followUp: null, packages: [pkg(over)] } }))).not.toContain("Send to carrier");
     }
-    expect(textOf(render(preview({ packages: { selection: null, packages: [pkg({ state: "approved", hold: true })] } })))).toContain("On hold: the customer's authorization is not current");
+    expect(textOf(render(preview({ packages: { selection: null, followUp: null, packages: [pkg({ state: "approved", hold: true })] } })))).toContain("On hold: the customer's authorization is not current");
   });
 
   it("shows an uncertain send with the reference to search for, the settle form, and no resend before 24 hours", () => {
-    const html = render(preview({ packages: { selection: null, packages: [pkg({ state: "outcome_unknown", attempts: [attempt()] })] } }));
+    const html = render(preview({ packages: { selection: null, followUp: null, packages: [pkg({ state: "outcome_unknown", attempts: [attempt()] })] } }));
     const text = textOf(html);
     expect(text).toContain("Send outcome uncertain");
     expect(text).toContain("search All Mail and Spam for TM-5TYWF9NPR9");
@@ -472,18 +478,18 @@ describe("Dispute packages on the preview", () => {
   });
 
   it("offers the risk acknowledgment, then the resend package, as the reader allows", () => {
-    const ack = render(preview({ packages: { selection: null, packages: [pkg({ state: "outcome_unknown", attempts: [attempt({ canAcknowledge: true })] })] } }));
+    const ack = render(preview({ packages: { selection: null, followUp: null, packages: [pkg({ state: "outcome_unknown", attempts: [attempt({ canAcknowledge: true })] })] } }));
     expect(ack).toContain("Acknowledge the risk");
     expect(ack).not.toContain("Prepare a resend");
-    const ready = render(preview({ packages: { selection: null, packages: [pkg({ state: "outcome_unknown", attempts: [attempt({ canPrepareResend: true, acknowledgment: { by: "Ada", at: "2026-12-20T16:00:00Z" } })] })] } }));
+    const ready = render(preview({ packages: { selection: null, followUp: null, packages: [pkg({ state: "outcome_unknown", attempts: [attempt({ canPrepareResend: true, acknowledgment: { by: "Ada", at: "2026-12-20T16:00:00Z" } })] })] } }));
     expect(ready).toContain("Prepare a resend for customer approval");
     expect(textOf(ready)).toContain("Duplicate risk acknowledged by Ada");
     // Two sends that did not fail, as the database counts them: the subject can tell them apart, "only this send" cannot.
-    const two = render(preview({ packages: { selection: null, packages: [pkg({ state: "outcome_unknown", attempts: [attempt({ resentByAttemptId: "33333333-3333-4333-8333-333333333333", otherSends: 1 })] })] } }));
+    const two = render(preview({ packages: { selection: null, followUp: null, packages: [pkg({ state: "outcome_unknown", attempts: [attempt({ resentByAttemptId: "33333333-3333-4333-8333-333333333333", otherSends: 1 })] })] } }));
     expect(two).toContain('value="subject"');
     expect(two).not.toContain('value="only_attempt"');
     // A resend SES refused does not count: the first send is the only one again.
-    const refused = render(preview({ packages: { selection: null, packages: [pkg({ state: "outcome_unknown", attempts: [attempt({ resentByAttemptId: "33333333-3333-4333-8333-333333333333", otherSends: 0 })] })] } }));
+    const refused = render(preview({ packages: { selection: null, followUp: null, packages: [pkg({ state: "outcome_unknown", attempts: [attempt({ resentByAttemptId: "33333333-3333-4333-8333-333333333333", otherSends: 0 })] })] } }));
     expect(refused).toContain('value="only_attempt"');
     expect(refused).not.toContain('value="subject"');
     expect(textOf(refused)).not.toContain("you may resend once");
@@ -494,13 +500,13 @@ describe("Dispute packages on the preview", () => {
       state: "submitted",
       attempts: [attempt({ state: "submitted", errorCode: null, errorText: null, sesMessageId: "0100018c-abc", submissionWritten: true })],
     });
-    const html = render(preview({ packages: { selection: null, packages: [sent] } }));
+    const html = render(preview({ packages: { selection: null, followUp: null, packages: [sent] } }));
     const text = textOf(html);
     expect(text).toContain("Sent to the carrier");
     expect(text).toContain("accepted by SES. SES id 0100018c-abc.");
     // Uncertain first, then confirmed by staff from the email they found: not "accepted by SES".
     const settled = pkg({ state: "submitted", attempts: [attempt({ state: "submitted", submissionWritten: true, evidence: [{ basis: "only_attempt", foundIn: "bcc_copy", observedMessageId: null, note: null, by: "Ada", at: "2026-12-19T16:00:00Z" }] })] });
-    const settledText = textOf(render(preview({ packages: { selection: null, packages: [settled] } })));
+    const settledText = textOf(render(preview({ packages: { selection: null, followUp: null, packages: [settled] } })));
     expect(settledText).toContain("confirmed sent from the email found");
     expect(settledText).not.toContain("accepted by SES");
     expect(settledText).toContain("Only send for this reference, found in the audits@ copy.");
@@ -508,7 +514,7 @@ describe("Dispute packages on the preview", () => {
     expect(html).not.toContain("Prepare for customer approval");
     // A package whose only attempt SES refused can be prepared again (nothing reached the carrier).
     const failed = pkg({ state: "declined", attempts: [attempt({ state: "failed", errorCode: "MessageRejected" })] });
-    expect(render(preview({ packages: { selection: null, packages: [failed] } }))).toContain("Prepare for customer approval");
+    expect(render(preview({ packages: { selection: null, followUp: null, packages: [failed] } }))).toContain("Prepare for customer approval");
   });
 
   it("tells staff about Send notice, not only Send again, when notifying stopped with an error", async () => {

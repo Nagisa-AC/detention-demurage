@@ -54,6 +54,37 @@ export type StaffAttempt = {
 
 export type StaffNotice = { id: string; portalUserId: string; email: string; state: "sent" | "failed"; error: string | null; at: string; resend: boolean };
 
+export type StaffNote = { note: string; by: string; at: string };
+
+export type CorrespondenceKind = "carrier_reply" | "bounce" | "delivery_delay" | "documents_requested" | "auto_reply" | "other";
+
+/** One email that came back about a sent dispute (D3a-4a). Internal, except the three customer fields. */
+export type StaffCorrespondence = {
+  id: string;
+  kind: CorrespondenceKind;
+  receivedOn: string;
+  from: string;
+  subject: string;
+  summary: string;
+  bouncedEmail: string | null;
+  /** Nothing can be sent to the bounced address until staff verify it. A later reply does not lift this. */
+  addressBlocked: boolean;
+  addressVerified: StaffNote | null;
+  disputeHandled: StaffNote | null;
+  customerUpdate: string | null;
+  customerAction: string | null;
+  customerDueOn: string | null;
+  by: string;
+  at: string;
+  /** Has a customer update that no notice was recorded for. */
+  notNotified: boolean;
+  /** email is null when the customer had no active approver to tell. */
+  notices: { id: string; email: string | null; state: "sent" | "failed"; error: string | null; at: string; outstanding: boolean; resolution: StaffNote | null }[];
+};
+
+/** The dispute's latest follow-up, open or done. */
+export type StaffFollowUp = { id: string; followUpOn: string; action: string; by: string; at: string; done: { by: string; at: string } | null };
+
 export type StaffPackage = {
   id: string;
   reference: string;
@@ -84,11 +115,14 @@ export type StaffPackage = {
   /** Authorization hold (3.10): the customer's authorization is not current or no longer covers the carrier. */
   hold: boolean;
   attempts: StaffAttempt[];
+  /** An email to this package's recipient bounced and staff have not verified the address since. */
+  recipientBounced: boolean;
+  correspondence: StaffCorrespondence[];
 };
 
 export type StaffSelection = { id: string; draftVersionId: string; kind: string; contactId: string | null; email: string; reason: string; by: string; at: string };
 
-export type StaffPackages = { selection: StaffSelection | null; packages: StaffPackage[] };
+export type StaffPackages = { selection: StaffSelection | null; packages: StaffPackage[]; followUp: StaffFollowUp | null };
 
 /**
  * Telling the approvers threw after the package was prepared. Some notices may not be recorded, so there may be no
@@ -132,6 +166,7 @@ export function parseStaffPackages(value: unknown): StaffPackages {
   const raw = field(value, "selection");
   const selectionId = text(raw, "id");
   return {
+    followUp: followUpOf(field(value, "follow_up")),
     selection:
       selectionId === null
         ? null
@@ -224,6 +259,70 @@ function packageOf(item: unknown): StaffPackage | null {
     attempts: list(field(item, "attempts")).flatMap((row) => {
       const parsed = attemptOf(row);
       return parsed === null ? [] : [parsed];
+    }),
+    recipientBounced: field(item, "recipient_bounced") === true,
+    correspondence: list(field(item, "correspondence")).flatMap((row) => {
+      const parsed = correspondenceOf(row);
+      return parsed === null ? [] : [parsed];
+    }),
+  };
+}
+
+function followUpOf(raw: unknown): StaffFollowUp | null {
+  const id = text(raw, "id");
+  if (id === null) return null;
+  const done = field(raw, "done");
+  return {
+    id,
+    followUpOn: text(raw, "follow_up_on") ?? "",
+    action: text(raw, "action") ?? "",
+    by: text(raw, "by") ?? "",
+    at: text(raw, "at") ?? "",
+    done: text(done, "at") === null ? null : { by: text(done, "by") ?? "", at: text(done, "at") ?? "" },
+  };
+}
+
+function noteOf(raw: unknown): StaffNote | null {
+  const at = text(raw, "at");
+  return at === null ? null : { note: text(raw, "note") ?? "", by: text(raw, "by") ?? "", at };
+}
+
+function correspondenceOf(row: unknown): StaffCorrespondence | null {
+  const id = text(row, "id");
+  const kind = text(row, "kind");
+  if (id === null || kind === null) return null;
+  return {
+    id,
+    kind: kind as CorrespondenceKind,
+    receivedOn: text(row, "received_on") ?? "",
+    from: text(row, "from") ?? "",
+    subject: text(row, "subject") ?? "",
+    summary: text(row, "summary") ?? "",
+    bouncedEmail: text(row, "bounced_email"),
+    addressBlocked: field(row, "address_blocked") === true,
+    addressVerified: noteOf(field(row, "address_verified")),
+    disputeHandled: noteOf(field(row, "dispute_handled")),
+    customerUpdate: text(row, "customer_update"),
+    customerAction: text(row, "customer_action"),
+    customerDueOn: text(row, "customer_due_on"),
+    by: text(row, "by") ?? "",
+    at: text(row, "at") ?? "",
+    notNotified: field(row, "not_notified") === true,
+    notices: list(field(row, "notices")).flatMap((item) => {
+      const noticeId = text(item, "id");
+      const state = text(item, "state");
+      if (noticeId === null || (state !== "sent" && state !== "failed")) return [];
+      return [
+        {
+          id: noticeId,
+          email: text(item, "email"),
+          state,
+          error: text(item, "error"),
+          at: text(item, "at") ?? "",
+          outstanding: field(item, "outstanding") === true,
+          resolution: noteOf(field(item, "resolution")),
+        },
+      ];
     }),
   };
 }
@@ -486,16 +585,17 @@ export async function sendApprovalNotices(
 }
 
 /** A short reason without the address or message: the SES error name, or a fixed sentence. */
-function sesError(error: unknown): string {
+export function sesError(error: unknown): string {
   const name = typeof error === "object" && error !== null ? (error as { name?: unknown }).name : undefined;
   return typeof name === "string" && /^[A-Za-z]{1,80}$/.test(name) ? `SES refused: ${name}` : "SES refused the email.";
 }
 
-function oneLine(value: string): string {
+export function oneLine(value: string): string {
   return value.replace(/\s+/g, " ").trim();
 }
 
-async function write(run: () => Promise<{ rows: { id: string }[] }>): Promise<PackageResult> {
+/** Runs one database writer: its id, or its refusal in plain words. */
+export async function write(run: () => Promise<{ rows: { id: string }[] }>): Promise<PackageResult> {
   try {
     const result = await run();
     const id = result.rows[0]?.id;
@@ -508,16 +608,16 @@ async function write(run: () => Promise<{ rows: { id: string }[] }>): Promise<Pa
   }
 }
 
-function field(value: unknown, key: string): unknown {
+export function field(value: unknown, key: string): unknown {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
   return (value as Record<string, unknown>)[key];
 }
 
-function text(value: unknown, key: string): string | null {
+export function text(value: unknown, key: string): string | null {
   const found = field(value, key);
   return typeof found === "string" && found !== "" ? found : null;
 }
 
-function list(value: unknown): unknown[] {
+export function list(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
 }

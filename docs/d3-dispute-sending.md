@@ -136,6 +136,48 @@ the D3a-4 tests. In short:
 5. **Fees have no cutoff after termination.** Recoveries from disputes submitted during the engagement carry
    the fee whenever they arrive, including after the authorization or the engagement ends (4.2, section 9).
 
+## 0b. D3a-4 as built: the two-PR split and the owner's decisions of 2026-12-21
+
+D3a-4 ships as two PRs. **D3a-4a** (this section): correspondence, bounces, follow-ups, customer updates and
+their notices, and the staff Disputes page. **D3a-4b**: recovery resolution and open-part decisions (rule 4 of
+0a). The owner's decisions and corrections, as built in 4a:
+
+- **Bounced disputes are not resent.** A dispute whose send bounced cannot be sent again in D3a (the never-sent
+  rule and the one-resend rule stand). An unresolved bounce surfaces by itself in Follow-ups due on the Disputes
+  page, with the dispute's deadline, until staff record how the dispute was handled. No flow suggests a resend.
+- **A bounce is two facts**, each recorded once: *address verified* (staff checked the address receives mail)
+  lifts the block on the address for new packages and the send gate; *dispute handled* takes the bounce off
+  Follow-ups due. A later reply from the carrier never lifts the block.
+- **`/disputes` is a staff page** with four lists over every customer: Follow-ups due (open follow-ups due by
+  today, and unhandled bounces), Uncertain sends (every attempt whose effective state is uncertain, a stale
+  `sending` included), Failed notices (failed notices that no later try superseded and staff have not resolved,
+  and customer updates nobody was told about), and Authorizations ending soon (within 30 days, or ended while
+  the customer has open disputes).
+- **Notices after the authorization ends.** With no active approver, one failed notice without a recipient is
+  recorded; staff tell the customer another way and resolve it by hand. Inactive approvers are never notified.
+- **Customer updates lead somewhere.** The existing portal package page shows each update written for the
+  customer: the update, the requested action and its due date. Internal notes, the sender, the subject and the
+  saved email stay with staff. Correspondence history and customer uploads in the portal are D3b.
+- **One dispute.** Correspondence, attempt and submission must belong to the same communication (composite
+  keys and a guard trigger), not merely the same customer.
+- **Evidence** is the saved email (`.eml`) under `disputes/correspondence/<customer>/<sha256>.eml`, pinned by
+  version id. The row's `evidence_type` and the key's extension leave room for PDF and image evidence (carrier
+  portal replies, D3b).
+- **Follow-ups are dispute-level** in 4a (one open follow-up per dispute). Finding-level follow-ups, where they
+  are needed, come with 4b's awaiting-recovery list.
+- **Recording after the authorization ends** is tested for expiry and for revocation with a customer converted
+  from a sample audit: replies, customer updates, the accepted reply on the finding, money, and follow-ups are
+  recorded; a new send, and the resend of a separate otherwise eligible uncertain send, are refused; a delivery
+  record on the finding is refused (D3a-3's gate).
+- Every new customer-owned table is in `sample_purge_empty_tables()`. The approval notice writer and the
+  approval notice rows are unchanged.
+
+4b (not started) follows the owner's two corrections: Awaiting recovery lists findings with an unpaid agreed
+amount or an undecided open portion, and a recovery resolution never hides a later increase of the agreed
+amount; more than one open-part decision per finding is allowed while part stays undecided, previous and new
+agreed amounts are kept, the original reply stays as recorded, and a remaining balance is never closed silently
+(tests: accept part, accept more, reject the rest).
+
 ---
 
 ## 1. What the repository says today

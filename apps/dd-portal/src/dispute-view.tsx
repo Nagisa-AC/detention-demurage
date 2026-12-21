@@ -1,5 +1,5 @@
-import type { DisputePackageDetail, DisputePackageList, DisputePackageSummary } from "portal";
-import { cutoffBasis, mustBeSentBy } from "portal/dispute-deadline";
+import type { DisputePackageDetail, DisputePackageList, DisputePackageSummary, DisputeUpdate } from "portal";
+import { cutoffBasis, formatDeadlineDay, mustBeSentBy } from "portal/dispute-deadline";
 import { PageTitle } from "ui";
 import { DecisionForms, WithdrawForm } from "./dispute-forms";
 import { attachmentHref, PACKAGE_STATE_LABELS, ROLE_LABELS } from "./disputes";
@@ -64,6 +64,34 @@ export function MissingDispute() {
   return <PageTitle eyebrow="Disputes" title="That dispute isn't here." />;
 }
 
+const NEW_YORK_DAY = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", year: "numeric" });
+
+/** What Tidemark wrote for the customer after the email was sent: the update, what is asked of them, and by when. */
+function Updates({ updates }: { updates: DisputeUpdate[] }) {
+  if (updates.length === 0) return null;
+  return (
+    <section className="box box-body stack dispute-box" aria-labelledby="dispute-updates">
+      <h2 id="dispute-updates">Updates from Tidemark</h2>
+      {updates.map((item) => (
+        <div key={item.id} className="dispute-update">
+          <p className="dispute-update-day">{NEW_YORK_DAY.format(new Date(item.at))}</p>
+          <p>{item.update}</p>
+          {item.action === null ? null : (
+            <p>
+              <strong>What we need from you:</strong> {item.action}
+            </p>
+          )}
+          {item.dueOn === null ? null : (
+            <p>
+              <strong>Due by:</strong> {formatDeadlineDay(item.dueOn)}
+            </p>
+          )}
+        </div>
+      ))}
+    </section>
+  );
+}
+
 export function DisputeDetailView({ detail }: { detail: DisputePackageDetail }) {
   const waiting = detail.state.state === "awaiting_approval";
   const withdrawable = detail.approval !== null && detail.withdrawal === null;
@@ -74,6 +102,7 @@ export function DisputeDetailView({ detail }: { detail: DisputePackageDetail }) 
         All disputes
       </a>
       <PageTitle eyebrow={`Dispute · ${stateText(detail)}`} title={waiting ? "Dispute ready for your approval" : `Invoice ${detail.invoiceNumber}`} meta={detail.reference} />
+      <Updates updates={detail.updates} />
       <div className="box box-body stack dispute-box">
         <p>
           <strong>To:</strong> {detail.recipientEmail}

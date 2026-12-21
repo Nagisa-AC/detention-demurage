@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { portalOrigin, sesCarrierMailer, sesDisputeMailer } from "portal/dispute-mail";
+import { finishFollowUp, noticesText, resolveBounce, resolveNotice, sendUpdateNotices, setFollowUp } from "../../../dispute-correspondence";
 import { DRAFT_WRITER } from "../../../dispute-drafts";
 import { s3PackageObjects } from "../../../dispute-packages-s3";
 import {
@@ -113,7 +114,7 @@ export async function resendNoticeAction(_previous: PackageFormState, formData: 
     return { message: NOT_SAVED };
   }
   if (outcome === null) return { message: NOT_CONFIGURED };
-  revalidatePath(`/customers/${customerId}/dispute-drafts/${invoiceId}`);
+  refresh(customerId, invoiceId);
   if (outcome.sent > 0) return { ok: true, message: "Sent." };
   if (outcome.failed > 0) return { message: "It failed. The failure is recorded." };
   return { message: "Nothing was sent. The package is no longer waiting for approval, or that person is no longer an active approver." };
@@ -148,7 +149,7 @@ export async function sendPackageAction(_previous: PackageFormState, formData: F
     return { message: "Nothing was sent: the send could not start. Reload and check the package's send history." };
   }
   if (result === null) return { message: NOT_CONFIGURED };
-  revalidatePath(`/customers/${customerId}/dispute-drafts/${invoiceId}`);
+  refresh(customerId, invoiceId);
   if (!result.ok) return { message: result.message };
   return { ok: result.state === "submitted", message: result.message };
 }
@@ -205,6 +206,65 @@ export async function prepareResendAction(_previous: PackageFormState, formData:
   return { ok: true, message: "Resend prepared for the customer's approval." };
 }
 
+/** What staff did about a bounce: the address was checked, or the dispute was handled another way. */
+export async function resolveBounceAction(_previous: PackageFormState, formData: FormData): Promise<PackageFormState> {
+  const customerId = text(formData, "customerId");
+  const result = await run("/customers/dispute-packages/bounce", customerId, text(formData, "invoiceId"), (sql, staff) =>
+    resolveBounce(sql, { customerId, correspondenceId: text(formData, "correspondenceId"), kind: text(formData, "kind"), note: text(formData, "note"), staff }),
+  );
+  return result.ok ? { ok: true, message: "Recorded." } : result.state;
+}
+
+export async function setFollowUpAction(_previous: PackageFormState, formData: FormData): Promise<PackageFormState> {
+  const customerId = text(formData, "customerId");
+  const invoiceId = text(formData, "invoiceId");
+  const result = await run("/customers/dispute-packages/follow-up", customerId, invoiceId, (sql, staff) =>
+    setFollowUp(sql, { customerId, invoiceId, followUpOn: text(formData, "followUpOn"), action: text(formData, "action"), replaces: text(formData, "replaces"), staff }),
+  );
+  return result.ok ? { ok: true, message: "Follow-up saved." } : result.state;
+}
+
+export async function finishFollowUpAction(_previous: PackageFormState, formData: FormData): Promise<PackageFormState> {
+  const customerId = text(formData, "customerId");
+  const result = await run("/customers/dispute-packages/follow-up-done", customerId, text(formData, "invoiceId"), (sql, staff) =>
+    finishFollowUp(sql, { customerId, actionId: text(formData, "actionId"), staff }),
+  );
+  return result.ok ? { ok: true, message: "Done." } : result.state;
+}
+
+/** Closes a failed notice by hand: the customer was told another way, or it no longer matters. */
+export async function resolveNoticeAction(_previous: PackageFormState, formData: FormData): Promise<PackageFormState> {
+  const customerId = text(formData, "customerId");
+  const result = await run("/customers/dispute-packages/resolve-notice", customerId, text(formData, "invoiceId"), (sql, staff) =>
+    resolveNotice(sql, { customerId, noticeId: text(formData, "noticeId"), note: text(formData, "note"), staff }),
+  );
+  return result.ok ? { ok: true, message: "Resolved." } : result.state;
+}
+
+/** Tells the active approvers who have not been told about one customer update. */
+export async function sendUpdateNoticeAction(_previous: PackageFormState, formData: FormData): Promise<PackageFormState> {
+  const staff = await staffOf("/customers/dispute-packages/update-notice");
+  if (staff === null) return { message: SIGN_IN_AGAIN };
+  const customerId = text(formData, "customerId");
+  let outcome: Awaited<ReturnType<typeof sendUpdateNotices>> | null;
+  try {
+    outcome = await withReviewDb((sql) =>
+      sendUpdateNotices(sql, {
+        customerId,
+        correspondenceId: text(formData, "correspondenceId"),
+        actor: staff.name,
+        mailer: sesDisputeMailer(process.env),
+        origin: portalOrigin(process.env.PORTAL_URL),
+      }),
+    );
+  } catch {
+    return { message: NOT_SAVED };
+  }
+  if (outcome === null) return { message: NOT_CONFIGURED };
+  refresh(customerId, text(formData, "invoiceId"));
+  return { ok: !outcome.noApprover && outcome.failed === 0, message: noticesText(outcome) };
+}
+
 async function staffOf(path: string): Promise<Reviewer | null> {
   const session = await requireSession({ path });
   try {
@@ -224,6 +284,12 @@ async function notify(sql: ReviewSql, customerId: string, packageId: string, act
     origin: portalOrigin(process.env.PORTAL_URL),
     ...(only === undefined ? {} : { only }),
   });
+}
+
+/** The dispute's page and the Disputes page's lists, which both show it. */
+function refresh(customerId: string, invoiceId: string): void {
+  revalidatePath(`/customers/${customerId}/dispute-drafts/${invoiceId}`);
+  revalidatePath("/disputes");
 }
 
 async function run(
@@ -248,7 +314,7 @@ async function run(
   }
   if (saved === null) return { ok: false, state: { message: NOT_CONFIGURED } };
   if (!saved.ok) return { ok: false, state: { message: saved.message } };
-  revalidatePath(`/customers/${customerId}/dispute-drafts/${invoiceId}`);
+  refresh(customerId, invoiceId);
   return { ok: true, staff };
 }
 

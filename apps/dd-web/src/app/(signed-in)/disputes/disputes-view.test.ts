@@ -1,0 +1,88 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+import type { DisputeLists } from "../../../dispute-correspondence";
+
+const refuse = async () => ({ message: "" });
+vi.mock("../customers/dispute-package-actions", () => ({
+  resendNoticeAction: refuse,
+  resolveBounceAction: refuse,
+  setFollowUpAction: refuse,
+  finishFollowUpAction: refuse,
+  resolveNoticeAction: refuse,
+  sendUpdateNoticeAction: refuse,
+  preparePackageAction: refuse,
+  selectRecipientAction: refuse,
+  recordWithdrawalAction: refuse,
+  sendPackageAction: refuse,
+  settleSendAction: refuse,
+  acknowledgeResendAction: refuse,
+  prepareResendAction: refuse,
+}));
+const { DisputesView } = await import("./disputes-view");
+
+const CUSTOMER = "11111111-1111-4111-8111-111111111111";
+const ref = { customerId: CUSTOMER, customer: "Acme Imports", invoiceId: "22222222-2222-4222-8222-222222222222", invoiceNumber: "SL-1", carrier: "Sample Line" };
+const empty: DisputeLists = { followUps: [], uncertain: [], notices: [], authorizations: [] };
+
+function text(html: string): string {
+  return html.replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/\s+/g, " ");
+}
+
+describe("the staff Disputes page", () => {
+  it("says when nothing needs anyone", () => {
+    const html = text(renderToStaticMarkup(createElement(DisputesView, { lists: empty })));
+    expect(html).toContain("0 items need someone");
+    expect(html).toContain("No follow-up is due and no bounce is waiting.");
+    expect(html).toContain("Every send has a known outcome.");
+    expect(html).toContain("Every customer notice was sent or resolved.");
+    expect(html).toContain("No authorization ends in the next 30 days");
+  });
+
+  it("shows a bounce with the deadline and without a resend flow, a follow-up with Done, and the other lists", () => {
+    const html = renderToStaticMarkup(
+      createElement(DisputesView, {
+        lists: {
+          followUps: [
+            { ...ref, type: "bounce", id: "b1", dueOn: "2026-12-20", text: "disputes@sample-line.test", addressBlocked: true, cutoffAt: "2026-12-24T05:00:00Z", deadlineState: "close" },
+            { ...ref, type: "next_action", id: "n1", dueOn: "2026-12-21", text: "Call the carrier.", addressBlocked: false, cutoffAt: null, deadlineState: "none" },
+          ],
+          uncertain: [{ ...ref, id: "a1", reference: "TM-ABC", recipientEmail: "disputes@sample-line.test", startedAt: "2026-12-21T15:00:00Z", confirmed: false, cutoffAt: "2026-12-10T05:00:00Z", deadlineState: "passed" }],
+          notices: [
+            { ...ref, noticeId: null, kind: "carrier_response", correspondenceId: "c1", packageId: "p1", portalUserId: null, email: null, error: "Not sent yet", at: "2026-12-21T15:00:00Z", canSend: true },
+            { ...ref, noticeId: "x1", kind: "approval_requested", correspondenceId: null, packageId: "p1", portalUserId: "u1", email: "dana@acme.test", error: "SES refused: Throttling", at: "2026-12-21T15:00:00Z", canSend: true },
+            { ...ref, noticeId: "x2", kind: "action_required", correspondenceId: "c2", packageId: "p1", portalUserId: null, email: null, error: "No active approver", at: "2026-12-21T15:00:00Z", canSend: false },
+          ],
+          authorizations: [
+            { customerId: CUSTOMER, customer: "Acme Imports", state: "current", validUntil: "2027-01-05", openDisputes: 2 },
+            { customerId: "33333333-3333-4333-8333-333333333333", customer: "Harbor Goods", state: "revoked", validUntil: "2026-12-01", openDisputes: 1 },
+          ],
+        },
+      }),
+    );
+    const plain = text(html);
+    expect(plain).toContain("6 items need someone");
+    expect(plain).toContain("Bounced");
+    expect(plain).toContain("Deadline close");
+    expect(plain).toContain("The dispute email to disputes@sample-line.test bounced, Dec 20, 2026.");
+    expect(plain).toContain("Tidemark cannot send this dispute again; contact the carrier another way");
+    expect(plain).toContain("Dispute deadline: Dec 23, 2026, 11:59 PM ET.");
+    expect(plain).not.toMatch(/resend/i);
+    expect(plain).toContain("Dec 21, 2026: Call the carrier.");
+    expect(html).toContain(">Done<");
+    expect(plain).toContain("We don't know whether TM-ABC reached disputes@sample-line.test.");
+    expect(plain).toContain("Deadline passed");
+    expect(plain).toContain("Carrier answered: Not sent yet.");
+    expect(plain).toContain("Approval request to dana@acme.test: SES refused: Throttling.");
+    expect(plain).toContain("Something needed from the customer: No active approver.");
+    expect(html.match(/>Send notice</g)?.length).toBe(1);
+    expect(html.match(/>Send again</g)?.length).toBe(1);
+    expect(html.match(/Resolve by hand/g)?.length).toBe(2);
+    expect(plain).toContain("Ends soon");
+    expect(plain).toContain("Last day: Jan 5, 2027. 2 open disputes. Ask for a new one before then.");
+    expect(plain).toContain("Revoked");
+    expect(plain).toContain("It was valid until Dec 1, 2026. 1 open dispute. Nothing new can be sent. Replies and money can still be recorded.");
+    expect(html).toContain(`href="/customers/${CUSTOMER}/dispute-drafts/${ref.invoiceId}"`);
+    expect(html).toContain(`href="/customers/${CUSTOMER}/representation"`);
+  });
+});

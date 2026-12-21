@@ -359,3 +359,8 @@ html[data-theme="dark"] .strip { border-color: var(--tm-header-link); background
 .dispute-email { margin: 0; color: var(--tm-ink); font: 400 14px/1.6 var(--tm-font-sans), Inter, sans-serif; white-space: pre-wrap; overflow-wrap: anywhere; }
 .dispute-box > p, .dispute-box > ul, .dispute-box p.lede { margin: 0; }
 .dispute-box > ul { padding-left: 20px; }
+.dispute-box > h2 { margin: 0; font: 600 15px/1.3 var(--tm-font-sans), Inter, sans-serif; }
+.dispute-update { display: grid; gap: 6px; }
+.dispute-update + .dispute-update { padding-top: 14px; border-top: 1px solid var(--tm-line-2); }
+.dispute-update p { margin: 0; overflow-wrap: anywhere; }
+.dispute-update .dispute-update-day { color: var(--tm-mute); font-size: 13px; }

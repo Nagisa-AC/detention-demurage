@@ -37,7 +37,7 @@ function withRecordedKinds(yaml: string): string {
   return `${yaml.trimEnd()}\nbilling_party_kinds:\n  sample_line: ocean_carrier\n  cobalt_line: ocean_carrier\n  northbay_line: ocean_carrier\n`;
 }
 const documentHash = createHash("sha256").update("synthetic-db-fixture").digest("hex");
-const appendOnly = ["Submission", "LedgerEntry", "FindingDelivery", "AuditEvent", "CustomerConfigVersion", "FirmProfileVersion", "ReportExport", "PortalUser", "Contract", "ContractTerm", "ContainerEvent", "Evidence", "EvidenceTrip", "InvoiceReissue", "InvoiceUnpaid", "DocumentConflict", "InvoiceReread", "InvoiceSetAside", "ManualEntry", "ReviewTime", "ChargeLineLink", "CarrierDisputeContact", "DisputeCommunication", "DisputeDraftVersion", "DisputeDraftFinding", "DisputeDraftEvidence", "DisputeDraftAttachment", "DisputeDraftAttachmentFinding", "DisputeDraftEvent", "CustomerLegalName", "CustomerAuthorization", "CustomerAuthorizationRevocation", "DisputeApprover", "DisputeApproverRemoval", "CarrierRepresentationEvidence", "CarrierRepresentation", "DisputeRecipientSelection", "DisputePackage", "DisputePackageFinding", "DisputePackageAttachment", "DisputePackageApproval", "DisputePackageChangeRequest", "DisputePackageDecline", "DisputePackageWithdrawal", "DisputePackageLapse", "DisputeCustomerNotice", "DisputeSendAttempt", "DisputeResendAcknowledgment", "DisputeSendEvidence"] as const;
+const appendOnly = ["Submission", "LedgerEntry", "FindingDelivery", "AuditEvent", "CustomerConfigVersion", "FirmProfileVersion", "ReportExport", "PortalUser", "Contract", "ContractTerm", "ContainerEvent", "Evidence", "EvidenceTrip", "InvoiceReissue", "InvoiceUnpaid", "DocumentConflict", "InvoiceReread", "InvoiceSetAside", "ManualEntry", "ReviewTime", "ChargeLineLink", "CarrierDisputeContact", "DisputeCommunication", "DisputeDraftVersion", "DisputeDraftFinding", "DisputeDraftEvidence", "DisputeDraftAttachment", "DisputeDraftAttachmentFinding", "DisputeDraftEvent", "CustomerLegalName", "CustomerAuthorization", "CustomerAuthorizationRevocation", "DisputeApprover", "DisputeApproverRemoval", "CarrierRepresentationEvidence", "CarrierRepresentation", "DisputeRecipientSelection", "DisputePackage", "DisputePackageFinding", "DisputePackageAttachment", "DisputePackageApproval", "DisputePackageChangeRequest", "DisputePackageDecline", "DisputePackageWithdrawal", "DisputePackageLapse", "DisputeCustomerNotice", "DisputeSendAttempt", "DisputeResendAcknowledgment", "DisputeSendEvidence", "DisputeCorrespondence", "DisputeBounceResolution", "DisputeNextAction", "DisputeNextActionDone", "DisputeNoticeResolution"] as const;
 const laterTables = ["Case", "CaseLine", "Submission", "LedgerEntry", "FeeInvoice", "ReportExport"] as const;
 const customerTables = [
   "AuditEvent",
@@ -68,6 +68,11 @@ const customerTables = [
   "DisputeResendAcknowledgment",
   "DisputeSendAttempt",
   "DisputeSendEvidence",
+  "DisputeCorrespondence",
+  "DisputeBounceResolution",
+  "DisputeNextAction",
+  "DisputeNextActionDone",
+  "DisputeNoticeResolution",
   "DisputeDraftAttachment",
   "DisputeDraftAttachmentFinding",
   "DisputeDraftEvent",
@@ -160,6 +165,7 @@ describe("database", () => {
 
   beforeEach(async () => {
     await owner.query(`TRUNCATE TABLE
+      "DisputeNoticeResolution", "DisputeNextActionDone", "DisputeNextAction", "DisputeBounceResolution", "DisputeCorrespondence",
       "DisputeSendEvidence", "DisputeResendAcknowledgment", "DisputeSendAttempt",
       "DisputeCustomerNotice", "DisputePackageLapse", "DisputePackageWithdrawal", "DisputePackageDecline", "DisputePackageChangeRequest", "DisputePackageApproval",
       "DisputePackageAttachment", "DisputePackageFinding", "DisputePackage", "DisputeRecipientSelection",

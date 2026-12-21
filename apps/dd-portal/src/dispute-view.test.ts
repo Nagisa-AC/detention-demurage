@@ -34,6 +34,7 @@ function detail(over: Partial<DisputePackageDetail> = {}): DisputePackageDetail 
     changeRequest: null,
     decline: null,
     withdrawal: null,
+    updates: [],
     ...over,
   };
 }
@@ -52,5 +53,30 @@ describe("portal dispute page after sending (D3a-3)", () => {
     const before = text(detail({ state: { ...detail().state, state: "withdrawn" }, withdrawal: { email: "a@harbor.test", byStaff: false, at: "2026-12-19T12:00:00Z", afterSendStarted: false } }));
     expect(before).toContain("Approval withdrawn.");
     expect(before).not.toContain("after sending began");
+  });
+});
+
+describe("updates from Tidemark (D3a-4a)", () => {
+  it("shows the customer-facing update, the requested action and the due date, and nothing else", () => {
+    const html = renderToStaticMarkup(
+      createElement(DisputeDetailView, {
+        detail: detail({
+          updates: [
+            { id: "22222222-2222-4222-8222-222222222222", at: "2026-12-21T15:00:00Z", update: "The carrier agreed to review the charges.", action: "Send us the gate receipt.", dueOn: "2027-01-10" },
+            { id: "33333333-3333-4333-8333-333333333333", at: "2026-12-20T15:00:00Z", update: "The carrier confirmed it received the dispute.", action: null, dueOn: null },
+          ],
+        }),
+      }),
+    );
+    expect(html).toContain("Updates from Tidemark");
+    expect(html).toContain("The carrier agreed to review the charges.");
+    expect(html).toContain("What we need from you:</strong> Send us the gate receipt.");
+    expect(html).toContain("Due by:</strong> Jan 10, 2027");
+    expect(html).toContain("The carrier confirmed it received the dispute.");
+    expect(html.match(/What we need from you/g)?.length).toBe(1);
+  });
+
+  it("shows no updates section before anything came back", () => {
+    expect(renderToStaticMarkup(createElement(DisputeDetailView, { detail: detail() }))).not.toContain("Updates from Tidemark");
   });
 });
