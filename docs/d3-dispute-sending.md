@@ -3,6 +3,9 @@
 Status: plan only. No code, migrations or Terraform in this PR. Nothing here is applied or deployed. Revision 3
 is the final design round. D3a-1 starts only after the owner approves this revision.
 
+Amended 2026-12-21 by the owner's recovery and fee rules (section 0a). The amendments change D3a-4 and the
+D3c outline only; D3a-1 to D3a-3 are unaffected.
+
 Revision 1 is not in the repository (no branch, PR or file mentions it). Revision 2 was written from the design
 review in the project thread and checked against `main` at f3d15ce. Revision 3 applies the owner's final review
 (section 0) to the same architecture and the same four-PR split.
@@ -14,6 +17,7 @@ the background.
 ## Contents
 
 0. Revision 3: what changed, and where I disagree
+0a. Amendments of 2026-12-21: recovery, fees, and work after authorization ends
 1. What the repository says today
 2. Revision 2 review findings
 3. D3a design
@@ -108,6 +112,29 @@ sections below:
   records are written once, whichever attempt is confirmed first, and replies and recovery attach to the
   logical submission (3.7). Deadline, authorization and approval expiry use `clock_timestamp()` taken after the
   locks (3.6). Section 0's resend wording now matches 3.6.
+
+---
+
+## 0a. Amendments of 2026-12-21: recovery, fees, and work after authorization ends
+
+The owner set five rules after approval. They are folded into P1-9, 3.9, 3.10, 4.2, sections 7 to 9 and
+the D3a-4 tests. In short:
+
+1. **Credits count when issued, not when applied.** A credit counts as recovered once staff have verified
+   that the carrier issued it and that it is final, unconditional and usable. Whether and when the customer
+   applies it does not matter. A promised, proposed or conditional credit is correspondence, not money. The
+   D3a-4 ledger hint that told staff to wait for application is removed (P1-9, 3.9, 4.2).
+2. **Fee: 25% of documented net recovery.** A credit followed by a rebill of the same charge counts only the
+   net. A written waiver of an unpaid charge counts. A reversal reverses its share of the fee. D3c adds a
+   waiver ledger kind (4.2).
+3. **Recording outlives the authorization.** For a dispute submitted while the authorization was valid, staff
+   can still record carrier replies and recoveries after the authorization expires or is revoked. The
+   authorization gates sending only. D3a-4 adds a regression test (3.9, section 8).
+4. **An accepted dispute stays visible until it is paid or resolved.** It stays on the staff lists until its
+   full agreed amount is recovered or staff record how the rest was resolved. A partial acceptance can get a
+   later decision on its open part (3.9).
+5. **Fees have no cutoff after termination.** Recoveries from disputes submitted during the engagement carry
+   the fee whenever they arrive, including after the authorization or the engagement ends (4.2, section 9).
 
 ---
 
@@ -281,15 +308,15 @@ an uncertain send (3.7); and the launch checklist includes a real bounce test th
 
 ### P1-9 Recovery and fee accounting: agree, and the repository has two conflicts with it
 
-- `credit_issued` counts as realized immediately, which breaks "a future credit counts only once it is
-  documented as applied". D3c has to change what counts (4.2). There is no production ledger data yet, so the
-  change is cheap now and expensive later. Until D3c, staff should record a credit only once it is applied,
-  and the staff form hint will say so (a wording change in D3a-4, no schema change).
+- `credit_issued` counts as realized the moment it is recorded. Under the owner's rule of 2026-12-21 (0a) that
+  is the right moment, provided the credit has been verified as issued, final, unconditional and usable: a
+  credit counts when issued, not when applied. No D3a schema or wording change is needed. D3c adds the proof
+  the verification rests on (4.2). A promised or conditional credit is still not recorded in the ledger.
 - The ledger caps each finding at its own `agreed_amount`, but two findings that cover the same dollars can
   both record them. D3c adds the overlap cap (4.2).
 
 `reverse_ledger_entry` already records reversals, so "support reversals from the start" is already met for the
-ledger. D3c adds fee reversals.
+ledger. D3c adds fee reversals, rebills and waivers (4.2).
 
 ### Phases and deferred items: agree
 
@@ -648,7 +675,47 @@ needs the customer's attention), recorded by staff. **`DisputeNextAction`**: `fo
 - Acceptances and rejections still go through `record_finding_reply` per finding, with the correspondence id
   as `reply_ref`.
 - Recording works after withdrawal and during a hold. The staff home page lists overdue follow-ups.
-- The staff hint on the ledger form says to record a credit only once it is applied (no schema change).
+
+**Recording after the authorization ends (owner, 2026-12-21).** The authorization gates sending only. For a
+finding with a `FindingSubmission` written through the gate (so sent while the authorization was valid), staff
+can record correspondence, replies (`record_finding_reply` and the open-part decision below) and recoveries
+(`record_ledger_entry`, later `record_dispute_recovery`) when `customer_authorization_state()` is `expired`,
+`revoked`, `superseded` or `legal_name_changed`. Concretely:
+
+- No D3a-4 writer calls `customer_may_dispute()` or `customer_authorization_state()`, and no D3a-4 table carries
+  the `dispute_needs_authorization` trigger. That trigger today fires on inserts into `FindingAuthorization`,
+  `FindingSubmission`, `FindingDelivery`, `DisputeCommunication` and `DisputeDraftVersion`
+  (`20261218120000_sample_processing`). Correspondence is written to `DisputeCorrespondence`, never to a new
+  `DisputeCommunication`, so the trigger does not block it. If any D3a-4 write path does need one of those five
+  tables, D3a-4 narrows the trigger for that path instead of asking for a new authorization.
+- A finding never submitted still cannot get a reply or a recovery (`record_finding_reply` requires
+  `disputed`, `record_ledger_entry` requires `accepted` or `realized`), so this opens nothing new to send.
+- Customer notices for these records still go to the active approvers (3.12). If none is active, the notice is
+  recorded as `failed` and shows on the staff home page as today.
+
+**Accepted disputes stay visible until paid or resolved (owner, 2026-12-21).** Today the first ledger entry
+moves a finding from `accepted` to `realized`, whatever its amount, so a list keyed on status would drop a
+partly paid dispute. D3a-4 keys the lists on money instead:
+
+- **Awaiting recovery:** a finding in `accepted` or `realized` whose `finding_realized_net()` is below its
+  `agreed_amount` and that has no recovery resolution. It shows on the staff home page and the customer page,
+  with the agreed amount, the amount recovered and the remainder. Staff can set a follow-up date on it like any
+  other next action.
+- **Recovery resolution:** `record_recovery_resolution(status, outcome, reason, evidence?)`, append-only
+  `FindingRecoveryResolution`, with `outcome` `carrier_refused_payment`, `customer_dropped` or `other` and a
+  required reason. It closes the remainder for the lists. It is not money: it changes no ledger total and
+  no fee. A later ledger entry for the same finding is still allowed (the carrier pays after all), and the
+  resolution stays on record.
+- **Open part of a partial acceptance:** when the agreed amount is below the disputable amount from
+  `acceptance_cap()`, the difference is the open part. Today `record_finding_reply` can run only once
+  (`disputed` to `accepted`), so there is no way to record what happens to the rest. D3a-4 adds
+  `record_open_part_decision(status, finding_submission, outcome, amount, reply_ref)`, append-only
+  `FindingOpenPartDecision`, with `outcome` `accepted` (the carrier agrees to more), `rejected` or
+  `not_pursued`. An `accepted` decision raises `FindingStatus.agreed_amount` in the same transaction, capped by
+  the current `acceptance_cap()` amount, so every existing reader (the ledger cap, portal money statuses, the
+  Overview) sees the new amount with no change. It works in `accepted` and `realized` and writes an
+  `AuditEvent`. A finding with an undecided open part shows "Open part undecided" in the same staff list.
+  Disputing the open part again by email is a D3b follow-up; D3a-4 records only the decision.
 
 ### 3.10 Authorization hold (D3a-3)
 
@@ -656,7 +723,9 @@ No background job. `customer_authorization_state()` is computed at each read and
 `expired`, `revoked`, or `superseded` with narrower `covers`, every communication of the customer with an open
 or submitted package shows "On hold", and the common checks refuse any email to the carrier. Recording replies
 and evidence still works. Approved, unsent packages are expired (past `valid_until`) or lapsed (revocation and
-supersession write lapses), so the customer approves again once a new authorization is on file.
+supersession write lapses), so the customer approves again once a new authorization is on file. The hold never
+blocks recording replies or recoveries for disputes already submitted (3.9), and the fee on those recoveries
+still applies (4.2).
 
 ### 3.11 Every dispute write is an audited function
 
@@ -694,19 +763,45 @@ Outlines only; each gets its own plan before code.
 - Accepted (`agreed_amount` via `record_finding_reply`) and realized stay separate; an acceptance email never
   creates a ledger entry.
 - **One recovery, allocated.** **`DisputeRecovery`** records each documented recovery once: `kind` (`refund`,
-  `credit_applied`, `prepayment_reduction`, `invoice_corrected`), `amount`, `currency`, proof (key, version id,
-  hash), `communication_id`. `record_dispute_recovery(recovery, allocations[])` writes the allocations as
+  `credit_issued`, `prepayment_reduction`, `invoice_corrected`, `waiver`), `amount`, `currency`, proof (key,
+  version id, hash), `communication_id`. `record_dispute_recovery(recovery, allocations[])` writes the allocations as
   `LedgerEntry` rows (gaining `recovery_id`) in one transaction. The sum of allocations can never exceed the
   recovery's amount, each finding stays capped at its `agreed_amount`, and the charge-line overlap cap stays as
   a second check. Two findings covering the same dollars therefore share one recovery instead of each counting
   it.
-- Credits count only as `credit_applied`, with where they were applied. A promised credit is correspondence,
-  not money.
+- **Credits count when issued, not when applied** (owner, 2026-12-21). A `credit_issued` recovery needs proof
+  that the carrier issued the credit and that it is final (not provisional or pending the carrier's approval),
+  unconditional (nothing the customer must still do or pay for it to stand) and usable (the customer can use it
+  now against carrier invoices or have it paid out). Staff confirm all three on the form, and the confirmation
+  is stored with the recovery, like the representation evidence check (3.2). Whether or when the customer
+  applies the credit does not matter. A promised, proposed or conditional credit is correspondence, not money.
+- **Rebill.** When the carrier rebills a charge it credited, staff record a `rebill` against that recovery
+  (amount, proof). It subtracts from the recovery's net and is allocated to the same findings in proportion,
+  so a credit followed by a rebill counts only the net. A rebill can never exceed what is left of its recovery.
+- **Waiver** (new ledger kind, owner 2026-12-21). A written waiver of an unpaid charge counts as recovered:
+  the carrier states in writing that it will not collect a charge the customer has not paid. The `waiver`
+  recovery needs the written waiver as proof and writes `LedgerEntry` rows of the new kind `waiver_confirmed`,
+  which `finding_realized_net()` counts with `refund_confirmed`, `credit_issued` and
+  `prepayment_reduction_confirmed`. A waiver of a charge already paid is not a waiver; it is a refund or credit
+  to be documented as such.
 - `invoice_corrected` must equal the approved original total less the approved replacement total
   (`InvoiceReissue`), capped by the agreed amounts.
-- Partial acceptance keeps the unresolved balance visible.
-- Reversals: `reverse_ledger_entry` already exists; D3c adds a recovery-level reversal that reverses its
-  allocations together, and a fee reversal row. Fees stay invoiced by hand.
+- Partial acceptance keeps the unresolved balance visible; D3a-4 builds the lists and the open-part decision
+  (3.9), and D3c keeps them.
+- **Fee: 25% of documented net recovery** (owner, 2026-12-21). Net recovery is the sum of a finding's counting
+  ledger entries (refunds, issued credits, prepayment reductions, corrected invoices, written waivers) less
+  rebills and reversals. The fee is that net times the customer's `fee_pct`, which is `"0.25"` for the
+  standard 25% (`decimal.js`; one fee row per recovery allocation; rounding is settled in the D3c plan). No fee is
+  charged on an acceptance, a promised credit, a recovery resolution or an open part.
+- **Reversals reverse the fee.** `reverse_ledger_entry` already exists. D3c adds a recovery-level reversal
+  that reverses its allocations together, and writes a fee reversal row for the reversed share in the same
+  transaction. A rebill does the same for its share. Fee rows are append-only like the ledger. Fees stay
+  invoiced by hand.
+- **No cutoff after termination** (owner, 2026-12-21). The fee applies to every recovery from a dispute
+  submitted during the engagement, whenever the recovery arrives, including after the authorization expires or
+  is revoked and after the engagement ends. Fee rows are keyed to the `FindingSubmission`, not to the current
+  authorization state, and no fee function reads `customer_authorization_state()`. The customer agreement must
+  say the same; its wording is outside this plan.
 
 ---
 
@@ -748,7 +843,8 @@ Outlines only; each gets its own plan before code.
   functions, `begin_dispute_send`, `record_dispute_send_result`, `settle_dispute_send`, `finding_send_checks`,
   `write_finding_send`; `finding_status_guard`, `set_finding_authorization` and `approve_finding` replaced again
   to refuse during a live attempt; `REVOKE EXECUTE` on `record_finding_send_delivery`.
-- D3a-4 `…_dispute_correspondence`: correspondence, next actions, bounce marking, writers.
+- D3a-4 `…_dispute_correspondence`: correspondence, next actions, bounce marking, recovery resolutions,
+  open-part decisions, writers.
 
 New tables with foreign keys to `Invoice` or `FindingStatus` join the fixture TRUNCATE lists and the boundary
 and design-gallery allowlists, as in D1a.
@@ -787,7 +883,7 @@ No worker change in any D3a PR.
 | D3a-1 | Legal name, authorization (upload, revocation), approvers, carrier representation and evidence, staff pages, basis `representation`, template `dispute-email-v2` | E3a (PR 122) merged | `terraform apply`, apply migration, merge, `pnpm disputes reconcile --dry-run`, then `pnpm disputes reconcile` |
 | D3a-2 | Packages with frozen attachment copies, material and lapses, recipient selection, portal pages with four actions and attachment preview, customer notices | D3a-1 | `terraform apply`, apply migration, merge |
 | D3a-3 | Gate (three check functions), SES sending, attempts and resend exception, settling, send history through the new writer, closing `disputeFromSendGate`, hold | D3a-2 | `terraform apply`, apply migration, merge |
-| D3a-4 | Correspondence and next actions, bounce marking, follow-up and escalation lists, ledger hint | D3a-3 | `terraform apply`, apply migration, merge |
+| D3a-4 | Correspondence and next actions, bounce marking, follow-up and escalation lists, recording after the authorization ends, awaiting-recovery list, recovery resolution and open-part decision | D3a-3 | `terraform apply`, apply migration, merge |
 
 No worker change, so rollout steps 1 and 4 (stop and deploy the worker) do not apply. The rollout window:
 
@@ -799,9 +895,10 @@ No worker change, so rollout steps 1 and 4 (stop and deploy the worker) do not a
   error; approval still works.
 - D3a-3: from the migration on, the old app's "Mark sent" fails (revoked), which is the intent. The new app
   before the migration cannot send and says so.
-- D3a-4: additive.
+- D3a-4: additive. Old code ignores the new tables and functions; existing ledger and reply writers keep
+  working. An open-part decision raises `agreed_amount` in place, which old readers already read.
 
-Sizes, roughly: D3a-1 ~2,300 lines, D3a-2 ~3,300, D3a-3 ~2,900, D3a-4 ~1,300, about half of each in tests.
+Sizes, roughly: D3a-1 ~2,300 lines, D3a-2 ~3,300, D3a-3 ~2,900, D3a-4 ~1,800, about half of each in tests.
 Never merged by Claude; each waits for both reviews.
 
 ---
@@ -883,6 +980,17 @@ Database tests run against Postgres in CI (local runs as in the project's notes)
 - A bounce makes the common checks refuse further email to that address.
 - Replies through `record_finding_reply` with the correspondence reference, capped as today.
 - Recording after withdrawal and during a hold; overdue follow-up and "Deadline close" lists.
+- Regression (owner, 2026-12-21): for a finding submitted through the gate while the authorization was
+  current, then with the authorization (a) expired and (b) revoked, staff can record a `carrier_reply`
+  correspondence row, `record_finding_reply`, an open-part decision and a `record_ledger_entry` recovery, each
+  as `dd_app`; and the gate still refuses any new send for that customer. A finding never submitted still
+  cannot get a reply or a recovery.
+- A partly paid accepted finding (`realized`, net below `agreed_amount`) stays on the awaiting-recovery list;
+  it leaves when the net reaches the agreed amount or a recovery resolution is recorded, and a resolution
+  changes no ledger total.
+- Open-part decision: `accepted` raises `agreed_amount` and is refused above `acceptance_cap()`; `rejected`
+  and `not_pursued` leave it unchanged; each writes one row and one `AuditEvent`; the ledger cap uses the
+  raised amount.
 
 ---
 
@@ -902,6 +1010,18 @@ Database tests run against Postgres in CI (local runs as in the project's notes)
 7. Staff press Send. Automatic sending ("send unless stopped") stays deferred.
 8. Approvers preview the exact attachments in D3a.
 9. One manual resend after 24 hours of uncertainty, with the conditions in 3.7.
+
+**Decided by the owner (2026-12-21, section 0a):**
+
+10. A credit counts as recovered once verified as issued, final, unconditional and usable, not when applied.
+11. The fee is 25% of documented net recovery. A credit followed by a rebill counts only the net; a written
+    waiver of an unpaid charge counts; a reversal reverses its share of the fee.
+12. Staff can record carrier replies and recoveries after the authorization expires or is revoked, for
+    disputes sent while it was valid (D3a-4).
+13. An accepted dispute stays visible until its full agreed amount is recovered or resolved, and the open
+    part of a partial acceptance can get a later decision (D3a-4).
+14. Fees apply to recoveries from disputes submitted during the engagement, with no time cutoff after
+    termination.
 
 **Later items, not D3a:** a shared carrier identity across customers; the SES event pipeline (the message
 tags are ready for it); automatic inbox reading; separate staff roles; automated fee invoicing.
