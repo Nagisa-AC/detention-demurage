@@ -396,6 +396,32 @@ describe("sample report fixes", () => {
     expect(copy.calc.map((item) => item.label)).toContain("Correct · billed rates");
   });
 
+  it("says when the charged start day may be day 0, and prints no range that would include it", () => {
+    const lines = [
+      { id: "ln_1", container: "SLLU0000048", chargedFrom: "2026-02-10", chargedTo: "2026-02-13", days: 4, rate: "150.00", amount: "600.00" },
+      { id: "ln_2", container: "SLLU0000048", chargedFrom: "2026-02-14", chargedTo: "2026-02-17", days: 4, rate: "250.00", amount: "1000.00" },
+    ];
+    const copy = cardCopy([{
+      rule: "R3",
+      citations: [],
+      lineIds: ["ln_1", "ln_2"],
+      expected: "4 chargeable days, 900.00 USD (after the last free day printed, 2026-02-14)",
+      actual: "billed 8 days, 1600.00 USD",
+      amount: "700.00",
+      // The engine's own explanation (freeTime.test.ts, the day 0 window test).
+      explain:
+        "Based on the free time printed on the invoice, last free day 2026-02-14. No contract terms are on file. Charged through 2026-02-17 is 4 chargeable days, expected 900.00 USD removing only the days charged inside the printed free time, at the rates billed for them. Billed 1600.00 USD. The printed free time starts 2026-02-10, one day more than its 4 free days, so that day may be day 0. The invoice charges it. That is flagged for review and no amount is based on it.",
+      evidence: [],
+      freeTimeBasis: "printed",
+    }], lines, [], () => "");
+    expect(copy.title).toBe("Charges during free time");
+    expect(copy.body).toBe(
+      "Based on the free time printed on the invoice, free time ends February 14, 2026, yet charges begin February 10, 2026. No contract terms were on file. Only the days charged inside that free time are removed, at the rates billed for them, leaving 900.00. The printed free time starts February 10, 2026, one day more than its 4 free days, so that day may be day 0. The invoice charges it. That is flagged for review, and no amount is based on it.",
+    );
+    // The kept days (Feb 10 and Feb 15 to 17) are not one range, so the table names none.
+    expect(copy.calc.map((item) => item.label)).toContain("Correct · billed rates");
+  });
+
   it("says no day is chargeable, and never prints a reversed range, when every charged day is inside free time", () => {
     const lines = [
       { id: "ln_1", container: "SLLU0000048", chargedFrom: "2026-02-13", chargedTo: "2026-02-14", days: 2, rate: "150.00", amount: "300.00" },

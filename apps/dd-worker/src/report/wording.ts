@@ -704,7 +704,7 @@ function printedR3Card(
   const chargeableStart = addDays(parsed.lastFree, 1);
   // The chargeable days form one range after printed free time only when there is at least one and none was
   // charged before the printed start. Otherwise no range is printed, so none can end before it starts.
-  const range = parsed.chargeable > 0 && chargeableStart <= parsed.chargedTo && parsed.before === null;
+  const range = parsed.chargeable > 0 && chargeableStart <= parsed.chargedTo && parsed.before === null && parsed.dayZero === null;
   const contract = parsed.uncovered ? "The contract terms on file do not cover these dates." : "No contract terms were on file.";
   const method = parsed.chargeable === 0
     ? NO_CHARGEABLE_DAY
@@ -714,10 +714,13 @@ function printedR3Card(
   const before = parsed.before === null
     ? ""
     : ` The invoice charges ${dayOrRange(parsed.before.from, parsed.before.to)}, before its printed free time starts on ${longDate(parsed.before.start)}. That is flagged for review, and no amount is based on it.`;
+  const dayZero = parsed.dayZero === null
+    ? ""
+    : ` The printed free time starts ${longDate(parsed.dayZero.start)}, one day more than its ${parsed.dayZero.days} free ${parsed.dayZero.days === 1 ? "day" : "days"}, so that day may be day 0. The invoice charges it. That is flagged for review, and no amount is based on it.`;
   const early = parsed.early === null
     ? ""
     : ` The printed free time starts ${longDate(parsed.early.start)}, before the container was available on ${longDate(parsed.early.availability)}. That is flagged for review, and no amount is based on it.`;
-  const body = `Based on the free time printed on the invoice, free time ends ${longDate(parsed.lastFree)}, yet charges begin ${longDate(chargedFrom)}. ${contract} ${method}${before}${early}${cites}`;
+  const body = `Based on the free time printed on the invoice, free time ends ${longDate(parsed.lastFree)}, yet charges begin ${longDate(chargedFrom)}. ${contract} ${method}${before}${dayZero}${early}${cites}`;
   const billedDays = billedDayCount(finding.actual);
   return {
     title: "Charges during free time",
@@ -947,9 +950,10 @@ function parsePrintedR3(explain: string): {
   billed: string;
   method: "tiers" | "billed";
   before: { from: string; to: string; start: string } | null;
+  dayZero: { start: string; days: number } | null;
   early: { start: string; availability: string } | null;
 } | null {
-  const match = /^Based on the free time printed on the invoice, last free day (\d{4}-\d{2}-\d{2})\. (No contract terms are on file|The contract terms on file do not cover these dates)\. Charged through (\d{4}-\d{2}-\d{2}) is (\d+) chargeable days?, expected ([\d.]+) [A-Z]{3} (at the rate tiers printed on the invoice|removing only the days charged inside the printed free time, at the rates billed for them)\. Billed ([\d.]+) [A-Z]{3}\.(?: The invoice charges (\d{4}-\d{2}-\d{2}) to (\d{4}-\d{2}-\d{2}), before its printed free time starts on (\d{4}-\d{2}-\d{2})\. That is flagged for review and no amount is based on it\.)?(?: The printed free time starts (\d{4}-\d{2}-\d{2}), before the container was available on (\d{4}-\d{2}-\d{2})\. That is flagged for review and no amount is based on it\.)?$/.exec(explain);
+  const match = /^Based on the free time printed on the invoice, last free day (\d{4}-\d{2}-\d{2})\. (No contract terms are on file|The contract terms on file do not cover these dates)\. Charged through (\d{4}-\d{2}-\d{2}) is (\d+) chargeable days?, expected ([\d.]+) [A-Z]{3} (at the rate tiers printed on the invoice|removing only the days charged inside the printed free time, at the rates billed for them)\. Billed ([\d.]+) [A-Z]{3}\.(?: The invoice charges (\d{4}-\d{2}-\d{2}) to (\d{4}-\d{2}-\d{2}), before its printed free time starts on (\d{4}-\d{2}-\d{2})\. That is flagged for review and no amount is based on it\.)?(?: The printed free time starts (\d{4}-\d{2}-\d{2}), one day more than its (\d+) free days?, so that day may be day 0\. The invoice charges it\. That is flagged for review and no amount is based on it\.)?(?: The printed free time starts (\d{4}-\d{2}-\d{2}), before the container was available on (\d{4}-\d{2}-\d{2})\. That is flagged for review and no amount is based on it\.)?$/.exec(explain);
   if (match?.[1] === undefined || match[3] === undefined || match[4] === undefined || match[5] === undefined || match[6] === undefined || match[7] === undefined) {
     return null;
   }
@@ -962,7 +966,8 @@ function parsePrintedR3(explain: string): {
     billed: match[7],
     method: match[6].startsWith("at the rate tiers") ? "tiers" : "billed",
     before: match[8] !== undefined && match[9] !== undefined && match[10] !== undefined ? { from: match[8], to: match[9], start: match[10] } : null,
-    early: match[11] !== undefined && match[12] !== undefined ? { start: match[11], availability: match[12] } : null,
+    dayZero: match[11] !== undefined && match[12] !== undefined ? { start: match[11], days: Number(match[12]) } : null,
+    early: match[13] !== undefined && match[14] !== undefined ? { start: match[13], availability: match[14] } : null,
   };
 }
 

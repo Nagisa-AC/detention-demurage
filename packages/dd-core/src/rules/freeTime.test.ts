@@ -546,6 +546,49 @@ describe("freeTime from the free time printed on the invoice", () => {
     }
   });
 
+  it("printed window one day longer than its free days: a charged start day is flagged and never recovered", () => {
+    // Feb 10 to 14 is 5 days counting both ends, but the invoice prints 4 free days, so Feb 10 may be day 0.
+    // Charges from Feb 10: Feb 10 is flagged and kept as billed (150.00). Feb 11 to 13 at 150.00 and Feb 14 at
+    // 250.00 are clearly free: 700.00, under both conventions.
+    const window = withElements(withCharges(overbill(), "2026-02-10"), { free_time_days: present("4 days") });
+    for (const convention of ["day1", "day0"] as const) {
+      const result = judge(window, none, party, convention);
+      expect(result, convention).toMatchObject({
+        outcome: "finding",
+        basis: "printed",
+        method: "billed",
+        flag: PRINTED_MISSING.dayZero,
+        findings: [{ disputable_amount: "700.00", expected: "4 chargeable days, 900.00 USD (after the last free day printed, 2026-02-14)" }],
+      });
+      if (result.outcome !== "finding") continue;
+      expect(result.findings[0]?.explain).toBe(
+        "Based on the free time printed on the invoice, last free day 2026-02-14. No contract terms are on file. Charged through 2026-02-17 is 4 chargeable days, expected 900.00 USD removing only the days charged inside the printed free time, at the rates billed for them. Billed 1600.00 USD. The printed free time starts 2026-02-10, one day more than its 4 free days, so that day may be day 0. The invoice charges it. That is flagged for review and no amount is based on it.",
+      );
+    }
+
+    // Only the ambiguous start day is charged: no amount, and the mismatch is reported for review.
+    const first = overbill().lines[0];
+    if (first === undefined) throw new Error("overbill has a line");
+    const onlyStart = withElements(
+      { ...overbill(), lines: [{ ...first, charged_from: "2026-02-10", charged_to: "2026-02-10", days: "1", amount: "150.00" }] },
+      { charged_dates: present("2026-02-10 through 2026-02-10"), free_time_days: present("4 days") },
+    );
+    for (const convention of ["day1", "day0"] as const) {
+      expect(judge(onlyStart, none, party, convention), convention).toEqual({
+        outcome: "needs_info",
+        missing: CONTRACT_MISSING.noContract,
+        printed: PRINTED_MISSING.dayZero,
+      });
+    }
+
+    // The start day not charged: nothing is ambiguous, and the printed tiers still apply (SYN-1004's charges).
+    for (const convention of ["day1", "day0"] as const) {
+      const unchanged = judge(withElements(overbill(), { free_time_days: present("4 days") }), none, party, convention);
+      expect(unchanged, convention).toMatchObject({ outcome: "finding", method: "tiers", findings: [{ disputable_amount: "500.00" }] });
+      expect(unchanged).not.toHaveProperty("flag");
+    }
+  });
+
   it("never falls back when the contract question itself is open", () => {
     const config = harbor();
     const term = config.contract_terms?.[0];

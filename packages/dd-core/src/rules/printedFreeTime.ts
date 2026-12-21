@@ -19,6 +19,7 @@ export const PRINTED_MISSING = {
   rates: "the rates printed do not match the rates billed",
   early: "the free time printed starts before the container was available",
   before: "the invoice charges days before its printed free time starts",
+  dayZero: "the invoice charges the printed free time's start, which may be day 0 rather than a free day",
 } as const;
 
 export type PrintedMissing = (typeof PRINTED_MISSING)[keyof typeof PRINTED_MISSING];
@@ -105,7 +106,10 @@ export function printedFreeTime(input: PrintedInput): PrintedResult {
   // The window is only the printed start to the printed end, so only that overlap is counted.
   const start = printed.start;
   const before = start !== undefined && first.charged_from < start ? { from: first.charged_from, to: minDate(addDays(start, -1), last.charged_to) } : null;
-  const tiers = early || before !== null ? null : printed.tiers;
+  // A printed window one day longer than its stated free days may count its start as day 0. A charge on that
+  // start day is flagged and kept as billed: only the clearly free days after it are counted.
+  const dayZero = printed.dayZero && start !== undefined && first.charged_from <= start && start <= last.charged_to ? start : null;
+  const tiers = early || before !== null || dayZero !== null ? null : printed.tiers;
   if (tiers !== null && rated.some(({ rate }) => !tiers.some((tier) => new Decimal(tier.per_day).equals(rate)))) {
     return stop(PRINTED_MISSING.rates);
   }
@@ -119,7 +123,7 @@ export function printedFreeTime(input: PrintedInput): PrintedResult {
     billed = billed.plus(line.amount);
     let cursor = line.charged_from;
     while (cursor <= line.charged_to) {
-      const insideWindow = cursor <= printed.end && (start === undefined || cursor >= start);
+      const insideWindow = cursor <= printed.end && (start === undefined || cursor >= start) && cursor !== dayZero;
       if (!insideWindow) {
         chargeable += 1;
         if (tiers === null) {
@@ -138,7 +142,13 @@ export function printedFreeTime(input: PrintedInput): PrintedResult {
     }
   }
 
-  const flagged = before !== null ? PRINTED_MISSING.before : early ? PRINTED_MISSING.early : undefined;
+  const flagged = before !== null
+    ? PRINTED_MISSING.before
+    : dayZero !== null
+    ? PRINTED_MISSING.dayZero
+    : early
+    ? PRINTED_MISSING.early
+    : undefined;
   const flag = flagged === undefined ? {} : { flag: flagged };
   // No billed day inside printed free time: nothing here is a free-time charge. A difference from the printed
   // rate tiers alone is not reported as one, and a flagged mismatch is reported for review with no amount.
@@ -180,6 +190,7 @@ export function printedFreeTime(input: PrintedInput): PrintedResult {
           method,
           early: early && printed.start !== undefined ? { start: printed.start, availability: input.availability } : null,
           before: before === null || start === undefined ? null : { ...before, start },
+          dayZero: dayZero === null || printed.days === undefined ? null : { start: dayZero, days: printed.days },
         }),
         convention: input.convention,
       }),
@@ -210,6 +221,7 @@ function printedExplain(facts: {
   method: PrintedMethod;
   early: { start: string; availability: string } | null;
   before: { from: string; to: string; start: string } | null;
+  dayZero: { start: string; days: number } | null;
 }): string {
   const early = facts.early === null
     ? ""
@@ -217,7 +229,10 @@ function printedExplain(facts: {
   const before = facts.before === null
     ? ""
     : ` The invoice charges ${facts.before.from} to ${facts.before.to}, before its printed free time starts on ${facts.before.start}. That is flagged for review and no amount is based on it.`;
-  return `${PRINTED_BASIS_OPENING}, last free day ${facts.end}. ${CONTRACT_NOTE[facts.contractMissing]}. Charged through ${facts.lastTo} is ${count(facts.chargeable, "chargeable day", "chargeable days")}, expected ${facts.expected} ${facts.currency} ${METHOD_PHRASE[facts.method]}. Billed ${facts.billed} ${facts.currency}.${before}${early}`;
+  const dayZero = facts.dayZero === null
+    ? ""
+    : ` The printed free time starts ${facts.dayZero.start}, one day more than its ${count(facts.dayZero.days, "free day", "free days")}, so that day may be day 0. The invoice charges it. That is flagged for review and no amount is based on it.`;
+  return `${PRINTED_BASIS_OPENING}, last free day ${facts.end}. ${CONTRACT_NOTE[facts.contractMissing]}. Charged through ${facts.lastTo} is ${count(facts.chargeable, "chargeable day", "chargeable days")}, expected ${facts.expected} ${facts.currency} ${METHOD_PHRASE[facts.method]}. Billed ${facts.billed} ${facts.currency}.${before}${dayZero}${early}`;
 }
 
 type Printed = {
@@ -227,6 +242,10 @@ type Printed = {
   startPage: number | undefined;
   /** No printed start but printed days: the first of the stated free days, counted back from the printed end. */
   floor: string | undefined;
+  /** The printed days, when printed. */
+  days: number | undefined;
+  /** Start to end, counting both, is one day more than the printed days: the start may be day 0. */
+  dayZero: boolean;
   tiers: RateTier[] | null;
   ratesPage: number | undefined;
 };
@@ -259,6 +278,7 @@ function readPrinted(input: PrintedInput): Printed | { missing: PrintedMissing }
 
   // Free time ending before the container was available contradicts itself, whatever the printed start says.
   if (end < input.availability) return { missing: PRINTED_MISSING.conflict };
+  let dayZero = false;
   let floor: string | undefined;
   if (start === undefined && days !== undefined) {
     floor = addDays(end, 1 - days);
@@ -271,6 +291,7 @@ function readPrinted(input: PrintedInput): Printed | { missing: PrintedMissing }
     if (days !== undefined) {
       const span = dayCount(start, end, "day1");
       if (span !== days && span - 1 !== days) return { missing: PRINTED_MISSING.conflict };
+      dayZero = span - 1 === days;
     }
   }
 
@@ -282,6 +303,8 @@ function readPrinted(input: PrintedInput): Printed | { missing: PrintedMissing }
     start,
     startPage,
     floor,
+    days,
+    dayZero,
     tiers,
     ratesPage: ratesView.state === "present" ? ratesView.page : undefined,
   };
