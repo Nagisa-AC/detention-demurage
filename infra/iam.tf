@@ -94,11 +94,11 @@ data "aws_iam_policy_document" "web" {
 
   # D3a-2: customer notices (approval requested), with a portal link and no dispute content. Only through the
   # domain identity verified by hand in SES, and only as the one configured sender. D3a-3's carrier emails use
-  # the same statement.
+  # the same statement; they are sent with Content.Raw, so ses:SendRawEmail is allowed too.
   statement {
     sid       = "SendDisputeEmail"
     effect    = "Allow"
-    actions   = ["ses:SendEmail"]
+    actions   = ["ses:SendEmail", "ses:SendRawEmail"]
     resources = [local.dispute_ses_identity_arn, local.dispute_ses_address_arn]
 
     condition {

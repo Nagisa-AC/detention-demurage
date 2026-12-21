@@ -3738,6 +3738,48 @@ describe("dispute drafts (D1a)", () => {
         expect(s.calls).toHaveLength(1);
       }, 120_000);
 
+      it("lets a confirmation after revocation write only its own history: record_finding_delivery in the same transaction is refused", async () => {
+        const r = await sendReady("send-revoked-extra");
+        await fromSampleAudit(r);
+        const s = ses("unknown");
+        expect(await send(r, s)).toMatchObject({ ok: true, state: "outcome_unknown" });
+        const first = required((await attempts(r.packageId))[0]);
+        expect((await revokeAuthorization(sqlOf(app), { customerId: r.w.customerId, authorizationId: r.authorizationId, reason: "Customer withdrew it", staff: ADA })).ok).toBe(true);
+        const settleSql = `SELECT settle_dispute_send($1, $2, $3, NULL, 'bcc_copy', NULL, $4, $5)`;
+        const extraDelivery = async (): Promise<unknown> => {
+          const fs = await app.query<{ id: string }>(`SELECT id FROM "FindingSubmission" WHERE finding_status_id = $1 AND submission_id = $2`, [r.statusId, first.submission_id]);
+          return app.query(`SELECT record_finding_delivery($1, $2, $3, 'email', 'other@carrier.test', '2026-12-21', 'extra', NULL, NULL, $4, $5)`, [
+            r.w.customerId,
+            r.statusId,
+            required(fs.rows[0]).id,
+            ADA.sub,
+            ADA.name,
+          ]);
+        };
+        // dd_app confirms, then adds a delivery record, in one transaction: the confirmation writes its history,
+        // the extra record is refused, and the transaction rolls back whole.
+        await app.query("BEGIN");
+        try {
+          await app.query(settleSql, [r.w.customerId, first.id, "only_attempt", ADA.sub, ADA.name]);
+          expect(await historyCount(r.statusId)).toEqual({ submissions: 0, deliveries: 0 }); // not visible to the owner yet
+          await expect(extraDelivery()).rejects.toThrow("Disputes need a signed authorization on file.");
+        } finally {
+          await app.query("ROLLBACK");
+        }
+        expect(await historyCount(r.statusId)).toEqual({ submissions: 0, deliveries: 0 });
+        // Committed confirmation, then a second confirmation with an extra record in its transaction: still refused.
+        expect((await settleDisputeSend(sqlOf(app), { customerId: r.w.customerId, attemptId: first.id, basis: "only_attempt", messageId: "", foundIn: "bcc_copy", note: "", staff: ADA })).ok).toBe(true);
+        expect(await historyCount(r.statusId)).toEqual({ submissions: 1, deliveries: 1 });
+        await app.query("BEGIN");
+        try {
+          await app.query(settleSql, [r.w.customerId, first.id, "only_attempt", ADA.sub, ADA.name]);
+          await expect(extraDelivery()).rejects.toThrow("Disputes need a signed authorization on file.");
+        } finally {
+          await app.query("ROLLBACK");
+        }
+        expect(await historyCount(r.statusId)).toEqual({ submissions: 1, deliveries: 1 });
+      }, 120_000);
+
       it("keeps new sends and resends blocked after the authorization is revoked", async () => {
         const r = await sendReady("send-revoked-blocked");
         await fromSampleAudit(r);

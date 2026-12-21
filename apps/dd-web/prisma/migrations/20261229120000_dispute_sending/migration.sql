@@ -1322,8 +1322,10 @@ $$;
 -- FindingSubmission and FindingDelivery once a customer from a sample audit is no longer authorized. A send that
 -- began was authorized when it began (the gate checks customer_may_dispute under the locks), so its history may
 -- still be written when staff confirm it: only inside the settle_dispute_send transaction that recorded the
--- evidence for that submission (writer_xid), for an attempt of that submission that did not fail. write_finding_send
--- writes a submission's history once. Everything else stays refused, new sends and resends included (the gate).
+-- evidence for that submission (writer_xid), for an attempt of that submission that did not fail, and only the
+-- first row write_finding_send writes: one FindingSubmission per finding and submission, and one FindingDelivery
+-- per FindingSubmission. So another writer in the same transaction (record_finding_delivery adding a second
+-- delivery record, say) is still refused. Everything else stays refused, new sends and resends included (the gate).
 CREATE FUNCTION dispute_settle_writing(p_customer uuid, p_submission uuid) RETURNS boolean
 LANGUAGE sql
 STABLE
@@ -1349,10 +1351,15 @@ BEGIN
   IF customer_may_dispute(NEW.customer_id) IS NOT TRUE THEN
     -- Nested, so a table without these columns never reads them.
     IF TG_TABLE_NAME = 'FindingSubmission' THEN
-      v_submission := NEW.submission_id;
+      IF NOT EXISTS (SELECT 1 FROM "FindingSubmission" s WHERE s.customer_id = NEW.customer_id
+                     AND s.finding_status_id = NEW.finding_status_id AND s.submission_id = NEW.submission_id) THEN
+        v_submission := NEW.submission_id;
+      END IF;
     ELSIF TG_TABLE_NAME = 'FindingDelivery' THEN
-      SELECT s.submission_id INTO v_submission FROM "FindingSubmission" s
-      WHERE s.id = NEW.finding_submission_id AND s.customer_id = NEW.customer_id;
+      IF NOT EXISTS (SELECT 1 FROM "FindingDelivery" d WHERE d.finding_submission_id = NEW.finding_submission_id) THEN
+        SELECT s.submission_id INTO v_submission FROM "FindingSubmission" s
+        WHERE s.id = NEW.finding_submission_id AND s.customer_id = NEW.customer_id AND s.finding_status_id = NEW.finding_status_id;
+      END IF;
     END IF;
     IF v_submission IS NULL OR dispute_settle_writing(NEW.customer_id, v_submission) IS NOT TRUE THEN
       RAISE EXCEPTION 'Disputes need a signed authorization on file. Record it in settings first.' USING ERRCODE = '42501';

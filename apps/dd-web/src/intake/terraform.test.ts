@@ -202,6 +202,7 @@ describe("terraform plan", () => {
       "s3:PutObject",
       "s3:PutObject",
       "ses:SendEmail",
+      "ses:SendRawEmail",
     ]);
     expect(actions(web, "s3:GetObject").sort()).toEqual([
       "arn:aws:s3:::dd-recovery-plan-test/authorizations/*",
@@ -375,7 +376,8 @@ describe("terraform plan", () => {
     const raw = JSON.parse(String(resource("aws_iam_user_policy", "dd_web").policy)) as { Statement: RawStatement[] };
     const ses = raw.Statement.filter((statement) => [statement.Action].flat().some((action) => action.startsWith("ses:")));
     expect(ses).toHaveLength(1);
-    expect([ses[0]?.Action].flat()).toEqual(["ses:SendEmail"]);
+    // Carrier emails go out with Content.Raw (D3a-3), so the raw action is allowed on the same resources and condition.
+    expect([ses[0]?.Action].flat().sort()).toEqual(["ses:SendEmail", "ses:SendRawEmail"]);
     expect([ses[0]?.Resource].flat().sort()).toEqual([
       `arn:aws:ses:us-east-2:${portalAccountId}:identity/disputes@example.org`,
       `arn:aws:ses:us-east-2:${portalAccountId}:identity/example.org`,
