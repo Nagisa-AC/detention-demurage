@@ -100,8 +100,11 @@ export function printedFreeTime(input: PrintedInput): PrintedResult {
     rated.push({ line, rate });
   }
 
-  // Free time printed as starting before availability is flagged. No amount rests on re-counting it.
-  const early = printed.start !== undefined && printed.start < input.availability;
+  // Free time printed as starting before availability is flagged. No amount rests on re-counting it, but the
+  // free days may really run past the printed end, so the balance is unresolved until the start is verified.
+  const early = printed.start !== undefined && printed.start < input.availability
+    ? { start: printed.start, availability: input.availability }
+    : null;
   // Days charged before a printed start are not inside printed free time: flagged, never counted as free.
   // The window is only the printed start to the printed end, so only that overlap is counted.
   const start = printed.start;
@@ -109,7 +112,7 @@ export function printedFreeTime(input: PrintedInput): PrintedResult {
   // A printed window one day longer than its stated free days may count its start as day 0. A charge on that
   // start day is flagged and kept as billed: only the clearly free days after it are counted.
   const dayZero = printed.dayZero && start !== undefined && first.charged_from <= start && start <= last.charged_to ? start : null;
-  const tiers = early || before !== null || dayZero !== null ? null : printed.tiers;
+  const tiers = early !== null || before !== null || dayZero !== null ? null : printed.tiers;
   if (tiers !== null && rated.some(({ rate }) => !tiers.some((tier) => new Decimal(tier.per_day).equals(rate)))) {
     return stop(PRINTED_MISSING.rates);
   }
@@ -146,7 +149,7 @@ export function printedFreeTime(input: PrintedInput): PrintedResult {
     ? PRINTED_MISSING.before
     : dayZero !== null
     ? PRINTED_MISSING.dayZero
-    : early
+    : early !== null
     ? PRINTED_MISSING.early
     : undefined;
   const flag = flagged === undefined ? {} : { flag: flagged };
@@ -174,15 +177,15 @@ export function printedFreeTime(input: PrintedInput): PrintedResult {
         citations: [input.citation],
         invoice_id: input.invoice_number,
         line_ids: input.lines.map((line) => line.id),
-        // With an unresolved day 0 or charges before the printed start, the kept balance is not called chargeable:
-        // it still holds those charges.
-        expected: dayZero === null && before === null
+        // With an unresolved day 0, charges before the printed start, or a start before availability, the kept
+        // balance is not called chargeable: some of it may still be free.
+        expected: dayZero === null && before === null && early === null
           ? `${count(chargeable, "chargeable day", "chargeable days")}, ${expectedText} ${currency} (after the last free day printed, ${printed.end})`
-          : `${expectedText} ${currency} remaining after identified overcharges (last free day printed ${printed.end}${unresolvedNote(before, dayZero)})`,
+          : `${expectedText} ${currency} remaining after identified overcharges (last free day printed ${printed.end}${unresolvedNote(before, dayZero, early)})`,
         actual: `billed ${count(billedDays, "day", "days")}, ${billedText} ${currency}`,
         disputable_amount: disputable,
         currency,
-        evidence: evidence(input, printed, method, early),
+        evidence: evidence(input, printed, method, early !== null),
         explain: printedExplain({
           end: printed.end,
           contractMissing: input.contractMissing,
@@ -192,7 +195,7 @@ export function printedFreeTime(input: PrintedInput): PrintedResult {
           billed: billedText,
           currency,
           method,
-          early: early && printed.start !== undefined ? { start: printed.start, availability: input.availability } : null,
+          early,
           before: before === null || start === undefined ? null : { ...before, start },
           dayZero: dayZero === null || printed.days === undefined ? null : { start: dayZero, days: printed.days },
         }),
@@ -229,16 +232,19 @@ function printedExplain(facts: {
 }): string {
   const early = facts.early === null
     ? ""
-    : ` The printed free time starts ${facts.early.start}, before the container was available on ${facts.early.availability}. That is flagged for review and no amount is based on it.`;
+    : ` The printed free time starts ${facts.early.start}, before the container was available on ${facts.early.availability}. That start date is flagged for review${
+      // Only said when a day was charged after the printed end: with none, there is nothing more to be free.
+      facts.lastTo > facts.end ? ": some of the days charged after the printed free time may also be free once it is verified" : ""
+    }.`;
   const before = facts.before === null
     ? ""
     : ` The invoice charges ${facts.before.from} to ${facts.before.to}, before its printed free time starts on ${facts.before.start}. ${UNRESOLVED_FLAG}`;
   const dayZero = facts.dayZero === null
     ? ""
     : ` The printed free time starts ${facts.dayZero.start}, one day more than its ${count(facts.dayZero.days, "free day", "free days")}, so that day may be day 0. The invoice charges it. ${UNRESOLVED_FLAG}`;
-  // An unresolved charge (day 0, or before the printed start) stays in the balance, so the balance is what
-  // remains, never "chargeable" or "expected".
-  const balance = facts.dayZero === null && facts.before === null
+  // An unresolved charge (day 0, before the printed start, or after free time that starts before availability)
+  // stays in the balance, so the balance is what remains, never "chargeable" or "expected".
+  const balance = facts.dayZero === null && facts.before === null && facts.early === null
     ? ` is ${count(facts.chargeable, "chargeable day", "chargeable days")}, expected ${facts.expected} ${facts.currency}`
     : `, ${facts.expected} ${facts.currency} remains after the identified overcharges,`;
   return `${PRINTED_BASIS_OPENING}, last free day ${facts.end}. ${CONTRACT_NOTE[facts.contractMissing]}. Charged through ${facts.lastTo}${balance} ${METHOD_PHRASE[facts.method]}. Billed ${facts.billed} ${facts.currency}.${before}${dayZero}${early}`;
@@ -247,10 +253,15 @@ function printedExplain(facts: {
 /** Said of a charge kept in the balance pending review: day 0, or charged before the printed start. */
 const UNRESOLVED_FLAG = "That charge is flagged for review: no amount is based on it yet, and it may warrant additional recovery once verified.";
 
-function unresolvedNote(before: { from: string; to: string } | null, dayZero: string | null): string {
+function unresolvedNote(
+  before: { from: string; to: string } | null,
+  dayZero: string | null,
+  early: { start: string; availability: string } | null,
+): string {
   const notes = [
     ...(before === null ? [] : [`the ${before.from === before.to ? before.from : `${before.from} to ${before.to}`} charge before the printed start is unresolved`]),
     ...(dayZero === null ? [] : [`the ${dayZero} charge may be day 0`]),
+    ...(early === null ? [] : [`the printed start ${early.start}, before availability on ${early.availability}, is unresolved`]),
   ];
   return notes.map((note) => `; ${note}`).join("");
 }

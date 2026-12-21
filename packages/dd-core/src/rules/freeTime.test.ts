@@ -392,11 +392,15 @@ describe("freeTime from the free time printed on the invoice", () => {
       basis: "printed",
       method: "billed",
       flag: PRINTED_MISSING.early,
-      findings: [{ disputable_amount: "300.00" }],
+      findings: [{
+        disputable_amount: "300.00",
+        // Free time may really run past Feb 14, so the balance is what remains, never "chargeable".
+        expected: "1300.00 USD remaining after identified overcharges (last free day printed 2026-02-14; the printed start 2026-02-08, before availability on 2026-02-10, is unresolved)",
+      }],
     });
     if (result.outcome !== "finding") return;
-    expect(result.findings[0]?.explain).toContain(
-      "The printed free time starts 2026-02-08, before the container was available on 2026-02-10. That is flagged for review and no amount is based on it.",
+    expect(result.findings[0]?.explain).toBe(
+      "Based on the free time printed on the invoice, last free day 2026-02-14. No contract terms are on file. Charged through 2026-02-20, 1300.00 USD remains after the identified overcharges, removing only the days charged inside the printed free time, at the rates billed for them. Billed 1600.00 USD. The printed free time starts 2026-02-08, before the container was available on 2026-02-10. That start date is flagged for review: some of the days charged after the printed free time may also be free once it is verified.",
     );
     expect(judge(early, none, party, "day0")).toMatchObject({ findings: [{ disputable_amount: "300.00" }] });
 
@@ -407,6 +411,50 @@ describe("freeTime from the free time printed on the invoice", () => {
       missing: CONTRACT_MISSING.noContract,
       printed: PRINTED_MISSING.early,
     });
+  });
+
+  it("free time starting before availability combined with day 0 and charges before the start: every open point is said, none is priced", () => {
+    const early = (start: string) => `The printed free time starts ${start}, before the container was available on 2026-02-10. That start date is flagged for review`;
+    const later = ": some of the days charged after the printed free time may also be free once it is verified.";
+    const dayZero = (start: string, days: number) => `The printed free time starts ${start}, one day more than its ${days} free days, so that day may be day 0.`;
+    const before = (day: string, start: string) => `The invoice charges ${day} to ${day}, before its printed free time starts on ${start}.`;
+    // SYN-1004's 8 charged days (4 at 150.00, then 4 at 250.00), moved to start on `from`. Free time ends Feb 14.
+    const cases: { name: string; from: string; start: string; days: string; flag: string; dispute: string; remaining: string; says: string[]; last: string }[] = [
+      {
+        // Feb 9 to 14 are clearly free: 3 at 150.00 and 3 at 250.00. Feb 8 may be day 0.
+        name: "early and day 0", from: "2026-02-08", start: "2026-02-08", days: "6 days", flag: PRINTED_MISSING.dayZero,
+        dispute: "1200.00", remaining: "400.00", says: [dayZero("2026-02-08", 6)], last: `${early("2026-02-08")}${later}`,
+      },
+      {
+        // Feb 8 is charged before the printed start. Feb 9 to 14 are free, as above.
+        name: "early and charged before the start", from: "2026-02-08", start: "2026-02-09", days: "6 days", flag: PRINTED_MISSING.before,
+        dispute: "1200.00", remaining: "400.00", says: [before("2026-02-08", "2026-02-09")], last: `${early("2026-02-09")}${later}`,
+      },
+      {
+        // Feb 8 before the start, Feb 9 possibly day 0: Feb 10 to 14 are free, 2 at 150.00 and 3 at 250.00.
+        name: "all three", from: "2026-02-08", start: "2026-02-09", days: "5 days", flag: PRINTED_MISSING.before,
+        dispute: "1050.00", remaining: "550.00", says: [before("2026-02-08", "2026-02-09"), dayZero("2026-02-09", 5)], last: `${early("2026-02-09")}${later}`,
+      },
+      {
+        // Every charged day is inside printed free time, so no later day is said to be free.
+        name: "early, nothing charged after the end", from: "2026-02-07", start: "2026-02-07", days: "8 days", flag: PRINTED_MISSING.early,
+        dispute: "1600.00", remaining: "0.00", says: [], last: `${early("2026-02-07")}.`,
+      },
+    ];
+    for (const { name, from, start, days, flag, dispute, remaining, says, last } of cases) {
+      const invoice = withElements(withCharges(overbill(), from), { free_time_start: present(start), free_time_days: present(days) });
+      for (const convention of ["day1", "day0"] as const) {
+        const result = judge(invoice, none, party, convention);
+        expect(result, name).toMatchObject({ outcome: "finding", method: "billed", flag, findings: [{ disputable_amount: dispute }] });
+        if (result.outcome !== "finding") continue;
+        const finding = result.findings[0];
+        expect(finding?.expected, name).toMatch(new RegExp(`^${remaining} USD remaining after identified overcharges .*; the printed start ${start}, before availability on 2026-02-10, is unresolved\\)$`));
+        expect(finding?.explain, name).toContain(`, ${remaining} USD remains after the identified overcharges,`);
+        for (const sentence of says) expect(finding?.explain, name).toContain(sentence);
+        expect(finding?.explain.endsWith(last), name).toBe(true);
+        expect(`${finding?.expected} ${finding?.explain}`, name).not.toMatch(/chargeable|\bexpected\b|correct/);
+      }
+    }
   });
 
   it("does not count days charged before a printed start as inside printed free time: flagged, only the overlap counts", () => {

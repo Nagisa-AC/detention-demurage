@@ -10,6 +10,7 @@ import {
   assignPresence,
   fixtureTruthSchema,
   catalogFromConfig,
+  dayCount,
   loadCustomerConfig,
   pageExtractionSchema,
   isRuleSetId,
@@ -383,7 +384,7 @@ describe("sample report fixes", () => {
     expect(contract.scope.map((row) => row.result)).toEqual(["Finding 01"]);
   }, 60_000);
 
-  it("says which method priced a printed finding, and flags free time that starts before availability", () => {
+  it("says which method priced a printed finding, flags free time that starts before availability, and calls the balance remaining", async () => {
     const lines = [
       { id: "ln_1", container: "SLLU0000048", chargedFrom: "2026-02-13", chargedTo: "2026-02-16", days: 4, rate: "150.00", amount: "600.00" },
       { id: "ln_2", container: "SLLU0000048", chargedFrom: "2026-02-17", chargedTo: "2026-02-20", days: 4, rate: "250.00", amount: "1000.00" },
@@ -392,19 +393,86 @@ describe("sample report fixes", () => {
       rule: "R3",
       citations: [],
       lineIds: ["ln_1", "ln_2"],
-      expected: "6 chargeable days, 1300.00 USD (after the last free day printed, 2026-02-14)",
+      expected: "1300.00 USD remaining after identified overcharges (last free day printed 2026-02-14; the printed start 2026-02-08, before availability on 2026-02-10, is unresolved)",
       actual: "billed 8 days, 1600.00 USD",
       amount: "300.00",
+      // The engine's own explanation (freeTime.test.ts, the start-before-availability test).
       explain:
-        "Based on the free time printed on the invoice, last free day 2026-02-14. No contract terms are on file. Charged through 2026-02-20 is 6 chargeable days, expected 1300.00 USD removing only the days charged inside the printed free time, at the rates billed for them. Billed 1600.00 USD. The printed free time starts 2026-02-08, before the container was available on 2026-02-10. That is flagged for review and no amount is based on it.",
+        "Based on the free time printed on the invoice, last free day 2026-02-14. No contract terms are on file. Charged through 2026-02-20, 1300.00 USD remains after the identified overcharges, removing only the days charged inside the printed free time, at the rates billed for them. Billed 1600.00 USD. The printed free time starts 2026-02-08, before the container was available on 2026-02-10. That start date is flagged for review: some of the days charged after the printed free time may also be free once it is verified.",
       evidence: [],
       freeTimeBasis: "printed" as const,
     };
     const copy = cardCopy([finding], lines, [{ fromDay: 1, perDay: "999.00" }], () => "", true);
     expect(copy.body).toBe(
-      "Based on the free time printed on the invoice, free time ends February 14, 2026, yet charges begin February 13, 2026. No contract terms were on file. Only the days charged inside that free time are removed, at the rates billed for them, leaving 1,300.00. The printed free time starts February 8, 2026, before the container was available on February 10, 2026. That is flagged for review, and no amount is based on it.",
+      "Based on the free time printed on the invoice, free time ends February 14, 2026, yet charges begin February 13, 2026. No contract terms were on file. Only the days charged inside that free time are removed, at the rates billed for them. 1,300.00 remains after identified overcharges. The printed free time starts February 8, 2026, before the container was available on February 10, 2026. That start date is flagged for review: some of the days charged after the printed free time may also be free once it is verified.",
     );
-    expect(copy.calc.map((item) => item.label)).toContain("Correct Feb 15–20 · billed rates");
+    expect(copy.calc.map((item) => item.label)).toContain("Remaining after identified overcharges · billed rates");
+    for (const words of [/\bcorrect\b/i, /chargeable/i]) {
+      expect(copy.body).not.toMatch(words);
+      for (const item of copy.calc) expect(item.label).not.toMatch(words);
+    }
+
+    // The same case from a real rules run, through the report and the PDF: SYN-1004 printing free time from
+    // Feb 8 (7 days), before the container was available on Feb 10. Same amounts as the engine test.
+    const model = harborReport(["free_time_overbill", "clean"], {}, [], [], {
+      noContract: true,
+      printedWindow: { "SYN-1004": { start: "2026-02-08", days: "7 days" } },
+    });
+    expect(model.rows.map((row) => [row.invoice, row.billed, row.correct, row.dispute])).toEqual([["SYN-1004", "1,600.00", "1,300.00", "300.00"]]);
+    expect(model.balanceHeader).toBe("Billed → remaining");
+    expect(model.total?.label).toBe("Billed 1,600.00 → remaining after identified overcharges 1,300.00");
+    const card = model.cards.find((item) => item.invoice === "SYN-1004");
+    expect(card?.correctLabel).toBe("Remaining after identified overcharges");
+    const text = squash(await pdfText(await renderReport(model)));
+    expect(text).toContain("BILLED → REMAINING");
+    expect(text).toContain("REMAINING AFTER IDENTIFIED OVERCHARGES 1,300.00");
+    expect(text).toContain("may also be free once it is verified");
+    expect(text).not.toMatch(/\bcorrect\b/i);
+    expect(text).not.toMatch(/chargeable/i);
+    expect(text).not.toContain("no amount is based on it");
+  }, 60_000);
+
+  it("reads every combination of an early start, day 0 and charges before the start from a real rules run", () => {
+    const early = (start: string) => `The printed free time starts ${start}, before the container was available on February 10, 2026. That start date is flagged for review`;
+    const later = ": some of the days charged after the printed free time may also be free once it is verified.";
+    const before = (day: string, start: string) => `The invoice charges ${day}, before its printed free time starts on ${start}.`;
+    const dayZero = (start: string, days: number) => `The printed free time starts ${start}, one day more than its ${days} free days, so that day may be day 0.`;
+    // The amounts are the engine test's (freeTime.test.ts). Free time ends Feb 14 in each.
+    const cases: { name: string; window: PrintedWindow; row: string[]; says: string[] }[] = [
+      {
+        name: "early and day 0", window: { start: "2026-02-08", days: "6 days", chargedFrom: "2026-02-08" },
+        row: ["1,600.00", "400.00", "1,200.00"], says: [dayZero("February 8, 2026", 6), `${early("February 8, 2026")}${later}`],
+      },
+      {
+        name: "early and before", window: { start: "2026-02-09", days: "6 days", chargedFrom: "2026-02-08" },
+        row: ["1,600.00", "400.00", "1,200.00"], says: [before("February 8, 2026", "February 9, 2026"), `${early("February 9, 2026")}${later}`],
+      },
+      {
+        name: "all three", window: { start: "2026-02-09", days: "5 days", chargedFrom: "2026-02-08" },
+        row: ["1,600.00", "550.00", "1,050.00"],
+        says: [before("February 8, 2026", "February 9, 2026"), dayZero("February 9, 2026", 5), `${early("February 9, 2026")}${later}`],
+      },
+      {
+        name: "before and day 0, not early", window: { start: "2026-02-10", days: "4 days", chargedFrom: "2026-02-09" },
+        row: ["1,600.00", "800.00", "800.00"], says: [before("February 9, 2026", "February 10, 2026"), dayZero("February 10, 2026", 4)],
+      },
+      {
+        name: "early, nothing charged after the end", window: { start: "2026-02-07", days: "8 days", chargedFrom: "2026-02-07" },
+        row: ["1,600.00", "0.00", "1,600.00"], says: [`${early("February 7, 2026")}.`],
+      },
+    ];
+    for (const { name, window, row, says } of cases) {
+      const model = harborReport(["free_time_overbill", "clean"], {}, [], [], { noContract: true, printedWindow: { "SYN-1004": window } });
+      expect(model.rows.map((item) => [item.billed, item.correct, item.dispute]), name).toEqual([row]);
+      expect(model.balanceHeader, name).toBe("Billed → remaining");
+      const card = model.cards.find((item) => item.invoice === "SYN-1004");
+      expect(card?.correctLabel, name).toBe("Remaining after identified overcharges");
+      expect(card?.calc[1]?.label, name).toBe("Remaining after identified overcharges · billed rates");
+      expect(card?.body, name).toContain(`${row[1]} remains after identified overcharges.`);
+      for (const sentence of says) expect(card?.body, name).toContain(sentence);
+      if (!says.some((sentence) => sentence.endsWith(later))) expect(card?.body, name).not.toContain("may also be free");
+      for (const words of [/\bcorrect\b/i, /chargeable/i]) expect(card?.body, name).not.toMatch(words);
+    }
   });
 
   it("says when days were charged before the printed free time starts, prints no range for them, and calls the balance remaining", async () => {
@@ -870,6 +938,9 @@ function storedConvention(): ConventionSource {
   };
 }
 
+/** Printed free time and first charged day given to runRules. Free time still ends on the fixture's printed end. */
+type PrintedWindow = { start: string; days: string; chargedFrom?: string };
+
 /** `stored` replaces the run's outcome for an invoice and rule in both counts, as a stored run would hold it. */
 function harborReport(
   only?: readonly (typeof ids)[number][],
@@ -895,6 +966,8 @@ function harborReport(
     dayZero?: readonly string[];
     /** Invoices given to runRules printing free time Feb 14 only (start Feb 14, "1 day"), so Feb 13 is charged before it. */
     printedStartFeb14?: readonly string[];
+    /** Invoices given to runRules with this printed free-time start and days, every line moved to start on `chargedFrom`. */
+    printedWindow?: Readonly<Record<string, PrintedWindow>>;
   } = {},
 ) {
   const loadedConfig = recordedCarriers(loadCustomerConfig(harborPath));
@@ -915,6 +988,26 @@ function harborReport(
       const days = invoice.elements.free_time_days;
       if (start.state !== "present" || days.state !== "present") throw new Error("the fixture prints its free-time start and days");
       invoice = { ...invoice, elements: { ...invoice.elements, free_time_start: { ...start, value: "2026-02-14", text: "2026-02-14" }, free_time_days: { ...days, text: "1 day" } } };
+    }
+    const window = extra.printedWindow?.[invoice.invoice_number];
+    if (window !== undefined) {
+      const { free_time_start: start, free_time_days: days, charged_dates: charged } = invoice.elements;
+      const first = invoice.lines[0]?.charged_from;
+      if (start.state !== "present" || days.state !== "present" || charged.state !== "present" || first === undefined) {
+        throw new Error("the fixture prints its free time and dates charged");
+      }
+      const shift = dayCount(first, window.chargedFrom ?? first, "day0");
+      const lines = invoice.lines.map((line) => ({ ...line, charged_from: addDays(line.charged_from, shift), charged_to: addDays(line.charged_to, shift) }));
+      invoice = {
+        ...invoice,
+        lines,
+        elements: {
+          ...invoice.elements,
+          free_time_start: { ...start, value: window.start, text: window.start },
+          free_time_days: { ...days, text: window.days },
+          charged_dates: { ...charged, text: `${lines[0]?.charged_from ?? ""} through ${lines[lines.length - 1]?.charged_to ?? ""}` },
+        },
+      };
     }
     if (extra.dayZero?.includes(invoice.invoice_number) === true) {
       const lines = invoice.lines.map((line) => ({ ...line, charged_from: addDays(line.charged_from, -3), charged_to: addDays(line.charged_to, -3) }));
