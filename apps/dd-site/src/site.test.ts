@@ -97,7 +97,7 @@ describe("trust sections", () => {
 
   it("uses the privacy page's deletion wording word for word", () => {
     const deletion =
-      "We delete sample audit files, and the data we read from them, after about 30 days unless you become a customer. To recognize repeat requests, we keep your company name, contact name, email address and file names for 12 months.";
+      "We delete sample audit files, and the data we read from them, after 30 days unless you become a customer. To recognize repeat requests, we keep your company name, contact name, email address and file names for 12 months.";
     expect(text(html.get("/privacy") ?? "")).toContain(deletion);
     expect(text(html.get("/invoice-handling") ?? "")).toContain(deletion);
   });

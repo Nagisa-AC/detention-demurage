@@ -26,7 +26,7 @@ const items = [
   },
   {
     term: "Deletion",
-    body: "We delete sample audit files, and the data we read from them, after about 30 days unless you become a customer. To recognize repeat requests, we keep your company name, contact name, email address and file names for 12 months.",
+    body: "We delete sample audit files, and the data we read from them, after 30 days unless you become a customer. To recognize repeat requests, we keep your company name, contact name, email address and file names for 12 months.",
   },
 ];
 

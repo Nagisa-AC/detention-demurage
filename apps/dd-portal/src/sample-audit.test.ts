@@ -378,11 +378,13 @@ describe("the page's words", () => {
     expect(page).toContain("<SampleContact links={links} />");
     expect(page).toContain('href={links.site} aria-label="Tidemark home"');
     expect(SAMPLE_REFUSED.limited).toContain("email us");
+    expect(SAMPLE_REFUSED.limited).toContain("in the last 24 hours");
+    expect(SAMPLE_REFUSED.limited).not.toMatch(/today|tomorrow/i);
     expect(SAMPLE_REFUSED.unavailable).toContain("email us");
   });
 
-  it("never promises an exact deletion time", () => {
-    expect(SAMPLE_RETENTION).toContain("about 30 days");
+  it("says files go after 30 days and never promises an earlier or exact time", () => {
+    expect(SAMPLE_RETENTION).toContain("after 30 days");
     for (const text of [form, page, readFileSync(path.join(here, "sample-text.ts"), "utf8").replace(/\/\*[^]*?\*\//g, "")]) {
       expect(text).not.toMatch(/keep these files 30 days|within 30 days|exactly 30|31 days/i);
     }
