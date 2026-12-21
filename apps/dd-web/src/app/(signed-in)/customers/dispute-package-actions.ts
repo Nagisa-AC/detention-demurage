@@ -46,6 +46,7 @@ export async function preparePackageAction(_previous: PackageFormState, formData
           note: text(formData, "deadlineNote"),
         },
         note: text(formData, "note"),
+        from: process.env.DISPUTE_FROM,
         staff,
       },
       s3PackageObjects(webS3(), config.bucket),

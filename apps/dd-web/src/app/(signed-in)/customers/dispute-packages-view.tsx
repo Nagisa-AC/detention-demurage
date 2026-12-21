@@ -1,4 +1,4 @@
-import { FactList, ListPanel, StatusPill, type PillTone } from "ui";
+import { FactList, ListPanel, Notice, StatusPill, type PillTone } from "ui";
 import { candidateLimits } from "../../../contact-routing";
 import type { DraftPreview } from "../../../dispute-draft-preview";
 import type { PackageStateName, StaffAttempt, StaffPackage } from "../../../dispute-packages";
@@ -57,6 +57,7 @@ const LAPSES: Readonly<Record<string, string>> = {
   recipient_changed: "The recipient's contact or the chosen recipient changed.",
   legal_name_changed: "The customer's legal name changed.",
   approver_removed: "The approver who approved it was removed.",
+  template_changed: "Tidemark's email wording changed, so this version can't be sent. Prepare a new package for the customer to approve.",
 };
 
 const DEADLINES: Readonly<Record<string, string>> = {
@@ -253,13 +254,16 @@ export function recipientChoices(preview: DraftPreview): RecipientChoice[] {
  * approved package is sent once through SES; an uncertain send is settled from the audits@ copy.
  */
 export function DisputePackagesSection({ preview, current }: { preview: DraftPreview; current: boolean }) {
-  const { customerId, invoiceId, version, packages } = preview;
+  const { customerId, invoiceId, version, packages, prepareProblems } = preview;
   const open = packages.packages.find((item) => item.state === "awaiting_approval" || item.state === "approved" || item.state === "on_hold");
   const recipient = preview.state?.recipient ?? null;
   const selection = packages.selection !== null && version !== null && packages.selection.draftVersionId === version.id ? packages.selection : null;
   const related = (version?.attachments ?? []).filter((item) => item.role === "related_invoice").map((item) => ({ documentId: item.documentId, invoiceNumber: item.invoiceNumber }));
   const afterDecline = packages.packages[0]?.state === "declined";
   const sendStarted = packages.packages.some((item) => SEND_STARTED.has(item.state));
+  // The billed party matters until the dispute is sent, an open package included: the send gate refuses it. The
+  // firm profile matters only for a package not made yet: a prepared one keeps its own signature.
+  const problems = sendStarted || version === null ? [] : [prepareProblems.billedParty, open === undefined ? prepareProblems.sender : null].filter((item) => item !== null);
   return (
     <ListPanel title="Customer approval" side={`${packages.packages.length} ${packages.packages.length === 1 ? "package" : "packages"}`} className={styles.below}>
       <p className={`${styles.text} ${styles.mute}`}>
@@ -278,7 +282,12 @@ export function DisputePackagesSection({ preview, current }: { preview: DraftPre
       {current && version !== null && recipient?.kind === "missing" ? (
         <p className={styles.text}>No dispute contact on file fits this invoice. Add and verify one on Dispute contacts before preparing a package.</p>
       ) : null}
-      {current && version !== null && open === undefined && !sendStarted && recipient?.kind !== "missing" && (recipient?.kind !== "confirm" || selection !== null) ? (
+      {problems.map((problem) => (
+        <div key={problem} className={styles.pad}>
+          <Notice tone="warn" title={problem} />
+        </div>
+      ))}
+      {current && version !== null && open === undefined && !sendStarted && problems.length === 0 && recipient?.kind !== "missing" && (recipient?.kind !== "confirm" || selection !== null) ? (
         <div className={styles.pad}>
           <PrepareForm customerId={customerId} invoiceId={invoiceId} versionId={version.id} related={related} afterDecline={afterDecline} />
         </div>

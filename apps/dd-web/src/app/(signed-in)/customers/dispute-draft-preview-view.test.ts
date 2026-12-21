@@ -92,6 +92,7 @@ function preview(over: Partial<DraftPreview> = {}): DraftPreview {
     events: [],
     excluded: [],
     packages: { selection: null, packages: [] },
+    prepareProblems: { billedParty: null, sender: null },
     ...over,
   };
 }
@@ -419,6 +420,29 @@ describe("Dispute packages on the preview", () => {
     expect(zoned).toContain("Must be sent by Jan 8, 2027, 2:59 AM ET. Sources disagree, resolved by staff. Last day to dispute: Jan 7, 2027, until the end of that day in America/Los_Angeles.");
     const none = textOf(render(preview({ packages: { selection: null, packages: [pkg({ deadline: { kind: "no_deadline_found", lastDay: null, timeZone: null, cutoffAt: null, note: "Nothing printed." } })] } })));
     expect(none).toContain("Deadline No deadline found.");
+  });
+
+  it("shows what stops a package before Prepare is offered, the billed party on an open package too", () => {
+    const billedParty = 'The invoice is billed to "Buyer", which is not the customer\'s legal name or an alias on file.';
+    const sender = "The firm profile still has a placeholder address. Fix it on the Firm page first.";
+    const plain = (html: string) => textOf(html).replace(/&quot;/g, '"');
+    expect(plain(render(preview()))).toContain("Prepare for customer approval");
+    for (const problems of [{ billedParty, sender: null }, { billedParty: null, sender }, { billedParty, sender }]) {
+      const text = plain(render(preview({ prepareProblems: problems })));
+      for (const problem of [problems.billedParty, problems.sender]) if (problem !== null) expect(text).toContain(problem);
+      expect(text).not.toContain("Prepare for customer approval");
+    }
+    // An open package keeps its own signature, so the firm profile no longer matters. Its billed party still does.
+    const open = plain(render(preview({ prepareProblems: { billedParty, sender }, packages: { selection: null, packages: [pkg()] } })));
+    expect(open).toContain(billedParty);
+    expect(open).not.toContain(sender);
+    const sent = plain(render(preview({ prepareProblems: { billedParty, sender }, packages: { selection: null, packages: [pkg({ state: "submitted" })] } })));
+    expect(sent).not.toContain(billedParty);
+  });
+
+  it("says why a package lapsed when the email wording changed", () => {
+    const text = textOf(render(preview({ packages: { selection: null, packages: [pkg({ state: "lapsed", lapseReason: "template_changed" })] } })));
+    expect(text).toContain("Tidemark's email wording changed, so this version can't be sent. Prepare a new package for the customer to approve.");
   });
 
   it("offers Send again only for a notice the reader marks as outstanding on an eligible package", () => {
