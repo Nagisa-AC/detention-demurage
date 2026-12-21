@@ -1,5 +1,5 @@
 import type { ReviewSql } from "./review-data";
-import { manualEntries, type FinishedRun } from "./review-view";
+import { MAX_READ_TRIES, readFileStatuses, type ReadFailure, type ReadStatus } from "./read-status";
 
 /** One invoice the customer page lists as not yet approved, with why it waits. */
 export type WaitingItem = {
@@ -7,15 +7,17 @@ export type WaitingItem = {
   label: string;
   /** "Received Dec 5, 2026, 9:14 AM" and the like. */
   sub: string;
-  status: "Uploading" | "Being read" | "Needs manual entry" | "Waiting for review";
+  status: "Uploading" | "Being read" | "Could not be read" | "Needs manual entry" | "Waiting for review";
   /** The invoice's review screen, or the review queue for a file that needs manual entry. Null when there is nothing to open yet. */
   href: string | null;
+  /** Why the read failed and what to do. Only for "Could not be read". */
+  failure?: ReadFailure;
 };
 
 /**
  * Everything for one customer that is not an approved invoice yet, oldest first:
  * - customer uploads still queued (Uploading, or Being read once a worker holds them),
- * - stored files with no invoice yet (Being read, or Needs manual entry when the read could not save one),
+ * - stored files with no invoice yet (Being read, Needs manual entry for a scan, or Could not be read),
  * - invoices that are not approved (Waiting for review), except a replaced original or a set-aside invoice (H4), which no longer wait.
  * Stored files with no invoice and unapproved invoices are exactly what the export gate counts.
  * Queued customer uploads do not block the export yet; they become stored files once read. Read only.
@@ -42,16 +44,7 @@ export async function readWaitingInvoices(sql: ReviewSql, customerId: string, at
      ORDER BY d.received_at, d.id`,
     [customerId],
   );
-  const ids = documents.rows.map((row) => row.id);
-  const runs =
-    ids.length === 0
-      ? { rows: [] }
-      : await sql.query<{ document_id: string; invoice_id: string | null; finished_at: string | Date; page_records: unknown }>(
-          `SELECT document_id, invoice_id, finished_at, page_records
-           FROM "ProcessingRun"
-           WHERE customer_id = $1::uuid AND document_id = ANY($2::uuid[]) AND finished_at IS NOT NULL`,
-          [customerId, ids],
-        );
+  const statuses = documents.rows.length === 0 ? new Map<string, ReadStatus>() : await readFileStatuses(sql, { customerId });
   const invoices = await sql.query<{ id: string; invoice_number: string; billing_party: string; created_at: string | Date }>(
     `SELECT i.id, i.invoice_number, i.billing_party, i.created_at
      FROM "Invoice" i
@@ -62,16 +55,6 @@ export async function readWaitingInvoices(sql: ReviewSql, customerId: string, at
      ORDER BY i.created_at, i.id`,
     [customerId],
   );
-  const received = new Map(documents.rows.map((row) => [row.id, instant(row.received_at)]));
-  const finished: FinishedRun[] = runs.rows.map((run) => ({
-    documentId: run.document_id,
-    customer: "",
-    receivedAt: received.get(run.document_id) ?? "",
-    invoiceId: run.invoice_id,
-    finishedAt: instant(run.finished_at),
-    pageRecords: run.page_records,
-  }));
-  const manual = new Map(manualEntries(finished).map((entry) => [entry.id, entry]));
   return [
     ...uploads.rows.map(
       (row): WaitingItem => ({
@@ -83,16 +66,20 @@ export async function readWaitingInvoices(sql: ReviewSql, customerId: string, at
       }),
     ),
     ...documents.rows.map((row): WaitingItem => {
-      const entry = manual.get(row.id);
+      const status = statuses.get(row.id);
       const when = `received ${at(instant(row.received_at))}`;
-      return {
+      const file = {
         key: `document-${row.id}`,
         // Files stored before names were recorded have none.
         label: row.file_name ?? "Name not recorded",
-        sub: entry?.label === undefined ? `Not read yet · ${when}` : `${entry.label} · ${when}`,
-        status: entry === undefined ? "Being read" : "Needs manual entry",
-        href: entry === undefined ? null : entry.label === undefined ? `/review/manual/${row.id}` : "/review",
       };
+      if (status?.kind === "failed") return { ...file, sub: when, status: "Could not be read", href: null, failure: status.failure };
+      if (status?.kind === "manual") {
+        return { ...file, sub: `Not read yet · ${when}`, status: "Needs manual entry", href: `/review/manual/${row.id}` };
+      }
+      const tries = status?.failedTries ?? 0;
+      const progress = tries === 0 ? "Not read yet" : `${tries} of ${MAX_READ_TRIES} tries failed, trying again`;
+      return { ...file, sub: `${progress} · ${when}`, status: "Being read", href: null };
     }),
     ...invoices.rows.map(
       (row): WaitingItem => ({

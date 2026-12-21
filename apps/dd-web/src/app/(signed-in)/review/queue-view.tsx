@@ -4,6 +4,9 @@ import { useMemo, useState, type ReactNode } from "react";
 import { ButtonLink, PageTitle, SearchInput, StatusPill, Table, Tabs, type Column } from "ui";
 import { initials } from "../../../initials";
 import { customerAverage, formatAverageMinutes } from "../../../review-clock";
+import type { ReadFailure } from "../../../read-status";
+import { COULD_NOT_BE_READ } from "../reads/read-text";
+import { ReadFailureDetail } from "../reads/read-failure";
 import styles from "./review.module.css";
 
 export type QueueRow = {
@@ -29,10 +32,10 @@ export type ManualRow = {
   href?: string;
   /** No-text-layer files: the uploaded file name, when one was recorded. */
   fileName?: string;
-  label?: string;
-  note?: string;
-  conflicts?: { field: string; page: number; text: string }[];
 };
+
+/** A file whose read failed, with why and what to do. */
+export type FailedRow = { id: string; customer: string; received: string; fileName: string; failure: ReadFailure };
 
 export type ApprovedRow = {
   id: string;
@@ -59,16 +62,18 @@ export type AsideRow = {
   reason: string | null;
 };
 
-type Tab = "waiting" | "manual" | "approved" | "aside";
+type Tab = "waiting" | "manual" | "failed" | "approved" | "aside";
 
 export function QueueView({
   waiting,
   manual,
+  failed = [],
   approved,
   aside = [],
 }: {
   waiting: QueueRow[];
   manual: ManualRow[];
+  failed?: FailedRow[];
   approved: ApprovedRow[];
   aside?: AsideRow[];
 }) {
@@ -79,19 +84,20 @@ export function QueueView({
     const names = new Set<string>();
     for (const row of waiting) names.add(row.customer);
     for (const row of manual) names.add(row.customer);
+    for (const row of failed) names.add(row.customer);
     for (const row of approved) names.add(row.customer);
     for (const row of aside) names.add(row.customer);
     return [...names].sort((left, right) => left.localeCompare(right));
-  }, [waiting, manual, approved, aside]);
+  }, [waiting, manual, failed, approved, aside]);
   const needle = query.trim().toLowerCase();
   const waitingShown = waiting.filter((row) => matches(needle, customer, row.customer, row.invoiceNumber, row.billingParty));
   const manualShown = manual.filter((row) => matches(needle, customer, row.customer, "no text layer", ""));
+  const failedShown = failed.filter((row) => matches(needle, customer, row.customer, row.fileName, ""));
   const approvedShown = approved.filter((row) => matches(needle, customer, row.customer, row.invoiceNumber, row.billingParty));
   const asideShown = aside.filter((row) => matches(needle, customer, row.customer, row.invoiceNumber, row.billingParty));
   // Over the invoices approved today for the chosen customer (or all), each counted once with all its visits.
   const average = customerAverage(approved, customer);
-  const visible =
-    tab === "waiting" ? waitingShown.length : tab === "manual" ? manualShown.length : tab === "approved" ? approvedShown.length : asideShown.length;
+  const visible = { waiting: waitingShown, manual: manualShown, failed: failedShown, approved: approvedShown, aside: asideShown }[tab].length;
 
   return (
     <>
@@ -135,6 +141,7 @@ export function QueueView({
           items={[
             { id: "waiting", label: "Waiting", count: waiting.length, panel: <WaitingTable rows={waitingShown} /> },
             { id: "manual", label: "Needs manual entry", count: manual.length, panel: <ManualTable rows={manualShown} /> },
+            { id: "failed", label: COULD_NOT_BE_READ, count: failed.length, panel: <FailedTable rows={failedShown} /> },
             { id: "approved", label: "Approved today", count: approved.length, panel: <ApprovedTable rows={approvedShown} /> },
             { id: "aside", label: "Set aside or replaced", count: aside.length, panel: <AsideTable rows={asideShown} /> },
           ]}
@@ -265,14 +272,9 @@ function ManualTable({ rows }: { rows: ManualRow[] }) {
         <InvoiceCell
           href={row.href ?? null}
           badge={initials(row.customer)}
-          number={row.label ?? row.fileName ?? "No text layer"}
-          tag={row.label === undefined ? "No text" : "Refused"}
-          lines={[
-            row.note ?? (row.label === undefined ? "Carrier unknown" : "The file was not stored for reading"),
-            row.conflicts === undefined || row.conflicts.length === 0
-              ? null
-              : row.conflicts.map((conflict) => `${conflict.field} on page ${conflict.page}: ${conflict.text}`).join(" · "),
-          ]}
+          number={row.fileName ?? "No text layer"}
+          tag="No text"
+          lines={["Carrier unknown"]}
         />
       ),
     },
@@ -287,13 +289,32 @@ function ManualTable({ rows }: { rows: ManualRow[] }) {
       kind: "numeric",
       cell: (row) =>
         row.href === undefined ? null : (
-          <ButtonLink variant="secondary" href={row.href} aria-label={`Enter ${row.label ?? "the scanned file"} for ${row.customer}`}>
+          <ButtonLink variant="secondary" href={row.href} aria-label={`Enter the scanned file for ${row.customer}`}>
             Enter
           </ButtonLink>
         ),
     },
   ];
   return <Table stack="beside" label="Needs manual entry" columns={columns} rows={rows} rowKey={(row) => row.id} empty="Nothing needs manual entry." />;
+}
+
+function FailedTable({ rows }: { rows: FailedRow[] }) {
+  const columns: Column<FailedRow>[] = [
+    {
+      key: "document",
+      header: "Document",
+      cell: (row) => (
+        <>
+          <span className={styles.mono}>{row.fileName}</span>
+          <ReadFailureDetail failure={row.failure} />
+        </>
+      ),
+    },
+    { key: "status", header: "Status", stackLead: true, cell: () => <StatusPill tone="bad">{COULD_NOT_BE_READ}</StatusPill> },
+    { key: "customer", header: "Customer", cell: (row) => row.customer },
+    { key: "received", header: "Received", cell: (row) => row.received },
+  ];
+  return <Table stack="beside" label={COULD_NOT_BE_READ} columns={columns} rows={rows} rowKey={(row) => row.id} empty="No failed reads." />;
 }
 
 function ApprovedTable({ rows }: { rows: ApprovedRow[] }) {

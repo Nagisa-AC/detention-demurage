@@ -14,6 +14,8 @@ import {
 import { SampleConversionPanel } from "./sample-conversion";
 import { SampleDecisionForm } from "./sample-decision-form";
 import { SampleReportPanel } from "./sample-report-share";
+import { COULD_NOT_BE_READ } from "../reads/read-text";
+import { ReadFailureDetail } from "../reads/read-failure";
 import styles from "./samples.module.css";
 
 const TONES: Record<SampleStage, PillTone> = {
@@ -157,7 +159,15 @@ export function SampleDetailView({ detail, now = new Date() }: { detail: SampleD
               {detail.files.map((file) => (
                 <li key={file.id}>
                   {file.position}. {file.fileName ?? DETAILS_DELETED}
-                  <span className={styles.sub}>{fileStatus(file, detail.stage, detail.filesDeletedAt !== null)}</span>
+                  {file.status?.kind === "failed" && detail.filesDeletedAt === null ? (
+                    <>
+                      {" "}
+                      <StatusPill tone="bad">{COULD_NOT_BE_READ}</StatusPill>
+                      <ReadFailureDetail failure={file.status.failure} open={detail.stage === "processing"} />
+                    </>
+                  ) : (
+                    <span className={styles.sub}>{fileStatus(file, detail.stage, detail.filesDeletedAt !== null)}</span>
+                  )}
                 </li>
               ))}
             </ul>
@@ -301,6 +311,10 @@ function fileStatus(file: SampleDetail["files"][number], stage: SampleDetail["st
   if (file.read === null) return "Passed the upload check";
   // An expired sample's queued file is never read now (the worker and the database both refuse it).
   if (file.read === "queued") return stage === "expired" ? "Not read: the sample expired" : "Waiting to be read";
-  if (file.read === "accepted") return "Read into review";
+  if (file.read === "accepted") {
+    if (file.status === undefined) return "Read into review";
+    if (stage === "expired") return "Not read: the sample expired";
+    return file.status.kind === "manual" ? "Needs manual entry" : "Being read";
+  }
   return `Not read: ${REFUSALS[file.readReason ?? ""] ?? "refused"}`;
 }

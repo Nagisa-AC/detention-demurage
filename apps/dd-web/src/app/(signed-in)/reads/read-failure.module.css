@@ -1,0 +1,8 @@
+/* A failed read, on every staff page that shows one. Every color is a --tm-* variable from packages/ui/src/tokens.ts. */
+
+.detail { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; color: var(--tm-mute); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.detail p { margin: 0; }
+.reason { color: var(--tm-ink); }
+.blocks { color: var(--tm-warn-ink); }
+.run { font-family: ui-monospace, monospace; font-size: 12.5px; }
+.form { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 6px 0 0; padding: 0; }

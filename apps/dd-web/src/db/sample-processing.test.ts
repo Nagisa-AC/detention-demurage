@@ -17,6 +17,8 @@ import { transitionFinding } from "../finding-status";
 import { readManualFile } from "../manual-entry";
 import { readInvoice, readQueue, recordApproval, recordBillingParty } from "../review-data";
 import { runCustomerChecks } from "../rules-run";
+import { readAgain } from "../read-again";
+import { readSampleReads } from "../sample-reads";
 import { createSampleReportLink, declineSample, processSample, readSampleDetail, readSampleList, updateSampleReportLink } from "../samples";
 import { enqueueReport, openReport, readExportView, SAMPLE_REPORT_CLOSED } from "../report/export";
 import { listInvoices } from "../screen-data";
@@ -519,6 +521,30 @@ describe("sample audit processing database (E3a)", () => {
       "55000",
     );
     await expectCode(app.query(`UPDATE "ProcessingRun" SET attempts = attempts WHERE customer_id = $1`, [customer]), "55000");
+  });
+
+  it("shows how an accepted file's read went, and refuses to read it again once the sample expired", async () => {
+    const seeded = await seedSubmission({ files: [PDF] });
+    const customer = await acceptAndProcess(seeded.id);
+    const sql = sqlOf(app);
+    const shown = async () => (await readSampleReads(sql, seeded.id))?.files[0];
+    expect(await shown()).toMatchObject({ read: "queued" });
+    expect(await intake(bucket(seeded).objects)).toBe("accepted");
+    expect(await shown()).toMatchObject({ read: "accepted", status: { kind: "reading", failedTries: 0 } });
+    await owner.query(
+      `UPDATE "ProcessingRun" SET finished_at = now(), attempts = 3, page_records = '[{"page": 1, "status": "failed", "reason": "download Error 503"}]'
+       WHERE customer_id = $1`,
+      [customer],
+    );
+    const status = (await shown())?.status;
+    if (status?.kind !== "failed") throw new Error(JSON.stringify(status));
+    expect(status.failure).toMatchObject({ customerId: customer, retry: true, exhausted: true });
+    await expireSubmission(seeded.id);
+    // The page still says it failed, but nothing of an expired sample is read again.
+    expect(await shown()).toMatchObject({ status: { kind: "failed" } });
+    const { runId, stamp } = status.failure;
+    expect(await readAgain(sql, { customerId: customer, runId, stamp, reviewer: { name: "Ada", sub: REVIEWER } })).toMatchObject({ ok: false });
+    expect((await owner.query(`SELECT attempts FROM "ProcessingRun" WHERE id = $1`, [runId])).rows).toEqual([{ attempts: 3 }]);
   });
 
   it("repeat checks: normalized company and work email domain, with what became of each earlier request", async () => {

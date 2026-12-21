@@ -1,3 +1,4 @@
+import type { ReadStatus } from "./read-status";
 import type { ReviewSql } from "./review-data";
 
 /**
@@ -44,6 +45,9 @@ export type SampleFileRow = {
   /** The worker's read of a passed file once processing started: queued, accepted or rejected. Null before. */
   read: string | null;
   readReason: string | null;
+  documentId?: string | null;
+  /** Where the read stands, for an accepted file with no invoice yet (readSampleReads). Absent once it has one. */
+  status?: ReadStatus;
 };
 
 export type SampleMatch = {
@@ -181,8 +185,9 @@ export async function readSampleDetail(sql: ReviewSql, id: string): Promise<Samp
     reason: string | null;
     read: string | null;
     read_reason: string | null;
+    document_id: string | null;
   }>(
-    `SELECT f.id, f.position, f.file_name, f.byte_size, f.state, f.reason, i.state AS read, i.reason AS read_reason
+    `SELECT f.id, f.position, f.file_name, f.byte_size, f.state, f.reason, i.state AS read, i.reason AS read_reason, i.document_id
      FROM "SampleFile" f
      LEFT JOIN "SampleIntake" i ON i.file_id = f.id
      WHERE f.submission_id = $1::uuid AND f.state IN ('passed', 'rejected')
@@ -214,6 +219,7 @@ export async function readSampleDetail(sql: ReviewSql, id: string): Promise<Samp
       checkReason: file.reason,
       read: file.read,
       readReason: file.read_reason,
+      documentId: file.document_id,
     })),
     decision:
       made === undefined

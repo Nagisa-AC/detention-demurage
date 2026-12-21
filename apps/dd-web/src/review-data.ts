@@ -21,19 +21,32 @@ import { readFindingMismatches } from "./finding-status";
 import { reviewMessage } from "./review-actions";
 import type { Reviewer } from "./session";
 import {
-  manualEntries,
   readDecisions,
   rereadNotes,
   reviewQueue,
   type FinishedRun,
-  type ManualDocument,
   type QueueInvoice,
   type QueueSource,
   type StoredElement,
 } from "./review-view";
+import { readFileStatuses, type ReadFailure } from "./read-status";
 import { CUSTOMER_LABEL_SQL, NOT_EXPIRED_PROSPECT_SQL } from "./customer-label";
 
-export type { ManualDocument };
+/** A scanned file waiting to be typed by hand. */
+export type ManualDocument = {
+  id: string;
+  customer: string;
+  receivedAt: string;
+  /** The uploaded file name, when one was recorded. */
+  fileName?: string;
+  /** From the stored page records, when they qualify for manual entry (manual_entry_pages). */
+  pageCount?: number;
+  /** True when they qualify. The queue offers Enter. */
+  enterable: boolean;
+};
+
+/** A file whose read failed. */
+export type FailedDocument = { id: string; customer: string; receivedAt: string; fileName?: string; failure: ReadFailure };
 
 export type ReviewSql = {
   query<T extends Record<string, unknown> = Record<string, unknown>>(
@@ -147,6 +160,7 @@ export async function readQueue(
 ): Promise<{
   invoices: QueueInvoice[];
   manual: ManualDocument[];
+  failed: FailedDocument[];
   mismatches: { customerId: string; invoiceId: string; message: string }[];
   rereadNotes: Record<string, string>;
   aside: AsideInvoice[];
@@ -223,51 +237,15 @@ export async function readQueue(
     decisions: events.filter((event) => event.customer_id === row.customer_id).map((event) => event.payload),
     approved: row.approved,
   }));
-  const runs = await sql.query<{
-    document_id: string;
-    display_name: string;
-    received_at: string | Date;
-    invoice_id: string | null;
-    finished_at: string | Date;
-    page_records: unknown;
-    manual_pages: number[] | null;
-    file_name: string | null;
-  }>(
-    `SELECT d.id AS document_id, ${CUSTOMER_LABEL_SQL}, d.received_at, r.invoice_id, r.finished_at, r.page_records,
-            manual_entry_pages(r.page_records) AS manual_pages, ${FILE_NAME} AS file_name
-     FROM "ProcessingRun" r
-     JOIN "Document" d ON d.id = r.document_id
-     JOIN "Customer" c ON c.id = d.customer_id
-     WHERE r.finished_at IS NOT NULL AND ${NOT_EXPIRED_PROSPECT_SQL}`,
+  const runs = await sql.query<{ invoice_id: string; page_records: unknown }>(
+    `SELECT invoice_id, page_records FROM "ProcessingRun" WHERE finished_at IS NOT NULL AND invoice_id IS NOT NULL`,
   );
-  const conflicts = await sql.query<{ document_id: string; field: string; page: number; value: string }>(
-    `SELECT document_id, field, page, value FROM "DocumentConflict" ORDER BY page, field, id`,
-  );
-  const conflictsByDocument = new Map<string, { field: string; page: number; text: string }[]>();
-  for (const conflict of conflicts.rows) {
-    const list = conflictsByDocument.get(conflict.document_id) ?? [];
-    list.push({ field: conflict.field, page: conflict.page, text: conflict.value });
-    conflictsByDocument.set(conflict.document_id, list);
-  }
-  const finished: FinishedRun[] = runs.rows.map((row) => {
-    const found = conflictsByDocument.get(row.document_id);
-    return {
-      documentId: row.document_id,
-      customer: row.display_name,
-      receivedAt: instant(row.received_at),
-      invoiceId: row.invoice_id,
-      finishedAt: instant(row.finished_at),
-      pageRecords: row.page_records,
-      manualPages: row.manual_pages === null ? null : row.manual_pages.map(Number),
-      fileName: row.file_name,
-      ...(found === undefined ? {} : { conflicts: found }),
-    };
-  });
-  // Files whose manual entry has started. They leave Needs manual entry; their invoice waits for review.
+  const finished: FinishedRun[] = runs.rows.map((row) => ({ invoiceId: row.invoice_id, pageRecords: row.page_records }));
+  const { manual, failed } = await unreadFiles(sql);
+  // Files whose manual entry has started. Their invoice waits for review.
   const manualRows = await sql.query<{ document_id: string; invoice_id: string; incomplete: boolean }>(
     `SELECT document_id, invoice_id, manual_entry_incomplete(invoice_id) AS incomplete FROM "ManualEntry"`,
   );
-  const started = new Set(manualRows.rows.map((row) => row.document_id));
   const manualNotes = new Map(
     manualRows.rows.map((row) => [row.invoice_id, row.incomplete ? MANUAL_OPEN_NOTE : MANUAL_DONE_NOTE]),
   );
@@ -277,12 +255,44 @@ export async function readQueue(
   }));
   return {
     invoices: queued,
-    manual: manualEntries(finished, started),
+    manual,
+    failed,
     mismatches: await readFindingMismatches(sql),
     rereadNotes: { ...rereadNotes(finished), ...Object.fromEntries(rereadState) },
     aside,
     resume: Object.fromEntries(manualRows.rows.filter((row) => row.incomplete).map((row) => [row.invoice_id, row.document_id])),
   };
+}
+
+/** Files with no invoice that a person has to act on: scans to type, and failed reads. Oldest first. */
+async function unreadFiles(sql: ReviewSql): Promise<{ manual: ManualDocument[]; failed: FailedDocument[] }> {
+  const statuses = await readFileStatuses(sql);
+  const ids = [...statuses].filter(([, status]) => status.kind !== "reading").map(([id]) => id);
+  const manual: ManualDocument[] = [];
+  const failed: FailedDocument[] = [];
+  if (ids.length === 0) return { manual, failed };
+  const files = await sql.query<{ id: string; display_name: string; received_at: string | Date; file_name: string | null }>(
+    `SELECT d.id, ${CUSTOMER_LABEL_SQL}, d.received_at, ${FILE_NAME} AS file_name
+     FROM "Document" d
+     JOIN "Customer" c ON c.id = d.customer_id
+     WHERE d.id = ANY($1::uuid[])
+     ORDER BY d.received_at, d.id`,
+    [ids],
+  );
+  for (const row of files.rows) {
+    const status = statuses.get(row.id);
+    const file = {
+      id: row.id,
+      customer: row.display_name,
+      receivedAt: instant(row.received_at),
+      ...(row.file_name === null ? {} : { fileName: row.file_name }),
+    };
+    if (status?.kind === "failed") failed.push({ ...file, failure: status.failure });
+    if (status?.kind === "manual") {
+      manual.push({ ...file, ...(status.pageCount === null ? { enterable: false } : { pageCount: status.pageCount, enterable: true }) });
+    }
+  }
+  return { manual, failed };
 }
 
 /** Null for an invoice that is not there, and for one of an expired sample audit (see sampleExpiredFor). */
