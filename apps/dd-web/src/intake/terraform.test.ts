@@ -67,6 +67,36 @@ beforeAll(async () => {
 }, 180_000);
 
 describe("terraform plan", () => {
+  it("keeps every rendered IAM policy within its AWS size limit, with the longest bucket name", () => {
+    // AWS counts characters without whitespace: a user's inline policies together 2,048, a role's inline policies
+    // together 10,240, a customer managed policy 6,144. The plan uses a short test bucket name, so each policy is
+    // measured with the longest S3 bucket name (63 characters) in its place.
+    const longest = "b".repeat(63);
+    const size = (policy: unknown) => JSON.stringify(JSON.parse(String(policy))).replaceAll("dd-recovery-plan-test", longest).length;
+    const changes = plan.resource_changes ?? [];
+    const checked: string[] = [];
+    for (const change of changes.filter((item) => item.type === "aws_iam_policy")) {
+      expect(size(resource("aws_iam_policy", change.name).policy), `aws_iam_policy.${change.name}`).toBeLessThanOrEqual(6_144);
+      checked.push(`aws_iam_policy.${change.name}`);
+    }
+    for (const user of changes.filter((item) => item.type === "aws_iam_user")) {
+      const name = String(resource("aws_iam_user", user.name).name);
+      const inline = changes
+        .filter((item) => item.type === "aws_iam_user_policy" && resource("aws_iam_user_policy", item.name).user === name)
+        .reduce((sum, item) => sum + size(resource("aws_iam_user_policy", item.name).policy), 0);
+      expect(inline, `inline policies of user ${name}`).toBeLessThanOrEqual(2_048);
+      checked.push(`user ${name}`);
+    }
+    // A role's inline policies name the role by an id known only at apply; the plan has one role with inline policies.
+    expect(changes.filter((item) => item.type === "aws_iam_role").map((item) => item.name)).toEqual(["worker"]);
+    const roleInline = changes
+      .filter((item) => item.type === "aws_iam_role_policy")
+      .reduce((sum, item) => sum + size(resource("aws_iam_role_policy", item.name).policy), 0);
+    expect(roleInline, "inline policies of role worker").toBeLessThanOrEqual(10_240);
+    checked.push("role worker");
+    expect(checked.sort()).toEqual(["aws_iam_policy.dd_web", "role worker", "user dd-portal", "user dd-web"]);
+  });
+
   it("expires incoming objects, their noncurrent versions, and incomplete multipart uploads", () => {
     const lifecycle = resource("aws_s3_bucket_lifecycle_configuration", "documents");
     const rule = (lifecycle.rule as Record<string, unknown>[]).find((item) => item.id === "incoming-expire") ?? {};
@@ -169,19 +199,24 @@ describe("terraform plan", () => {
     const types = (plan.resource_changes ?? []).map((change) => change.type);
     expect(types).not.toContain("aws_iam_access_key");
     expect(types).not.toContain("aws_iam_user_login_profile");
-    expect(types).not.toContain("aws_iam_user_policy_attachment");
+    // dd-web's one policy is a customer managed policy attached to the user (the inline total is 2,048 characters).
+    const attachments = (plan.resource_changes ?? []).filter((change) => change.type === "aws_iam_user_policy_attachment");
+    expect(attachments.map((change) => change.name)).toEqual(["dd_web"]);
+    expect(resource("aws_iam_user_policy_attachment", "dd_web").user).toBe("dd-web");
+    expect(configReferences("aws_iam_user_policy_attachment", "dd_web", "policy_arn")).toContain("aws_iam_policy.dd_web");
+    const managed = (plan.resource_changes ?? []).filter((change) => change.type === "aws_iam_policy").map((change) => change.name);
+    expect(managed).toEqual(["dd_web"]);
     expect(types).not.toContain("aws_iam_user_group_membership");
     expect(types).not.toContain("aws_iam_openid_connect_provider");
     const users = (plan.resource_changes ?? []).filter((change) => change.type === "aws_iam_user").map((change) => change.name);
     expect(users.sort()).toEqual(["dd_portal", "dd_web"]);
     const userPolicies = (plan.resource_changes ?? []).filter((change) => change.type === "aws_iam_user_policy").map((change) => change.name);
-    expect(userPolicies.sort()).toEqual(["dd_portal", "dd_web"]);
+    expect(userPolicies.sort()).toEqual(["dd_portal"]);
 
     const user = resource("aws_iam_user", "dd_web");
     expect(user.name).toBe("dd-web");
     expect(user.permissions_boundary ?? null).toBeNull();
-    const policyResource = resource("aws_iam_user_policy", "dd_web");
-    expect(policyResource.user).toBe("dd-web");
+    const policyResource = resource("aws_iam_policy", "dd_web");
     expect(policyResource.name).toBe("dd-web-documents");
     const web = statements(String(policyResource.policy));
     expect(web.flatMap((statement) => statement.actions).sort()).toEqual([
@@ -246,7 +281,7 @@ describe("terraform plan", () => {
   });
 
   it("lets dd-web and the worker read sample files only by version, and write under samples/ only sample reports and conversion copies", () => {
-    const web = statements(String(resource("aws_iam_user_policy", "dd_web").policy));
+    const web = statements(String(resource("aws_iam_policy", "dd_web").policy));
     const worker = statements(String(resource("aws_iam_role_policy", "worker").policy));
     for (const policy of [web, worker]) {
       // Kept files and staged conversion copies (E3b-1b) are read by version.
@@ -373,7 +408,7 @@ describe("terraform plan", () => {
   });
 
   it("lets dd-web send email only as the one dispute sender, through its domain or email address identity", () => {
-    const raw = JSON.parse(String(resource("aws_iam_user_policy", "dd_web").policy)) as { Statement: RawStatement[] };
+    const raw = JSON.parse(String(resource("aws_iam_policy", "dd_web").policy)) as { Statement: RawStatement[] };
     const ses = raw.Statement.filter((statement) => [statement.Action].flat().some((action) => action.startsWith("ses:")));
     expect(ses).toHaveLength(1);
     // Carrier emails go out with Content.Raw (D3a-3), so the raw action is allowed on the same resources and condition.
@@ -586,6 +621,12 @@ function closeServer(server: Server): Promise<void> {
   return new Promise((resolve, reject) => {
     server.close((error) => (error ? reject(error) : resolve()));
   });
+}
+
+function configReferences(type: string, name: string, attribute: string): string[] {
+  const found = plan.configuration?.root_module?.resources?.find((item) => item.type === type && item.name === name);
+  const references = (found?.expressions?.[attribute] as { references?: unknown } | undefined)?.references;
+  return Array.isArray(references) ? references.map(String) : [];
 }
 
 function portalSesPolicyResources(): string[] {
