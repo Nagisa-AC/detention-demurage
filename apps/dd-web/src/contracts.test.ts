@@ -51,6 +51,7 @@ describe("contract versions", () => {
 
   beforeEach(async () => {
     await owner.query(`TRUNCATE TABLE
+      "DisputeSendEvidence", "DisputeResendAcknowledgment", "DisputeSendAttempt",
       "DisputeCustomerNotice", "DisputePackageLapse", "DisputePackageWithdrawal", "DisputePackageDecline", "DisputePackageChangeRequest", "DisputePackageApproval",
       "DisputePackageAttachment", "DisputePackageFinding", "DisputePackage", "DisputeRecipientSelection",
       "DisputeDraftEvent", "DisputeDraftAttachmentFinding", "DisputeDraftAttachment", "DisputeDraftEvidence", "DisputeDraftFinding", "DisputeDraftVersion", "DisputeCommunication", "CarrierDisputeContact",

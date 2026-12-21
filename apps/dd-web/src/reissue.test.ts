@@ -22,12 +22,13 @@ import { pagesFromFixture, textOf } from "../../dd-worker/src/synthetic-pages";
 import { appDatabaseUrl, testDatabaseUrl } from "./db/guard";
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./db/test-role";
 import { seedApproval } from "./db/test-approval";
-import { disputeFromSendGate, readFindingMismatches, reauthorizeFinding, transitionFinding } from "./finding-status";
+import { readFindingMismatches, reauthorizeFinding, transitionFinding } from "./finding-status";
 import { saveReissueChoice } from "./reissue";
 import { saveUnpaidMark } from "./unpaid";
 import type { ReviewSql } from "./review-data";
 import { runCustomerChecks, setAfterInputsLoadedForTests, type RulesSummary } from "./rules-run";
 import { TEST_DELIVERY } from "./test-delivery";
+import { sendByHandForTest } from "./test-send";
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = path.resolve(webRoot, "../..");
@@ -71,6 +72,7 @@ describe("reissue links", () => {
       [mine.rows[0]?.pid],
     );
     await owner.query(`TRUNCATE TABLE
+      "DisputeSendEvidence", "DisputeResendAcknowledgment", "DisputeSendAttempt",
       "DisputeCustomerNotice", "DisputePackageLapse", "DisputePackageWithdrawal", "DisputePackageDecline", "DisputePackageChangeRequest", "DisputePackageApproval",
       "DisputePackageAttachment", "DisputePackageFinding", "DisputePackage", "DisputeRecipientSelection",
       "DisputeDraftEvent", "DisputeDraftAttachmentFinding", "DisputeDraftAttachment", "DisputeDraftEvidence", "DisputeDraftFinding", "DisputeDraftVersion", "DisputeCommunication", "CarrierDisputeContact",
@@ -381,7 +383,7 @@ describe("reissue links", () => {
       [world.customerId],
     );
     await expect(
-      disputeFromSendGate(sqlOf(app), {
+      sendByHandForTest(sqlOf(owner), {
         delivery: TEST_DELIVERY,
         customerId: world.customerId,
         findingStatusId: randomUUID(),
@@ -389,7 +391,7 @@ describe("reissue links", () => {
         sub: "sub-send-gate",
         submissionId: required(submission.rows[0]?.id),
       }),
-    ).rejects.toThrow("Run the checks again first");
+    ).rejects.toThrow("That finding status was not found.");
     const beforeMark = await app.query<{ page_records: unknown }>(
       `SELECT page_records FROM "ProcessingRun" WHERE id = $1`,
       [savedId],
@@ -460,7 +462,8 @@ describe("reissue links", () => {
         [world.customerId],
       );
       expect(current.rows[0]?.eligibility_revision).toBe(String(BigInt(seen) + 1n));
-      await expect(sendFinding(world.customerId, randomUUID())).rejects.toThrow("Run the checks again first");
+      // D3a-3: the send runs in the database only; a random status id is refused there before freshness.
+      await expect(sendFinding(world.customerId, randomUUID())).rejects.toThrow("That finding status was not found.");
     } finally {
       setAfterInputsLoadedForTests(undefined);
       await other.query("ROLLBACK").catch(() => undefined);
@@ -471,7 +474,8 @@ describe("reissue links", () => {
   it("does not let a change that commits during the send slip past the check", async () => {
     const ready = await prepareOpenSend("send-race-open");
     const holder = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
-    const sender = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
+    // The by-hand send runs as the owner since D3a-3 (dd_app can no longer send by hand).
+    const sender = new Client({ connectionString: ownerUrl });
     await holder.connect();
     await sender.connect();
     try {
@@ -481,7 +485,7 @@ describe("reissue links", () => {
       const submissionId = await insertSubmission(ready.customerId);
       await holder.query("BEGIN");
       await holder.query(`SELECT eligibility_revision FROM "Customer" WHERE id = $1 FOR UPDATE`, [ready.customerId]);
-      const pending = disputeFromSendGate(sqlOf(sender), {
+      const pending = sendByHandForTest(sqlOf(sender), {
         delivery: TEST_DELIVERY,
         customerId: ready.customerId,
         findingStatusId: ready.statusId,
@@ -502,7 +506,8 @@ describe("reissue links", () => {
         await holder.query("COMMIT");
         const result = await pending;
         if (!(result instanceof Error)) throw new Error("the send succeeded");
-        expect(result.message).toContain("Run the checks again first");
+        // record_finding_send waits on the customer lock, then finds the checks stale.
+        expect(result.message).toContain("This finding no longer matches the authorized claim.");
       } finally {
         await holder.query("ROLLBACK").catch(() => undefined);
         await pending.catch(() => undefined);
@@ -519,13 +524,14 @@ describe("reissue links", () => {
   it("sends while another session has an open transaction that holds no lock", async () => {
     const ready = await prepareOpenSend("send-race");
     const holder = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
-    const sender = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
+    // The by-hand send runs as the owner since D3a-3 (dd_app can no longer send by hand).
+    const sender = new Client({ connectionString: ownerUrl });
     await holder.connect();
     await sender.connect();
     try {
       const submissionId = await insertSubmission(ready.customerId);
       await holder.query("BEGIN");
-      const pending = disputeFromSendGate(sqlOf(sender), {
+      const pending = sendByHandForTest(sqlOf(sender), {
         delivery: TEST_DELIVERY,
         customerId: ready.customerId,
         findingStatusId: ready.statusId,
@@ -877,7 +883,7 @@ async function authorizeFinding(customerId: string, statusId: string): Promise<v
 }
 
 async function sendFinding(customerId: string, statusId: string): Promise<void> {
-  await disputeFromSendGate(sqlOf(app), {
+  await sendByHandForTest(sqlOf(owner), {
     delivery: TEST_DELIVERY,
     customerId,
     findingStatusId: statusId,

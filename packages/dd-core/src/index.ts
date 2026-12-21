@@ -269,3 +269,5 @@ export {
   DisputeTemplateError,
   fillTemplate as fillDisputeTemplate,
 } from "./disputes/templates.js";
+export { buildDisputeMime, buildDisputeMimeText, mailDate, quotedPrintable, subjectHeader } from "./disputes/mime.js";
+export type { DisputeMimeInput } from "./disputes/mime.js";

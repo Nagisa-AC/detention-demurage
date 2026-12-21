@@ -13,7 +13,6 @@ import {
   recordMoneyAction,
   recordReplyAction,
   reverseEntryAction,
-  sendFindingAction,
   validateFindingAction,
   type FindingStatusFormState,
 } from "./finding-status-actions";
@@ -164,30 +163,6 @@ function DeliveryFields({ prefix, defaults, today }: { prefix: string; defaults:
         <input id={`${prefix}-note`} name="note" maxLength={2000} defaultValue={defaults.note ?? ""} />
       </div>
     </>
-  );
-}
-
-/**
- * Send from approved or rejected. Send again from disputed, after the finding was authorized again.
- * Tidemark sends nothing: staff send by hand and record how and where, saved together with the send.
- */
-export function SendFindingForm({
-  again,
-  recipient,
-  today,
-  ...ids
-}: StatusIds & { again: boolean; recipient: string; today: string }) {
-  const [state, form, pending] = useKeptForm(sendFindingAction, initial, saved);
-  return (
-    <form className="firm-form" aria-label="Send and record delivery" {...form}>
-      <Ids {...ids} />
-      <p className="help">Send the dispute by hand first, then record how and where it went.</p>
-      <DeliveryFields prefix="send" defaults={{ recipient, sentOn: today }} today={today} />
-      <button type="submit" className="btn primary" disabled={pending}>
-        {again ? "Send again" : "Send"}
-      </button>
-      {state.message === "" ? null : <p role="status">{state.message}</p>}
-    </form>
   );
 }
 

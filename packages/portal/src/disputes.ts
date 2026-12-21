@@ -1,7 +1,7 @@
 /**
  * Dispute packages in the customer portal (D3a-2, docs/d3-dispute-sending.md 3.5). Shapes and parsing only. The
  * database decides everything: only an active approver of the signed-in customer gets a package back, and every
- * action names the material hash the page showed. Nothing here sends anything.
+ * action names the material hash the page showed. Nothing here sends anything; staff send from dd-web (D3a-3).
  */
 
 export type DisputePackageStateName =
@@ -12,7 +12,10 @@ export type DisputePackageStateName =
   | "lapsed"
   | "changes_requested"
   | "declined"
-  | "withdrawn";
+  | "withdrawn"
+  | "sending"
+  | "outcome_unknown"
+  | "submitted";
 
 export type DisputePackageState = {
   state: DisputePackageStateName;
@@ -50,7 +53,8 @@ export type DisputePackageDetail = DisputePackageSummary & {
   approval: DisputeActor | null;
   changeRequest: (DisputeActor & { note: string }) | null;
   decline: (DisputeActor & { reason: string | null }) | null;
-  withdrawal: { email: string | null; byStaff: boolean; at: string } | null;
+  /** afterSendStarted: the send had already begun, so the carrier may have the email (D3a-3). */
+  withdrawal: { email: string | null; byStaff: boolean; at: string; afterSendStarted: boolean } | null;
 };
 
 export type DisputePackageList = { approver: boolean; packages: DisputePackageSummary[] };
@@ -83,6 +87,9 @@ const STATES: ReadonlySet<string> = new Set([
   "changes_requested",
   "declined",
   "withdrawn",
+  "sending",
+  "outcome_unknown",
+  "submitted",
 ]);
 
 export function isPackageId(value: string): boolean {
@@ -142,7 +149,7 @@ export function parsePackageDetail(value: unknown): DisputePackageDetail | null 
     withdrawal: (() => {
       const raw = field(value, "withdrawal");
       const at = text(raw, "at");
-      return at === null ? null : { email: text(raw, "email"), byStaff: field(raw, "by_staff") === true, at };
+      return at === null ? null : { email: text(raw, "email"), byStaff: field(raw, "by_staff") === true, at, afterSendStarted: field(raw, "after_send_started") === true };
     })(),
   };
 }

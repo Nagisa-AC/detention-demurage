@@ -5,7 +5,7 @@ import { FindingStatusError, newYorkDate } from "dd-core";
 import { normalizeAmount } from "../../../amount-input";
 import { parseDelivery } from "../../../delivery-input";
 import { scheduleDisputeDrafts } from "../../../dispute-drafts-hook";
-import { disputeFromSendGate, reauthorizeFinding, recordDelivery, recordLedgerEntry, transitionFinding } from "../../../finding-status";
+import { reauthorizeFinding, recordDelivery, recordLedgerEntry, transitionFinding } from "../../../finding-status";
 import { withReviewDb } from "../../../review-data";
 import { ReviewerRequired, SIGN_IN_AGAIN, requireSession, reviewerOf, type Reviewer } from "../../../session";
 
@@ -59,26 +59,6 @@ export async function approveFindingAction(
         instructionNote: text(formData, "reference"),
       },
     }),
-    { findingStatusId: ids.findingStatusId, actor: reviewer.name },
-  );
-}
-
-/**
- * Send an approved or rejected finding, or send a disputed one again after it was authorized again, with how
- * and where staff sent it by hand. record_finding_send_delivery saves the send and its delivery record together.
- */
-export async function sendFindingAction(
-  _previous: FindingStatusFormState,
-  formData: FormData,
-): Promise<FindingStatusFormState> {
-  const reviewer = await reviewerFor("/customers/finding/send");
-  if (reviewer === null) return { message: SIGN_IN_AGAIN };
-  const ids = statusIds(formData);
-  if (ids === null) return { message: NOT_SAVED };
-  const parsed = deliveryOf(formData);
-  if (!parsed.ok) return { message: parsed.message };
-  return save(ids.customerId, (sql) =>
-    disputeFromSendGate(sql, { ...ids, actor: reviewer.name, sub: reviewer.sub, delivery: parsed.delivery }),
     { findingStatusId: ids.findingStatusId, actor: reviewer.name },
   );
 }

@@ -1,7 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { portalOrigin, sesDisputeMailer } from "portal/dispute-mail";
+import { portalOrigin, sesCarrierMailer, sesDisputeMailer } from "portal/dispute-mail";
 import { DRAFT_WRITER } from "../../../dispute-drafts";
 import { s3PackageObjects } from "../../../dispute-packages-s3";
 import {
@@ -12,6 +12,8 @@ import {
   sendApprovalNotices,
   type PackageResult,
 } from "../../../dispute-packages";
+import { acknowledgeResendRisk, prepareResendPackage, sendDisputePackage, settleDisputeSend } from "../../../dispute-sending";
+import { s3SentObjects } from "../../../dispute-sending-s3";
 import { uploadConfig, webS3 } from "../../../intake/aws";
 import { withReviewDb, type ReviewSql } from "../../../review-data";
 import { ReviewerRequired, SIGN_IN_AGAIN, requireSession, reviewerOf, type Reviewer } from "../../../session";
@@ -115,6 +117,102 @@ export async function resendNoticeAction(_previous: PackageFormState, formData: 
   if (outcome.sent > 0) return { ok: true, message: "Sent." };
   if (outcome.failed > 0) return { message: "It failed. The failure is recorded." };
   return { message: "Nothing was sent. The package is no longer waiting for approval, or that person is no longer an active approver." };
+}
+
+/**
+ * Sends one approved package to the carrier (D3a-3): the gate under locks, then one SES call, then the result.
+ * The message says plainly whether SES accepted, refused, or the outcome is uncertain.
+ */
+export async function sendPackageAction(_previous: PackageFormState, formData: FormData): Promise<PackageFormState> {
+  const customerId = text(formData, "customerId");
+  const invoiceId = text(formData, "invoiceId");
+  const config = uploadConfig();
+  if (config === null) return { message: "File storage is not configured." };
+  const staff = await staffOf("/customers/dispute-packages/send");
+  if (staff === null) return { message: SIGN_IN_AGAIN };
+  let result: Awaited<ReturnType<typeof sendDisputePackage>> | null;
+  try {
+    result = await withReviewDb((sql) =>
+      sendDisputePackage(
+        sql,
+        { customerId, packageId: text(formData, "packageId"), confirmed: formData.get("confirmed") === "on", staff },
+        {
+          objects: s3SentObjects(webS3(), config.bucket),
+          mailer: sesCarrierMailer(process.env),
+          from: process.env.DISPUTE_FROM,
+          templateVersion: DRAFT_WRITER.templateVersion,
+        },
+      ),
+    );
+  } catch {
+    return { message: "Nothing was sent: the send could not start. Reload and check the package's send history." };
+  }
+  if (result === null) return { message: NOT_CONFIGURED };
+  revalidatePath(`/customers/${customerId}/dispute-drafts/${invoiceId}`);
+  if (!result.ok) return { message: result.message };
+  return { ok: result.state === "submitted", message: result.message };
+}
+
+/** Staff found the email in audits@: confirm the send with what ties it to the attempt. */
+export async function settleSendAction(_previous: PackageFormState, formData: FormData): Promise<PackageFormState> {
+  const customerId = text(formData, "customerId");
+  const invoiceId = text(formData, "invoiceId");
+  const result = await run("/customers/dispute-packages/settle", customerId, invoiceId, (sql, staff) =>
+    settleDisputeSend(sql, {
+      customerId,
+      attemptId: text(formData, "attemptId"),
+      basis: text(formData, "basis"),
+      messageId: text(formData, "messageId"),
+      foundIn: text(formData, "foundIn"),
+      note: text(formData, "note"),
+      staff,
+    }),
+  );
+  return result.ok ? { ok: true, message: "Recorded as sent." } : result.state;
+}
+
+export async function acknowledgeResendAction(_previous: PackageFormState, formData: FormData): Promise<PackageFormState> {
+  const customerId = text(formData, "customerId");
+  const invoiceId = text(formData, "invoiceId");
+  const result = await run("/customers/dispute-packages/acknowledge", customerId, invoiceId, (sql, staff) =>
+    acknowledgeResendRisk(sql, { customerId, attemptId: text(formData, "attemptId"), confirmed: formData.get("confirmed") === "on", staff }),
+  );
+  return result.ok ? { ok: true, message: "Acknowledged. You can prepare the resend." } : result.state;
+}
+
+/** Prepares the "Resent: " package for the customer's approval, then tells the approvers. Nothing goes to the carrier. */
+export async function prepareResendAction(_previous: PackageFormState, formData: FormData): Promise<PackageFormState> {
+  const customerId = text(formData, "customerId");
+  const invoiceId = text(formData, "invoiceId");
+  const config = uploadConfig();
+  if (config === null) return { message: "File storage is not configured." };
+  let packageId = "";
+  const result = await run("/customers/dispute-packages/resend", customerId, invoiceId, async (sql, staff) => {
+    const prepared = await prepareResendPackage(
+      sql,
+      { customerId, attemptId: text(formData, "attemptId"), templateVersion: DRAFT_WRITER.templateVersion, staff },
+      s3PackageObjects(webS3(), config.bucket),
+    );
+    if (prepared.ok) packageId = prepared.id;
+    return prepared;
+  });
+  if (!result.ok) return result.state;
+  try {
+    await withReviewDb((sql) => notify(sql, customerId, packageId, result.staff.name));
+  } catch {
+    return { ok: true, message: NOTICES_STOPPED };
+  }
+  return { ok: true, message: "Resend prepared for the customer's approval." };
+}
+
+async function staffOf(path: string): Promise<Reviewer | null> {
+  const session = await requireSession({ path });
+  try {
+    return reviewerOf(session);
+  } catch (error) {
+    if (error instanceof ReviewerRequired) return null;
+    throw error;
+  }
 }
 
 async function notify(sql: ReviewSql, customerId: string, packageId: string, actor: string, only?: string): Promise<{ sent: number; failed: number }> {

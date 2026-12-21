@@ -2,9 +2,6 @@ import {
   CHECKS_WAITING,
   FINDING_STATUSES,
   FindingStatusError,
-  MONEY_POLICY,
-  RUN_CHECKS_FOR_MONEY,
-  newYorkDate,
   LEDGER_KINDS,
   QUALIFYING_LEDGER_KINDS,
   findingIdentity,
@@ -12,7 +9,6 @@ import {
   isQualifyingKind,
   planQualifyingEntry,
   planReversal,
-  planSendTransition,
   planStaffTransition,
   reversalRoom,
   type FindingStatusName,
@@ -170,61 +166,6 @@ export async function reauthorizeFinding(
 }
 
 /**
- * Sends the finding and records how it was delivered, together. record_finding_send_delivery runs the send
- * rules and writes the send and its delivery record in one call: if either is refused, nothing is written.
- */
-export async function disputeFromSendGate(
-  sql: Sql,
-  input: {
-    customerId: string;
-    findingStatusId: string;
-    actor: string;
-    sub: string;
-    /** How and where it was sent. Required: a new send always carries its delivery record. */
-    delivery: DeliveryInput;
-    /** A new submission is created in the same transaction when none is given. */
-    submissionId?: string;
-    /** For the early message only. record_finding_send uses the database's New York date. */
-    today?: string;
-  },
-): Promise<void> {
-  await transaction(sql, async () => {
-    const runId = await freshRun(sql, input.customerId, RUN_AGAIN, input.findingStatusId);
-    const row = await lockStatus(sql, input.customerId, input.findingStatusId);
-    await assertSendable(sql, input.customerId, row.id, row.approved_convention, runId, input.today ?? newYorkDate());
-    const planned = planSendTransition(asStatus(row.status));
-    const submissionId = input.submissionId ?? (await newSubmission(sql, input.customerId));
-    // record_finding_send_delivery checks the delivery fields, then record_finding_send checks the authorization
-    // is current and every send rule and keeps every earlier send, then the delivery record is written.
-    await dbCall(
-      sql,
-      `SELECT record_finding_send_delivery($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8::date, $9, $10)`,
-      [
-        input.customerId,
-        row.id,
-        submissionId,
-        input.sub,
-        input.actor,
-        input.delivery.channel,
-        input.delivery.recipient,
-        input.delivery.sentOn,
-        input.delivery.reference,
-        clean(input.delivery.note),
-      ],
-    );
-    await insertAudit(sql, {
-      customerId: input.customerId,
-      actor: input.actor,
-      findingStatusId: row.id,
-      invoiceId: row.invoice_id,
-      from: row.status,
-      to: planned.status,
-      submissionId,
-    });
-  });
-}
-
-/**
  * Records how an existing send was delivered, or corrects an earlier record of it with a new row.
  * record_finding_delivery decides: the send must be this finding's and this customer's, and a correction
  * must name a record of the same send. Nothing is overwritten.
@@ -263,15 +204,6 @@ export async function recordDelivery(
     if (id === undefined) throw new FindingStatusError("The delivery record was not saved.");
     return id;
   });
-}
-
-async function newSubmission(sql: Sql, customerId: string): Promise<string> {
-  const created = await sql.query<{ id: string }>(`INSERT INTO "Submission" (customer_id) VALUES ($1::uuid) RETURNING id`, [
-    customerId,
-  ]);
-  const id = created.rows[0]?.id;
-  if (id === undefined) throw new FindingStatusError("The send was not saved.");
-  return id;
 }
 
 /**
@@ -892,68 +824,6 @@ const DROP_ONLY_NOT_FOUND = "An approved finding can be dropped only when the la
 const DEADLINE_PASSED = "Estimated deadline passed.";
 const NOT_IN_LATEST = "That finding is not in the latest checks.";
 const FILE_BY_MISSING = "Estimated file-by is missing.";
-const REPLACED = "That invoice was replaced.";
-const DO_NOT_PURSUE = "That invoice is do not pursue.";
-
-/** Checks the approved convention's rows only, as record_finding_send does. */
-async function assertSendable(
-  sql: Sql,
-  customerId: string,
-  findingStatusId: string,
-  convention: string | null,
-  runId: string,
-  today: string,
-): Promise<void> {
-  const latest = await sql.query<{ page_records: unknown }>(
-    `SELECT page_records FROM "ProcessingRun" WHERE id = $1::uuid AND customer_id = $2::uuid`,
-    [runId, customerId],
-  );
-  const records = isRecord(latest.rows[0]?.page_records) ? latest.rows[0].page_records : {};
-  const findings = await sql.query<{
-    invoice_id: string;
-    time_limit: string | null;
-    file_by: string | null;
-    defense_only: boolean | null;
-    party_kind: string | null;
-  }>(
-    `SELECT invoice_id, time_limit, file_by::text AS file_by, defense_only, party_kind
-     FROM "Finding"
-     WHERE customer_id = $1 AND processing_run_id = $2 AND finding_status_id = $3
-       AND ($4::text IS NULL OR convention = $4::text)`,
-    [customerId, runId, findingStatusId, convention],
-  );
-  if (findings.rows.length === 0) throw new FindingStatusError(NOT_IN_LATEST);
-  if (records.money_policy !== MONEY_POLICY) throw new FindingStatusError(RUN_CHECKS_FOR_MONEY);
-  for (const finding of findings.rows) {
-    if (finding.defense_only === true) throw new FindingStatusError("Defense only — for review.");
-    if (finding.time_limit !== "open") throw new FindingStatusError(closedReason(finding.time_limit));
-    if (finding.party_kind === "terminal") {
-      const problem = sendFileByProblem(today, finding.file_by);
-      if (problem !== null) throw new FindingStatusError(problem);
-    }
-    const excluded = invoiceExclusion(records, finding.invoice_id);
-    if (excluded !== null) throw new FindingStatusError(excluded);
-  }
-}
-
-function invoiceExclusion(records: Record<string, unknown>, invoiceId: string): string | null {
-  const invoices = records.invoices;
-  if (!isRecord(invoices)) return null;
-  let replaced = false;
-  let refused = false;
-  for (const key of ["day0", "day1"]) {
-    const rows = invoices[key];
-    if (!Array.isArray(rows)) continue;
-    for (const row of rows) {
-      if (!isRecord(row) || row.invoice_id !== invoiceId) continue;
-      if (typeof row.superseded_by === "string" && row.superseded_by !== "") replaced = true;
-      if (row.do_not_pursue === true) refused = true;
-    }
-  }
-  if (replaced) return REPLACED;
-  if (refused) return DO_NOT_PURSUE;
-  return null;
-}
 
 /** Why an open terminal finding cannot be sent. Null means the deadline day is still allowed. */
 export function sendFileByProblem(today: string, fileBy: string | null): string | null {
@@ -961,14 +831,6 @@ export function sendFileByProblem(today: string, fileBy: string | null): string 
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return FILE_BY_MISSING;
   if (today > day) return DEADLINE_PASSED;
   return null;
-}
-
-function closedReason(timeLimit: string | null): string {
-  if (timeLimit === "expired") return "That finding is outside the time limit.";
-  if (timeLimit === "straddles") return "Charge dates fall on both sides of a boundary.";
-  if (timeLimit === "unknown") return "The time limit could not be checked.";
-  if (timeLimit === "contract") return "Contract review — FMC eligibility not assessed.";
-  return "Not checked.";
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

@@ -83,13 +83,22 @@ data "aws_iam_policy_document" "web" {
     resources = ["${local.bucket_arn}/disputes/packages/*"]
   }
 
+  # D3a-3: the exact MIME sent to a carrier (disputes/sent/<attempt>.eml), written once with If-None-Match before
+  # the send starts and read back by its version id. No DeleteObject.
+  statement {
+    sid       = "DisputeSentFiles"
+    effect    = "Allow"
+    actions   = ["s3:PutObject", "s3:GetObject", "s3:GetObjectVersion"]
+    resources = ["${local.bucket_arn}/disputes/sent/*"]
+  }
+
   # D3a-2: customer notices (approval requested), with a portal link and no dispute content. Only through the
   # domain identity verified by hand in SES, and only as the one configured sender. D3a-3's carrier emails use
-  # the same statement.
+  # the same statement; they are sent with Content.Raw, so ses:SendRawEmail is allowed too.
   statement {
     sid       = "SendDisputeEmail"
     effect    = "Allow"
-    actions   = ["ses:SendEmail"]
+    actions   = ["ses:SendEmail", "ses:SendRawEmail"]
     resources = [local.dispute_ses_identity_arn, local.dispute_ses_address_arn]
 
     condition {
@@ -122,10 +131,16 @@ resource "aws_iam_user" "dd_web" {
   name = "dd-web"
 }
 
-resource "aws_iam_user_policy" "dd_web" {
+# A customer managed policy, not an inline one: a user's inline policies share a 2,048-character total, which
+# dd-web's statements passed with D3a-3. A managed policy may be 6,144 characters. Same statements as before.
+resource "aws_iam_policy" "dd_web" {
   name   = "dd-web-documents"
-  user   = aws_iam_user.dd_web.name
   policy = data.aws_iam_policy_document.web.json
+}
+
+resource "aws_iam_user_policy_attachment" "dd_web" {
+  user       = aws_iam_user.dd_web.name
+  policy_arn = aws_iam_policy.dd_web.arn
 }
 
 # The customer portal streams published reports, takes customer uploads, and takes public sample audits.

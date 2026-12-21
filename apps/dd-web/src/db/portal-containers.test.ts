@@ -7,13 +7,14 @@ import { ELEMENT_KEYS } from "dd-core";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { loadPortalContainer, loadPortalContainers, resolvePortalCustomer, type PortalAccount } from "portal";
-import { disputeFromSendGate, linkFinding, transitionFinding } from "../finding-status";
+import { linkFinding, transitionFinding } from "../finding-status";
 import { readManualFile, saveManualValues, startManualEntry } from "../manual-entry";
 import { recordPublication } from "../publish";
 import type { ReviewCommand } from "../review-actions";
 import { recordApproval, recordBillingParty, type ReviewSql } from "../review-data";
 import { insertSettingsVersion } from "../settings";
 import { TEST_DELIVERY } from "../test-delivery";
+import { sendByHandForTest } from "../test-send";
 import { appDatabaseUrl, testDatabaseUrl } from "./guard";
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./test-role";
 
@@ -498,7 +499,7 @@ describe("portal containers", () => {
       findingStatusId: statusId,
       step: { to: "approved", actor: ADA.name, sub: ADA.sub, runId, source: "customer", convention: "day1", instructionNote: "Email from Harbor" },
     });
-    await disputeFromSendGate(sqlOf(app), { delivery: TEST_DELIVERY, customerId: w.customerId, findingStatusId: statusId, actor: "Ada", sub: ADA.sub });
+    await sendByHandForTest(sqlOf(owner), { delivery: TEST_DELIVERY, customerId: w.customerId, findingStatusId: statusId, actor: "Ada", sub: ADA.sub });
     return statusId;
   }
 
