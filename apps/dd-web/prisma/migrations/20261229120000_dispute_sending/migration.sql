@@ -172,6 +172,8 @@ CREATE TABLE "DisputeSendEvidence" (
     "staff_name" TEXT NOT NULL,
     "at" TIMESTAMPTZ(6) NOT NULL DEFAULT clock_timestamp(),
     "audit_event_id" UUID NOT NULL,
+    -- The transaction of settle_dispute_send that wrote the row (writer proof for dispute_needs_authorization).
+    "writer_xid" xid8 NOT NULL,
     CONSTRAINT "DisputeSendEvidence_pkey" PRIMARY KEY ("id"),
     CONSTRAINT "DisputeSendEvidence_basis_check" CHECK (
       (basis = 'message_id' AND attempt_id IS NOT NULL AND observed_message_id IS NOT NULL)
@@ -1298,9 +1300,9 @@ BEGIN
   ))
   RETURNING id INTO v_event;
   INSERT INTO "DisputeSendEvidence" (customer_id, communication_id, submission_id, attempt_id, basis, found_in,
-                                     observed_message_id, note, staff_sub, staff_name, at, audit_event_id)
+                                     observed_message_id, note, staff_sub, staff_name, at, audit_event_id, writer_xid)
   VALUES (p_customer, a.communication_id, a.submission_id, CASE WHEN p_basis = 'reference_only' THEN NULL ELSE a.id END,
-          p_basis, p_found_in, v_observed, v_note, btrim(p_sub), btrim(p_name), v_now, v_event)
+          p_basis, p_found_in, v_observed, v_note, btrim(p_sub), btrim(p_name), v_now, v_event, pg_current_xact_id())
   RETURNING id INTO v_id;
 
   IF p_basis = 'reference_only' THEN
@@ -1315,6 +1317,50 @@ BEGIN
   RETURN v_id;
 END;
 $$;
+
+-- Confirming a send after the authorization ended. dispute_needs_authorization (20261218120000) refuses
+-- FindingSubmission and FindingDelivery once a customer from a sample audit is no longer authorized. A send that
+-- began was authorized when it began (the gate checks customer_may_dispute under the locks), so its history may
+-- still be written when staff confirm it: only inside the settle_dispute_send transaction that recorded the
+-- evidence for that submission (writer_xid), for an attempt of that submission that did not fail. write_finding_send
+-- writes a submission's history once. Everything else stays refused, new sends and resends included (the gate).
+CREATE FUNCTION dispute_settle_writing(p_customer uuid, p_submission uuid) RETURNS boolean
+LANGUAGE sql
+STABLE
+SET search_path = pg_catalog, public
+AS $$
+  SELECT EXISTS (
+    SELECT 1 FROM "DisputeSendEvidence" e
+    WHERE e.customer_id = p_customer AND e.submission_id = p_submission AND e.writer_xid = pg_current_xact_id()
+  ) AND EXISTS (
+    SELECT 1 FROM "DisputeSendAttempt" a
+    WHERE a.customer_id = p_customer AND a.submission_id = p_submission AND a.state <> 'failed'
+  )
+$$;
+
+CREATE OR REPLACE FUNCTION dispute_needs_authorization() RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $fn$
+DECLARE
+  v_submission uuid;
+BEGIN
+  IF customer_may_dispute(NEW.customer_id) IS NOT TRUE THEN
+    -- Nested, so a table without these columns never reads them.
+    IF TG_TABLE_NAME = 'FindingSubmission' THEN
+      v_submission := NEW.submission_id;
+    ELSIF TG_TABLE_NAME = 'FindingDelivery' THEN
+      SELECT s.submission_id INTO v_submission FROM "FindingSubmission" s
+      WHERE s.id = NEW.finding_submission_id AND s.customer_id = NEW.customer_id;
+    END IF;
+    IF v_submission IS NULL OR dispute_settle_writing(NEW.customer_id, v_submission) IS NOT TRUE THEN
+      RAISE EXCEPTION 'Disputes need a signed authorization on file. Record it in settings first.' USING ERRCODE = '42501';
+    END IF;
+  END IF;
+  RETURN NEW;
+END
+$fn$;
 
 -- Staff accept the duplicate risk before a resend can be prepared (3.7 step 4).
 CREATE FUNCTION record_dispute_resend_acknowledgment(p_customer uuid, p_attempt uuid, p_confirmed boolean, p_sub text, p_name text) RETURNS uuid
@@ -1770,6 +1816,7 @@ REVOKE ALL ON FUNCTION dispute_send_locks(uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION dispute_resend_statement() FROM PUBLIC;
 REVOKE ALL ON FUNCTION dispute_resend_refusal(uuid, timestamptz) FROM PUBLIC;
 REVOKE ALL ON FUNCTION dispute_other_sends(uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION dispute_settle_writing(uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION begin_dispute_send(uuid, uuid, uuid, uuid, text, text, text, integer, jsonb, text, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION record_dispute_send_result(uuid, uuid, text, text, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION dispute_message_id(text) FROM PUBLIC;

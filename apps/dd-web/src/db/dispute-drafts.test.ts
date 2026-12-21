@@ -3690,6 +3690,75 @@ describe("dispute drafts (D1a)", () => {
         return required(row.rows[0]).n;
       }
 
+      /** Makes the test's customer one that came from a sample audit: it may dispute only while its authorization is current. */
+      async function fromSampleAudit(r: SendReady): Promise<void> {
+        const submission = await owner.query<{ id: string }>(
+          `INSERT INTO "SampleSubmission" (token_hash, email, contact_name, company, ip_hash, status, statement_version, finalized_at, created_at, customer_id)
+           VALUES ($1, 'dana@acme-imports.com', 'Dana Reyes', 'Acme Imports, Inc.', $2, 'received', 'v1', now(), now(), $3) RETURNING id`,
+          [randomBytes(32), "a".repeat(64), r.w.customerId],
+        );
+        await owner.query(`INSERT INTO "SampleProspect" (submission_id, customer_id) VALUES ($1, $2)`, [required(submission.rows[0]).id, r.w.customerId]);
+        const may = await owner.query<{ may: boolean }>(`SELECT customer_may_dispute($1) AS may`, [r.w.customerId]);
+        expect(may.rows[0]?.may).toBe(true);
+      }
+
+      it("confirms a send made while authorized after the authorization is revoked, once and with evidence; new sends and resends stay blocked", async () => {
+        const r = await sendReady("send-revoked");
+        await fromSampleAudit(r);
+        const s = ses("unknown");
+        expect(await send(r, s)).toMatchObject({ ok: true, state: "outcome_unknown" });
+        const first = required((await attempts(r.packageId))[0]);
+        const revoked = await revokeAuthorization(sqlOf(app), { customerId: r.w.customerId, authorizationId: r.authorizationId, reason: "Customer withdrew it", staff: ADA });
+        expect(revoked.ok).toBe(true);
+        expect((await owner.query<{ may: boolean }>(`SELECT customer_may_dispute($1) AS may`, [r.w.customerId])).rows[0]?.may).toBe(false);
+
+        // The history cannot be written outside a settle, even by the owner for this very submission.
+        const fsInsert = () =>
+          owner.query(
+            `INSERT INTO "FindingSubmission" (customer_id, finding_status_id, submission_id, authorization_id, sent_by, sent_by_name)
+             SELECT customer_id, finding_status_id, $2, id, 'x', 'x' FROM "FindingAuthorization" WHERE finding_status_id = $1 LIMIT 1`,
+            [r.statusId, first.submission_id],
+          );
+        await expect(fsInsert()).rejects.toThrow("Disputes need a signed authorization on file.");
+
+        // Staff confirm it from the email they found: the history is written once.
+        await age(first.id, "25 hours");
+        const settle = (basis: string) => settleDisputeSend(sqlOf(app), { customerId: r.w.customerId, attemptId: first.id, basis, messageId: "", foundIn: "bcc_copy", note: "", staff: ADA });
+        expect((await settle("only_attempt")).ok).toBe(true);
+        expect((await attempts(r.packageId))[0]).toMatchObject({ id: first.id, state: "submitted" });
+        expect(await findingStatus(r.statusId)).toEqual({ status: "disputed", submission_id: first.submission_id });
+        expect(await historyCount(r.statusId)).toEqual({ submissions: 1, deliveries: 1 });
+        const evidence = await owner.query<{ n: number }>(`SELECT count(*)::int AS n FROM "DisputeSendEvidence" WHERE submission_id = $1`, [first.submission_id]);
+        expect(evidence.rows[0]?.n).toBe(1);
+        // Confirming again adds evidence but never a second history.
+        expect((await settle("only_attempt")).ok).toBe(true);
+        expect(await historyCount(r.statusId)).toEqual({ submissions: 1, deliveries: 1 });
+        // Outside a settle the trigger still refuses, in a later transaction too.
+        await expect(fsInsert()).rejects.toThrow("Disputes need a signed authorization on file.");
+        expect(s.calls).toHaveLength(1);
+      }, 120_000);
+
+      it("keeps new sends and resends blocked after the authorization is revoked", async () => {
+        const r = await sendReady("send-revoked-blocked");
+        await fromSampleAudit(r);
+        const s = ses("unknown");
+        expect(await send(r, s)).toMatchObject({ ok: true, state: "outcome_unknown" });
+        const first = required((await attempts(r.packageId))[0]);
+        await age(first.id, "25 hours");
+        expect((await acknowledgeResendRisk(sqlOf(app), { customerId: r.w.customerId, attemptId: first.id, confirmed: true, staff: ADA })).ok).toBe(true);
+        const prepared2 = await prepareResendPackage(sqlOf(app), { customerId: r.w.customerId, attemptId: first.id, templateVersion: TEMPLATE, staff: ADA }, resendObjects);
+        if (!prepared2.ok) throw new Error(prepared2.message);
+        await approveInPortal(r, prepared2.id);
+        expect((await revokeAuthorization(sqlOf(app), { customerId: r.w.customerId, authorizationId: r.authorizationId, reason: "Customer withdrew it", staff: ADA })).ok).toBe(true);
+        s.outcome = "accepted";
+        const resent = await send(r, s, { packageId: prepared2.id });
+        expect(resent.ok).toBe(false);
+        expect(s.calls).toHaveLength(1);
+        expect(await attempts(prepared2.id)).toEqual([]);
+        expect(await findingStatus(r.statusId)).toMatchObject({ status: "approved" });
+        expect(await historyCount(r.statusId)).toEqual({ submissions: 0, deliveries: 0 });
+      }, 120_000);
+
       it("after SES refuses the resend, the first send is the only one again: staff and database both offer only_attempt, and the used resend shows no Send", async () => {
         const { r, s, first, resendId } = await approvedResend("send-resend-refused");
         s.outcome = "rejected";
