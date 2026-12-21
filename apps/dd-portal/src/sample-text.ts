@@ -16,7 +16,7 @@ export const SAMPLE_SUB = "A person reviews every one. Results in 3 business day
 export const SAMPLE_FEWER = "Fewer than five is fine. Send what you have, up to 10 PDFs.";
 export const SAMPLE_CLOCK = "The 3 business days start when we have enough documents to review.";
 /** No exact deletion time: storage removes files in a daily pass, so the day is approximate. */
-export const SAMPLE_RETENTION = "We delete sample audit files after about 30 days unless you become a customer.";
+export const SAMPLE_RETENTION = "We delete sample audit files after 30 days unless you become a customer.";
 /** Shown beside the form (E3). Staff see repeat requests and may decline them; nothing is refused automatically. */
 export const SAMPLE_ONE_PER_COMPANY = "One complimentary sample audit per company, covering up to 10 invoices. No commitment. We may decline repeat requests.";
 export const SAMPLE_REASSURANCE = "No charge and no commitment. We never contact a carrier without your written authorization.";
@@ -32,7 +32,7 @@ export const SAMPLE_REFUSED = {
   tooMany: "Send up to 10 files.",
   tooBig: "These files are over 100 MB together. Send fewer or smaller files.",
   badFile: "One of these files can't be sent. Remove it and try again.",
-  limited: "We've had too many requests today. Try again tomorrow, or email us.",
+  limited: "We've had too many requests in the last 24 hours. Try again later, or email us.",
   unavailable: "The sample audit form is not available right now. Try again later, or email us.",
   notFound: "We couldn't find that request. Refresh the page and start again.",
   closed: "This request is already being checked, so no more files can be added.",
