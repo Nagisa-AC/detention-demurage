@@ -17,7 +17,7 @@ const stats = [
 export default function About() {
   return (
     <SitePage path="/about">
-      <Hero dark eyebrow="About" title="International shipping is complicated. Paying the right amount shouldn’t be." lede="Tidemark is an independent New York company that audits container shipping charges for importers. We don’t work for carriers, terminals or forwarders." />
+      <Hero dark eyebrow="About" title="International shipping is complicated. Paying the right amount shouldn’t be." lede="Tidemark is an independent company that audits container shipping charges for importers. We don’t work for carriers, terminals or forwarders." />
       <section className={`${s.sec} ${s.white} ${s.about}`}>
         <div className={s.photo}>
           <Image src="/about-ship.jpg" alt="A container ship loaded with containers at sea." fill sizes="(max-width: 760px) calc(100vw - 40px), 640px" />
