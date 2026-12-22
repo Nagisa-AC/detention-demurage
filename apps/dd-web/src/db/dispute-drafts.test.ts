@@ -4445,7 +4445,7 @@ describe("dispute drafts (D1a)", () => {
           const written = await store(w, inv(w, 1), required(current.sha256), payload);
           const prepared2 = await prepareDisputePackage(
             sqlOf(app),
-            { customerId: w.customerId, invoiceId: inv(w, 1), versionId: required(written.version_id), templateVersion: TEMPLATE, relatedDocumentIds: [], deadline: NO_DEADLINE, note: "", staff: ADA },
+            { customerId: w.customerId, invoiceId: inv(w, 1), versionId: required(written.version_id), templateVersion: TEMPLATE, relatedDocumentIds: [], deadline: NO_DEADLINE, note: "", from: FROM, staff: ADA },
             objects,
           );
           if (!prepared2.ok) throw new Error(prepared2.message);
@@ -4468,7 +4468,7 @@ describe("dispute drafts (D1a)", () => {
           const read = await readStaffPackages(sqlOf(app), r.w.customerId, inv(r.w, 1));
           const item = required(read.packages.find((p) => p.id === other));
           expect(item.recipientBounced).toBe(true);
-          const preview = { customerId: r.w.customerId, invoiceId: inv(r.w, 1), invoiceNumber: "", state: null, version: null, history: [], events: [], excluded: [], packages: { selection: null, followUp: null, packages: [item] } };
+          const preview = { customerId: r.w.customerId, invoiceId: inv(r.w, 1), invoiceNumber: "", state: null, version: null, history: [], events: [], excluded: [], packages: { selection: null, followUp: null, packages: [item] }, prepareProblems: { billedParty: null, sender: null } };
           const html = renderToStaticMarkup(createElement(DisputePackagesSection, { preview, current: false }));
           expect(html).not.toContain("Send to carrier");
           expect(html).toContain(`An email to ${LINE_EMAIL} bounced, so nothing can be sent there.`);

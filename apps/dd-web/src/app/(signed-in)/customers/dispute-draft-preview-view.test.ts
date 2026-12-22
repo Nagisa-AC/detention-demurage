@@ -439,15 +439,15 @@ describe("Dispute packages on the preview", () => {
       expect(text).not.toContain("Prepare for customer approval");
     }
     // An open package keeps its own signature, so the firm profile no longer matters. Its billed party still does.
-    const open = plain(render(preview({ prepareProblems: { billedParty, sender }, packages: { selection: null, packages: [pkg()] } })));
+    const open = plain(render(preview({ prepareProblems: { billedParty, sender }, packages: { selection: null, followUp: null, packages: [pkg()] } })));
     expect(open).toContain(billedParty);
     expect(open).not.toContain(sender);
-    const sent = plain(render(preview({ prepareProblems: { billedParty, sender }, packages: { selection: null, packages: [pkg({ state: "submitted" })] } })));
+    const sent = plain(render(preview({ prepareProblems: { billedParty, sender }, packages: { selection: null, followUp: null, packages: [pkg({ state: "submitted" })] } })));
     expect(sent).not.toContain(billedParty);
   });
 
   it("says why a package lapsed when the email wording changed", () => {
-    const text = textOf(render(preview({ packages: { selection: null, packages: [pkg({ state: "lapsed", lapseReason: "template_changed" })] } })));
+    const text = textOf(render(preview({ packages: { selection: null, followUp: null, packages: [pkg({ state: "lapsed", lapseReason: "template_changed" })] } })));
     expect(text).toContain("Tidemark's email wording changed, so this version can't be sent. Prepare a new package for the customer to approve.");
   });
 
