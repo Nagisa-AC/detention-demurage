@@ -3,7 +3,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { ELEMENT_KEYS, fillDisputeTemplate, parseMoney } from "dd-core";
+import { ELEMENT_KEYS, fillDisputeTemplate, parseMoney, placeholderAddressesIn } from "dd-core";
 import { Client } from "pg";
 import { resolvePortalCustomer, withPortalDisputes, type PortalAccount, type PortalDisputes } from "portal";
 import { createElement } from "react";
@@ -11,10 +11,12 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { recipientState } from "../contact-routing";
 import { addDisputeContact, readDisputeContacts, retireDisputeContact, type ContactChargeType } from "../dispute-contacts";
+import { readDraftPreview } from "../dispute-draft-preview";
 import { draftStates } from "../dispute-drafts";
 import {
   NOTICES_NOT_SET_UP,
   prepareDisputePackage,
+  readPrepareProblems,
   readStaffPackages,
   recordStaffWithdrawal,
   selectDisputeRecipient,
@@ -90,8 +92,8 @@ import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./test-role";
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const ADA = { name: "Ada", sub: "sub-ada" };
-/** The template this build writes with (D3a-1: v2). draftStates() compares stored versions against it. */
-const TEMPLATE = "dispute-email-v2";
+/** The template this build writes with (v3 since the signature). draftStates() compares stored versions against it. */
+const TEMPLATE = "dispute-email-v3";
 /** The charge of each of an invoice's two lines. Every world is all demurrage unless a test says otherwise. */
 const DEMURRAGE = ["demurrage", "demurrage"] as const;
 const TABLES = [
@@ -942,16 +944,16 @@ describe("dispute drafts (D1a)", () => {
       const draft = await storedDraft(w);
       expect(await draftStatus(w, inv(w, 0))).toMatchObject({ state: "available", version_id: draft.versionId });
       // The app is deployed with a corrected template: the same stored version is no longer current.
-      expect(await draftStatus(w, inv(w, 0), "dispute-email-v3")).toMatchObject({
+      expect(await draftStatus(w, inv(w, 0), "dispute-email-v4")).toMatchObject({
         state: "stale", reason: "template_changed", version_id: draft.versionId,
       });
       expect(await countVersions(inv(w, 0))).toBe(1);
       // Regenerating with the new template writes version 2, which is then the current one for that template only.
       const current = await basis(w, inv(w, 0));
-      const payload = { ...(await payloadFor(w, inv(w, 0), current, { original: "100.00", requested: "100.00" })), template_version: "dispute-email-v3" };
+      const payload = { ...(await payloadFor(w, inv(w, 0), current, { original: "100.00", requested: "100.00" })), template_version: "dispute-email-v4" };
       const next = await store(w, inv(w, 0), required(current.sha256), payload);
       expect(next).toMatchObject({ outcome: "created", version_number: 2 });
-      expect(await draftStatus(w, inv(w, 0), "dispute-email-v3")).toMatchObject({ state: "available", version_id: next.version_id });
+      expect(await draftStatus(w, inv(w, 0), "dispute-email-v4")).toMatchObject({ state: "available", version_id: next.version_id });
       expect(await draftStatus(w, inv(w, 0))).toMatchObject({ state: "stale", reason: "template_changed" });
       // A status cannot be read without naming the template, and the old two-argument form is gone.
       await expect(draftStatus(w, inv(w, 0), null)).rejects.toThrow(/needs the template version/);
@@ -2224,9 +2226,13 @@ describe("dispute drafts (D1a)", () => {
       noTotal?: boolean;
       /** The authorization file's hash (default SHA_A). D3a-3 passes one whose bytes the fake store can serve. */
       authSha?: string;
+      /** Who the invoice is billed to (default the legal name, in capitals). */
+      billed?: string;
     };
     type PkgState = { state: string; waiting_for_checks: boolean; expires_at: string; lapse_reason: string | null; approved_at: string | null };
 
+    /** The migrated firm profile's reply-to, so preparing accepts it as DISPUTE_FROM. */
+    const FROM = "audits@tidemarkaudit.com";
     /** Every copy the fake store made, and a switch that makes the next copies come back with another hash. */
     const copies: { sourceKey: string; sourceVersionId: string | null; destKey: string }[] = [];
     let corruptCopies = false;
@@ -2270,8 +2276,8 @@ describe("dispute drafts (D1a)", () => {
       });
     }
 
-    /** Writes the current draft as dispute-email-v2 with the verified legal name, as the generator does. */
-    async function storeV2(w: World, legal: { id: string; name: string } | null, options: { noTotal?: boolean } = {}): Promise<string> {
+    /** Writes the current draft with this build's template and the verified legal name, as the generator does. */
+    async function storeDraft(w: World, legal: { id: string; name: string } | null, options: { noTotal?: boolean } = {}): Promise<string> {
       const current = await basis(w, inv(w, 0));
       const payload = await payloadFor(w, inv(w, 0), current, { original: "100.00", requested: "100.00" });
       payload.facts = { invoice_number: "SL-1", legal_name: legal };
@@ -2283,12 +2289,19 @@ describe("dispute drafts (D1a)", () => {
       return required(stored.version_id);
     }
 
-    /** An authorized customer with an active approver, an email contact, one approved finding and a current v2 draft. */
+    async function billTo(w: World, name: string): Promise<void> {
+      await asReplica(async () => {
+        await owner.query(`UPDATE "Invoice" SET billed_party = $2 WHERE id = $1`, [inv(w, 0), name]);
+      });
+    }
+
+    /** An authorized customer with an active approver, an email contact, one approved finding and a current draft. */
     async function ready(name: string, options: ReadyOptions = {}): Promise<Ready> {
       const w = await world(name);
       const legalNameId = await legalName(w, `Legal ${w.configId} LLC`);
       const auth = await authorize(w, legalNameId, { until: options.until ?? "2027-06-30", ...(options.authSha === undefined ? {} : { sha: options.authSha }) });
       if (!auth.ok) throw new Error(auth.message);
+      await billTo(w, options.billed ?? `LEGAL ${w.configId} LLC`);
       const sub = `sub-approver-${w.configId}`;
       const userId = await portalUser(w, sub);
       const approver = await addApprover(sqlOf(app), { customerId: w.customerId, portalUserId: userId, authorizationId: auth.id, staff: ADA });
@@ -2320,11 +2333,11 @@ describe("dispute drafts (D1a)", () => {
       const runId = await run(w, [{ invoiceId: inv(w, 0), statusId, amount: "100.00" }]);
       if (options.approve !== false) await approve(w, statusId, runId);
       const legal = { id: legalNameId, name: `Legal ${w.configId} LLC` };
-      const versionId = await storeV2(w, legal, { noTotal: options.noTotal === true });
+      const versionId = await storeDraft(w, legal, { noTotal: options.noTotal === true });
       return { w, statusId, runId, versionId, legal, authorizationId: auth.id, sub, userId, approverId: approver.id, contactId, account: await accountFor(sub, w.customerId) };
     }
 
-    async function prepare(r: Ready, input: Partial<{ deadline: DeadlineInput; note: string; versionId: string; related: string[] }> = {}): Promise<PackageResult> {
+    async function prepare(r: Ready, input: Partial<{ deadline: DeadlineInput; note: string; versionId: string; related: string[]; from: string | undefined }> = {}): Promise<PackageResult> {
       return prepareDisputePackage(
         sqlOf(app),
         {
@@ -2335,10 +2348,18 @@ describe("dispute drafts (D1a)", () => {
           relatedDocumentIds: input.related ?? [],
           deadline: input.deadline ?? NO_DEADLINE,
           note: input.note ?? "",
+          from: "from" in input ? input.from : FROM,
           staff: ADA,
         },
         objects,
       );
+    }
+
+    /** The database function alone, past the app's own checks. The attachments are wrong on purpose: they are checked last. */
+    async function prepareInDatabase(r: Ready, from: string | null): Promise<unknown> {
+      return app.query(`SELECT prepare_dispute_package($1, $2, $3, $4, $5, '{}', $6::jsonb, '[]'::jsonb, NULL, $7, $8, $9)`, [
+        randomUUID(), r.w.customerId, inv(r.w, 0), r.versionId, TEMPLATE, JSON.stringify({ kind: "no_deadline_found", note: "Checked." }), ADA.sub, ADA.name, from,
+      ]);
     }
 
     async function prepared(r: Ready, input: Parameters<typeof prepare>[1] = {}): Promise<string> {
@@ -2401,6 +2422,7 @@ describe("dispute drafts (D1a)", () => {
         "staff_dispute_notice_recipients",
         "record_dispute_notice",
         "staff_dispute_packages",
+        "staff_dispute_prepare_problems",
       ];
       const portal = [
         "portal_dispute_packages",
@@ -2431,6 +2453,11 @@ describe("dispute drafts (D1a)", () => {
         "dispute_lapse_on_authorization",
         "dispute_lapse_on_legal_name",
         "dispute_lapse_on_approver_removal",
+        "dispute_one_line",
+        "dispute_signature_text",
+        "dispute_placeholder_address",
+        "dispute_sender_problem",
+        "dispute_billed_party_problem",
       ];
       const fns = await owner.query<{ name: string; app: boolean; portal: boolean; reader: boolean; public: boolean }>(
         `SELECT p.proname AS name, has_function_privilege('dd_app', p.oid, 'EXECUTE') AS app,
@@ -2448,7 +2475,7 @@ describe("dispute drafts (D1a)", () => {
       }
     });
 
-    it("prepares a package with frozen, pinned copies and a reference footer, and keeps every row as it was", async () => {
+    it("prepares a package with frozen, pinned copies, a signature and a reference footer, and keeps every row as it was", async () => {
       const r = await ready("pkg-prepare");
       copies.length = 0;
       const id = await prepared(r);
@@ -2456,9 +2483,10 @@ describe("dispute drafts (D1a)", () => {
       expect(p.reference).toMatch(/^TM-[0-9A-HJKMNP-TV-Z]{10}$/);
       const again = await owner.query<{ ref: string }>(`SELECT dispute_package_reference($1) AS ref`, [id]);
       expect(again.rows[0]?.ref).toBe(p.reference);
-      // The footer is the v2 template's footer_reference, filled with the reference.
+      // The draft's body, then the v3 template's signature and footer, filled with the frozen values.
       const draft = await owner.query<{ body: string }>(`SELECT body FROM "DisputeDraftVersion" WHERE id = $1`, [r.versionId]);
-      expect(p.body).toBe(`${required(draft.rows[0]?.body)}\n\n${fillDisputeTemplate("footer_reference", { reference: p.reference })}`);
+      const signature = fillDisputeTemplate("signature", { signer_name: "Ibrahim Kebbeh", firm_name: "Tidemark", address: FROM, customer: r.legal.name });
+      expect(p.body).toBe(`${required(draft.rows[0]?.body)}\n${signature}\n\n${fillDisputeTemplate("footer_reference", { reference: p.reference })}`);
       expect(p).toMatchObject({
         kind: "initial",
         root_package_id: id,
@@ -2498,6 +2526,185 @@ describe("dispute drafts (D1a)", () => {
       expect(view.packages.map((x) => [x.id, x.state, x.reference])).toEqual([[id, "awaiting_approval", p.reference]]);
     });
 
+    async function saveFirm(over: Partial<{ firmName: string; replyTo: string; signerName: string }>): Promise<void> {
+      await owner.query(
+        `INSERT INTO "FirmProfileVersion" (version, firm_name, city_state, reply_to, signer_name, signer_title, created_by)
+         SELECT max(version) + 1, $1, 'New Haven, CT', $2, $3, 'Founder', 'test' FROM "FirmProfileVersion"`,
+        [over.firmName ?? "Tidemark", over.replyTo ?? FROM, over.signerName ?? "Ibrahim Kebbeh"],
+      );
+    }
+
+    /** Turns a package and its draft into what a dispute-email-v2 release left behind: no signature, v1 material. */
+    async function asV2(packageId: string): Promise<void> {
+      await asReplica(async () => {
+        await owner.query(`UPDATE "DisputeDraftVersion" SET template_version = 'dispute-email-v2' WHERE id = (SELECT draft_version_id FROM "DisputePackage" WHERE id = $1)`, [packageId]);
+        await owner.query(`UPDATE "DisputePackage" SET template_version = 'dispute-email-v2', choices = choices - 'signature' WHERE id = $1`, [packageId]);
+        await owner.query(
+          `UPDATE "DisputePackage" p SET material = m, material_sha256 = dispute_material_sha(m), body = m->>'body'
+           FROM (SELECT dispute_package_material($1) AS m) x WHERE p.id = $1`,
+          [packageId],
+        );
+      });
+    }
+
+    it("freezes the signature: a later firm profile changes only packages prepared after it", async () => {
+      const r = await ready("pkg-signature");
+      const id = await prepared(r);
+      const before = await pkgRow(id);
+      expect((before.choices as { signature: unknown }).signature).toMatchObject({ signer_name: "Ibrahim Kebbeh", firm_name: "Tidemark", address: FROM, legal_name: r.legal.name });
+      expect(before.material).toMatchObject({ policy: "dispute-material-v2", signature: (before.choices as { signature: unknown }).signature });
+      await saveFirm({ signerName: "Ada  Park", firmName: "Tidemark LLC" });
+      try {
+        expect(await pkgRow(id)).toEqual(before);
+        expect(await shaFor(r.versionId, before.choices)).toBe(before.material_sha256);
+        expect(await lapseOf(id)).toBeNull();
+        await approveInPortal(r, id);
+        expect(await pkgState(id)).toMatchObject({ state: "approved", waiting_for_checks: false });
+        // The approver saw the signature in the email they approved.
+        expect((await asPortal(r.account, (d) => d.get(id)))?.body).toContain(`Ibrahim Kebbeh\nTidemark\n${FROM}\nOn behalf of ${r.legal.name}`);
+        const next = await pkgRow(await prepared(await ready("pkg-signature-next")));
+        expect(next.body).toContain(`Ada Park\nTidemark LLC\n${FROM}\nOn behalf of `);
+      } finally {
+        await saveFirm({});
+      }
+    });
+
+    it("refuses to prepare when the firm profile cannot sign: a placeholder address or a reply-to that is not DISPUTE_FROM", async () => {
+      const r = await ready("pkg-sender");
+      const problems = async (from: string | undefined) => readPrepareProblems(sqlOf(app), r.w.customerId, inv(r.w, 0), from);
+      expect(await problems(FROM)).toEqual({ billedParty: null, sender: null });
+      copies.length = 0;
+      const refused = async (from: string | undefined, message: string) => {
+        // The page says it before Prepare, the app refuses before copying, and the database refuses by itself.
+        expect(await problems(from)).toEqual({ billedParty: null, sender: message });
+        expect(await prepare(r, { from })).toEqual({ ok: false, message });
+        await expect(prepareInDatabase(r, from ?? null)).rejects.toThrow(message);
+      };
+      await refused(undefined, "Carrier email is not set up, so a package cannot be prepared.");
+      await refused("disputes@tidemarkaudit.com", "The firm profile's reply-to is audits@tidemarkaudit.com, but dispute emails are sent from disputes@tidemarkaudit.com. Make them match on the Firm page first.");
+      try {
+        await saveFirm({ replyTo: "disputes@tidemark.example" });
+        await refused("disputes@tidemark.example", "The firm profile still has a placeholder address. Fix it on the Firm page first.");
+        await saveFirm({ signerName: "ada@firm.test" });
+        await refused(FROM, "The firm profile still has a placeholder address. Fix it on the Firm page first.");
+        await saveFirm({ signerName: " " });
+        await refused(FROM, "The firm profile has no signer, firm name or reply-to. Fill it in on the Firm page first.");
+      } finally {
+        await saveFirm({});
+      }
+      expect(copies).toEqual([]);
+      expect(await countPackages(r.w)).toBe(0);
+      // Case does not matter.
+      expect((await prepare(r, { from: "Audits@TidemarkAudit.com" })).ok).toBe(true);
+    });
+
+    it("refuses to prepare when the invoice is billed to someone else, with the send gate's sentence, and shows it first (regression)", async () => {
+      const r = await ready("pkg-billed", { billed: "Buyer" });
+      const message = 'The invoice is billed to "Buyer", which is not the customer\'s legal name or an alias on file.';
+      copies.length = 0;
+      expect((await readDraftPreview(sqlOf(app), r.w.customerId, inv(r.w, 0)))?.prepareProblems.billedParty).toBe(message);
+      expect(await prepare(r)).toEqual({ ok: false, message });
+      await expect(prepareInDatabase(r, FROM)).rejects.toThrow(message);
+      expect(copies).toEqual([]);
+      expect(await countPackages(r.w)).toBe(0);
+      // A blank billed party fails closed. Case and punctuation do not matter.
+      await billTo(r.w, " - ");
+      expect((await prepare(r)).ok).toBe(false);
+      await billTo(r.w, r.legal.name.replace(" LLC", ", L.L.C").replace("L.L.C", "llc."));
+      expect((await prepare(r)).ok).toBe(true);
+
+      // An alias counts, as it does at the gate.
+      const w = await world("pkg-billed-alias");
+      await billTo(w, "Buyer");
+      const saved = await recordLegalName(sqlOf(app), { customerId: w.customerId, replaces: null, legalName: "Real Name LLC", aliases: "Buyer Inc\nBUYER", source: "Registry", staff: ADA });
+      expect(saved.ok).toBe(true);
+      expect(await readPrepareProblems(sqlOf(app), w.customerId, inv(w, 0), FROM)).toEqual({ billedParty: null, sender: null });
+      // Another customer's invoice gives nothing away.
+      expect(await readPrepareProblems(sqlOf(app), w.customerId, inv(r.w, 0), FROM)).toEqual({ billedParty: null, sender: null });
+    });
+
+    it("agrees with the app's placeholder rule and signature template", async () => {
+      const samples = [
+        "audits@tidemarkaudit.com", "a@b.example", "A@B.EXAMPLE.", "x@example.com", "x@mail.example.org", "x@notexample.com", "x@localhost", "x@test.com",
+        "x@my.test", "Write to <x@firm.invalid>.", "x@example.co", "x@example.com.au", "no address", "", "two a@ok.com, b@bad.example", "it's 'q@z.test'", "@example.com",
+      ];
+      const rows = await owner.query<{ t: string; bad: boolean }>(`SELECT t, dispute_placeholder_address(t) AS bad FROM unnest($1::text[]) WITH ORDINALITY u(t, n) ORDER BY n`, [samples]);
+      for (const row of rows.rows) expect(row.bad, row.t).toBe(placeholderAddressesIn(row.t).length > 0);
+      const values = { signer_name: "Ada Park", firm_name: "Tidemark", address: FROM, customer: "Harbor, LLC" };
+      const text = await owner.query<{ s: string }>(`SELECT dispute_signature_text($1::jsonb) AS s`, [JSON.stringify({ ...values, legal_name: values.customer })]);
+      expect(text.rows[0]?.s).toBe(fillDisputeTemplate("signature", values));
+    });
+
+    it("keeps a v2 package's material and hash exactly as D3a-2 computed them, and refuses to prepare a new v2 one", async () => {
+      const r = await ready("pkg-v2-material");
+      const id = await prepared(r);
+      await asV2(id);
+      const p = await pkgRow(id);
+      expect(p.body).toContain(`\n\nTidemark ref: ${p.reference}`);
+      expect(p.body).not.toContain("On behalf of Legal");
+      // The function as D3a-2 shipped it, under another name.
+      const shipped = fs.readFileSync(path.join(webRoot, "prisma/migrations/20261226120000_dispute_packages/migration.sql"), "utf8");
+      const source = required(/CREATE FUNCTION dispute_version_material\([\s\S]*?\n\$\$;/.exec(shipped)?.[0]);
+      await owner.query("BEGIN");
+      try {
+        await owner.query(source.replace("dispute_version_material(", "d3a2_version_material("));
+        const old = await owner.query<{ m: string; sha: string }>(`SELECT m::text AS m, dispute_material_sha(m) AS sha FROM (SELECT d3a2_version_material($1, $2::jsonb) AS m) x`, [r.versionId, JSON.stringify(p.choices)]);
+        const now = await owner.query<{ m: string }>(`SELECT dispute_package_material($1)::text AS m`, [id]);
+        expect(now.rows[0]?.m).toBe(old.rows[0]?.m);
+        expect(p.material_sha256).toBe(old.rows[0]?.sha);
+      } finally {
+        await owner.query("ROLLBACK");
+      }
+      // An app from before this release: eleven arguments and the v2 template.
+      await expect(
+        app.query(`SELECT prepare_dispute_package($1, $2, $3, $4, 'dispute-email-v2', '{}', $5::jsonb, '[]'::jsonb, NULL, $6, $7)`, [
+          randomUUID(), r.w.customerId, inv(r.w, 0), r.versionId, JSON.stringify({ kind: "no_deadline_found", note: "Checked." }), ADA.sub, ADA.name,
+        ]),
+      ).rejects.toThrow("This page is from an earlier release. Reload after the deploy.");
+    });
+
+    it("lapses the customer's open older-template packages when a newer draft is stored, whichever invoice it is for", async () => {
+      const r = await ready("lapse-template");
+      const id = await prepared(r);
+      await approveInPortal(r, id);
+      await asV2(id);
+      const before = await pkgRow(id);
+      const other = await ready("lapse-template-other");
+      const otherId = await prepared(other);
+      await asV2(otherId);
+
+      // Written again with the same inputs and the newer template: the material alone would have matched.
+      const next = await storeDraft(r.w, r.legal);
+      expect(next).not.toBe(r.versionId);
+      expect(await shaFor(next, before.choices)).toBe(before.material_sha256);
+      expect(await lapseOf(id)).toEqual({ reason: "template_changed", detail: TEMPLATE });
+      expect(await pkgState(id)).toMatchObject({ state: "lapsed" });
+      expect(await pkgRow(id)).toEqual(before);
+      // Another customer's package is untouched.
+      expect(await lapseOf(otherId)).toBeNull();
+      // Staff prepare a new one, now signed, and the customer approves it again.
+      const again = await prepared({ ...r, versionId: next });
+      expect((await pkgRow(again)).body).toContain("On behalf of Legal");
+      expect(await pkgState(again)).toMatchObject({ state: "awaiting_approval" });
+      // The same template never lapses it.
+      await run(r.w, [{ invoiceId: inv(r.w, 0), statusId: r.statusId, amount: "100.00" }]);
+      await storeDraft(r.w, r.legal);
+      expect(await lapseOf(again)).toBeNull();
+
+      // A draft for the customer's other invoice is enough: the gate compares across the customer.
+      const s2 = await status(other.w, inv(other.w, 1), "ln_1");
+      await validate(other.w, s2);
+      await run(other.w, [
+        { invoiceId: inv(other.w, 0), statusId: other.statusId, amount: "100.00" },
+        { invoiceId: inv(other.w, 1), statusId: s2, amount: "100.00" },
+      ]);
+      expect(await lapseOf(otherId)).toBeNull();
+      const current = await basis(other.w, inv(other.w, 1));
+      const stored = await store(other.w, inv(other.w, 1), required(current.sha256), await payloadFor(other.w, inv(other.w, 1), current, { original: "100.00", requested: "100.00" }));
+      expect(stored.outcome).toBe("created");
+      expect(await lapseOf(otherId)).toEqual({ reason: "template_changed", detail: TEMPLATE });
+    });
+
     it("accepts a review-only package with no dollar amount", async () => {
       const r = await ready("pkg-review-only", { noTotal: true });
       const id = await prepared(r);
@@ -2525,20 +2732,20 @@ describe("dispute drafts (D1a)", () => {
       const ns = await status(n, inv(n, 0), "ln_1");
       await validate(n, ns);
       await approve(n, ns, await run(n, [{ invoiceId: inv(n, 0), statusId: ns, amount: "100.00" }]));
-      const nv = await storeV2(n, null);
+      const nv = await storeDraft(n, null);
       const nr = { w: n, versionId: nv } as Ready;
       expect(await prepare(nr)).toEqual({ ok: false, message: "The customer's authorization is not on file for this draft." });
       const sources = await app.query<{ v: unknown }>(`SELECT staff_dispute_package_sources($1, $2, $3, '{}') AS v`, [n.customerId, inv(n, 0), nv]);
       await expect(
-        app.query(`SELECT prepare_dispute_package($1, $2, $3, $4, $5, '{}', $6::jsonb, $7::jsonb, NULL, $8, $9)`, [
-          randomUUID(), n.customerId, inv(n, 0), nv, TEMPLATE, JSON.stringify({ kind: "no_deadline_found", note: "Checked." }), JSON.stringify(sources.rows[0]?.v), ADA.sub, ADA.name,
+        app.query(`SELECT prepare_dispute_package($1, $2, $3, $4, $5, '{}', $6::jsonb, $7::jsonb, NULL, $8, $9, $10)`, [
+          randomUUID(), n.customerId, inv(n, 0), nv, TEMPLATE, JSON.stringify({ kind: "no_deadline_found", note: "Checked." }), JSON.stringify(sources.rows[0]?.v), ADA.sub, ADA.name, FROM,
         ]),
       ).rejects.toThrow(/verified legal name/);
       const name = { id: await legalName(n, "Named Only LLC"), name: "Named Only LLC" };
-      const named = await storeV2(n, name);
+      const named = await storeDraft(n, name);
       await expect(
-        app.query(`SELECT prepare_dispute_package($1, $2, $3, $4, $5, '{}', $6::jsonb, '[]'::jsonb, NULL, $7, $8)`, [
-          randomUUID(), n.customerId, inv(n, 0), named, TEMPLATE, JSON.stringify({ kind: "no_deadline_found", note: "Checked." }), ADA.sub, ADA.name,
+        app.query(`SELECT prepare_dispute_package($1, $2, $3, $4, $5, '{}', $6::jsonb, '[]'::jsonb, NULL, $7, $8, $9)`, [
+          randomUUID(), n.customerId, inv(n, 0), named, TEMPLATE, JSON.stringify({ kind: "no_deadline_found", note: "Checked." }), ADA.sub, ADA.name, FROM,
         ]),
       ).rejects.toThrow(/authorization is not current/);
       // No contact fits: missing.
@@ -2562,8 +2769,8 @@ describe("dispute drafts (D1a)", () => {
       const pkg = randomUUID();
       const forged = hs.rows[0]?.v.map((row): Record<string, unknown> => ({ ...row, copy_key: `disputes/packages/${h.w.customerId}/${pkg}/x.pdf`, copy_version_id: "v9", copy_sha256: row.role === "invoice" ? "e".repeat(64) : row.source_sha256 }));
       const call = (attachments: unknown, deadline: unknown = { kind: "no_deadline_found", note: "Checked." }) =>
-        app.query(`SELECT prepare_dispute_package($1, $2, $3, $4, $5, '{}', $6::jsonb, $7::jsonb, NULL, $8, $9)`, [
-          pkg, h.w.customerId, inv(h.w, 0), h.versionId, TEMPLATE, JSON.stringify(deadline), JSON.stringify(attachments), ADA.sub, ADA.name,
+        app.query(`SELECT prepare_dispute_package($1, $2, $3, $4, $5, '{}', $6::jsonb, $7::jsonb, NULL, $8, $9, $10)`, [
+          pkg, h.w.customerId, inv(h.w, 0), h.versionId, TEMPLATE, JSON.stringify(deadline), JSON.stringify(attachments), ADA.sub, ADA.name, FROM,
         ]);
       await expect(call(forged)).rejects.toThrow(/does not match its source/);
       // Without the authorization the attachments are not the material's.
@@ -2588,7 +2795,7 @@ describe("dispute drafts (D1a)", () => {
       const m = required(material.rows[0]?.m);
       expect(Object.keys(m).sort()).toEqual([
         "amount_reason", "amount_state", "attachments", "authorization_id", "body", "channel", "deadline", "findings", "legal_name_id",
-        "policy", "recipient_email", "reference", "requested_amount", "requested_currency", "subject",
+        "policy", "recipient_email", "reference", "requested_amount", "requested_currency", "signature", "subject",
       ]);
       const text = JSON.stringify(m);
       const finding = await findingOf(r.statusId);
@@ -2599,7 +2806,7 @@ describe("dispute drafts (D1a)", () => {
 
       // Another run with the same claims: new Finding ids, a new draft version, the same material.
       await run(r.w, [{ invoiceId: inv(r.w, 0), statusId: r.statusId, amount: "100.00" }]);
-      const next = await storeV2(r.w, r.legal);
+      const next = await storeDraft(r.w, r.legal);
       expect(next).not.toBe(r.versionId);
       expect(await shaFor(next, p.choices)).toBe(p.material_sha256);
       expect(await lapseOf(id)).toBeNull();
@@ -2652,7 +2859,7 @@ describe("dispute drafts (D1a)", () => {
       expect(await pkgState(id)).toMatchObject({ state: "approved", waiting_for_checks: true });
       await publish(r.w);
       expect(await pkgState(id)).toMatchObject({ state: "approved", waiting_for_checks: true });
-      const next = await storeV2(r.w, r.legal);
+      const next = await storeDraft(r.w, r.legal);
       expect(next).not.toBe(r.versionId);
       expect(await pkgState(id)).toMatchObject({ state: "approved", waiting_for_checks: false });
       expect(await lapseOf(id)).toBeNull();
@@ -2663,7 +2870,7 @@ describe("dispute drafts (D1a)", () => {
       const a = await ready("lapse-material");
       const ai = await prepared(a);
       await setElement(inv(a.w, 0), "dispute_contact", "Questions: AR-Disputes@Example-Line.test");
-      await storeV2(a.w, a.legal);
+      await storeDraft(a.w, a.legal);
       expect(await lapseOf(ai)).toEqual({ reason: "material_changed", detail: null });
 
       // Draft withdrawn: the invoice is set to do-not-pursue.
@@ -2702,7 +2909,7 @@ describe("dispute drafts (D1a)", () => {
       });
       expect(replaced.ok).toBe(true);
       expect(await lapseOf(ei)).toEqual({ reason: "recipient_changed", detail: "contact replaced" });
-      const ev = await storeV2(e.w, e.legal);
+      const ev = await storeDraft(e.w, e.legal);
       const ep = await pkgRow(ei);
       // The draft written again has the very same material, and the package stays lapsed.
       expect(await shaFor(ev, ep.choices)).toBe(ep.material_sha256);
@@ -2834,7 +3041,7 @@ describe("dispute drafts (D1a)", () => {
       const d = await ready("select-old", { element: "seen" });
       const older = d.versionId;
       await run(d.w, [{ invoiceId: inv(d.w, 0), statusId: d.statusId, amount: "100.00" }]);
-      await storeV2(d.w, d.legal);
+      await storeDraft(d.w, d.legal);
       expect(await choose(d, `contact:${d.contactId}`, null, older)).toEqual({ ok: false, message: "A newer draft exists. Reload." });
       // A retired contact is not current.
       const retired = await retireDisputeContact(sqlOf(app), { customerId: d.w.customerId, contactId: required(d.contactId), reason: "Desk closed", staff: ADA });
@@ -3194,9 +3401,6 @@ describe("dispute drafts (D1a)", () => {
       /** A package ready to send: the carrier accepted Tidemark for the customer, the invoice is billed to the legal name, approved. */
       async function sendReady(name: string, options: { represent?: boolean; billed?: string; approved?: boolean } = {}): Promise<SendReady> {
         const r = await ready(name, { authSha: storedBytes(randomBytes(1200)) });
-        await asReplica(async () => {
-          await owner.query(`UPDATE "Invoice" SET billed_party = $2 WHERE id = $1`, [inv(r.w, 0), options.billed ?? r.legal.name.toUpperCase()]);
-        });
         if (options.represent !== false) {
           const ev = await evidence(r.w, "general", SHA_C);
           const rep = await recordRepresentation(sqlOf(app), {
@@ -3214,6 +3418,8 @@ describe("dispute drafts (D1a)", () => {
         }
         const packageId = await prepared(r);
         if (options.approved !== false) await approveInPortal(r, packageId);
+        // Preparing refuses a wrong billed party, so the gate's own check is reached by a change made after it.
+        if (options.billed !== undefined) await billTo(r.w, options.billed);
         return { ...r, packageId };
       }
 
@@ -3322,6 +3528,7 @@ describe("dispute drafts (D1a)", () => {
         expect(raw).toContain(`To: ${LINE_EMAIL}\r\n`);
         expect(raw).not.toMatch(/^(Message-ID|Bcc):/im);
         expect(raw.replace(/=\r\n/g, "")).toContain(`Tidemark ref: ${pkg.reference}`);
+        expect(raw.replace(/=\r\n/g, "")).toContain(`Ibrahim Kebbeh\r\nTidemark\r\n${FROM}\r\nOn behalf of ${r.legal.name}\r\n\r\nTidemark ref: `);
         // The finding is disputed through this submission, with its history written once.
         expect(await findingStatus(r.statusId)).toEqual({ status: "disputed", submission_id: attempt.submission_id });
         expect(await historyCount(r.statusId)).toEqual({ submissions: 1, deliveries: 1 });
@@ -3583,7 +3790,7 @@ describe("dispute drafts (D1a)", () => {
             },
             message: "The dispute window has passed. Late disputes are not sent.",
           },
-          { name: "template", setup: async () => undefined, over: { template: "dispute-email-v3" }, message: "This email was written with another template version than this build. Reload after the deploy." },
+          { name: "template", setup: async () => undefined, over: { template: "dispute-email-v4" }, message: "This email was written with another template version than this build. Reload after the deploy." },
           { name: "unconfirmed", setup: async () => undefined, over: { confirmed: false }, message: "Tick the box to confirm you are sending this email to the carrier." },
           {
             name: "files",
@@ -3681,11 +3888,52 @@ describe("dispute drafts (D1a)", () => {
         expect(await historyCount(r.statusId)).toEqual({ submissions: 1, deliveries: 1 });
       }, 120_000);
 
+      it("never sends or resends a v2 package after a v3 draft, and keeps an uncertain v2 send confirmable", async () => {
+        // Approved but unsent: refused by the template check, then lapsed once the draft is written again.
+        const u = await sendReady("send-v2-unsent");
+        await asV2(u.packageId);
+        expect(await send(u, ses())).toEqual({ ok: false, message: "This email was written with another template version than this build. Reload after the deploy." });
+        await storeDraft(u.w, u.legal);
+        expect(await send(u, ses())).toEqual({ ok: false, message: "This email is not approved for sending (lapsed)." });
+
+        // An uncertain v2 send: never lapsed, no resend, but staff can still confirm it.
+        const r = await sendReady("send-v2-uncertain");
+        await send(r, ses("unknown"));
+        const first = required((await attempts(r.packageId))[0]);
+        await asV2(r.packageId);
+        await age(first.id, "25 hours");
+        expect((await acknowledgeResendRisk(sqlOf(app), { customerId: r.w.customerId, attemptId: first.id, confirmed: true, staff: ADA })).ok).toBe(true);
+        expect(await prepareResendPackage(sqlOf(app), { customerId: r.w.customerId, attemptId: first.id, templateVersion: TEMPLATE, staff: ADA }, resendObjects)).toEqual({
+          ok: false,
+          message: "This email was written with another template version than this build. Reload after the deploy.",
+        });
+        await storeDraft(r.w, r.legal);
+        expect(await lapseOf(r.packageId)).toBeNull();
+        expect((await settleDisputeSend(sqlOf(app), { customerId: r.w.customerId, attemptId: first.id, basis: "only_attempt", messageId: "", foundIn: "bcc_copy", note: "", staff: ADA })).ok).toBe(true);
+        expect(await findingStatus(r.statusId)).toMatchObject({ status: "disputed" });
+      }, 120_000);
+
+      it("resends the first email's own signature after the firm profile changed", async () => {
+        const r = await sendReady("send-resend-signature");
+        await send(r, ses("unknown"));
+        const first = required((await attempts(r.packageId))[0]);
+        await age(first.id, "25 hours");
+        expect((await acknowledgeResendRisk(sqlOf(app), { customerId: r.w.customerId, attemptId: first.id, confirmed: true, staff: ADA })).ok).toBe(true);
+        await saveFirm({ signerName: "Ada Park" });
+        try {
+          const again = await prepareResendPackage(sqlOf(app), { customerId: r.w.customerId, attemptId: first.id, templateVersion: TEMPLATE, staff: ADA }, resendObjects);
+          if (!again.ok) throw new Error(again.message);
+          expect((await pkgRow(again.id)).body).toBe((await pkgRow(r.packageId)).body);
+        } finally {
+          await saveFirm({});
+        }
+      }, 120_000);
+
       /** The staff panel for one package, rendered from what the staff reader returns for it. */
       async function staffPanel(r: SendReady, packageId: string): Promise<{ html: string; text: string; item: StaffPackage }> {
         const read = await readStaffPackages(sqlOf(app), r.w.customerId, inv(r.w, 0));
         const item = required(read.packages.find((p) => p.id === packageId));
-        const preview = { customerId: r.w.customerId, invoiceId: inv(r.w, 0), invoiceNumber: "", state: null, version: null, history: [], events: [], excluded: [], packages: { selection: null, followUp: read.followUp, packages: [item] } };
+        const preview = { customerId: r.w.customerId, invoiceId: inv(r.w, 0), invoiceNumber: "", state: null, version: null, history: [], events: [], excluded: [], packages: { selection: null, followUp: read.followUp, packages: [item] }, prepareProblems: { billedParty: null, sender: null } };
         const html = renderToStaticMarkup(createElement(DisputePackagesSection, { preview, current: false }));
         return { html, text: html.replace(/<[^>]+>/g, " ").replace(/&quot;/g, '"').replace(/&#x27;/g, "'").replace(/\s+/g, " "), item };
       }

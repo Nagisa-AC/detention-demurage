@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { sendByText } from "portal/dispute-deadline";
 import { approvalRequestedNotice, type DisputeMailer } from "portal/dispute-mail";
+import { isAddress } from "portal/sample-mail";
 import { isUuid } from "./intake/limits";
 import { reviewMessage } from "./review-actions";
 import type { ReviewSql } from "./review-data";
@@ -131,6 +132,14 @@ export type StaffPackages = { selection: StaffSelection | null; packages: StaffP
 export const NOTICES_STOPPED =
   "Prepared, but telling the approvers stopped with an error. Use Send notice or Send again on the package for anyone not told yet.";
 
+/** What stops a package before anyone presses Prepare: the sentence to show, or null. */
+export type PrepareProblems = {
+  /** The invoice is billed to a name that is not the customer's legal name or an alias (the send gate's rule). */
+  billedParty: string | null;
+  /** The firm profile cannot sign the email: a placeholder address, or a reply-to that is not DISPUTE_FROM. */
+  sender: string | null;
+};
+
 export type PackageResult = { ok: true; id: string } | { ok: false; message: string };
 
 export type DeadlineInput = { kind: string; lastDay: string; timeZone: string; note: string };
@@ -160,6 +169,13 @@ const ZONE = /^[A-Za-z_]+(\/[A-Za-z0-9_+-]+)+$/;
 export async function readStaffPackages(sql: ReviewSql, customerId: string, invoiceId: string): Promise<StaffPackages> {
   const result = await sql.query<{ v: unknown }>(`SELECT staff_dispute_packages($1::uuid, $2::uuid, clock_timestamp()) AS v`, [customerId, invoiceId]);
   return parseStaffPackages(result.rows[0]?.v);
+}
+
+/** from: DISPUTE_FROM. Read when the page opens and before any file is copied; prepare_dispute_package checks again. */
+export async function readPrepareProblems(sql: ReviewSql, customerId: string, invoiceId: string, from: string | undefined): Promise<PrepareProblems> {
+  const result = await sql.query<{ v: unknown }>(`SELECT staff_dispute_prepare_problems($1::uuid, $2::uuid, $3) AS v`, [customerId, invoiceId, isAddress(from) ? from : null]);
+  const found = result.rows[0]?.v;
+  return { billedParty: text(found, "billed_party"), sender: text(found, "sender") };
 }
 
 export function parseStaffPackages(value: unknown): StaffPackages {
@@ -402,6 +418,8 @@ export async function prepareDisputePackage(
     relatedDocumentIds: string[];
     deadline: DeadlineInput;
     note: string;
+    /** DISPUTE_FROM. The signature's address must be the address the email is sent from. */
+    from: string | undefined;
     staff: Reviewer;
   },
   objects: PackageObjects,
@@ -422,6 +440,9 @@ export async function prepareDisputePackage(
   ]);
   const rows = list(sources.rows[0]?.v) as Source[];
   if (!rows.some((row) => row.role === "authorization")) return { ok: false, message: "The customer's authorization is not on file for this draft." };
+  const problems = await readPrepareProblems(sql, input.customerId, input.invoiceId, input.from);
+  const blocked = problems.billedParty ?? problems.sender;
+  if (blocked !== null) return { ok: false, message: blocked };
   const attachments: Record<string, unknown>[] = [];
   for (const row of rows) {
     if (row.source_key === null || row.source_key === "") return { ok: false, message: "A file in this draft is not stored. Nothing was prepared." };
@@ -447,7 +468,7 @@ export async function prepareDisputePackage(
   }
   return write(() =>
     sql.query<{ id: string }>(
-      `SELECT (prepare_dispute_package($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6::uuid[], $7::jsonb, $8::jsonb, $9, $10, $11))->>'package_id' AS id`,
+      `SELECT (prepare_dispute_package($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6::uuid[], $7::jsonb, $8::jsonb, $9, $10, $11, $12))->>'package_id' AS id`,
       [
         packageId,
         input.customerId,
@@ -465,6 +486,7 @@ export async function prepareDisputePackage(
         note === "" ? null : note,
         input.staff.sub,
         input.staff.name,
+        isAddress(input.from) ? input.from : null,
       ],
     ),
   );

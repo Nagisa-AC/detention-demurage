@@ -7,6 +7,7 @@ import { forRules } from "../presence.js";
 import type { ConfirmedAbsent } from "../review.js";
 import { findingSchema, type ElementValue, type Finding } from "../schema.js";
 import { FRAGMENTS_UNRESOLVED } from "./moneyPolicy.js";
+import { printedFallback, printedFreeTime, type FallbackReason, type PrintedMethod, type PrintedMissing } from "./printedFreeTime.js";
 
 export type FreeLine = {
   id: string;
@@ -18,6 +19,10 @@ export type FreeLine = {
   from_page: number;
   to_page: number;
   amount_page: number;
+  /** Printed days and per-day rate. Only the printed-free-time fallback reads them. */
+  days?: string;
+  rate?: string;
+  rate_page?: number;
 };
 
 export type FreeInvoice = {
@@ -28,11 +33,21 @@ export type FreeInvoice = {
   unresolved?: readonly { page: number }[];
 };
 
+/**
+ * `basis` says where the free time came from. "contract": a contract version (contractVersionId).
+ * "printed": the free time printed on the invoice, used only with no contract terms for these dates.
+ * A printed result carries its pricing method, and `flag` when the printed free time starts before availability.
+ * needs_info with `printed` is a contract reason plus why the printed free time could not be used.
+ */
 export type FreeResult =
-  | { outcome: "finding"; findings: Finding[]; convention_sensitive: boolean; contractVersionId: string }
-  | { outcome: "none"; convention_sensitive: boolean; contractVersionId: string }
-  | { outcome: "needs_info"; missing: string }
+  | ({ outcome: "finding"; findings: Finding[]; convention_sensitive: boolean } & FreeBasis)
+  | ({ outcome: "none"; convention_sensitive: boolean } & FreeBasis)
+  | { outcome: "needs_info"; missing: string; printed?: PrintedMissing }
   | { outcome: "not_evaluable"; missing?: string };
+
+type FreeBasis =
+  | { basis: "contract"; contractVersionId: string }
+  | { basis: "printed"; contractVersionId: null; method: PrintedMethod; flag?: PrintedMissing };
 
 const notEvaluable = { outcome: "not_evaluable" } as const;
 const moneyText = /^\d+\.\d{2}$/;
@@ -47,7 +62,7 @@ const isoDate = /^\d{4}-\d{2}-\d{2}$/;
 /** The version R3 would price from. Null when R3 would not price. */
 export function contractVersionUsed(invoice: FreeInvoice, catalog: ContractCatalog, partyId: string): string | null {
   const facts = readFacts(invoice, catalog, partyId);
-  if (facts === null || "missing" in facts) return null;
+  if (facts === null || "missing" in facts || "printed" in facts) return null;
   return facts.versionId;
 }
 
@@ -61,6 +76,7 @@ export function freeTime(
   if ((invoice.unresolved ?? []).length > 0) return { outcome: "not_evaluable", missing: FRAGMENTS_UNRESOLVED };
   const facts = readFacts(invoice, catalog, billingPartyId);
   if (facts === null) return notEvaluable;
+  if ("printed" in facts) return fromPrinted(facts.printed, invoice, convention);
   if ("missing" in facts) return { outcome: "needs_info", missing: facts.missing };
 
   const judged = price(facts, convention);
@@ -69,7 +85,7 @@ export function freeTime(
 
   const conventionSensitive = verdictKey(facts.billed, judged.expected) !== verdictKey(facts.billed, other.expected);
   if (!facts.billed.greaterThan(judged.expected)) {
-    return { outcome: "none", convention_sensitive: conventionSensitive, contractVersionId: facts.versionId };
+    return { outcome: "none", convention_sensitive: conventionSensitive, basis: "contract", contractVersionId: facts.versionId };
   }
 
   const countedAs = convention === "day0" ? "day 0" : "day 1";
@@ -81,6 +97,7 @@ export function freeTime(
   return {
     outcome: "finding",
     convention_sensitive: conventionSensitive,
+    basis: "contract",
     contractVersionId: facts.versionId,
     findings: [
       findingSchema.parse({
@@ -111,7 +128,45 @@ type ReadyLine = {
   from_page: number;
   to_page: number;
   amount_page: number;
+  days: string | undefined;
+  rate: string | undefined;
+  rate_page: number | undefined;
 };
+
+/** Everything R3 has read before it looks for a contract. The printed fallback starts from here. */
+type PrintedStart = {
+  contractMissing: FallbackReason;
+  availability: string;
+  availabilityPage: number;
+  citation: string;
+  citationPage: number;
+  lines: ReadyLine[];
+};
+
+function fromPrinted(start: PrintedStart, invoice: FreeInvoice, convention: DayConvention): FreeResult {
+  const result = printedFreeTime({
+    invoice_number: invoice.invoice_number,
+    currency: invoice.currency,
+    elements: invoice.elements,
+    lines: start.lines,
+    availability: start.availability,
+    availabilityPage: start.availabilityPage,
+    citation: start.citation,
+    citationPage: start.citationPage,
+    convention,
+    contractMissing: start.contractMissing,
+  });
+  if (result.outcome === "needs_info") return result;
+  const basis = {
+    basis: "printed" as const,
+    contractVersionId: null,
+    method: result.method,
+    ...(result.flag === undefined ? {} : { flag: result.flag }),
+  };
+  // The printed window already says how the carrier counted, so both conventions give one answer.
+  if (result.outcome === "none") return { outcome: "none", convention_sensitive: false, ...basis };
+  return { outcome: "finding", findings: result.findings, convention_sensitive: false, ...basis };
+}
 
 type ReadyRate = {
   from_day: number;
@@ -139,7 +194,11 @@ type Priced = {
   lastFree: string;
 };
 
-function readFacts(invoice: FreeInvoice, catalog: ContractCatalog, billingPartyId: string): Facts | { missing: string } | null {
+function readFacts(
+  invoice: FreeInvoice,
+  catalog: ContractCatalog,
+  billingPartyId: string,
+): Facts | { missing: string } | { printed: PrintedStart } | null {
   if (!/^[A-Z]{3}$/.test(invoice.currency) || invoice.invoice_number.trim() === "") return null;
   const cited = readElements(invoice);
   if (cited === null) return null;
@@ -148,6 +207,18 @@ function readFacts(invoice: FreeInvoice, catalog: ContractCatalog, billingPartyI
   const lastTo = [...lines].sort(byStart).at(-1)?.charged_to;
   if (lastTo === undefined || cited.availability > lastTo) return null;
   const picked = pickContract(catalog, billingPartyId, { from: cited.availability, to: lastTo }, invoice.currency);
+  if (picked.status === "needs_info" && printedFallback(picked.missing)) {
+    return {
+      printed: {
+        contractMissing: picked.missing,
+        availability: cited.availability,
+        availabilityPage: cited.availabilityPage,
+        citation: cited.citation,
+        citationPage: cited.citationPage,
+        lines: [...lines].sort(byStart),
+      },
+    };
+  }
   if (picked.status === "needs_info") return { missing: picked.missing };
   if (picked.status !== "priced") return null;
 
@@ -228,6 +299,9 @@ function readLines(invoice: FreeInvoice): ReadyLine[] | null {
       from_page: line.from_page,
       to_page: line.to_page,
       amount_page: line.amount_page,
+      days: line.days,
+      rate: line.rate,
+      rate_page: line.rate_page !== undefined && validPage(line.rate_page) ? line.rate_page : undefined,
     });
   }
 

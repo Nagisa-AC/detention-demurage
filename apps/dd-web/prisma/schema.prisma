@@ -539,6 +539,8 @@ model Finding {
   findingStatusId  String? @map("finding_status_id") @db.Uuid
   /// Null when R3 did not price from a stored contract version.
   contractVersionId String? @map("contract_version_id") @db.Uuid
+  /// R3 only: "contract" or "printed" (the free time printed on the invoice). Null on other rules and older rows.
+  freeTimeBasis     String? @map("free_time_basis")
   /// Null on a finding stored before time limits. Never treat null as open.
   timeLimit        String?  @map("time_limit")
   /// Estimated file-by for an open terminal finding. Not attorney-confirmed.

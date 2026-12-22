@@ -48,6 +48,28 @@ describe("rules run", () => {
     }
   });
 
+  it("stores SYN-1004's free-time finding with a printed basis and no contract version when no contract is on file", async () => {
+    const overbill = storedInvoice("free_time_overbill", "00000000-0000-4000-8000-000000000004");
+    const saved = recording(harbor(), [overbill]);
+    await runCustomerChecks(saved.sql, customerId);
+    const success = saved.read();
+    const r3 = success.findings.filter((row) => row.rule === "R3");
+    expect(r3.map((row) => [row.convention, row.amount, row.freeTimeBasis, row.contractVersionId]).sort()).toEqual([
+      ["day0", "500.00", "printed", null],
+      ["day1", "500.00", "printed", null],
+    ]);
+    expect(r3.every((row) => row.explain.startsWith("Based on the free time printed on the invoice"))).toBe(true);
+    // Every other rule's finding stores no basis.
+    expect(success.findings.filter((row) => row.rule !== "R3").every((row) => row.freeTimeBasis === null)).toBe(true);
+    if (success.summary.failed) throw new Error("the run succeeds");
+    expect(success.summary.outcomes.day1.find((row) => row.rule === "R3")).toEqual({
+      invoice_id: overbill.id,
+      rule: "R3",
+      outcome: "finding",
+      basis: "printed",
+    });
+  });
+
   it("saves both conventions on one rules run and leaves a failed run when an input was not stored", async () => {
     const config = harbor();
     const clean = storedInvoice("clean", "00000000-0000-4000-8000-000000000001");
@@ -84,10 +106,18 @@ describe("rules run", () => {
       expect(outcomes.map((row) => `${row.invoice_id} ${row.rule}`)).toEqual(
         [clean.id, missing.id].flatMap((id) => ["R1", "R2", "R3", "R4", "R5"].map((rule) => `${id} ${rule}`)),
       );
-      // This test catalog holds no contract for the biller, so R3 needs the contract on both invoices.
+      // This test catalog holds no contract for the biller, so R3 uses the free time printed on each invoice.
+      // SYN-1001 charges nothing inside it. SYN-1002's printed free-time end is confirmed absent, so R3 keeps
+      // the contract reason and says why the printed free time could not be used either.
       expect(outcomes.filter((row) => row.rule === "R3")).toEqual([
-        { invoice_id: clean.id, rule: "R3", outcome: "needs_info", missing: "no contract for this biller" },
-        { invoice_id: missing.id, rule: "R3", outcome: "needs_info", missing: "no contract for this biller" },
+        { invoice_id: clean.id, rule: "R3", outcome: "none", basis: "printed" },
+        {
+          invoice_id: missing.id,
+          rule: "R3",
+          outcome: "needs_info",
+          missing: "no contract for this biller",
+          printed: "the invoice does not print its free time",
+        },
       ]);
       expect(outcomes.find((row) => row.invoice_id === missing.id && row.rule === "R1")?.outcome).toBe("finding");
     }
@@ -466,6 +496,8 @@ type RecordedFinding = {
   expected: string;
   actual: string;
   timeLimit?: string;
+  contractVersionId?: unknown;
+  freeTimeBasis?: unknown;
 };
 
 function recording(
@@ -495,6 +527,8 @@ function recording(
           actual: String(values?.[9]),
           explain: String(values?.[13]),
           timeLimit: String(values?.[18]),
+          contractVersionId: values?.[17],
+          freeTimeBasis: values?.[23],
         });
         return { rows: [] as T[] };
       }
