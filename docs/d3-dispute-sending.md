@@ -392,6 +392,14 @@ it adds two strings used only by packages: the footer `Tidemark ref: {{reference
 sent, so that means one regeneration after deploy (`pnpm disputes reconcile`). v1 drafts stay in history as
 stale (`inputs_changed`, because the basis hash changes as well as the template) and are never packaged.
 
+**Signature (`dispute-email-v3`, added 2026-12-21).** The draft text is the v2 text. A package's body adds a
+signature after the draft's "Thank you," and before the footer: signer, firm and reply-to from the newest firm
+profile, then `On behalf of` the verified legal name. The values are frozen in the package's choices and are part of
+its material (`dispute-material-v2`), so a later firm profile change never touches a prepared email. Packages made
+before keep `dispute-material-v1` and their hashes. `prepare_dispute_package` refuses a placeholder address in the
+firm profile, a reply-to that is not `DISPUTE_FROM`, and an invoice billed to a name that is not the legal name or
+an alias (the gate's rule, 3.6, which stays). The Dispute email page shows these before Prepare.
+
 ### 3.3 The package, its material and lapses (D3a-2)
 
 **`DisputePackage`** (immutable, written only by `prepare_dispute_package`, run by staff from the Dispute email
@@ -449,6 +457,7 @@ changes-requested. It is called by:
 | Authorization recorded, superseded or revoked | `record_customer_authorization`, `revoke_customer_authorization` | `authorization_changed` |
 | Legal name changed | `record_customer_legal_name` | `legal_name_changed` |
 | Approver removed (their approval) | `remove_dispute_approver` | `approver_removed` |
+| A draft of the customer stored with a newer template | trigger on `DisputeDraftEvent` | `template_changed` |
 
 `store_dispute_draft_version` compares the new version's material with each open package of the
 communication; equal material writes no lapse, so the approval carries across unrelated runs.
@@ -1066,7 +1075,7 @@ Carrier (per customer and carrier):
 
 First dispute:
 
-- [ ] Every finding approved and current; draft current on `dispute-email-v2`
+- [ ] Every finding approved and current; draft current on `dispute-email-v3`
 - [ ] Deadline decision recorded, cutoff not near
 - [ ] Package prepared; approver previewed the attachments and approved
 - [ ] Dry run on a staging copy to the SES mailbox simulator, including one forced `outcome_unknown` settled by

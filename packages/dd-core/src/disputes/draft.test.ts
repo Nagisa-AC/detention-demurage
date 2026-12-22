@@ -568,7 +568,7 @@ describe("dispute email wording", () => {
 
   it("names the verified legal name, and records that none is on file when the display name stands in", () => {
     const named = ok({ ...exampleAInput(), legalName: { id: "ln-1", name: " Harbor Home Goods,\nLLC " } });
-    expect(named.template_version).toBe("dispute-email-v2");
+    expect(named.template_version).toBe("dispute-email-v3");
     expect(named.body.split("\n")[2]).toBe(
       "Tidemark writes on behalf of Harbor Home Goods, LLC, the billed party for this invoice, who has authorized us to handle this review. The authorization is attached.",
     );
@@ -583,11 +583,15 @@ describe("dispute email wording", () => {
     expect(buildDisputeDraft({ ...exampleAInput(), customerName: null, legalName: { id: "ln-3", name: "Harbor Home Goods LLC" } })).toMatchObject({ ok: true });
   });
 
-  it("fills the package strings: the reference footer and the resent subject", () => {
+  it("fills the package strings: the signature, the reference footer and the resent subject", () => {
     expect(fillTemplate("footer_reference", { reference: "TM-0123ABCD" })).toBe("Tidemark ref: TM-0123ABCD");
     expect(fillTemplate("subject_resent", { subject: "Invoice 1: request for review" })).toBe("Resent: Invoice 1: request for review");
-    // Never in a draft: only a package adds them.
+    expect(fillTemplate("signature", { signer_name: "Ada Park", firm_name: "Tidemark", address: "audits@tidemarkaudit.com", customer: "Harbor Home Goods, LLC" })).toBe(
+      "Ada Park\nTidemark\naudits@tidemarkaudit.com\nOn behalf of Harbor Home Goods, LLC",
+    );
+    // Never in a draft: only a package adds them. The draft ends where the signature begins.
     const payload = ok(exampleAInput());
+    expect(payload.body.endsWith("\n\nThank you,")).toBe(true);
     expect(payload.body).not.toContain("Tidemark ref:");
     expect(payload.subject).not.toMatch(/^Resent: /);
   });
@@ -611,6 +615,7 @@ describe("dispute email wording", () => {
     const pinned: Record<string, string> = {
       "dispute-email-v1": "1ba3bb50403bafc41b3cc937aef7c91b07269f62cb49c7b194882ded07d5c113",
       "dispute-email-v2": "f6b8655d2edc68944baa6e0fd241fc4f4262ab7c9c60c5f4517cc28c970f81c7",
+      "dispute-email-v3": "7561471c7eb73b3285c1dabd76a029a9589b4324d60f5dc584a9f45962b1929b",
     };
     expect(DISPUTE_TEMPLATE_VERSION).toBe(DISPUTE_TEMPLATE_VERSIONS[DISPUTE_TEMPLATE_VERSIONS.length - 1]);
     expect(new Set(DISPUTE_TEMPLATE_VERSIONS).size).toBe(DISPUTE_TEMPLATE_VERSIONS.length);
