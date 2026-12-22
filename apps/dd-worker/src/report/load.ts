@@ -110,7 +110,14 @@ type Summary = {
   outcomes: { day0: OutcomeRow[]; day1: OutcomeRow[] };
 };
 
-type OutcomeRow = { invoice_id: string; rule: string; outcome: ReportOutcome["outcome"]; missing?: string };
+type OutcomeRow = {
+  invoice_id: string;
+  rule: string;
+  outcome: ReportOutcome["outcome"];
+  missing?: string;
+  basis?: "contract" | "printed";
+  printed?: string;
+};
 
 const OUTCOMES = ["finding", "none", "not_evaluable", "not_applicable", "needs_info"] as const;
 
@@ -390,9 +397,10 @@ async function loadFindings(sql: Sql, runId: string, invoices: readonly LoadedIn
     convention: string | null;
     evidence: unknown;
     contract_version_id: string | null;
+    free_time_basis: string | null;
     time_limit: string | null;
   }>(
-    `SELECT invoice_id, rule, rule_set, citations, line_ids, expected, actual, disputable_amount::text AS amount, explain, convention, evidence, contract_version_id, time_limit
+    `SELECT invoice_id, rule, rule_set, citations, line_ids, expected, actual, disputable_amount::text AS amount, explain, convention, evidence, contract_version_id, free_time_basis, time_limit
      FROM "Finding"
      WHERE processing_run_id = $1::uuid
      ORDER BY invoice_id, rule, id`,
@@ -413,6 +421,7 @@ async function loadFindings(sql: Sql, runId: string, invoices: readonly LoadedIn
       evidence: evidenceList(row.evidence),
       convention: row.convention,
       contractVersionId: row.contract_version_id,
+      freeTimeBasis: row.free_time_basis === "contract" || row.free_time_basis === "printed" ? row.free_time_basis : null,
       timeLimit: row.time_limit,
     };
     const label = ruleSetOf(row.rule_set);
@@ -483,7 +492,14 @@ function outcomesOf(summary: Summary, convention: "day0" | "day1", invoices: Rea
   return summary.outcomes[convention].flatMap((row) => {
     const invoice = invoices.get(row.invoice_id);
     if (invoice === undefined) return [];
-    return [{ invoiceNumber: invoice.number, rule: row.rule, outcome: row.outcome, ...(row.missing === undefined ? {} : { missing: row.missing }) }];
+    return [{
+      invoiceNumber: invoice.number,
+      rule: row.rule,
+      outcome: row.outcome,
+      ...(row.missing === undefined ? {} : { missing: row.missing }),
+      ...(row.basis === undefined ? {} : { basis: row.basis }),
+      ...(row.printed === undefined ? {} : { printed: row.printed }),
+    }];
   });
 }
 
@@ -577,7 +593,16 @@ function parseOutcomes(value: unknown): OutcomeRow[] | null {
     const outcome = OUTCOMES.find((known) => known === item.outcome);
     if (outcome === undefined) return null;
     if (item.missing !== undefined && typeof item.missing !== "string") return null;
-    rows.push({ invoice_id: item.invoice_id, rule: item.rule, outcome, ...(typeof item.missing === "string" ? { missing: item.missing } : {}) });
+    if (item.printed !== undefined && typeof item.printed !== "string") return null;
+    if (item.basis !== undefined && item.basis !== "contract" && item.basis !== "printed") return null;
+    rows.push({
+      invoice_id: item.invoice_id,
+      rule: item.rule,
+      outcome,
+      ...(typeof item.missing === "string" ? { missing: item.missing } : {}),
+      ...(item.basis === "contract" || item.basis === "printed" ? { basis: item.basis } : {}),
+      ...(typeof item.printed === "string" ? { printed: item.printed } : {}),
+    });
   }
   return rows;
 }

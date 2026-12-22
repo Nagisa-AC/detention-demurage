@@ -18,9 +18,10 @@ const TEXTS: Record<ElementKey, string> = {
   billed_party_basis: "Harbor Home Goods is the consignee named on the bill of lading.",
   invoice_date: "2026-03-10",
   invoice_due_date: "2026-04-09",
-  free_time_days: "5 days",
+  // The one charged day (Mar 4) falls after printed free time, so R3's printed-free-time check finds nothing.
+  free_time_days: "3 days",
   free_time_start: "2026-03-01",
-  free_time_end: "2026-03-05",
+  free_time_end: "2026-03-03",
   container_availability_date: "2026-03-01",
   earliest_return_date: "2026-03-02",
   charged_dates: "2026-03-04 through 2026-03-04",

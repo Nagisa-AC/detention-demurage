@@ -35,6 +35,10 @@ export type RulesOutcome = {
   rule: RunReport["invoices"][number]["outcomes"][number]["rule"];
   outcome: RunReport["invoices"][number]["outcomes"][number]["outcome"];
   missing?: string;
+  /** R3: "contract" or "printed" when the check ran. */
+  basis?: "contract" | "printed";
+  /** R3: why printed free time could not be used, or a printed mismatch flagged for review. */
+  printed?: string;
 };
 
 export type RulesSummary = {
@@ -84,7 +88,14 @@ const OUT_OF_DATE = "These checks are out of date. Run them again.";
 
 type Prepared = {
   summary: RulesSummary;
-  findings: { invoiceId: string; finding: ReportFinding; convention: "day0" | "day1"; contractVersionId: string | null }[];
+  findings: {
+    invoiceId: string;
+    finding: ReportFinding;
+    convention: "day0" | "day1";
+    contractVersionId: string | null;
+    /** R3 only. Null on every other rule. */
+    freeTimeBasis: "contract" | "printed" | null;
+  }[];
 };
 
 const NO_PARTY = "Choose a billing party before the checks can run.";
@@ -275,6 +286,8 @@ function outcomesOf(report: RunReport, byNumber: ReadonlyMap<string, string>): R
       rule: item.rule,
       outcome: item.outcome,
       ...(item.missing === undefined ? {} : { missing: item.missing }),
+      ...(item.basis === undefined ? {} : { basis: item.basis }),
+      ...(item.printed === undefined ? {} : { printed: item.printed }),
     }));
   });
   rows.sort((left, right) => left.invoice_id.localeCompare(right.invoice_id) || left.rule.localeCompare(right.rule));
@@ -306,13 +319,29 @@ function rowsOf(
   return report.findings.map((finding) => {
     const invoiceId = byNumber.get(finding.invoice_id);
     if (invoiceId === undefined) throw new RulesInputError(`No invoice for ${finding.invoice_id}.`);
+    const contractVersionId = versionUsed(finding, byRun.get(finding.invoice_id), parties[finding.invoice_id] ?? "", catalog);
     return {
       invoiceId,
       finding,
       convention: report.convention,
-      contractVersionId: versionUsed(finding, byRun.get(finding.invoice_id), parties[finding.invoice_id] ?? "", catalog),
+      contractVersionId,
+      freeTimeBasis: freeTimeBasisOf(report, finding, contractVersionId),
     };
   });
+}
+
+/**
+ * The basis R3 recorded for this invoice. A contract basis needs the stored version it priced from, and a
+ * printed basis has none: anything else is refused here rather than stored with a wrong basis.
+ */
+function freeTimeBasisOf(report: RunReport, finding: ReportFinding, contractVersionId: string | null): "contract" | "printed" | null {
+  if (finding.rule !== "R3") return null;
+  const basis = report.invoices
+    .find((invoice) => invoice.invoice_id === finding.invoice_id)
+    ?.outcomes.find((outcome) => outcome.rule === "R3")?.basis;
+  if (basis === "printed" && contractVersionId === null) return "printed";
+  if (basis === "contract" && contractVersionId !== null) return "contract";
+  throw new RulesInputError(`The free-time basis for ${finding.invoice_id} does not match its contract version.`);
 }
 
 function versionUsed(
@@ -409,12 +438,12 @@ async function insertFinding(
        customer_id, invoice_id, processing_run_id, rule, rule_version, ground,
        citations, line_ids, expected, actual, disputable_amount, currency,
        evidence, explain, convention, rule_set, finding_status_id, contract_version_id,
-       time_limit, file_by, defense_only, unknown_reason, party_kind
+       time_limit, file_by, defense_only, unknown_reason, party_kind, free_time_basis
      ) VALUES (
        $1::uuid, $2::uuid, $3::uuid, $4, $5, $6,
        $7::jsonb, $8::jsonb, $9, $10, $11::numeric, $12,
        $13::jsonb, $14, $15, $16, $17::uuid, $18::uuid,
-       $19, $20::date, $21, $22, $23
+       $19, $20::date, $21, $22, $23, $24
      )`,
     [
       customerId,
@@ -440,6 +469,7 @@ async function insertFinding(
       finding.defense_only,
       finding.unknown_reason,
       finding.party_kind,
+      row.freeTimeBasis,
     ],
   );
 }

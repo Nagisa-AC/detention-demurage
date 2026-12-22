@@ -20,6 +20,8 @@ import {
   findingResult,
   findingsNote,
   findingsTotalLabel,
+  balanceLabels,
+  unresolvedCharge,
   largestManual,
   largestNote,
   largestParagraph,
@@ -40,6 +42,7 @@ import {
   emptyFindingsText,
   notCheckedReason,
   notCheckedText,
+  printedBasisNote,
   otherwiseMany,
   otherwiseOne,
   otherwisePart,
@@ -106,6 +109,10 @@ export type ReportOutcome = {
   rule: string;
   outcome: "finding" | "none" | "not_evaluable" | "not_applicable" | "needs_info";
   missing?: string;
+  /** R3: where the free time came from when the check ran. */
+  basis?: "contract" | "printed";
+  /** R3: why the printed free time could not be used either. */
+  printed?: string;
 };
 
 export type SourceInvoice = {
@@ -160,6 +167,8 @@ export type ReportBuild = {
     amber: boolean;
   }[];
   total: { label: string; billed: string; correct: string; dispute: string } | null;
+  /** "Billed → remaining" when any card keeps an unresolved charge (see unresolvedCharge), else "Billed → correct". */
+  balanceHeader: string;
   /** Shown under the findings table when it has no rows. */
   emptyFindings: string;
   amberNote: string | null;
@@ -174,6 +183,8 @@ export type ReportBuild = {
     exhibitRef: string;
     billed: string;
     correct: string;
+    /** "Correct", or "Remaining after identified overcharges" when a charge is unresolved (see unresolvedCharge). */
+    correctLabel: string;
     dispute: string;
     calc: CardCopy["calc"];
   }[];
@@ -296,6 +307,7 @@ export function buildReport(input: {
       exhibitRef: amber ? `Exhibit ${letter} · day count on the scope page` : `Exhibit ${letter}`,
       billed: formatAmount(source.billed),
       correct,
+      correctLabel: balanceLabels(unresolvedCharge(findings)).card,
       dispute: formatAmount(amount.disputable),
       calc,
     });
@@ -319,6 +331,8 @@ export function buildReport(input: {
     };
   });
 
+  // Any card with an unresolved charge makes the balances "remaining", never "correct", across the report.
+  const remaining = cards.some((card) => card.correctLabel !== balanceLabels(false).card);
   const checks = checksOf(chosen.outcomes);
   const carrier = carrierPhrase(input.invoices.map((invoice) => invoice.carrier));
   const span = dateSpan(input.invoices.map((invoice) => invoice.invoiceDate ?? "").filter((date) => date !== ""));
@@ -461,7 +475,8 @@ export function buildReport(input: {
       },
     ],
     rows,
-    total: totalRow(rows),
+    total: totalRow(rows, remaining),
+    balanceHeader: balanceLabels(remaining).header,
     emptyFindings: emptyFindingsText(checks.unconfirmed.size > 0),
     amberNote: rows.some((row) => row.amber) ? amberNote() : null,
     steps: !quantified ? [] : sample ? sampleNextSteps(carrier, input.feeLabel) : nextSteps(carrier, input.feeLabel),
@@ -478,7 +493,7 @@ export function buildReport(input: {
       otherwise,
     }),
     methodTitle: "Method",
-    method: methodParagraph(checks.ran, checks.every, checks.skipped.size > 0),
+    method: methodParagraph(checks.ran, checks.every, checks.skipped.size > 0, checks.printed.size > 0),
     limitsTitle: "Limitations",
     limits: sample ? sampleLimitationsParagraph() : limitationsParagraph(),
     notAudited,
@@ -560,13 +575,13 @@ export function csvFrom(input: {
   return `${lines.join("\n")}\n`;
 }
 
-function totalRow(rows: ReportBuild["rows"]): ReportBuild["total"] {
+function totalRow(rows: ReportBuild["rows"], remaining: boolean): ReportBuild["total"] {
   if (rows.length === 0) return null;
   const billed = sumAmounts(rows.map((row) => rawAmount(row.billed)));
   const correct = sumAmounts(rows.map((row) => rawAmount(row.correct)));
   const dispute = sumAmounts(rows.map((row) => rawAmount(row.dispute)));
   if (billed === null || correct === null || dispute === null) return null;
-  return { label: findingsTotalLabel(billed, correct), billed, correct, dispute };
+  return { label: findingsTotalLabel(billed, correct, remaining), billed, correct, dispute };
 }
 
 function scopeOf(
@@ -574,7 +589,11 @@ function scopeOf(
   chosen: ReadonlyMap<string, ReportInvoiceAmount>,
   cards: readonly { number: string; invoice: string }[],
   sample: boolean,
-  checks: { skipped: ReadonlyMap<string, readonly { rule: CheckRule; reason: string }[]>; unconfirmed: ReadonlySet<string> },
+  checks: {
+    skipped: ReadonlyMap<string, readonly { rule: CheckRule; reason: string }[]>;
+    unconfirmed: ReadonlySet<string>;
+    printed: ReadonlySet<string>;
+  },
 ): ReportBuild["scope"] {
   const cardOf = new Map(cards.map((card) => [card.invoice, card.number]));
   return [...invoices]
@@ -589,7 +608,15 @@ function scopeOf(
         ...(notChecked.length === 0 ? [] : [notCheckedText(notChecked)]),
       ];
       const note = notes.length === 0 ? null : notes.join(" · ");
-      const row = (result: string, tag: boolean) => ({ invoice: invoice.number, date: invoice.invoiceDate ?? "", billed: formatAmount(invoice.billed), result, tag });
+      // Which free time the check used, when it was the invoice's own. It is not a reason to drop "No findings".
+      const basis = checks.printed.has(invoice.number) ? ` · ${printedBasisNote()}` : "";
+      const row = (result: string, tag: boolean) => ({
+        invoice: invoice.number,
+        date: invoice.invoiceDate ?? "",
+        billed: formatAmount(invoice.billed),
+        result: `${result}${basis}`,
+        tag,
+      });
       if (amount?.doNotPursue) return row(doNotPursueTag(), true);
       if (amount?.supersededBy) return row(supersededTag(amount.supersededBy), true);
       if (card !== undefined) return row(note === null ? findingResult(card) : `${findingResult(card)} · ${note}`, false);
@@ -613,9 +640,11 @@ function checksOf(outcomes: readonly ReportOutcome[]): {
   every: boolean;
   skipped: Map<string, { rule: CheckRule; reason: string }[]>;
   unconfirmed: Set<string>;
+  printed: Set<string>;
 } {
   const skipped = new Map<string, { rule: CheckRule; reason: string }[]>();
   const unconfirmed = new Set<string>();
+  const printed = new Set<string>();
   const ranOn = new Map<CheckRule, Set<string>>(CHECKS.map((rule) => [rule, new Set<string>()]));
   const numbers = new Set<string>();
   for (const item of outcomes) {
@@ -625,17 +654,18 @@ function checksOf(outcomes: readonly ReportOutcome[]): {
     const notRun = item.outcome === "not_evaluable" || (item.outcome === "needs_info" && (rule === "R2" || rule === "R3"));
     if (notRun) {
       const list = skipped.get(item.invoiceNumber) ?? [];
-      if (!list.some((entry) => entry.rule === rule)) list.push({ rule, reason: notCheckedReason(rule, item.outcome, item.missing) });
+      if (!list.some((entry) => entry.rule === rule)) list.push({ rule, reason: notCheckedReason(rule, item.outcome, item.missing, item.printed) });
       skipped.set(item.invoiceNumber, list);
       continue;
     }
     if (item.outcome === "not_applicable") continue;
     if (item.outcome === "needs_info") unconfirmed.add(item.invoiceNumber);
+    if (rule === "R3" && item.basis === "printed") printed.add(item.invoiceNumber);
     ranOn.get(rule)?.add(item.invoiceNumber);
   }
   const ran = CHECKS.filter((rule) => (ranOn.get(rule)?.size ?? 0) > 0);
   const every = ran.every((rule) => [...numbers].every((number) => ranOn.get(rule)?.has(number) === true));
-  return { ran, every, skipped, unconfirmed };
+  return { ran, every, skipped, unconfirmed, printed };
 }
 
 function largestTextFor(rule: string | null, amount: string, findings: readonly ReportFindingSource[], invoice: string): string | null {
@@ -754,6 +784,8 @@ function termsUnrecorded(
   findings: readonly ReportFindingSource[],
 ): boolean {
   if (input.ratesRecorded !== false) return false;
+  // A printed-basis finding names its own terms in its explanation. No stored terms are expected.
+  if (findings.some((finding) => finding.rule === "R3" && finding.freeTimeBasis === "printed")) return false;
   const versionId = findings.find((finding) => finding.rule === "R3")?.contractVersionId;
   return !(typeof versionId === "string" && versionId !== "");
 }
@@ -766,6 +798,8 @@ function bandsFor(
   partyId: string | null | undefined,
   findings: readonly ReportFindingSource[],
 ): readonly RateBand[] {
+  // Contract or settings rates never describe a finding priced from the invoice's own printed free time.
+  if (findings.some((finding) => finding.rule === "R3" && finding.freeTimeBasis === "printed")) return [];
   const versionId = findings.find((finding) => finding.rule === "R3")?.contractVersionId;
   if (typeof versionId === "string" && versionId !== "") {
     return input.versionRates?.find((rate) => rate.versionId === versionId)?.bands ?? [];

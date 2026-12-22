@@ -183,7 +183,7 @@ function Front({ model }: { model: ReportBuild }) {
         <View style={styles.row}>
           <View style={styles.cellInv}><Text style={styles.th}>Invoice</Text></View>
           <View style={{ flex: 1 }}><Text style={styles.th}>Finding</Text></View>
-          <View style={styles.cellMoney}><Text style={[styles.th, { textAlign: "right" }]}>Billed → correct</Text></View>
+          <View style={styles.cellMoney}><Text style={[styles.th, { textAlign: "right" }]}>{model.balanceHeader}</Text></View>
           <View style={styles.cellDispute}><Text style={[styles.th, { textAlign: "right" }]}>{model.amountLabel}</Text></View>
         </View>
         {model.rows.map((row) => (
@@ -243,7 +243,7 @@ function Front({ model }: { model: ReportBuild }) {
                     <Text style={styles.moneyStrike}>{card.billed}</Text>
                   </View>
                   <View style={[styles.moneyCell, styles.moneyBorder]}>
-                    <Text style={styles.label}>Correct</Text>
+                    <Text style={styles.label}>{card.correctLabel}</Text>
                     <Text style={styles.moneyValue}>{card.correct}</Text>
                   </View>
                   <View style={[styles.moneyCell, styles.moneyBorder]}>
