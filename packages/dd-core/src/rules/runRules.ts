@@ -14,9 +14,10 @@ import {
   minDecimal,
   nonnegativePrinted,
   nonnegativeSum,
+  type HoldReason,
 } from "./counted.js";
 import { arithmetic, type ArithmeticInvoice, type ArithmeticResult } from "./arithmetic.js";
-import { duplicates, type DuplicateInvoice, type DuplicateNeedsInfo, type ReissueLink } from "./duplicates.js";
+import { duplicates, type DuplicateInvoice, type DuplicateResult, type ReissueLink } from "./duplicates.js";
 import { OSRA_2022_ELEMENTS, part541Elements, type ListedElement } from "./elementLists.js";
 import { freeTime, type FreeInvoice, type FreeResult } from "./freeTime.js";
 import { lateIssuance, type LateInvoice, type LateResult } from "./lateIssuance.js";
@@ -25,6 +26,7 @@ import {
   CAP_UNAVAILABLE,
   FRAGMENTS_UNRESOLVED,
   NO_PRINTED_TOTAL,
+  R5_SAME_DATE,
   SET_BILLER_KIND,
   TOTAL_NEGATIVE,
   TOTAL_UNREADABLE,
@@ -110,6 +112,15 @@ export type ReportElement = {
   text: string | null;
 };
 
+export type InvoiceHold = {
+  reasons: HoldReason[];
+  /**
+   * The most the findings could come to if nothing held the invoice. Never shown and never requested: it only
+   * bounds a draft once the reason is gone, for example when staff corrected the total that was too short.
+   */
+  ceiling: string;
+};
+
 export type ReportInvoice = {
   invoice_id: string;
   /** Null when the invoice date is unresolved and the charge dates do not place the invoice. */
@@ -118,8 +129,10 @@ export type ReportInvoice = {
   run_id?: string;
   elements: Record<ElementKey, ReportElement>;
   outcomes: RuleOutcome[];
-  /** `counted()` for this invoice, two decimals. Kept even when the total leaves it out. */
+  /** `counted()` for this invoice, two decimals. Kept even when the total leaves it out. 0.00 while held. */
   disputable: string;
+  /** Why no amount is counted, or null when nothing holds the invoice. Always set, so a missing one is refused. */
+  hold: InvoiceHold | null;
   /** `counted()` of the defense-only findings. Kept even when the defense total leaves it out. */
   defense: string;
   currency: string;
@@ -225,8 +238,13 @@ export function runRules(
   }
   const countedRows = invoices.map((invoice) => {
     const own = findings.filter((finding) => finding.invoice_id === invoice.invoice_number);
-    const amount = counted(invoice, own.filter((finding) => countsInDisputable(stamps.get(finding))));
-    const defenseAmount = counted(invoice, own.filter((finding) => stamps.get(finding)?.defense_only === true));
+    const unclear = duplicateResult.holds.filter((item) => item.invoice_id === invoice.invoice_number).map((item) => item.reason);
+    const open = own.filter((finding) => countsInDisputable(stamps.get(finding)));
+    const result = counted(invoice, open);
+    const reasons = [...unclear, ...(result.hold === null ? [] : [result.hold])];
+    const amount = reasons.length === 0 ? result.amount : zero;
+    const defense = counted(invoice, own.filter((finding) => stamps.get(finding)?.defense_only === true));
+    const defenseAmount = unclear.length === 0 ? defense.amount : zero;
     const doNotPursue = isRefused(invoice.invoice_number, parties, refused);
     const supersededByInvoice = superseded.get(invoice.invoice_number) ?? "";
     if (!doNotPursue && supersededByInvoice === "") {
@@ -237,6 +255,7 @@ export function runRules(
     }
     return {
       disputable: amount.toFixed(2),
+      hold: reasons.length === 0 ? null : { reasons, ceiling: ceilingOf(invoice, open, result.amount).toFixed(2) },
       defense: defenseAmount.toFixed(2),
       currency: invoice.currency,
       do_not_pursue: doNotPursue,
@@ -252,7 +271,7 @@ export function runRules(
     if (row === undefined || countedRow === undefined) throw new Error("Every invoice is judged.");
     const holds = capHolds.filter((note) => note.invoice_id === invoice.invoice_number);
     const outcomes = withCapHolds(
-      [...row.outcomes, r5Outcome(invoice, r5Findings, r5Blocked, selections.get(invoice.invoice_number), duplicateResult.needs_info)],
+      [...row.outcomes, r5Outcome(invoice, r5Findings, r5Blocked, selections.get(invoice.invoice_number), duplicateResult)],
       holds,
     );
     for (const outcome of outcomes) {
@@ -314,6 +333,12 @@ export function present(report: RunReport): RunReport {
       (left, right) => cmp(left.invoice_id, right.invoice_id) || cmp(left.run_id ?? "", right.run_id ?? ""),
     ),
   };
+}
+
+/** What R1 and R2 alone, or the count before an unclear overlap, would come to. */
+function ceilingOf(invoice: RunInvoice, findings: readonly Finding[], amount: Decimal): Decimal {
+  const whole = counted(invoice, findings.filter((finding) => finding.rule === "R1" || finding.rule === "R2")).amount;
+  return whole.greaterThan(amount) ? whole : amount;
 }
 
 type Judged = {
@@ -620,7 +645,7 @@ function r5Outcome(
   findings: readonly Finding[],
   blockedIds: ReadonlySet<string>,
   selection: Selection | undefined,
-  needsInfo: readonly DuplicateNeedsInfo[],
+  result: DuplicateResult,
 ): RuleOutcome {
   const invoiceId = invoice.invoice_number;
   if (selection?.held === true) {
@@ -628,21 +653,22 @@ function r5Outcome(
   }
   const hasFinding = findings.some((finding) => finding.invoice_id === invoiceId);
   const blockedId = blockedIds.has(invoiceId);
-  const fragment = invoice.unresolved.length > 0 ? FRAGMENTS_UNRESOLVED : undefined;
+  const sameDate = result.holds.some((hold) => hold.invoice_id === invoiceId && hold.reason.code === "overlap_same_date");
+  const why = invoice.unresolved.length > 0 ? FRAGMENTS_UNRESOLVED : sameDate ? R5_SAME_DATE : undefined;
   if (hasFinding && blockedId) {
-    return { rule: "R5", outcome: "finding", not_evaluable: true, ...(fragment === undefined ? {} : { missing: fragment }) };
+    return { rule: "R5", outcome: "finding", not_evaluable: true, ...(why === undefined ? {} : { missing: why }) };
   }
   if (hasFinding) return { rule: "R5", outcome: "finding" };
-  const needs = needsInfo.find((note) => note.invoice_id === invoiceId);
+  const needs = result.needs_info.find((note) => note.invoice_id === invoiceId);
   if (needs !== undefined && !blockedId) return { rule: "R5", outcome: "needs_info", missing: needs.missing };
   if (blockedId) {
-    return { rule: "R5", outcome: "not_evaluable", ...(fragment === undefined ? {} : { missing: fragment }) };
+    return { rule: "R5", outcome: "not_evaluable", ...(why === undefined ? {} : { missing: why }) };
   }
   return { rule: "R5", outcome: "none" };
 }
 
-export { classifyPrintedTotal, counted } from "./counted.js";
-export type { CountedFinding, CountedInvoice } from "./counted.js";
+export { classifyPrintedTotal, counted, countedParts, countedV1, holdText } from "./counted.js";
+export type { Counted, CountedFinding, CountedInvoice, CountedParts, HoldReason } from "./counted.js";
 
 /** Keep findings that fit their ceilings. A finding that cannot be capped is a visible hold, including a manual one. */
 export function capFindings(
@@ -778,6 +804,7 @@ function toReportFinding(
     explain: finding.explain,
   };
   if (finding.convention !== undefined) report.convention = finding.convention;
+  if (finding.day_amounts !== undefined) report.day_amounts = finding.day_amounts;
   return report;
 }
 
@@ -799,7 +826,7 @@ function countsInDisputable(stamp: (TimeLimitStamp & { defense_only: boolean }) 
 function toReportInvoice(
   invoice: RunInvoice,
   outcomes: RuleOutcome[],
-  countedAmount: { disputable: string; defense: string; currency: string; do_not_pursue: boolean; superseded_by: string },
+  countedAmount: { disputable: string; hold: InvoiceHold | null; defense: string; currency: string; do_not_pursue: boolean; superseded_by: string },
   ruleSet: RuleSetId | null,
 ): ReportInvoice {
   const shared = {
@@ -807,6 +834,7 @@ function toReportInvoice(
     elements: reportElements(invoice),
     outcomes,
     disputable: countedAmount.disputable,
+    hold: countedAmount.hold,
     defense: countedAmount.defense,
     currency: countedAmount.currency,
     do_not_pursue: countedAmount.do_not_pursue,

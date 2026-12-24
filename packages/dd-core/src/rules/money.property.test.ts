@@ -63,8 +63,9 @@ const drawnArb: fc.Arbitrary<Drawn> = fc.record({
   laterExtras: fc.array(lineArb(), { minLength: 0, maxLength: 4 }),
   hostTotalCents: fc.integer({ min: 1, max: 80_000 }),
   laterTotalCents: fc.integer({ min: 1, max: 80_000 }),
-  skipTotalCents: fc.integer({ min: 1, max: 20_000 }),
-  oldTotalCents: fc.integer({ min: 1, max: 20_000 }),
+  // At or above their 80.00 line: below it both are held at 0.00 (money-v2), and assertExcluded needs an amount left out.
+  skipTotalCents: fc.integer({ min: 8_000, max: 20_000 }),
+  oldTotalCents: fc.integer({ min: 8_000, max: 20_000 }),
   eurTotalCents: fc.integer({ min: 1, max: 20_000 }),
   eurAmountCents: fc.integer({ min: 0, max: 20_000 }),
   fragmentOnZero: fc.boolean(),
@@ -92,6 +93,7 @@ describe("money properties", () => {
           assertNonnegative(report);
           assertCeilings(built, report);
           assertTotals(report);
+          assertHeld(report);
           assertExcluded(report);
           assertFindingOrder(built, report, sample.findingPerm);
           assertDefense(built, report);
@@ -158,6 +160,15 @@ function assertCeilings(built: Built, report: RunReport): void {
   }
 }
 
+/** A held invoice counts nothing and says why. */
+function assertHeld(report: RunReport): void {
+  for (const invoice of report.invoices) {
+    if (invoice.hold === null) continue;
+    expect(invoice.disputable).toBe("0.00");
+    expect(invoice.hold.reasons.length).toBeGreaterThan(0);
+  }
+}
+
 function assertTotals(report: RunReport): void {
   const currencies = new Set(report.invoices.map((invoice) => invoice.currency));
   for (const currency of currencies) {
@@ -194,7 +205,7 @@ function assertFindingOrder(built: Built, report: RunReport, findingPerm: readon
   for (const invoice of built.invoices) {
     const findings = report.findings.filter((finding) => finding.invoice_id === invoice.invoice_number);
     if (findings.length <= 1) continue;
-    expect(counted(invoice, reorder(findings, findingPerm)).equals(counted(invoice, findings))).toBe(true);
+    expect(counted(invoice, reorder(findings, findingPerm)).amount.toFixed(2)).toBe(counted(invoice, findings).amount.toFixed(2));
   }
 }
 
@@ -241,7 +252,7 @@ function assertOverlap(drawn: Drawn, convention: "day0" | "day1"): void {
   const printed = new Decimal(moneyDigits(exact.amount)).plus(moneyDigits(extra.amount));
   const total = printedTotal(late);
   const own = report.findings.filter((finding) => finding.invoice_id === "SYN-LATE");
-  const amount = counted(late, own);
+  const amount = counted(late, own).amount;
   expect(amount.lessThanOrEqualTo(printed)).toBe(true);
   expect(amount.lessThanOrEqualTo(total)).toBe(true);
   expect(new Decimal(row.disputable).lessThanOrEqualTo(printed)).toBe(true);
@@ -274,7 +285,7 @@ function assertDefense(built: Built, report: RunReport): void {
   expect(defense.lessThanOrEqualTo(printedTotal(invoice))).toBe(true);
   expect(row.disputable).toBe("0.00");
   const own = report.findings.filter((finding) => finding.invoice_id === "SYN-DEF" && finding.defense_only);
-  expect(counted(invoice, own).toFixed(2)).toBe(row.defense);
+  expect(counted(invoice, own).amount.toFixed(2)).toBe(row.defense);
 }
 
 function build(drawn: Drawn, defenseIds: readonly string[]): Built {

@@ -34,7 +34,7 @@ describe("duplicates", () => {
     const result = duplicates([earlier, later], links);
     expect(result).toEqual({
       outcome: "finding",
-      not_evaluable: [], needs_info: [],
+      not_evaluable: [], needs_info: [], holds: [],
       findings: [
         {
           rule: "R5",
@@ -55,6 +55,11 @@ describe("duplicates", () => {
           ],
           explain:
             "SYN-1006 charged SLLU0000069 demurrage from 2026-03-01 through 2026-03-10. Overlap on SYN-1007 is 3 days, 2026-03-08 through 2026-03-10, at 200.00 USD per day.",
+          day_amounts: [
+            { day: "2026-03-08", amount: "200.00", earlier_invoice_id: "SYN-1006" },
+            { day: "2026-03-09", amount: "200.00", earlier_invoice_id: "SYN-1006" },
+            { day: "2026-03-10", amount: "200.00", earlier_invoice_id: "SYN-1006" },
+          ],
         },
       ],
     });
@@ -110,9 +115,9 @@ describe("duplicates", () => {
     const later = preparedInvoice("duplicate_b");
     expect(duplicates([earlier, { ...later, billing_party: "Cobalt Line" }], [])).toEqual({
       outcome: "none",
-      not_evaluable: [], needs_info: [],
+      not_evaluable: [], needs_info: [], holds: [],
     });
-    expect(duplicates([earlier, { ...later, currency: "EUR" }], [])).toEqual({ outcome: "none", not_evaluable: [], needs_info: [] });
+    expect(duplicates([earlier, { ...later, currency: "EUR" }], [])).toEqual({ outcome: "none", not_evaluable: [], needs_info: [], holds: [] });
   });
 
   it("does not treat two lines on one invoice as a duplicate", () => {
@@ -123,7 +128,7 @@ describe("duplicates", () => {
       ...invoice,
       lines: [line, { ...line, id: "ln_2", charged_from: "2026-03-05", charged_to: "2026-03-12" }],
     };
-    expect(duplicates([doubled], [])).toEqual({ outcome: "none", not_evaluable: [], needs_info: [] });
+    expect(duplicates([doubled], [])).toEqual({ outcome: "none", not_evaluable: [], needs_info: [], holds: [] });
   });
 
   it("leaves a replaced invoice out of every comparison", () => {
@@ -134,8 +139,8 @@ describe("duplicates", () => {
     const link = { invoice_number: "B", reissue_of: "A" };
     const chain = [link, { invoice_number: "C", reissue_of: "B" }];
 
-    expect(duplicates([original, reissue, middle], chain)).toEqual({ outcome: "none", not_evaluable: [], needs_info: [] });
-    expect(duplicates([original, reissue, later], [link])).toEqual({ outcome: "none", not_evaluable: [], needs_info: [] });
+    expect(duplicates([original, reissue, middle], chain)).toEqual({ outcome: "none", not_evaluable: [], needs_info: [], holds: [] });
+    expect(duplicates([original, reissue, later], [link])).toEqual({ outcome: "none", not_evaluable: [], needs_info: [], holds: [] });
 
     const repeat = retitle(lineOn(preparedInvoice("duplicate_a"), "2026-02-01", "2026-02-05"), "D", "2026-03-01");
     const flagged = duplicates([original, reissue, repeat], [link]);
@@ -150,8 +155,8 @@ describe("duplicates", () => {
     const later = preparedInvoice("duplicate_b");
     const link = { invoice_number: "SYN-1007", reissue_of: "SYN-1006" };
     const reverse = { invoice_number: "SYN-1006", reissue_of: "SYN-1007" };
-    expect(duplicates([earlier, later], [link])).toEqual({ outcome: "none", not_evaluable: [], needs_info: [] });
-    expect(duplicates([earlier, later], [reverse])).toEqual({ outcome: "none", not_evaluable: [], needs_info: [] });
+    expect(duplicates([earlier, later], [link])).toEqual({ outcome: "none", not_evaluable: [], needs_info: [], holds: [] });
+    expect(duplicates([earlier, later], [reverse])).toEqual({ outcome: "none", not_evaluable: [], needs_info: [], holds: [] });
 
     const third = retitle(lineOn(preparedInvoice("duplicate_a"), "2026-03-11", "2026-03-13"), "SYN-1099", "2026-03-25");
     const result = duplicates([earlier, later, third], [link]);
@@ -172,17 +177,22 @@ describe("duplicates", () => {
       outcome: "not_evaluable",
       not_evaluable: ["SYN-1006", "SYN-1007"],
       needs_info: [],
+      // Each names the other, so staff know which invoice to look at.
+      holds: [
+        { invoice_id: "SYN-1006", reason: { code: "overlap_same_date", invoices: ["SYN-1007"] } },
+        { invoice_id: "SYN-1007", reason: { code: "overlap_same_date", invoices: ["SYN-1006"] } },
+      ],
     });
     expect(duplicates([earlier, confirmedAbsent("duplicate_b", "invoice_date")], [])).toEqual({
       outcome: "not_evaluable",
       not_evaluable: ["SYN-1007"],
-      needs_info: [],
+      needs_info: [], holds: [],
     });
   });
 
   it("is not evaluable when the later invoice has no applicable rule", () => {
     const result = duplicates([preparedInvoice("duplicate_a"), confirmedAbsent("duplicate_b", "applicable_rule")], []);
-    expect(result).toEqual({ outcome: "not_evaluable", not_evaluable: ["SYN-1007"], needs_info: [] });
+    expect(result).toEqual({ outcome: "not_evaluable", not_evaluable: ["SYN-1007"], needs_info: [], holds: [] });
     expect(JSON.stringify(result)).not.toContain(citation);
   });
 
@@ -197,7 +207,7 @@ describe("duplicates", () => {
       findings: [{ disputable_amount: "200.00", actual: "1 day, 2026-03-10, at 200.00 USD per day" }],
     });
     const adjacent = lineOn(preparedInvoice("duplicate_b"), "2026-03-11", "2026-03-15");
-    expect(duplicates([earlier, adjacent], [])).toEqual({ outcome: "none", not_evaluable: [], needs_info: [] });
+    expect(duplicates([earlier, adjacent], [])).toEqual({ outcome: "none", not_evaluable: [], needs_info: [], holds: [] });
   });
 
   it("ignores a different charge type or a different container", () => {
@@ -207,11 +217,11 @@ describe("duplicates", () => {
     if (line === undefined) throw new Error("duplicate_b has a line");
     expect(duplicates([earlier, { ...later, lines: [{ ...line, charge: "detention" }] }], [])).toEqual({
       outcome: "none",
-      not_evaluable: [], needs_info: [],
+      not_evaluable: [], needs_info: [], holds: [],
     });
     expect(duplicates([earlier, { ...later, lines: [{ ...line, container: "SLLU0000099" }] }], [])).toEqual({
       outcome: "none",
-      not_evaluable: [], needs_info: [],
+      not_evaluable: [], needs_info: [], holds: [],
     });
   });
 
@@ -221,16 +231,16 @@ describe("duplicates", () => {
         expect(duplicates([preparedInvoice(id)], [])).toEqual({
           outcome: "not_evaluable",
           not_evaluable: ["SYN-1008"],
-          needs_info: [],
+          needs_info: [], holds: [],
         });
         continue;
       }
-      expect(duplicates([preparedInvoice(id)], [])).toEqual({ outcome: "none", not_evaluable: [], needs_info: [] });
+      expect(duplicates([preparedInvoice(id)], [])).toEqual({ outcome: "none", not_evaluable: [], needs_info: [], holds: [] });
     }
     expect(duplicates([preparedInvoice("missing_elements")], [])).toEqual({
       outcome: "not_evaluable",
       not_evaluable: ["SYN-1002"],
-      needs_info: [],
+      needs_info: [], holds: [],
     });
   });
 
@@ -253,7 +263,7 @@ describe("duplicates", () => {
       bl_number: { state: "unreadable", text: "SECRET-UNREADABLE", page: 1 },
     };
     const hidden = duplicates([earlier, later], []);
-    expect(hidden).toEqual({ outcome: "not_evaluable", not_evaluable: ["SYN-1006"], needs_info: [] });
+    expect(hidden).toEqual({ outcome: "not_evaluable", not_evaluable: ["SYN-1006"], needs_info: [], holds: [] });
     expect(JSON.stringify(hidden)).not.toContain("SECRET-UNREADABLE");
 
     const line = earlier.lines[0];
@@ -262,12 +272,12 @@ describe("duplicates", () => {
     expect(duplicates([{ ...priced, lines: [{ ...line, rate: "200.00 EUR" }] }, later], [])).toEqual({
       outcome: "not_evaluable",
       not_evaluable: ["SYN-1006"],
-      needs_info: [],
+      needs_info: [], holds: [],
     });
     expect(duplicates([{ ...priced, unresolved: [{ page: 1 }] }, later], [])).toEqual({
       outcome: "not_evaluable",
       not_evaluable: ["SYN-1006"],
-      needs_info: [],
+      needs_info: [], holds: [],
     });
   });
 });
@@ -284,8 +294,8 @@ function linksFromTruth(ids: readonly string[]): ReissueLink[] {
     const later = preparedInvoice("duplicate_b");
     const waivedEarlier = { ...earlier, lines: earlier.lines.map((line) => ({ ...line, amount: "0.00" })) };
     const waivedLater = { ...later, lines: later.lines.map((line) => ({ ...line, amount: "0.00" })) };
-    expect(duplicates([waivedEarlier, later], [])).toEqual({ outcome: "none", not_evaluable: [], needs_info: [] });
-    expect(duplicates([earlier, waivedLater], [])).toEqual({ outcome: "none", not_evaluable: [], needs_info: [] });
+    expect(duplicates([waivedEarlier, later], [])).toEqual({ outcome: "none", not_evaluable: [], needs_info: [], holds: [] });
+    expect(duplicates([earlier, waivedLater], [])).toEqual({ outcome: "none", not_evaluable: [], needs_info: [], holds: [] });
   });
 
   it("needs information for a partial discount or a surcharge on either side, and keeps an exact pair", () => {

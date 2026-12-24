@@ -657,7 +657,7 @@ describe("portal database", () => {
     expect(kept).toEqual([{ report_number: "TMR-2026-010" }]);
   });
 
-  it("keeps a report run that names its rules run, and hides reports whose rules run is not a published money-v1 run of that customer", async () => {
+  it("keeps a report run that names its rules run, and hides reports whose rules run is not a published money-v1 or money-v2 run of that customer", async () => {
     const customerId = await insertCustomer("report_limits", "Report Limits");
     const otherId = await insertCustomer("report_limits_other", "Report Limits Other");
     const records = (extra: Record<string, unknown>) => ({
@@ -669,12 +669,15 @@ describe("portal database", () => {
     const unpublished = await insertRulesRecord(customerId, records({}), false);
     const oldPolicy = await insertRulesRecord(customerId, records({ money_policy: "money-v0" }), true);
     const noPolicy = await insertRulesRecord(customerId, records({ money_policy: null }), true);
+    // Issued before money-v2: still listed.
+    const moneyV1 = await insertRulesRecord(customerId, records({ money_policy: "money-v1" }), true);
     const failed = await insertRulesRecord(customerId, records({ failed: true }), true);
     const unfinished = await insertRulesRecord(customerId, records({}), true, false);
 
     await insertReport(customerId, published, "TMR-2026-020", 20, "reports/run.pdf", "report");
     await insertReport(customerId, published, "TMR-2026-021", 21, "reports/rules.pdf");
     await insertReport(customerId, unpublished, "TMR-2026-022", 22, "reports/unpublished.pdf");
+    await insertReport(customerId, moneyV1, "TMR-2026-019", 19, "reports/v1.pdf");
     await insertReport(customerId, oldPolicy, "TMR-2026-023", 23, "reports/old.pdf");
     await insertReport(customerId, noPolicy, "TMR-2026-024", 24, "reports/none.pdf");
     await insertReport(customerId, failed, "TMR-2026-025", 25, "reports/failed.pdf");
@@ -701,6 +704,7 @@ describe("portal database", () => {
 
     const shown = await asCustomer(customerId, `SELECT report_number, storage_key FROM portal_report ORDER BY report_number`);
     expect(shown).toEqual([
+      { report_number: "TMR-2026-019", storage_key: "reports/v1.pdf" },
       { report_number: "TMR-2026-020", storage_key: "reports/run.pdf" },
       { report_number: "TMR-2026-021", storage_key: "reports/rules.pdf" },
     ]);
@@ -811,7 +815,7 @@ describe("portal database", () => {
     expect((await view("TMR-2026-003", "sub-unknown")).status).toBe(401);
   });
 
-  it("does not list or download unpublished, failed, unfinished or non-money-v1 reports, in either format", async () => {
+  it("does not list or download unpublished, failed, unfinished or old-policy reports, in either format", async () => {
     const customerId = await insertCustomer("report_downloads", "Report Downloads");
     await owner.query(`INSERT INTO "PortalUser" (customer_id, cognito_sub, email) VALUES ($1, 'sub-d', 'd@example.com')`, [customerId]);
     const records = (extra: Record<string, unknown>) => ({
@@ -1050,6 +1054,7 @@ describe("portal database", () => {
       disputable: amount,
       do_not_pursue: !invoice.pursue,
       superseded_by: "",
+      hold: null,
     });
     const revisions: Record<string, string> = {};
     for (const invoice of invoices) {
@@ -1074,7 +1079,7 @@ describe("portal database", () => {
     }
     const payload = {
       failed: false,
-      money_policy: "money-v1",
+      money_policy: "money-v2",
       review_policy: "review-v1",
       eligibility_revision: "0",
       invoice_revisions: revisions,

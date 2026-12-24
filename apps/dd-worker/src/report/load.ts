@@ -1,4 +1,4 @@
-import { customerConfigSchema, isRuleSetId, MONEY_POLICY, ruleSetLabel, type CustomerConfig } from "dd-core";
+import { customerConfigSchema, dayAmountsFromStore, holdText, isRuleSetId, MONEY_POLICY, ruleSetLabel, type CustomerConfig } from "dd-core";
 import type { ReportFindingSource, ReportOutcome, SourceInvoice } from "./model.js";
 import { ReportJobError } from "./reasons.js";
 import { REPORT_SERIES, type RateBand } from "./wording.js";
@@ -100,7 +100,7 @@ export type PreparedReport = {
 
 type Convention = {
   total: { currency: string; amount: string }[];
-  invoices: { number: string; disputable: string; currency: string; doNotPursue: boolean; supersededBy: string }[];
+  invoices: { number: string; disputable: string; currency: string; doNotPursue: boolean; supersededBy: string; held: string[] }[];
   findings: ReportFindingSource[];
   outcomes: ReportOutcome[];
 };
@@ -127,7 +127,14 @@ type OutcomeRow = {
 
 const OUTCOMES = ["finding", "none", "not_evaluable", "not_applicable", "needs_info"] as const;
 
-type AmountRow = { invoice_id: string; disputable: string; do_not_pursue: boolean; superseded_by: string };
+type AmountRow = {
+  invoice_id: string;
+  disputable: string;
+  do_not_pursue: boolean;
+  superseded_by: string;
+  /** The stored hold's reasons. Empty when nothing holds the invoice. */
+  hold: readonly unknown[];
+};
 
 type LoadedInvoice = {
   id: string;
@@ -160,6 +167,7 @@ export async function prepareReport(
   const settings = run.settingsVersion === null ? null : await configAt(sql, customerId, run.settingsVersion);
   const invoices = await loadInvoices(sql, customerId);
   const findings = await loadFindings(sql, run.id, invoices);
+  await refuseUnprovenAmounts(sql, customerId, run);
   const notAudited = await loadNotAudited(sql, customerId, request.scope);
   // Only the audited invoices' PDFs. A replaced, set-aside or unapproved invoice is never downloaded.
   const audited = new Set(run.invoice_ids);
@@ -218,6 +226,21 @@ export async function prepareReport(
       coveredAt: (request.queuedAt ?? run.finishedAt).toISOString(),
     },
   };
+}
+
+/**
+ * The database checks the stored days again. An amount it can't prove, on an invoice the run did not hold, means the
+ * run no longer matches its own records: no report is built from it, rather than one with an unproven amount.
+ */
+async function refuseUnprovenAmounts(sql: Sql, customerId: string, run: Summary & { id: string }): Promise<void> {
+  const held = await sql.query<{ invoice_id: string; convention: string }>(
+    `SELECT invoice_id, convention FROM run_amount_holds($1::uuid, $2::uuid)`,
+    [customerId, run.id],
+  );
+  for (const row of held.rows) {
+    const stored = run.invoices[row.convention === "day0" ? "day0" : "day1"].find((item) => item.invoice_id === row.invoice_id);
+    if (stored === undefined || stored.hold.length === 0) throw new ReportJobError("held");
+  }
 }
 
 /** The set-aside decisions named in the queued scope, with their recorded reasons. */
@@ -449,8 +472,9 @@ async function loadFindings(sql: Sql, runId: string, invoices: readonly LoadedIn
     contract_version_id: string | null;
     free_time_basis: string | null;
     time_limit: string | null;
+    day_amounts: unknown;
   }>(
-    `SELECT invoice_id, rule, rule_set, citations, line_ids, expected, actual, disputable_amount::text AS amount, explain, convention, evidence, contract_version_id, free_time_basis, time_limit
+    `SELECT invoice_id, rule, rule_set, citations, line_ids, expected, actual, disputable_amount::text AS amount, explain, convention, evidence, contract_version_id, free_time_basis, time_limit, day_amounts
      FROM "Finding"
      WHERE processing_run_id = $1::uuid
      ORDER BY invoice_id, rule, id`,
@@ -473,6 +497,7 @@ async function loadFindings(sql: Sql, runId: string, invoices: readonly LoadedIn
       contractVersionId: row.contract_version_id,
       freeTimeBasis: row.free_time_basis === "contract" || row.free_time_basis === "printed" ? row.free_time_basis : null,
       timeLimit: row.time_limit,
+      dayAmounts: dayAmountsFromStore(row.day_amounts),
     };
     const label = ruleSetOf(row.rule_set);
     if (label !== undefined) finding.ruleSet = label;
@@ -516,6 +541,7 @@ function conventionOf(
         currency: invoice.currency,
         doNotPursue: row.do_not_pursue,
         supersededBy: row.superseded_by,
+        held: row.hold.map((reason) => heldReason(reason, invoice.currency)),
       }];
     }),
     findings: findings.flatMap((finding) => {
@@ -663,14 +689,34 @@ function parseAmounts(value: unknown): AmountRow[] | null {
   for (const item of value) {
     if (!isRecord(item) || typeof item.invoice_id !== "string" || typeof item.disputable !== "string") return null;
     if (typeof item.do_not_pursue !== "boolean" || typeof item.superseded_by !== "string") return null;
+    const hold = holdOf(item.hold);
+    if (hold === null) return null;
     rows.push({
       invoice_id: item.invoice_id,
       disputable: item.disputable,
       do_not_pursue: item.do_not_pursue,
       superseded_by: item.superseded_by,
+      hold,
     });
   }
   return rows;
+}
+
+/** A run must say for every invoice whether it is held. Null when it does not. */
+function holdOf(value: unknown): readonly unknown[] | null {
+  if (value === null) return [];
+  return isRecord(value) && Array.isArray(value.reasons) && value.reasons.length > 0 ? value.reasons : null;
+}
+
+/** The reason in words. One this worker does not know still reads as held. */
+function heldReason(value: unknown, currency: string): string {
+  if (isRecord(value)) {
+    const { code, total, lines, invoices } = value;
+    if ((code === "overlap_amount" || code === "overlap_same_date") && Array.isArray(invoices)) return holdText({ code, invoices: stringList(invoices) }, currency);
+    if (code === "short_total" && typeof total === "string" && typeof lines === "string") return holdText({ code, total, lines }, currency);
+    if (code === "day_records") return holdText({ code }, currency);
+  }
+  return "The amount can't be proven from the checks.";
 }
 
 function group<T>(rows: readonly T[], key: (row: T) => string): Map<string, T[]> {

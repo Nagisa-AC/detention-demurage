@@ -769,6 +769,28 @@ describe("re-read and set aside", () => {
       expect(puts.downloads).toBe(2);
     });
 
+    it("reports a held amount and a file closed as not audited together, from the queue to the CSV", async () => {
+      const world = await customer("held-and-closed");
+      // The line amounts are wrong (R4), and the printed total is below them, so no amount can be proven.
+      const invoiceId = await complete(world, await document(world), "arithmetic", "100.00");
+      await approve(world, invoiceId);
+      const file = await named(world, "scan.pdf");
+      await failedRun(world, file);
+      expect(await close(notAudited(world, file, "Too faint to read.", "Staff: ask again in March."))).toMatchObject({ ok: true });
+      await runCustomerChecks(sqlOf(app), world.customerId);
+      const puts = await exportReport(world);
+      expect(puts.failed).toBeNull();
+      const [, header, ...rows] = parseCsv(puts.csv);
+      expect(rows.every((row) => row.length === header?.length)).toBe(true);
+      expect(rows.map((row) => [row[0], row[3], row[6], row[7]])).toEqual([
+        [await numberOf(invoiceId), "Amount held", "", ""],
+        ["File: scan.pdf", "Not audited", "", ""],
+      ]);
+      expect(rows[0]?.at(-1)).toContain("The printed total, 100.00 USD, is below the printed lines");
+      expect(rows[1]?.at(-1)).toBe("Reason recorded: Too faint to read.");
+      expect(puts.csv).not.toContain("ask again");
+    });
+
     it("refuses a queued report when a file is undone or closed while it is built, and a report queued before closures existed", async () => {
       const world = await customer("file-consistency");
       const approved = await complete(world, await document(world));
@@ -946,12 +968,14 @@ describe("re-read and set aside", () => {
     return store(world, documentId, null);
   }
 
-  async function complete(world: World, documentId: string, fixture = "clean"): Promise<string> {
-    return store(world, documentId, extractionRecord(fixture), fixture);
+  /** With `total`, the invoice prints that total instead of the fixture's own. */
+  async function complete(world: World, documentId: string, fixture = "clean", total?: string): Promise<string> {
+    return store(world, documentId, extractionRecord(fixture), fixture, total);
   }
 
-  async function store(world: World, documentId: string, extraction: unknown, fixture = "clean"): Promise<string> {
-    const read = cleanRead(fixture);
+  async function store(world: World, documentId: string, extraction: unknown, fixture = "clean", total?: string): Promise<string> {
+    const found = cleanRead(fixture);
+    const read = total === undefined ? found : { ...found, elements: found.elements.map((item) => (item.key === "total_due" ? { ...item, text: total, value: total } : item)) };
     const row = await app.query<{ id: string }>(`SELECT store_extraction($1::jsonb) AS id`, [
       JSON.stringify({ ...payloadOf(read), customer_id: world.customerId, document_id: documentId, extraction_record: extraction }),
     ]);

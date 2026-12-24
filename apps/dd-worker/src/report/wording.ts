@@ -8,15 +8,20 @@ import {
   addDays,
   CAP_UNAVAILABLE,
   CONTRACT_MISSING,
+  countedParts,
   FRAGMENTS_UNRESOLVED,
   NO_PRINTED_TOTAL,
   PRINTED_MISSING,
+  R5_SAME_DATE,
   SET_BILLER_KIND,
   TOTAL_NEGATIVE,
   TOTAL_UNREADABLE,
   TOTAL_UNRESOLVED,
+  type CountedFinding,
+  type CountedParts,
+  type DayAmount,
 } from "dd-core";
-import { formatAmount } from "./format.js";
+import { formatAmount, sumAmounts } from "./format.js";
 
 export const REPORT_SERIES = "TMR";
 export const ISSUANCE_LIMIT_DAYS = 30;
@@ -90,6 +95,8 @@ export type ReportFindingInput = {
   evidence: readonly { page: number | null; field: string }[];
   /** R3: "printed" when the free time came from the invoice itself. Absent or null otherwise. */
   freeTimeBasis?: "contract" | "printed" | null;
+  /** R3 and R5: the days behind the amount. Null when none are stored. */
+  dayAmounts?: readonly DayAmount[] | null;
 };
 
 export type CardCopy = {
@@ -183,6 +190,10 @@ export function largestR2(invoice: string, gap: number | null): string {
 
 export function largestR3(amount: string, invoice: string): string {
   return `The largest item is ${formatAmount(amount)} on ${invoice} charged during free time.`;
+}
+
+export function largestR3AndR5(amount: string, invoice: string, earlier: readonly string[]): string {
+  return `The largest item is ${formatAmount(amount)} on ${invoice}, for charges during free time and days already billed on ${joinLabels(earlier)}.`;
 }
 
 export function largestR4(amount: string, invoice: string): string {
@@ -426,6 +437,8 @@ function otherReason(rule: CheckRule, outcome: string, missing: string | undefin
     case NO_PRINTED_TOTAL:
     case CAP_UNAVAILABLE:
       return "no printed total to limit the amount";
+    case R5_SAME_DATE:
+      return "another invoice with the same date bills the same days";
     default:
       if (rule === "R2" && outcome === "needs_info") return "the date the time limit runs from is not on file";
       return "the invoice does not show what this check needs";
@@ -489,6 +502,11 @@ export function unconfirmedTag(): string {
   return "Finding identified, amount unconfirmed";
 }
 
+/** An issue whose amount can't be proven. Never "No findings", and never counted in a total. */
+export function heldText(reasons: readonly string[]): string {
+  return `Amount held. ${reasons.join(" ")}`;
+}
+
 export function doNotPursueTag(): string {
   return "Do not pursue";
 }
@@ -548,15 +566,24 @@ export function cardCopy(
   bands: readonly RateBand[],
   mark: (citations: readonly string[]) => string,
   termsUnrecorded = false,
+  /** The invoice's counted amount, to explain an amount made of free time and days billed twice. */
+  amount: string | null = null,
 ): CardCopy {
-  const lead = largestFinding(findings);
+  const largest = largestFinding(findings);
+  // With both, the invoice's amount starts from free time and adds the days billed twice, whichever is larger.
+  const free = largest === null || ["R1", "R2", "manual"].includes(largest.rule) || !findings.some((finding) => finding.rule === "R5")
+    ? undefined
+    : findings.find((finding) => finding.rule === "R3");
+  const lead = free ?? largest;
   const rule = lead?.rule ?? "manual";
   const copy = rule === "R1"
     ? r1Card(findings, mark)
     : rule === "R2"
       ? r2Card(findings, mark)
       : rule === "R3"
-        ? r3Card(findings, lines, bands, mark, termsUnrecorded)
+        ? free === undefined
+          ? r3Card(findings, lines, bands, mark, termsUnrecorded)
+          : withOverlap(r3Card([free], lines, bands, mark, termsUnrecorded), findings, amount)
         : rule === "R4"
           ? r4Card(findings, lines, mark)
           : rule === "R5"
@@ -565,6 +592,55 @@ export function cardCopy(
   const label = lead?.ruleSet?.trim() ?? "";
   if (label === "") return copy;
   return { ...copy, body: `${label}. ${copy.body}` };
+}
+
+/** The earlier invoices whose days add to this invoice's free-time amount. Empty when they add nothing. */
+export function overlapInvoices(findings: readonly ReportFindingInput[]): string[] {
+  if (!findings.some((finding) => finding.rule === "R3")) return [];
+  const parts = partsOf(findings);
+  if (!parts.used_line_findings && parts.overlap_days.every((item) => cents(item.amount) === 0)) return [];
+  return [...new Set(findings.flatMap((finding) => (finding.rule === "R5" ? [parseR5(finding.explain)?.earlier ?? "an earlier invoice"] : [])))];
+}
+
+function partsOf(findings: readonly ReportFindingInput[]): CountedParts {
+  return countedParts(
+    findings.map((finding) => ({
+      rule: finding.rule as CountedFinding["rule"],
+      line_ids: finding.lineIds,
+      disputable_amount: finding.amount,
+      evidence: finding.evidence,
+      day_amounts: finding.dayAmounts ?? null,
+    })),
+  );
+}
+
+/** Adds to a free-time card what the days already billed on another invoice add to the amount, so the card adds up. */
+function withOverlap(copy: CardCopy, findings: readonly ReportFindingInput[], amount: string | null): CardCopy {
+  const parts = partsOf(findings);
+  const earlier = overlapInvoices(findings);
+  if (earlier.length === 0) return copy;
+  const names = joinLabels(earlier);
+  const days = parts.overlap_days;
+  const added = sumAmounts(days.map((item) => item.amount)) ?? "0.00";
+  const first = days[0]?.day ?? "";
+  const last = days[days.length - 1]?.day ?? "";
+  const calc = parts.used_line_findings
+    ? [{ label: `Arithmetic and days already billed on ${names}`, value: formatAmount(parts.line_findings), tag: false }]
+    : [...copy.calc, { label: `Still charged on days already billed on ${names}`, value: added, tag: false }];
+  const sentence = parts.used_line_findings
+    ? `Days on this invoice were also already billed on ${names}. Those days and any line that does not match its rate come to ${formatAmount(parts.line_findings)}, more than the free-time correction, so that amount is used.`
+    : `${days.length === 1 ? `${longDate(first)} was` : `${capitalize(countWord(days.length))} days from ${longDate(first)} to ${longDate(last)} were`} also already billed on ${names}. The free-time correction still leaves ${added} charged for ${days.length === 1 ? "that day" : "those days"}, so it is added.`;
+  if (cents(parts.total_mismatch) > 0) calc.push({ label: "Total above the invoice's own lines", value: formatAmount(parts.total_mismatch), tag: false });
+  if (amount !== null) calc.push({ label: "Amount for this invoice", value: formatAmount(amount), tag: false });
+  return {
+    ...copy,
+    title: "Charges during free time and days already billed",
+    tableTitle: "Free time and days already billed",
+    tableDetail: `${copy.tableDetail}; also billed on ${names}`,
+    body: `${copy.body} ${sentence}`,
+    calc,
+    extraInvoices: earlier.filter((item) => item !== "an earlier invoice"),
+  };
 }
 
 export function r1SearchNeedles(expected: string): string[] {

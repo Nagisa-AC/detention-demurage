@@ -39,7 +39,7 @@ export async function loadReport(customer: PortalCustomer, reportNumber: string)
 /**
  * The one check for both formats. The customer comes from the verified portal session.
  * The row is read at request time from the same portal_report view the page lists,
- * so another customer's report, or an unpublished, failed, unfinished or non-money-v1 one, is not found.
+ * so another customer's report, or one that is unpublished, failed, unfinished or under an unknown money policy, is not found.
  * The storage key comes only from that row, and must be this customer's report key for that format.
  */
 export async function openCustomerReport(

@@ -4,7 +4,7 @@ import type { ElementKey } from "../elements.js";
 import { addDays, dayCount, isUnreadable, parseDate } from "../normalize/dates.js";
 import { forRules } from "../presence.js";
 import type { ConfirmedAbsent } from "../review.js";
-import { findingSchema, type ElementValue, type Finding } from "../schema.js";
+import { findingSchema, type DayAmount, type ElementValue, type Finding } from "../schema.js";
 
 /**
  * Why R3 could not use the free time printed on the invoice. Each is stored next to the contract reason
@@ -122,6 +122,8 @@ export function printedFreeTime(input: PrintedInput): PrintedResult {
   let expected = new Decimal("0");
   let chargeable = 0;
   let inside = 0;
+  // Every billed day and what is still owed for it. They add up to `expected`.
+  const owed: DayAmount[] = [];
   for (const { line, rate } of rated) {
     billed = billed.plus(line.amount);
     let cursor = line.charged_from;
@@ -131,13 +133,16 @@ export function printedFreeTime(input: PrintedInput): PrintedResult {
         chargeable += 1;
         if (tiers === null) {
           expected = expected.plus(rate);
+          owed.push({ day: cursor, amount: rate.toFixed(2) });
         } else {
           const perDay = tierRate(dayCount(printed.end, cursor, "day0"), tiers);
           if (perDay === null) return stop(PRINTED_MISSING.rates);
           expected = expected.plus(new Decimal(perDay));
+          owed.push({ day: cursor, amount: new Decimal(perDay).toFixed(2) });
         }
       } else {
         inside += 1;
+        owed.push({ day: cursor, amount: "0.00" });
       }
       const next = addDays(cursor, 1);
       if (next <= cursor) return stop(PRINTED_MISSING.lines);
@@ -200,6 +205,7 @@ export function printedFreeTime(input: PrintedInput): PrintedResult {
           dayZero: dayZero === null || printed.days === undefined ? null : { start: dayZero, days: printed.days },
         }),
         convention: input.convention,
+        day_amounts: owed,
       }),
     ],
   };

@@ -1,3 +1,5 @@
+import { dayAmountsFromStore, type CountedParts } from "dd-core";
+import { calculationText, deadlineOf, type Deadline } from "./amount-holds";
 import { recipientOptions, routingCandidate, routingOf, type ContactRouting, type RecipientOptions, type RoutingCandidate } from "./contact-routing";
 import { draftStates, DRAFT_WRITER, type DraftState, type DraftWriter } from "./dispute-drafts";
 import { readPrepareProblems, readStaffPackages, type PrepareProblems, type StaffPackages } from "./dispute-packages";
@@ -74,7 +76,7 @@ export type PreviewContact = {
   others: PreviewCandidate[];
 };
 
-export type PreviewDeadline = { state: string; text: string | null; page: number | null; values: string[] };
+export type PreviewDeadline = Deadline;
 
 export type PreviewVersion = {
   id: string;
@@ -92,6 +94,10 @@ export type PreviewVersion = {
   currency: string;
   amountState: string;
   amountReason: string | null;
+  /** How the requested amount was put together. Null when no amount is requested, or on a draft from before money-v2. */
+  calculation: string | null;
+  /** The listed R3 to R5 findings added up, when that is not the requested amount. The email does not explain it. */
+  differsFrom: string | null;
   /** True when the draft records that an authorization is needed before submission and holds no document. */
   authorizationRequired: boolean;
   findings: PreviewFinding[];
@@ -290,6 +296,7 @@ async function readVersion(sql: ReviewSql, customerId: string, row: VersionRow):
     currency: row.requested_currency,
     amountState: row.amount_state,
     amountReason: row.amount_reason,
+    ...calculationOf(row, [...new Set(evidence.rows.flatMap((item) => (item.kind === "related_invoice" && item.invoice_number !== null ? [item.invoice_number] : [])))]),
     authorizationRequired: authorization === true,
     findings: findings.rows.map((finding) => ({
       findingId: finding.finding_id,
@@ -357,13 +364,21 @@ function candidateOf(item: unknown): PreviewCandidate {
   };
 }
 
-function deadlineOf(value: unknown): PreviewDeadline {
-  const page = field(value, "page");
+/** The calculation the draft was stored with. It is shown to staff and is never part of the email. */
+function calculationOf(row: VersionRow, earlier: readonly string[]): Pick<PreviewVersion, "calculation" | "differsFrom"> {
+  const stored = field(row.facts, "calculation");
+  const added = text(stored, "findings_added_up");
+  if (row.requested_amount === null || added === null) return { calculation: null, differsFrom: null };
+  const parts: CountedParts = {
+    free_time: text(stored, "free_time"),
+    overlap_days: dayAmountsFromStore(field(stored, "overlap_days")) ?? [],
+    line_findings: text(stored, "line_findings") ?? "0.00",
+    used_line_findings: field(stored, "used_line_findings") === true,
+    total_mismatch: text(stored, "total_mismatch") ?? "0.00",
+  };
   return {
-    state: text(value, "state") ?? "unknown",
-    text: text(value, "text"),
-    page: typeof page === "number" ? page : null,
-    values: list(field(value, "values")).map((item) => (typeof item === "string" ? item : (text(item, "text") ?? text(item, "value") ?? ""))).filter((item) => item !== ""),
+    calculation: calculationText(parts, row.requested_amount, earlier),
+    differsFrom: field(stored, "differs_from_findings") === false ? null : added,
   };
 }
 

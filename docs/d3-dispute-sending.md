@@ -239,6 +239,16 @@ must let staff record that reply. The financial safeguards stay: the agreed amou
 was authorized for, or the lower amount authorized since; the currency stays the send's; and overlapping charges
 are not counted twice. 4a changes nothing here.
 
+**4b requirement, from money-v2 (both directions):** the requested amount of an email can be less or more than its
+findings added up, because each wrongly charged day counts once. So a recovery is limited by the email's requested
+amount, not only by each finding's own amount:
+
+- Findings of 500.00 and 500.00 in an email that asked for 800.00 must not let 1,000.00 be agreed or recorded.
+- Findings that add up to 1,300.00 in an email that asked for 1,400.00 must not stop the full 1,400.00 from being
+  recorded.
+
+Today the caps are per finding (`acceptance_cap()`, `agreed_amount`), so neither limit exists yet.
+
 4b (not started) follows the owner's two corrections: Awaiting recovery lists findings with an unpaid agreed
 amount or an undecided open portion, and a recovery resolution never hides a later increase of the agreed
 amount; more than one open-part decision per finding is allowed while part stays undecided, previous and new
@@ -652,7 +662,7 @@ Two check functions, both run inside `begin_dispute_send` under the locks in 3.5
 | No authorization hold | ✓ | | 3.10 |
 | No template downgrade: the package's template is the newest any draft version of this customer used | ✓ | | new, closes D1 gate item 5 |
 | Invoice approved, not replaced, not set aside, no re-read open | | ✓ | `invoice_is_approved()`, `invoice_replaced()`, `invoice_set_aside_id()`, `invoice_reread_open()` |
-| Latest run fresh, published, money-v1; current draft built from it with the newest template and the package's material | | ✓ | `dispute_draft_basis()`, `dispute_draft_status()`, `rules_run_is_fresh()`, `portal_run_published()`, `dispute_version_material()` |
+| Latest run fresh, published, under the money policy in use (money-v2); current draft built from it with the newest template and the package's material | | ✓ | `dispute_draft_basis()`, `dispute_draft_status()`, `rules_run_is_fresh()`, `portal_run_published()`, `dispute_version_material()` |
 | Every finding `approved`, authorization `current` and equal to the package's, never sent, plus every per-finding send rule | | ✓ | `record_finding_send`'s checks, moved into `finding_send_checks()` (3.8) |
 | Attempt rule: no live attempt, or the resend conditions | ✓ | | 3.7 |
 

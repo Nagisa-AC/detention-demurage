@@ -1,4 +1,5 @@
 import { Button, Notice, PageTitle, StatusPill, Table, type Column, type PillTone } from "ui";
+import type { HeldAmount } from "../../../amount-holds";
 import { candidateLimits } from "../../../contact-routing";
 import { DISPUTE_BATCH, type DraftState } from "../../../dispute-drafts";
 import type { SentDisputes } from "../../../sent-disputes";
@@ -52,6 +53,10 @@ export function draftRow(state: DraftState): DraftRow | null {
     return { ...base, attention: false, tone: "neutral", label: "Written by a newer version", note: "A newer version of Tidemark wrote this draft. This version leaves it as it is.", action: null };
   }
   if (state.state === "available") return null;
+  if (state.held !== null) {
+    const kept = state.versionId === null ? "" : " The earlier draft can't be used.";
+    return { ...base, tone: "warn", label: "Amount held", note: `${heldText(state.held)}${kept}`, action: null };
+  }
   const waiting = state.reason === null ? undefined : WAITING[state.reason];
   if (waiting !== undefined) {
     if (state.state === "none" && state.versionId === null) return { ...base, tone: "neutral", label: "Waiting for checks", note: waiting, action: null };
@@ -66,6 +71,11 @@ export function draftRow(state: DraftState): DraftRow | null {
     return { ...base, tone: "warn", label: "Out of date", note: "No finding on this invoice can be disputed now. The stored draft needs to be withdrawn.", action: "Update now" };
   }
   return null;
+}
+
+/** Why the amount is held, and the deadline that runs meanwhile. */
+export function heldText(held: HeldAmount): string {
+  return `No amount can be requested yet. ${[...held.reasons, held.deadline].join(" ")}`;
 }
 
 export type DraftSections = {

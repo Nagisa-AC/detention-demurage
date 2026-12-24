@@ -5,7 +5,7 @@ import { addDays, dayCount, isUnreadable, parseDate, type DayConvention } from "
 import { parseMoney } from "../normalize/money.js";
 import { forRules } from "../presence.js";
 import type { ConfirmedAbsent } from "../review.js";
-import { findingSchema, type ElementValue, type Finding } from "../schema.js";
+import { findingSchema, type DayAmount, type ElementValue, type Finding } from "../schema.js";
 import { FRAGMENTS_UNRESOLVED } from "./moneyPolicy.js";
 import { printedFallback, printedFreeTime, type FallbackReason, type PrintedMethod, type PrintedMissing } from "./printedFreeTime.js";
 
@@ -114,6 +114,7 @@ export function freeTime(
         evidence: evidence(facts),
         explain: explain(facts, judged, invoice.currency),
         convention,
+        day_amounts: judged.owed,
       }),
     ],
   };
@@ -192,6 +193,8 @@ type Priced = {
   days: number;
   expected: Decimal;
   lastFree: string;
+  /** Every billed day and what the contract still charges for it. They add up to `expected`. */
+  owed: DayAmount[];
 };
 
 function readFacts(
@@ -341,6 +344,7 @@ function price(facts: Facts, convention: DayConvention): Priced | null {
   const lastFree = addDays(facts.availability, offset);
   let expected = new Decimal("0");
   let days = 0;
+  const owed: DayAmount[] = [];
   for (const line of facts.lines) {
     let cursor = line.charged_from;
     while (cursor <= line.charged_to) {
@@ -350,13 +354,16 @@ function price(facts: Facts, convention: DayConvention): Priced | null {
         if (perDay === null) return null;
         expected = expected.plus(new Decimal(perDay));
         days += 1;
+        owed.push({ day: cursor, amount: new Decimal(perDay).toFixed(2) });
+      } else {
+        owed.push({ day: cursor, amount: "0.00" });
       }
       const next = addDays(cursor, 1);
       if (next <= cursor) return null;
       cursor = next;
     }
   }
-  return { days, expected, lastFree };
+  return { days, expected, lastFree, owed: owed.sort((left, right) => (left.day < right.day ? -1 : 1)) };
 }
 
 /** 0 while the day is still free. Otherwise the tariff day number, starting at 1. */

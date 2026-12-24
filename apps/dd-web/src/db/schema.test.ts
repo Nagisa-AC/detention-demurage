@@ -1409,7 +1409,7 @@ describe("database", () => {
 
   it("refuses a pre-H1 run for send and acceptance, and still records a payment", async () => {
     const seeded = await seedStatusFinding("300.00", "300.00");
-    // Approval authorizes from a money-v1 run. The run loses its money policy after that.
+    // Approval authorizes from a money-v2 run. The run loses its money policy after that.
     await reachApproved(seeded);
     await appQuery(`UPDATE "ProcessingRun" SET page_records = page_records - 'money_policy' WHERE id = $1`, [seeded.runId]);
     const before = await appQuery<{ page_records: unknown }>(`SELECT page_records FROM "ProcessingRun" WHERE id = $1`, [seeded.runId]);
@@ -1441,7 +1441,7 @@ describe("database", () => {
     });
     const after = await appQuery<{ page_records: unknown }>(`SELECT page_records FROM "ProcessingRun" WHERE id = $1`, [seeded.runId]);
     expect(after.rows[0]?.page_records).toEqual(before.rows[0]?.page_records);
-    expect(JSON.stringify(after.rows[0]?.page_records)).not.toContain("money-v1");
+    expect(JSON.stringify(after.rows[0]?.page_records)).not.toContain("money-v");
     const ledger = await appQuery<{ id: string; amount: string }>(
     `SELECT id, amount::text AS amount FROM "LedgerEntry" WHERE id = $1`,
     [entryId],
@@ -1456,7 +1456,7 @@ describe("database", () => {
     await expect(send(seeded)).rejects.toThrow("This finding no longer matches the authorized claim.");
 
     await appQuery(
-    `UPDATE "ProcessingRun" SET page_records = jsonb_set(page_records, '{money_policy}', '"money-v1"') WHERE id = $1`,
+    `UPDATE "ProcessingRun" SET page_records = jsonb_set(page_records, '{money_policy}', '"money-v2"') WHERE id = $1`,
     [seeded.runId],
     );
     await send(seeded);
@@ -1514,7 +1514,7 @@ describe("database", () => {
     );
     const created = runs.rows.find((row) => row.id !== oldId);
     expect(created?.failed, created?.message ?? "").toBe("false");
-    expect(created?.money_policy).toBe("money-v1");
+    expect(created?.money_policy).toBe("money-v2");
     const status = await appQuery<{ id: string; amount: string }>(
       `SELECT s.id, min(f.disputable_amount)::text AS amount
        FROM "FindingStatus" s
@@ -1539,7 +1539,7 @@ describe("database", () => {
     expect(accepted.rows[0]?.status).toBe("accepted");
     const after = await appQuery(`SELECT id, kind, page_records, finished_at FROM "ProcessingRun" WHERE id = $1`, [oldId]);
     expect(after.rows).toEqual(before.rows);
-    expect(JSON.stringify(after.rows[0]?.page_records)).not.toContain("money-v1");
+    expect(JSON.stringify(after.rows[0]?.page_records)).not.toContain("money-v");
   });
 
   it("sends a new rules run once its invoice is approved", async () => {
@@ -1804,7 +1804,7 @@ function freshRecords(invoiceIds: string[]): Record<string, unknown> {
     review_policy: "review-v1",
     inputs_loaded_at: new Date().toISOString(),
     eligibility_revision: "0",
-    money_policy: "money-v1",
+    money_policy: "money-v2",
   };
 }
 

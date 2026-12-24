@@ -21,6 +21,7 @@ const NO_DRAFT: Readonly<Record<string, string>> = {
   superseded_by_reissue: "The invoice was replaced by a reissued invoice.",
   not_a_carrier_invoice: "The biller is not an ocean carrier or an NVOCC.",
   no_eligible_findings: "No finding on this invoice can be disputed now.",
+  amount_held: "The amount on this invoice can't be proven.",
 };
 
 const AMOUNT_REASONS: Readonly<Record<string, string>> = {
@@ -245,6 +246,7 @@ function Draft({ customerId, version, current }: { customerId: string; version: 
             label="Amounts"
             facts={[
               { label: "Requested adjustment", value: requested },
+              ...(version.calculation === null ? [] : [{ label: "How it was calculated", value: <span className={styles.wrap}>{version.calculation}</span> }]),
               { label: "Original calculated total", value: original },
               { label: "Dispute deadline", value: <span className={styles.wrap}>{deadlineText(version.deadline)}</span> },
             ]}
@@ -332,6 +334,12 @@ export function DisputeDraftPreviewView({ customerName, preview }: { customerNam
           {status.note}
           {version !== null && status.label !== "Withdrawn" ? " The draft below is the last one written. It is not current and can't be used." : ""}{" "}
           {preview.state?.work === true ? <a href={`/customers/${customerId}/dispute-drafts`}>Write it again from Dispute drafts.</a> : null}
+        </Notice>
+      )}
+      {version === null || version.differsFrom === null || !status.current ? null : (
+        <Notice tone="warn" className={styles.notice} title="Do not send this email yet.">
+          It requests {amountText(version.requestedAmount, version.currency)}, but the findings it lists add up to {amountText(version.differsFrom, version.currency)}, and the email
+          does not explain the difference. Emails with a difference can be sent once the wording that explains it is live.
         </Notice>
       )}
       {version === null ? null : <Draft customerId={customerId} version={version} current={status.current} />}
