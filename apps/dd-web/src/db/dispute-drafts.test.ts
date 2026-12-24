@@ -12,7 +12,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { recipientOptions, recipientState } from "../contact-routing";
 import { addDisputeContact, readDisputeContacts, retireDisputeContact, type ContactChargeType } from "../dispute-contacts";
 import { readDraftPreview } from "../dispute-draft-preview";
-import { DRAFT_WRITER, draftStates } from "../dispute-drafts";
+import { DRAFT_WRITER, draftStates, generateDisputeDrafts } from "../dispute-drafts";
 import {
   NOTICES_NOT_SET_UP,
   prepareDisputePackage,
@@ -55,7 +55,7 @@ import {
 import type { StoredFile } from "../dispute-representation";
 import { linkFinding, recordLedgerEntry, recordedReplyRef, transitionFinding } from "../finding-status";
 import { MissingMessageId, type DisputeNotice } from "portal/dispute-mail";
-import { recordPublication } from "../publish";
+import { publishState, recordPublication } from "../publish";
 import { recordApproval, recordBillingParty, type ReviewSql } from "../review-data";
 import { insertSettingsVersion } from "../settings";
 import { TEST_DELIVERY } from "../test-delivery";
@@ -72,6 +72,7 @@ import {
   type SentObjects,
 } from "../dispute-sending";
 import type { CarrierEmail, CarrierMailer } from "portal/dispute-mail";
+import { testDayAmounts } from "./test-days";
 import { appDatabaseUrl, testDatabaseUrl } from "./guard";
 
 // The staff panel's server actions need Next's request scope; the panel is rendered from what the database reads.
@@ -122,8 +123,10 @@ type Seed = {
   timeLimit?: string;
   convention?: "day0" | "day1";
   contractVersionId?: string;
+  /** The stored day record. Left out: one that adds up to the amount. */
+  days?: unknown;
 };
-type RunOptions = { publish?: boolean; doNotPursue?: string[]; superseded?: Record<string, string>; disputable?: string };
+type RunOptions = { publish?: boolean; doNotPursue?: string[]; superseded?: Record<string, string>; disputable?: string; moneyPolicy?: string; hold?: { reasons: Record<string, unknown>[]; ceiling: string } };
 type Basis = { eligible: boolean; reason: string | null; sha256?: string; basis?: Record<string, unknown>; excluded?: { reason: string }[] };
 type Status = { state: string; reason: string | null; version_id: string | null; detail?: string };
 type Store = { outcome: string; version_id?: string; version_number?: number; reason?: string; basis_sha256?: string };
@@ -260,7 +263,7 @@ describe("dispute drafts (D1a)", () => {
              invoice_review_revision, invoice_approved_event_id, basis, basis_sha256, subject, body, channel, contact, deadline, facts,
              original_total_state, requested_currency, amount_state, amount_reason)
            SELECT $1, $2, $3, 1, 'tidemark', 'template:x', 'reconcile', 'test', ARRAY['first_version'], 'x', 'x', 'dispute-basis-v1',
-                  'money-v1', 'day1', v.rules_run_id, 0, gen_random_uuid(), '{}', repeat('a', 64), 's', 'b', 'unknown', '{}', '{}', '{}',
+                  'money-v2', 'day1', v.rules_run_id, 0, gen_random_uuid(), '{}', repeat('a', 64), 's', 'b', 'unknown', '{}', '{}', '{}',
                   'not_calculable', 'USD', 'not_established', 'whole_invoice_only'
            FROM "DisputeDraftVersion" v WHERE v.id = $4`,
           [w.customerId, inv(w, 1), comm.rows[0]?.id, draft.versionId],
@@ -579,9 +582,10 @@ describe("dispute drafts (D1a)", () => {
       const w = await world("related", ["USD", "USD"]);
       const statusId = await status(w, inv(w, 1), "ln_1", "R5");
       await validate(w, statusId);
-      await run(w, [{ invoiceId: inv(w, 1), statusId, amount: "100.00", rule: "R5" }]);
+      // One overlapping day at the billed rate: an R5 amount is always whole days, and the database checks it.
+      await run(w, [{ invoiceId: inv(w, 1), statusId, amount: "125.00", rule: "R5" }]);
       const current = await basis(w, inv(w, 1));
-      const payload = await payloadFor(w, inv(w, 1), current, { original: "100.00", requested: "100.00" });
+      const payload = await payloadFor(w, inv(w, 1), current, { original: "125.00", requested: "125.00" });
       const earlier = await documentOf(inv(w, 0));
       const related = { source_invoice_id: inv(w, 0), document_id: earlier.id, document_sha256: earlier.sha256, role: "related_invoice", reason: "may_disclose_other_charges", finding_status_ids: [statusId] };
       const relatedEvidence = { finding_status_id: statusId, kind: "related_invoice", source_invoice_id: inv(w, 0), document_id: earlier.id, document_sha256: earlier.sha256 };
@@ -746,15 +750,15 @@ describe("dispute drafts (D1a)", () => {
 
     it("stores zero and unknown calculated amounts with no requested dollars, under an accurate reason", async () => {
       const none = { requested_amount: null, amount_state: "not_established" };
-      // R3 and R5 findings of 0.00: counted() comes to 0.00. The printed total (2,050.00) is valid.
+      // R3 and R4 findings of 0.00: counted() comes to 0.00. The printed total (2,050.00) is valid.
       const z = await world("zero_amount");
       const r3 = await status(z, inv(z, 0), "ln_1", "R3");
-      const r5 = await status(z, inv(z, 0), "ln_2", "R5");
+      const r4Zero = await status(z, inv(z, 0), "ln_2", "R4");
       await validate(z, r3);
-      await validate(z, r5);
+      await validate(z, r4Zero);
       await run(z, [
         { invoiceId: inv(z, 0), statusId: r3, amount: "0.00" },
-        { invoiceId: inv(z, 0), statusId: r5, amount: "0.00", rule: "R5" },
+        { invoiceId: inv(z, 0), statusId: r4Zero, amount: "0.00", rule: "R4" },
       ], { disputable: "0.00" });
       let current = await basis(z, inv(z, 0));
       let payload = { ...(await payloadFor(z, inv(z, 0), current, { original: "0.00", requested: "0.00" })), ...none };
@@ -3925,6 +3929,175 @@ describe("dispute drafts (D1a)", () => {
         expect(await historyCount(r.statusId)).toEqual({ submissions: 1, deliveries: 1 });
       }, 120_000);
 
+      describe("amounts that can't be proven (money-v2)", () => {
+        const sameDate = { reasons: [{ code: "overlap_same_date", invoices: ["SL-9"], invoice_ids: [randomUUID()] }], ceiling: "100.00" };
+        const R3_DAYS = [
+          { day: "2026-02-13", amount: "25.00" },
+          { day: "2026-02-14", amount: "125.00" },
+          { day: "2026-02-15", amount: "125.00" },
+          { day: "2026-02-16", amount: "125.00" },
+        ];
+        /** Every way a hold can appear after the package exists, with the reason the database gives. */
+        const holds: { code: string; appear: (r: SendReady) => Promise<unknown> }[] = [
+          { code: "overlap_same_date", appear: (r) => again(r, {}, { hold: sameDate }) },
+          { code: "overlap_amount", appear: (r) => again(r, {}, { hold: { ...sameDate, reasons: [{ code: "overlap_amount", invoices: ["SL-9"] }] } }) },
+          { code: "day_records", appear: (r) => again(r, { days: null }) },
+          // The run says nothing holds it, and the printed total is below the two lines (1,000.00).
+          { code: "short_total", appear: (r) => again(r, {}, { total: "999.99" }) },
+        ];
+
+        /** A new published run with the same finding. */
+        async function again(r: Ready, seed: Partial<Seed>, options: RunOptions & { total?: string } = {}): Promise<string> {
+          if (options.total !== undefined) await setElement(inv(r.w, 0), "total_due", options.total);
+          return run(r.w, [{ invoiceId: inv(r.w, 0), statusId: r.statusId, amount: "100.00", ...seed }], options);
+        }
+
+        it("refuses to send, prepare and store when a hold appears after the package was prepared, or after it was approved", async () => {
+          for (const approved of [false, true]) {
+            for (const hold of holds) {
+              const name = `${hold.code}-${approved ? "approved" : "prepared"}`;
+              const r = await sendReady(`held-${name}`, { approved });
+              const before = await basis(r.w, inv(r.w, 0));
+              const payload = await payloadFor(r.w, inv(r.w, 0), before, { original: "100.00", requested: "100.00" });
+              await hold.appear(r);
+              const held = await basis(r.w, inv(r.w, 0));
+              expect(held, name).toMatchObject({ eligible: false, reason: "amount_held", holds: [{ code: hold.code }] });
+              // The hold is not a wait: the draft is no longer available, and says why.
+              expect(await draftStatus(r.w, inv(r.w, 0)), name).toMatchObject({ state: "none", reason: "amount_held" });
+              const s = ses();
+              expect((await send(r, s)).ok, name).toBe(false);
+              expect(s.calls, name).toHaveLength(0);
+              expect(await attempts(r.packageId), name).toEqual([]);
+              expect((await prepare(r)).ok, name).toBe(false);
+              expect((await store(r.w, inv(r.w, 0), required(before.sha256), payload)).outcome, name).toBe("not_eligible");
+              // The draft generator's own step ends the open package for good.
+              const [done] = (await generateDisputeDrafts(sqlOf(app), { customerId: r.w.customerId, invoiceIds: [inv(r.w, 0)], trigger: "publish", actor: "system" })).results;
+              expect(done, name).toMatchObject({ outcome: "withdrawn", reason: "amount_held" });
+              expect(await lapseOf(r.packageId), name).toEqual({ reason: "draft_withdrawn", detail: "amount_held" });
+            }
+          }
+        }, 300_000);
+
+        it("refuses the send in the database itself, past the app's checks", async () => {
+          for (const hold of holds) {
+            const r = await sendReady(`held-direct-${hold.code}`);
+            const material = await app.query<{ v: { attachments: { id: string; copy_sha256: string }[] } }>(`SELECT staff_dispute_send_material($1, $2) AS v`, [r.w.customerId, r.packageId]);
+            const hashes = required(material.rows[0]).v.attachments.map((a) => ({ id: a.id, sha256: a.copy_sha256 }));
+            await hold.appear(r);
+            const attemptId = randomUUID();
+            await expect(
+              app.query(`SELECT begin_dispute_send($1, $2, $3, NULL, $4, 'v1', $5, 10, $6::jsonb, $7, $8, $9)`, [
+                attemptId, r.w.customerId, r.packageId, `disputes/sent/${attemptId}.eml`, "e".repeat(64), JSON.stringify(hashes), TEMPLATE, ADA.sub, ADA.name,
+              ]),
+              hold.code,
+            ).rejects.toThrow();
+            expect(await attempts(r.packageId), hold.code).toEqual([]);
+          }
+        }, 180_000);
+
+        it("refuses the resend of an uncertain send once the amount is held or has changed", async () => {
+          const held = await approvedResend("held-resend");
+          await again(held.r, {}, { hold: sameDate });
+          held.s.outcome = "accepted";
+          expect((await send(held.r, held.s, { packageId: held.resendId })).ok).toBe(false);
+          expect(held.s.calls).toHaveLength(1);
+          expect(await attempts(held.resendId)).toEqual([]);
+
+          const changed = await approvedResend("changed-resend");
+          await again(changed.r, { amount: "110.00" });
+          changed.s.outcome = "accepted";
+          expect((await send(changed.r, changed.s, { packageId: changed.resendId })).ok).toBe(false);
+          expect(changed.s.calls).toHaveLength(1);
+          expect(await attempts(changed.resendId)).toEqual([]);
+        }, 120_000);
+
+        it("checks every day record itself: missing, malformed, repeated, outside the lines or not adding up is refused", async () => {
+          const r = await ready("held-days");
+          const r3 = async (days: unknown, amount = "100.00") => {
+            await again(r, { days, amount });
+            const now = await basis(r.w, inv(r.w, 0));
+            return now.eligible ? "ok" : (now as { holds?: { code: string }[] }).holds?.map((item) => item.code).join() ?? now.reason;
+          };
+          expect(await r3(R3_DAYS)).toBe("ok");
+          const [first, second, third, last] = R3_DAYS;
+          expect(await r3(null)).toBe("day_records");
+          expect(await r3([])).toBe("day_records");
+          // A day left out, even when the rest was made to add up.
+          expect(await r3([first, second, third])).toBe("day_records");
+          expect(await r3([first, second, { ...required(third), amount: "250.00" }])).toBe("day_records");
+          // A day twice.
+          expect(await r3([first, second, third, third])).toBe("day_records");
+          expect(await r3([first, second, third, { ...required(third), amount: "0.00" }, { ...required(last) }])).toBe("day_records");
+          // A day the line does not bill, before or after it. February 17 is on the other line.
+          expect(await r3([first, second, third, { ...required(last), day: "2026-02-17" }])).toBe("day_records");
+          expect(await r3([{ ...required(first), day: "2026-02-12" }, second, third, last])).toBe("day_records");
+          // One cent off, either way.
+          expect(await r3([{ ...required(first), amount: "25.01" }, second, third, last])).toBe("day_records");
+          expect(await r3([{ ...required(first), amount: "24.99" }, second, third, last])).toBe("day_records");
+          // Not in the stored shape.
+          expect(await r3([{ day: "Feb 13", amount: "25.00" }, second, third, last])).toBe("day_records");
+          expect(await r3([{ ...required(first), amount: "25" }, second, third, last])).toBe("day_records");
+          expect(await r3([{ ...required(first), amount: 25 }, second, third, last])).toBe("day_records");
+
+          const o = await world("held-days-r5");
+          const statusId = await status(o, inv(o, 0), "ln_1", "R5");
+          await validate(o, statusId);
+          const r5 = async (days: unknown, amount = "250.00") => {
+            await run(o, [{ invoiceId: inv(o, 0), statusId, amount, rule: "R5", days }]);
+            const now = await basis(o, inv(o, 0));
+            return now.eligible ? "ok" : (now as { holds?: { code: string }[] }).holds?.map((item) => item.code).join() ?? now.reason;
+          };
+          const day = (n: number, amount = "125.00") => ({ day: `2026-02-${n}`, amount });
+          expect(await r5([day(13), day(14)])).toBe("ok");
+          expect(await r5(null)).toBe("day_records");
+          expect(await r5([day(13)])).toBe("day_records");
+          expect(await r5([day(13), day(13)])).toBe("day_records");
+          expect(await r5([day(13), day(17)])).toBe("day_records");
+          expect(await r5([day(13), day(14), day(15)])).toBe("day_records");
+          // The stored rate counts, not the one the record claims.
+          expect(await r5([day(13, "100.00"), day(14, "150.00")])).toBe("day_records");
+          expect(await r5([day(13), day(14)], "250.01")).toBe("day_records");
+          // A column on another rule's finding is refused outright.
+          await expect(owner.query(`UPDATE "Finding" SET day_amounts = '{}'::jsonb WHERE finding_status_id = $1`, [statusId])).rejects.toThrow();
+        }, 180_000);
+
+        it("treats a run with no word on holds, or a reason it does not know, as held", async () => {
+          const r = await ready("held-unknown");
+          await again(r, {}, { hold: { reasons: [{ code: "something_new" }], ceiling: "100.00" } });
+          expect(await basis(r.w, inv(r.w, 0))).toMatchObject({ reason: "amount_held", holds: [{ code: "something_new" }] });
+          await again(r, {}, { hold: { reasons: [], ceiling: "100.00" } });
+          expect(await basis(r.w, inv(r.w, 0))).toMatchObject({ reason: "amount_held", holds: [{ code: "day_records" }] });
+          const silent = await again(r, {});
+          await asReplica(async () => {
+            await owner.query(
+              `UPDATE "ProcessingRun" SET page_records = jsonb_set(page_records, '{invoices,day1}', (SELECT jsonb_agg(item - 'hold') FROM jsonb_array_elements(page_records->'invoices'->'day1') item)) WHERE id = $1`,
+              [silent],
+            );
+          });
+          expect(await basis(r.w, inv(r.w, 0))).toMatchObject({ reason: "amount_held", holds: [{ code: "day_records" }] });
+        }, 60_000);
+
+        it("lets nothing new start from a money-v1 run: no draft, package, approval, publication or send", async () => {
+          const r = await sendReady("held-old-policy");
+          const old = await again(r, {}, { moneyPolicy: "money-v1", publish: false });
+          expect(await recordPublication(sqlOf(app), r.w.customerId, "Ada")).toBe(false);
+          expect(await publishState(sqlOf(app), r.w.customerId)).toMatchObject({ state: "blocked" });
+          await expect(
+            app.query(`SELECT set_finding_authorization($1::uuid, $2::uuid, $3::uuid, $4, $5, 'customer', 'Email from Harbor again')`, [r.w.customerId, r.statusId, old, ADA.sub, ADA.name]),
+          ).rejects.toThrow("Run the checks again before authorizing an amount.");
+          expect((await basis(r.w, inv(r.w, 0))).reason).toBe("checks_not_money_v1");
+          const s = ses();
+          expect((await send(r, s)).ok).toBe(false);
+          expect(s.calls).toHaveLength(0);
+          expect((await prepare(r)).ok).toBe(false);
+          // The checks run again and find the same: the customer's approval still stands, and the email can go.
+          await again(r, {});
+          await storeDraft(r.w, r.legal);
+          expect(await pkgState(r.packageId)).toMatchObject({ state: "approved", waiting_for_checks: false });
+          expect(await send(r, s)).toMatchObject({ ok: true, state: "submitted" });
+        }, 60_000);
+      });
+
       it("never sends or resends a v2 package after a v3 draft, and keeps an uncertain v2 send confirmable", async () => {
         // Approved but unsent: refused by the template check, then lapsed once the draft is written again.
         const u = await sendReady("send-v2-unsent");
@@ -5719,6 +5892,7 @@ describe("dispute drafts (D1a)", () => {
       disputable: options.disputable ?? "2050.00",
       do_not_pursue: (options.doNotPursue ?? []).includes(row.id),
       superseded_by: options.superseded?.[row.id] ?? "",
+      hold: options.hold ?? null,
     }));
     const customer = await owner.query<{ value: string; version: string }>(
       `SELECT c.eligibility_revision::text AS value,
@@ -5733,7 +5907,7 @@ describe("dispute drafts (D1a)", () => {
         w.customerId,
         JSON.stringify({
           failed: false,
-          money_policy: "money-v1",
+          money_policy: options.moneyPolicy ?? "money-v2",
           review_policy: "review-v1",
           settings_version: Number(customer.rows[0]?.version),
           ...(options.policy === true ? { time_limit_policy: "time-limits-v1" } : {}),
@@ -5754,11 +5928,11 @@ describe("dispute drafts (D1a)", () => {
         `INSERT INTO "Finding" (
            customer_id, invoice_id, processing_run_id, rule, rule_version, ground, citations, line_ids, expected, actual,
            disputable_amount, currency, evidence, explain, convention, finding_status_id, time_limit, defense_only, party_kind,
-           contract_version_id
+           contract_version_id, day_amounts
          )
          SELECT $1, $2, $3, $10, 2, s.ground, '["46 CFR 541.7"]'::jsonb, to_jsonb(string_to_array(s.line_key, '|')), 'free', 'billed',
                 $5::numeric, $6, '[{"field":"amount","page":1}]'::jsonb,
-                $7, $8, s.id, $9, false, 'ocean_carrier', $11::uuid
+                $7, $8, s.id, $9, false, 'ocean_carrier', $11::uuid, $12::jsonb
          FROM "FindingStatus" s WHERE s.id = $4`,
         [
           w.customerId,
@@ -5772,6 +5946,7 @@ describe("dispute drafts (D1a)", () => {
           seed.timeLimit ?? "open",
           seed.rule ?? "R3",
           seed.contractVersionId ?? null,
+          seed.days === undefined ? await testDayAmounts(owner, seed.statusId, seed.amount) : seed.days === null ? null : JSON.stringify(seed.days),
         ],
       );
     }

@@ -20,7 +20,10 @@ describe("money ceilings", () => {
     expect(capped?.disputable_amount).toBe("25.00");
     expect(capped?.explain).toContain("8 × 10.00");
     expect(capped?.explain).toContain("The recovery amount is capped at 25.00 USD.");
-    expect(counted(invoice, capped === null ? [] : [capped]).toFixed(2)).toBe("25.00");
+    // The finding keeps its cap, but nothing is counted: the total is below the line it is about (money-v2).
+    expect(counted(invoice, capped === null ? [] : [capped])).toMatchObject({ hold: { code: "short_total", total: "25.00", lines: "80.00" } });
+    const priced = shell("80.00", [charge({ amount: "80.00" })]);
+    expect(counted(priced, [lineFinding("70.00")]).amount.toFixed(2)).toBe("70.00");
   });
 
   it("caps a grouped finding by the combined lines and by the invoice total", () => {
@@ -66,15 +69,15 @@ describe("money ceilings", () => {
   it("does not let an unreadable line or a mismatched currency bypass the cap", () => {
     const invoice = shell("100.00", [charge({ amount: "10.00 EUR" })]);
     expect(capStoredFinding(invoice, lineFinding("50.00"))).toBeNull();
-    expect(counted(invoice, [lineFinding("50.00")]).toFixed(2)).toBe("0.00");
+    expect(counted(invoice, [lineFinding("50.00")]).amount.toFixed(2)).toBe("0.00");
 
     const wrongTotal = shell("100.00 EUR", [charge({ amount: "80.00" })]);
     expect(classifyPrintedTotal(wrongTotal).kind).toBe("unresolved");
-    expect(counted(wrongTotal, [lineFinding("50.00")]).toFixed(2)).toBe("0.00");
+    expect(counted(wrongTotal, [lineFinding("50.00")]).amount.toFixed(2)).toBe("0.00");
 
     const negative = shell("-5.00", [charge({ amount: "80.00" })]);
     expect(classifyPrintedTotal(negative).kind).toBe("negative");
-    expect(counted(negative, [lineFinding("50.00")]).toFixed(2)).toBe("0.00");
+    expect(counted(negative, [lineFinding("50.00")]).amount.toFixed(2)).toBe("0.00");
   });
 
   it("holds an unreadable total and does not call it confirmed absent", () => {
@@ -210,16 +213,16 @@ describe("money ceilings", () => {
     expect(capStoredFinding(unreadable, finding)).toBeNull();
     expect(capStoredFinding(negative, finding)).toBeNull();
     expect(capStoredFinding(absent, finding)).toBeNull();
-    expect(counted(unreadable, [finding]).toFixed(2)).toBe("0.00");
-    expect(counted(negative, [finding]).toFixed(2)).toBe("0.00");
-    expect(counted(absent, [finding]).toFixed(2)).toBe("0.00");
+    expect(counted(unreadable, [finding]).amount.toFixed(2)).toBe("0.00");
+    expect(counted(negative, [finding]).amount.toFixed(2)).toBe("0.00");
+    expect(counted(absent, [finding]).amount.toFixed(2)).toBe("0.00");
   });
 
   it("keeps the counted amount when findings are reordered", () => {
     const invoice = shell("500.00", [charge({ amount: "80.00" }), charge({ id: "ln_2", amount: "40.00" })]);
     const findings = [lineFinding("30.00"), groupFinding("90.00", ["ln_1", "ln_2"]), totalFinding("20.00", ["ln_1", "ln_2"])];
-    const forward = counted(invoice, findings).toFixed(2);
-    expect(counted(invoice, [...findings].reverse()).toFixed(2)).toBe(forward);
+    const forward = counted(invoice, findings).amount.toFixed(2);
+    expect(counted(invoice, [...findings].reverse()).amount.toFixed(2)).toBe(forward);
     expect(Number(forward)).toBeGreaterThanOrEqual(0);
     expect(Number(forward)).toBeLessThanOrEqual(500);
   });

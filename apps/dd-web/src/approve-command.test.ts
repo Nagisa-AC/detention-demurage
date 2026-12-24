@@ -167,7 +167,7 @@ describe("approve command", () => {
       // Run the checks from the customer page. The real rules engine finds the free-time overbill.
       await rerunChecks(form({ customerId: world.customerId }));
       const run = await latestRun(world.customerId);
-      expect(run.records).toMatchObject({ failed: false, money_policy: "money-v1", invoice_ids: [world.invoiceId] });
+      expect(run.records).toMatchObject({ failed: false, money_policy: "money-v2", invoice_ids: [world.invoiceId] });
       const fresh = await owner.query<{ fresh: boolean }>(`SELECT rules_run_is_fresh($1, $2) AS fresh`, [world.customerId, run.id]);
       expect(fresh.rows[0]?.fresh).toBe(true);
       const found = await owner.query<{ status_id: string; amount: string; rule: string }>(
@@ -2145,7 +2145,7 @@ describe("approve command", () => {
         customerId,
         JSON.stringify({
           failed: false,
-          money_policy: "money-v1",
+          money_policy: "money-v2",
           review_policy: "review-v1",
           eligibility_revision: await eligibility(customerId),
           inputs_loaded_at: new Date().toISOString(),

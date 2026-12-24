@@ -1,5 +1,7 @@
 import {
   AMOUNT_UNDETERMINED,
+  MONEY_POLICY,
+  countedParts,
   customerConfigSchema,
   dayCount,
   partyName,
@@ -7,11 +9,13 @@ import {
   isRuleSetId,
   ruleSetLabel,
   UNCONFIGURED_BILLING_PARTY,
+  type CountedFinding,
   type CustomerConfig,
   type ElementKey,
 } from "dd-core";
 import { readAuthorization, type AuthorizationView } from "./finding-status";
 import { recoveredState, type RecoveredState } from "./recovered-state";
+import { calculationText, dayAmountsOf, loadRunHolds, type HeldAmount } from "./amount-holds";
 import { initials } from "./initials";
 import { loadLiveLinks } from "./reissue";
 import { loadLiveUnpaid } from "./unpaid";
@@ -50,6 +54,10 @@ export type ConventionSlice = {
   recovered?: RecoveredState | null;
   /** The lead finding's rule, to label its recovery note when the slice holds several findings. */
   leadRule?: string | null;
+  /** Why no amount is counted, with the dispute deadline. Absent or null when nothing holds the invoice. */
+  held?: HeldAmount | null;
+  /** How free time and days billed twice were put together, when the invoice has both. */
+  calculation?: string | null;
 };
 
 /** A carrier id with the display name staff typed in settings, or null when none is stored. */
@@ -180,6 +188,7 @@ export async function readFindingsBoard(customerId: string): Promise<FindingsBoa
     const links = await loadLiveLinks(sql, customerId);
     const unpaid = new Set((await loadLiveUnpaid(sql, customerId)).map((mark) => mark.invoiceId));
     const recovered = await loadRecoveredStates(sql, customerId, findings);
+    const holds = run === null || run.failed ? new Map<string, HeldAmount>() : await loadRunHolds(sql, customerId, run.id);
     const numbers = new Map(invoices.map((invoice) => [invoice.id, invoice.number]));
     const replaces = new Map(links.map((link) => [link.reissueInvoiceId, numbers.get(link.originalInvoiceId) ?? null]));
     const replacedBy = new Map(links.map((link) => [link.originalInvoiceId, numbers.get(link.reissueInvoiceId) ?? null]));
@@ -205,6 +214,7 @@ export async function readFindingsBoard(customerId: string): Promise<FindingsBoa
           unpaid.has(invoice.id),
           latest,
           recovered,
+          holds,
         ),
       ),
     };
@@ -482,9 +492,9 @@ type RunFacts = {
 async function runIsFresh(sql: ReviewSql, customerId: string, runId: string): Promise<boolean> {
   const result = await sql.query<{ fresh: boolean }>(
     `SELECT rules_run_is_fresh($1::uuid, $2::uuid)
-        AND page_records->>'money_policy' = 'money-v1' AS fresh
+        AND page_records->>'money_policy' = $3 AS fresh
      FROM "ProcessingRun" WHERE id = $2::uuid AND customer_id = $1::uuid`,
-    [customerId, runId],
+    [customerId, runId, MONEY_POLICY],
   );
   return result.rows[0]?.fresh === true;
 }
@@ -525,10 +535,11 @@ async function loadFindings(sql: ReviewSql, runId: string): Promise<StoredFindin
     unknown_reason: string | null;
     party_kind: string | null;
     finding_status_id: string | null;
+    day_amounts: unknown;
   }>(
     `SELECT id, invoice_id, rule, rule_version, citations, line_ids, expected, actual,
             disputable_amount::text AS amount, currency, explain, convention, evidence,
-            time_limit, file_by::text AS file_by, defense_only, unknown_reason, party_kind, finding_status_id
+            time_limit, file_by::text AS file_by, defense_only, unknown_reason, party_kind, finding_status_id, day_amounts
      FROM "Finding"
      WHERE processing_run_id = $1
      ORDER BY invoice_id, rule, id`,
@@ -654,6 +665,7 @@ function toRow(
   unpaid: boolean,
   latest: CustomerConfig | null,
   recovered: ReadonlyMap<string, RecoveredState> = new Map(),
+  holds: ReadonlyMap<string, HeldAmount> = new Map(),
 ): FindingsTableRow {
   const own = findings.filter((finding) => finding.invoiceId === invoice.id);
   const day0 = own.filter((finding) => finding.convention === "day0");
@@ -686,8 +698,8 @@ function toRow(
     replacesNumber,
     replacedByNumber,
     unpaid,
-    day0: sliceOf(day0, reviewOf(run, "day0", invoice), run?.day0Invoices?.get(invoice.id) ?? null, recovered),
-    day1: sliceOf(day1, reviewOf(run, "day1", invoice), run?.day1Invoices?.get(invoice.id) ?? null, recovered),
+    day0: sliceOf(day0, reviewOf(run, "day0", invoice), run?.day0Invoices?.get(invoice.id) ?? null, recovered, holds.get(`${invoice.id} day0`) ?? null),
+    day1: sliceOf(day1, reviewOf(run, "day1", invoice), run?.day1Invoices?.get(invoice.id) ?? null, recovered, holds.get(`${invoice.id} day1`) ?? null),
   };
 }
 
@@ -702,6 +714,7 @@ function sliceOf(
   review: { needsInfo: boolean; notes: string[] },
   stored: StoredInvoiceAmount | null,
   recovered: ReadonlyMap<string, RecoveredState> = new Map(),
+  held: HeldAmount | null = null,
 ): ConventionSlice {
   const lead = leadFinding(findings);
   const statusId = lead?.findingStatusId ?? null;
@@ -722,7 +735,27 @@ function sliceOf(
     limits: findings.map(limitView),
     recovered: statusId === null ? null : (recovered.get(statusId) ?? null),
     leadRule: lead?.rule ?? null,
+    held,
+    calculation: held === null && stored !== null ? overlapCalculation(findings, stored.disputable) : null,
   };
+}
+
+/** With a free-time and an overlap finding on one invoice, how the stored amount is made up of both. */
+function overlapCalculation(findings: readonly StoredFindingView[], disputable: string): string | null {
+  const open = findings.filter((finding) => finding.timeLimit === "open" || finding.timeLimit === "contract");
+  if (!["R3", "R5"].every((rule) => open.some((finding) => finding.rule === rule)) || disputable === "0.00") return null;
+  // R1 and R2 claim the whole invoice, so the amount is not made of days then.
+  if (open.some((finding) => finding.rule === "R1" || finding.rule === "R2")) return null;
+  const parts = countedParts(
+    open.map((finding) => ({
+      rule: finding.rule as CountedFinding["rule"],
+      line_ids: finding.lineIds,
+      disputable_amount: finding.amount,
+      evidence: finding.evidence,
+      day_amounts: finding.dayAmounts ?? null,
+    })),
+  );
+  return calculationText(parts, disputable, []);
 }
 
 /**
@@ -791,6 +824,7 @@ function toFinding(row: {
   unknown_reason?: string | null;
   party_kind?: string | null;
   finding_status_id?: string | null;
+  day_amounts?: unknown;
 }): StoredFindingView {
   return {
     id: row.id,
@@ -812,6 +846,7 @@ function toFinding(row: {
     unknownReason: row.unknown_reason ?? null,
     partyKind: row.party_kind ?? null,
     findingStatusId: row.finding_status_id ?? null,
+    dayAmounts: dayAmountsOf(row.day_amounts),
   };
 }
 

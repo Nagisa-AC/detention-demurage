@@ -60,7 +60,7 @@ Old code may run briefly against the new schema, and the reverse. Say in the PR 
 
 ## Standing decisions
 
-- **Money:** `money_policy: "money-v1"`. No amount may exceed its printed line or the invoice's valid printed total. Uncertain amounts are `needs_info` and never counted. No valid printed total means no money.
+- **Money:** `money_policy: "money-v2"`. Each wrongly charged day counts once. No amount may exceed its printed line or the invoice's valid printed total. Uncertain amounts are `needs_info` and never counted. No valid printed total means no money. An amount that can't be proven holds the invoice; the database refuses its draft, package and send.
 - **Review:** reviewed rows are written only through the controlled database functions (`store_extraction`, `record_element_state`, `apply_line_edits`). `dd_app` cannot write those tables directly.
 - **Approval is frozen** until H2c. `approvalPaused()` is true in production. The test switch lives only in `dd-core/testing`. `approve_invoice` starts with a `RAISE`.
 - **An invoice is approved** only when `approved_revision` equals `review_revision` and a `review-v1` approval event exists. Use `invoice_is_approved()`. Don't write your own check.

@@ -143,6 +143,10 @@ const evidenceFieldSchema = z.union([
   z.enum(["id", "container", "charge", "charged_from", "charged_to", "days", "rate", "amount"]),
 ]);
 
+const dayAmountSchema = z.strictObject({ day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), amount: money });
+
+export type DayAmount = z.infer<typeof dayAmountSchema>;
+
 export const findingSchema = z.strictObject({
   rule: z.enum(["R1", "R2", "R3", "R4", "R5", "manual"]),
   rule_version: z.int().positive(),
@@ -172,6 +176,11 @@ export const findingSchema = z.strictObject({
     .min(1),
   explain: z.string().min(1),
   convention: z.enum(["day0", "day1"]).exactOptional(),
+  /**
+   * R3: every billed day with the amount still owed for it (0.00 inside free time).
+   * R5: every overlapping day with the rate billed for it. Absent on the other rules and on older findings.
+   */
+  day_amounts: z.array(dayAmountSchema).exactOptional(),
 });
 
 export type Finding = z.infer<typeof findingSchema>;

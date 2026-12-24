@@ -50,7 +50,7 @@ export function FindingsTable({
     clear: narrowed.filter((row) => slice(row, convention).checks.length === 0).length,
     review: narrowed.filter((row) => {
       const view = slice(row, convention);
-      return view.needsInfo || view.notes.length > 0;
+      return view.needsInfo || view.notes.length > 0 || isHeld(view);
     }).length,
     manual: narrowed.filter((row) => slice(row, convention).manual).length,
     refused: narrowed.filter((row) => isRefused(row, convention)).length,
@@ -279,6 +279,11 @@ function FindingRow({
             {note}
           </div>
         ))}
+        {view.held === undefined || view.held === null ? null : (
+          <div className="why held">
+            Amount held. {view.held.reasons.join(" ")} {view.held.deadline}
+          </div>
+        )}
         {(view.limits ?? [])
           .filter((limit) => !linked.has(limit.findingId))
           .map((limit) => (
@@ -303,6 +308,8 @@ function FindingRow({
         ) : view.recorded ? (
           shown !== null ? (
             <span className={warn ? "pill warn" : "pill"}>{formatAmount(shown)}</span>
+          ) : isHeld(view) ? (
+            <span className="none">Held</span>
           ) : view.undetermined && view.amounts.length === 0 ? (
             <span className="none">Undetermined</span>
           ) : (
@@ -322,6 +329,7 @@ function FindingRow({
         {view.recovered !== undefined && view.recovered !== null && view.amounts.length > 1 ? (
           <div className="why recovered-note">{recoveredNoteText(row.number, view.leadRule ?? null, view.recovered)}</div>
         ) : null}
+        {view.calculation === undefined || view.calculation === null ? null : <div className="why">{view.calculation}</div>}
       </td>
       <td className="r">{row.invoiceDate ?? "—"}</td>
       <td className={view.daysWarn ? "r days-warn" : "r"}>{row.days ?? "—"}</td>
@@ -512,6 +520,7 @@ function statusOf(row: FindingsTableRow, view: ReturnType<typeof slice>, warn: b
   if (view.recorded ? view.doNotPursue : row.refused) return "Do not pursue";
   if (view.supersededBy !== "") return `Superseded by ${view.supersededBy}`;
   if (view.manual) return "Needs manual entry";
+  if (isHeld(view)) return "Amount held";
   if ((view.needsInfo || view.notes.length > 0) && view.checks.length === 0) return "Needs review";
   if (warn && view.checks.length > 0) return "Changes with day count";
   if (view.checks.length > 0) return "Ready for a case";
@@ -522,7 +531,7 @@ function inTab(row: FindingsTableRow, tab: Tab, convention: "day0" | "day1"): bo
   const view = slice(row, convention);
   if (tab === "findings") return view.checks.length > 0;
   if (tab === "clear") return view.checks.length === 0;
-  if (tab === "review") return view.needsInfo || view.notes.length > 0;
+  if (tab === "review") return view.needsInfo || view.notes.length > 0 || isHeld(view);
   if (tab === "manual") return view.manual;
   if (tab === "refused") return isRefused(row, convention);
   return true;
@@ -558,6 +567,10 @@ function disputeDiffers(view: ReturnType<typeof slice>, other: ReturnType<typeof
 function disputeCents(view: ReturnType<typeof slice>): number {
   if (view.recorded && view.disputable !== null) return centsOf(view.disputable) ?? -1;
   return maxCents(view.amounts);
+}
+
+function isHeld(view: ReturnType<typeof slice>): boolean {
+  return view.held !== undefined && view.held !== null;
 }
 
 function isRefused(row: FindingsTableRow, convention: "day0" | "day1"): boolean {

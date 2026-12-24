@@ -10,6 +10,8 @@ import {
   newYorkDate,
   runRules,
   type CustomerConfig,
+  type HoldReason,
+  type InvoiceHold,
   type ReportFinding,
   type RunReport,
 } from "dd-core";
@@ -27,7 +29,12 @@ export type RulesInvoiceAmount = {
   disputable: string;
   do_not_pursue: boolean;
   superseded_by: string;
+  /** Set when no amount could be proven: disputable is then 0.00 and a person has to look. */
+  hold: StoredHold | null;
 };
+
+/** `invoices` holds printed numbers; `invoice_ids` the same invoices' database ids, in the same order. */
+export type StoredHold = { reasons: (HoldReason & { invoice_ids?: string[] })[]; ceiling: string };
 
 /** One invoice's result for one of R1–R5 in one count. `missing` is the rule's own reason, when it gave one. */
 export type RulesOutcome = {
@@ -145,7 +152,7 @@ export async function readLatestChecks(): Promise<Map<string, LatestChecks>> {
     }>(
       `SELECT DISTINCT ON (r.customer_id)
               r.id, r.customer_id, r.finished_at, r.page_records,
-              (rules_run_is_fresh(r.customer_id, r.id) AND r.page_records->>'money_policy' = 'money-v1') AS fresh,
+              (rules_run_is_fresh(r.customer_id, r.id) AND r.page_records->>'money_policy' = $1) AS fresh,
               (SELECT count(*)::int FROM "Finding" f
                 WHERE f.processing_run_id = r.id AND f.convention = 'day0') AS day0_findings,
               (SELECT count(*)::int FROM "Finding" f
@@ -153,6 +160,7 @@ export async function readLatestChecks(): Promise<Map<string, LatestChecks>> {
        FROM "ProcessingRun" r
        WHERE r.kind = 'rules' AND r.finished_at IS NOT NULL
        ORDER BY r.customer_id, r.finished_at DESC, r.id DESC`,
+      [MONEY_POLICY],
     );
     for (const row of result.rows) {
       const shown = presentChecks(row.page_records, row.finished_at, countOf(row.day0_findings), countOf(row.day1_findings));
@@ -231,7 +239,7 @@ async function prepareChecks(sql: ReviewSql, customerId: string): Promise<Prepar
       outcomes: { day0: outcomesOf(day0, byNumber), day1: outcomesOf(day1, byNumber) },
       total_disputable: { day0: day0.total_disputable, day1: day1.total_disputable },
       total_defense: { day0: day0.total_defense, day1: day1.total_defense },
-      invoices: { day0: invoiceAmounts(day0, byNumber), day1: invoiceAmounts(day1, byNumber) },
+      invoices: { day0: invoiceAmounts(day0, byNumber, printed), day1: invoiceAmounts(day1, byNumber, printed) },
       reissue_link_ids: links.map((link) => link.id),
       run_date: runDate,
       time_limit_policy: TIME_LIMIT_POLICY,
@@ -294,7 +302,7 @@ function outcomesOf(report: RunReport, byNumber: ReadonlyMap<string, string>): R
   return rows;
 }
 
-function invoiceAmounts(report: RunReport, byNumber: ReadonlyMap<string, string>): RulesInvoiceAmount[] {
+function invoiceAmounts(report: RunReport, byNumber: ReadonlyMap<string, string>, printed: ReadonlyMap<string, string>): RulesInvoiceAmount[] {
   const rows = report.invoices.map((invoice) => {
     const invoiceId = byNumber.get(invoice.invoice_id);
     if (invoiceId === undefined) throw new RulesInputError(`No invoice for ${invoice.invoice_id}.`);
@@ -303,10 +311,24 @@ function invoiceAmounts(report: RunReport, byNumber: ReadonlyMap<string, string>
       disputable: invoice.disputable,
       do_not_pursue: invoice.do_not_pursue,
       superseded_by: invoice.superseded_by,
+      hold: storedHold(invoice.hold, printed),
     };
   });
   rows.sort((left, right) => left.invoice_id.localeCompare(right.invoice_id));
   return rows;
+}
+
+/** The hold as the run stores it: other invoices by printed number, with their database ids beside them. */
+function storedHold(hold: InvoiceHold | null, printed: ReadonlyMap<string, string>): StoredHold | null {
+  if (hold === null) return null;
+  return {
+    ceiling: hold.ceiling,
+    reasons: hold.reasons.map((reason) =>
+      "invoices" in reason
+        ? { ...reason, invoice_ids: reason.invoices, invoices: reason.invoices.map((id) => printed.get(id) ?? id) }
+        : reason,
+    ),
+  };
 }
 
 function rowsOf(
@@ -438,12 +460,12 @@ async function insertFinding(
        customer_id, invoice_id, processing_run_id, rule, rule_version, ground,
        citations, line_ids, expected, actual, disputable_amount, currency,
        evidence, explain, convention, rule_set, finding_status_id, contract_version_id,
-       time_limit, file_by, defense_only, unknown_reason, party_kind, free_time_basis
+       time_limit, file_by, defense_only, unknown_reason, party_kind, free_time_basis, day_amounts
      ) VALUES (
        $1::uuid, $2::uuid, $3::uuid, $4, $5, $6,
        $7::jsonb, $8::jsonb, $9, $10, $11::numeric, $12,
        $13::jsonb, $14, $15, $16, $17::uuid, $18::uuid,
-       $19, $20::date, $21, $22, $23, $24
+       $19, $20::date, $21, $22, $23, $24, $25::jsonb
      )`,
     [
       customerId,
@@ -470,6 +492,7 @@ async function insertFinding(
       finding.unknown_reason,
       finding.party_kind,
       row.freeTimeBasis,
+      finding.day_amounts === undefined ? null : JSON.stringify(finding.day_amounts),
     ],
   );
 }

@@ -78,7 +78,7 @@ const CATALOG: ContractCatalog = [
 ];
 
 describe("dispute email templates", () => {
-  it("Example A: several findings on one invoice, overlap counted once, USD 1,175.00", () => {
+  it("Example A: several findings on one invoice, each day counted once, USD 1,625.00", () => {
     // Today's R3 needs every line to be demurrage, so no run produces R3 beside a detention R4. The findings
     // are written here in the rules' own fixed formats, as stored rows hold them.
     const invoice = draftInvoice(exampleA());
@@ -89,18 +89,28 @@ describe("dispute email templates", () => {
       lines: [{ id: "ln_1", container: "TGHU8123456", charge: "demurrage", from: "2026-03-10", to: "2026-03-12", days: 3, rate: "150.00", amount: "450.00" }],
     });
     const findings: DraftFinding[] = [
-      found("R5", 1, ["ln_1"], "450.00", "no overlapping charge with EXL-240402 (2026-03-10 through 2026-03-12)", "3 days, 2026-03-10 through 2026-03-12, at 150.00 USD per day", ["container", "charged_from", "charged_to", "rate"]),
+      { ...found("R5", 1, ["ln_1"], "450.00", "no overlapping charge with EXL-240402 (2026-03-10 through 2026-03-12)", "3 days, 2026-03-10 through 2026-03-12, at 150.00 USD per day", ["container", "charged_from", "charged_to", "rate"]), dayAmounts: exampleAOverlap },
       found("R4", 1, ["ln_2"], "125.00", "6 days, 750.00 USD", "printed 6 days, 875.00 USD", ["charged_from", "charged_to", "days", "rate", "amount"]),
-      { ...found("R3", 3, ["ln_1"], "1050.00", "5 chargeable days, 750.00 USD (counting 2026-03-03 as day 1)", "billed 12 days, 1800.00 USD", ["container_availability_date", "applicable_rule", "charged_from", "charged_to", "amount"]), convention: "day1", contractVersionId: "cv-1" },
+      { ...found("R3", 3, ["ln_1"], "1050.00", "5 chargeable days, 750.00 USD (counting 2026-03-03 as day 1)", "billed 12 days, 1800.00 USD", ["container_availability_date", "applicable_rule", "charged_from", "charged_to", "amount"]), convention: "day1", contractVersionId: "cv-1", dayAmounts: exampleADays },
     ];
-    const payload = ok({ invoice, findings, contracts: [CONTRACT], related: [earlier], customerName: "Harbor Home Goods", legalName: null, runFigure: "1175.00" });
-    // 1,050.00 + 125.00 + 450.00 is 1,625.00. counted() keeps the larger of R3 and R5 on the same line.
+    const payload = ok({ invoice, findings, contracts: [CONTRACT], related: [earlier], customerName: "Harbor Home Goods", legalName: null, runFigure: "1625.00" });
+    // Free time ends March 9 and the overlap starts March 10, so no day is in both: 1,050.00 + 450.00 + 125.00.
     expect(payload).toMatchObject({
-      original_total: "1175.00",
+      original_total: "1625.00",
       original_total_state: "complete",
-      requested_amount: "1175.00",
+      requested_amount: "1625.00",
       amount_state: "established",
       amount_reason: null,
+    });
+    expect(payload.facts.calculation).toMatchObject({
+      free_time: "1050.00",
+      overlap_days: [
+        { day: "2026-03-10", amount: "150.00" },
+        { day: "2026-03-11", amount: "150.00" },
+        { day: "2026-03-12", amount: "150.00" },
+      ],
+      findings_added_up: "1625.00",
+      differs_from_findings: false,
     });
     expect(payload.subject).toBe("Invoice EXL-240420 (B/L EXLN4471029): request for review");
     expect(payload.body).toBe(`Hello,
@@ -120,7 +130,7 @@ The invoice charges detention for container TGHU8123456 from March 15 through Ma
 3. Charges for overlapping dates
 This invoice charges demurrage for container TGHU8123456 from March 3 through March 14, 2026. Invoice EXL-240402 dated April 2, 2026 also charges demurrage for this container from March 10 through March 12, 2026. The charges cover overlapping dates, March 10 through March 12, 2026 (3 days). Please clarify the basis for both charges.
 
-We request a review and adjustment of USD 1,175.00 on this invoice. Please send a corrected invoice or a credit note, or let us know if you need more information.
+We request a review and adjustment of USD 1,625.00 on this invoice. Please send a corrected invoice or a credit note, or let us know if you need more information.
 
 Thank you,`);
     // The free time ends March 9 and the overlap starts March 10: nothing says the two items share days.
@@ -466,16 +476,16 @@ Please review the invoice and let us know whether it can be corrected, reduced o
 describe("dispute email money", () => {
   const invoice = draftInvoice(exampleA());
   const r1 = found("R1", 2, ["ln_1", "ln_2"], "2675.00", "", "", ["rates"]);
-  const r3 = found("R3", 3, ["ln_1"], "1050.00", "", "", ["amount"]);
+  const r3 = { ...found("R3", 3, ["ln_1"], "1050.00", "", "", ["amount"]), dayAmounts: exampleADays };
   const r4 = found("R4", 1, ["ln_2"], "125.00", "", "", ["amount"]);
   const r4Total = found("R4", 1, ["ln_1", "ln_2"], "200.00", "", "", ["total_due", "amount"]);
-  const r5 = found("R5", 1, ["ln_1"], "450.00", "", "", ["rate"]);
+  const r5 = { ...found("R5", 1, ["ln_1"], "450.00", "", "", ["rate"]), dayAmounts: exampleAOverlap };
 
-  it("is exactly counted(): overlaps once, whole-invoice findings never added on top", () => {
+  it("is exactly counted(): each day once, whole-invoice findings never added on top", () => {
     const lines = invoice.lines.map((line) => ({ id: line.lineId, amount: line.amount }));
     const element: ElementValue = { state: "present", text: "2,675.00", value: "2675.00", page: 1 };
     const asCounted = (list: DraftFinding[]) =>
-      counted({ currency: "USD", lines, elements: { total_due: element } }, list.map((f) => ({ rule: f.rule as Finding["rule"], line_ids: f.lineIds, disputable_amount: f.amount, evidence: f.evidence }))).toFixed(2);
+      counted({ currency: "USD", lines, elements: { total_due: element } }, list.map((f) => ({ rule: f.rule as Finding["rule"], line_ids: f.lineIds, disputable_amount: f.amount, evidence: f.evidence, day_amounts: f.dayAmounts ?? null }))).amount.toFixed(2);
     for (const findings of [[r3, r4, r5], [r1, r3], [r1, r3, r4, r4Total, r5], [r4Total, r4], [r5]]) {
       const amounts = disputeAmounts({ invoice, findings, runFigure: "2675.00" });
       expect(amounts.original_total).toBe(asCounted(findings));
@@ -489,7 +499,7 @@ describe("dispute email money", () => {
       amount_state: "established",
       amount_reason: null,
     });
-    expect(disputeAmounts({ invoice, findings: [r3, r4, r5], runFigure: "1175.00" }).requested_amount).toBe("1175.00");
+    expect(disputeAmounts({ invoice, findings: [r3, r4, r5], runFigure: "1625.00" }).requested_amount).toBe("1625.00");
   });
 
   it("leaves an amount it can't establish empty, with the true reason, never 0.00", () => {
@@ -642,6 +652,10 @@ function exampleA(): Spec {
   };
 }
 
+/** Example A's days: seven free (March 3-9), then five owed at 150.00. The overlap is March 10-12. */
+const exampleADays = Array.from({ length: 12 }, (_, index) => ({ day: `2026-03-${String(index + 3).padStart(2, "0")}`, amount: index < 7 ? "0.00" : "150.00" }));
+const exampleAOverlap = ["2026-03-10", "2026-03-11", "2026-03-12"].map((day) => ({ day, amount: "150.00" }));
+
 function exampleAInput(): DisputeDraftInput {
   const earlier = draftInvoice({
     number: "EXL-240402",
@@ -652,13 +666,13 @@ function exampleAInput(): DisputeDraftInput {
   return {
     invoice: draftInvoice(exampleA()),
     findings: [
-      { ...found("R3", 3, ["ln_1"], "1050.00", "5 chargeable days, 750.00 USD (counting 2026-03-03 as day 1)", "billed 12 days, 1800.00 USD", ["container_availability_date", "applicable_rule", "charged_from", "charged_to", "amount"]), convention: "day1", contractVersionId: "cv-1" },
+      { ...found("R3", 3, ["ln_1"], "1050.00", "5 chargeable days, 750.00 USD (counting 2026-03-03 as day 1)", "billed 12 days, 1800.00 USD", ["container_availability_date", "applicable_rule", "charged_from", "charged_to", "amount"]), convention: "day1", contractVersionId: "cv-1", dayAmounts: exampleADays },
       found("R4", 1, ["ln_2"], "125.00", "6 days, 750.00 USD", "printed 6 days, 875.00 USD", ["charged_from", "charged_to", "days", "rate", "amount"]),
-      found("R5", 1, ["ln_1"], "450.00", "no overlapping charge with EXL-240402 (2026-03-10 through 2026-03-12)", "3 days, 2026-03-10 through 2026-03-12, at 150.00 USD per day", ["container", "charged_from", "charged_to", "rate"]),
+      { ...found("R5", 1, ["ln_1"], "450.00", "no overlapping charge with EXL-240402 (2026-03-10 through 2026-03-12)", "3 days, 2026-03-10 through 2026-03-12, at 150.00 USD per day", ["container", "charged_from", "charged_to", "rate"]), dayAmounts: exampleAOverlap },
     ],
     contracts: [CONTRACT],
     related: [earlier],
-    customerName: "Harbor Home Goods", legalName: null, runFigure: "1175.00",
+    customerName: "Harbor Home Goods", legalName: null, runFigure: "1625.00",
   };
 }
 
@@ -700,6 +714,7 @@ function fromRule(finding: Finding): DraftFinding {
     currency: finding.currency,
     convention: finding.convention ?? null,
     contractVersionId: null,
+    dayAmounts: finding.day_amounts ?? null,
   };
 }
 

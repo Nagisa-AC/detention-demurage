@@ -699,6 +699,7 @@ describe("portal money statuses", () => {
       disputable: "0.00",
       do_not_pursue: (options.doNotPursue ?? []).includes(row.id),
       superseded_by: "",
+      hold: null,
     }));
     const eligibility = await owner.query<{ value: string }>(`SELECT eligibility_revision::text AS value FROM "Customer" WHERE id = $1`, [w.customerId]);
     const inserted = await owner.query<{ id: string }>(
@@ -708,7 +709,7 @@ describe("portal money statuses", () => {
         w.customerId,
         JSON.stringify({
           failed: false,
-          money_policy: "money-v1",
+          money_policy: "money-v2",
           review_policy: "review-v1",
           ...(options.policy === true ? { time_limit_policy: "time-limits-v1" } : {}),
           eligibility_revision: eligibility.rows[0]?.value,

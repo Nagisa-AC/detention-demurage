@@ -448,7 +448,7 @@ describe("portal containers", () => {
       `SELECT id, review_revision::text AS review_revision FROM "Invoice" WHERE customer_id = $1 AND invoice_is_approved(customer_id, id) ORDER BY id`,
       [w.customerId],
     );
-    const items = approved.rows.map((row) => ({ invoice_id: row.id, disputable: "0.00", do_not_pursue: false, superseded_by: "" }));
+    const items = approved.rows.map((row) => ({ invoice_id: row.id, disputable: "0.00", do_not_pursue: false, superseded_by: "", hold: null }));
     const eligibility = await owner.query<{ value: string }>(`SELECT eligibility_revision::text AS value FROM "Customer" WHERE id = $1`, [w.customerId]);
     const inserted = await owner.query<{ id: string }>(
       `INSERT INTO "ProcessingRun" (customer_id, kind, started_at, finished_at, page_records)
@@ -457,7 +457,7 @@ describe("portal containers", () => {
         w.customerId,
         JSON.stringify({
           failed: false,
-          money_policy: "money-v1",
+          money_policy: "money-v2",
           review_policy: "review-v1",
           eligibility_revision: eligibility.rows[0]?.value,
           inputs_loaded_at: new Date().toISOString(),

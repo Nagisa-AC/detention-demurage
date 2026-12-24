@@ -36,6 +36,8 @@ export type StoredFindingView = {
   partyKind?: string | null;
   /** The FindingStatus this finding is tied to, when one exists. */
   findingStatusId?: string | null;
+  /** R3 and R5 under money-v2: the days behind the amount. Null when none are stored. */
+  dayAmounts?: { day: string; amount: string }[] | null;
 };
 
 export type FindingLimitView = {

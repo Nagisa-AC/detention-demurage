@@ -638,7 +638,7 @@ Two check functions, both run inside `begin_dispute_send` under the locks in 3.5
 | No authorization hold | ✓ | | 3.10 |
 | No template downgrade: the package's template is the newest any draft version of this customer used | ✓ | | new, closes D1 gate item 5 |
 | Invoice approved, not replaced, not set aside, no re-read open | | ✓ | `invoice_is_approved()`, `invoice_replaced()`, `invoice_set_aside_id()`, `invoice_reread_open()` |
-| Latest run fresh, published, money-v1; current draft built from it with the newest template and the package's material | | ✓ | `dispute_draft_basis()`, `dispute_draft_status()`, `rules_run_is_fresh()`, `portal_run_published()`, `dispute_version_material()` |
+| Latest run fresh, published, under the money policy in use (money-v2); current draft built from it with the newest template and the package's material | | ✓ | `dispute_draft_basis()`, `dispute_draft_status()`, `rules_run_is_fresh()`, `portal_run_published()`, `dispute_version_material()` |
 | Every finding `approved`, authorization `current` and equal to the package's, never sent, plus every per-finding send rule | | ✓ | `record_finding_send`'s checks, moved into `finding_send_checks()` (3.8) |
 | Attempt rule: no live attempt, or the resend conditions | ✓ | | 3.7 |
 

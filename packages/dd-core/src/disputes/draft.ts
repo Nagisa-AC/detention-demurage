@@ -2,8 +2,8 @@ import { Decimal } from "decimal.js";
 import { ELEMENTS, type ElementKey } from "../elements.js";
 import { addDays, dayCount, isUnreadable, parseDate } from "../normalize/dates.js";
 import { confirmedAbsentFromStore, type ConfirmedAbsent } from "../review.js";
-import { classifyPrintedTotal, counted, isTotal, type CountedFinding, type CountedInvoice } from "../rules/counted.js";
-import type { ElementValue } from "../schema.js";
+import { classifyPrintedTotal, counted, holdText, isTotal, type CountedFinding, type CountedInvoice } from "../rules/counted.js";
+import type { DayAmount, ElementValue } from "../schema.js";
 import {
   DISPUTE_ELEMENT_PHRASES,
   DISPUTE_MONTHS,
@@ -20,7 +20,7 @@ import {
  * then checked against the reviewed charge lines, elements and contract terms. Any mismatch stops the draft
  * with `facts_unavailable`: a partial or guessed statement is never written.
  *
- * Money is money-v1's counted(), called here and nowhere re-implemented. The database checks the result
+ * Money is dd-core's counted(), called here and nowhere re-implemented. The database checks the result
  * against its limits when the draft is stored.
  */
 
@@ -72,6 +72,8 @@ export type DraftFinding = {
   currency: string;
   convention: string | null;
   contractVersionId: string | null;
+  /** R3 and R5: the stored days behind the amount (Finding.day_amounts). Null or absent on older rows. */
+  dayAmounts?: readonly DayAmount[] | null;
   /** R3: "printed" when the free time came from the invoice itself. Absent or null on older rows. */
   freeTimeBasis?: string | null;
 };
@@ -106,7 +108,7 @@ export type DisputeDraftInput = {
    * is still written with the display name and records `legal_name: null`, and no package can be made from it.
    */
   legalName: { id: string; name: string } | null;
-  /** The run's own money-v1 figure for this invoice, or null when the run recorded none. */
+  /** The run's own figure for this invoice, or null when the run recorded none. */
   runFigure: string | null;
 };
 
@@ -238,6 +240,7 @@ function build(input: DisputeDraftInput): DisputeDraftPayload {
       // The wording says an authorization exists and is attached. Nothing here checks either, so the draft
       // only marks that one is required before it can be submitted. No document is recorded as present.
       authorization: { required_before_submission: true, document: null },
+      calculation: calculation(input, amounts),
     },
     findings: ordered.map((finding, index) => ({
       finding_status_id: finding.findingStatusId,
@@ -272,7 +275,7 @@ export function disputeAmounts(input: Pick<DisputeDraftInput, "invoice" | "findi
   const printed = countedInvoice === null ? null : classifyPrintedTotal(countedInvoice);
   const run = input.runFigure !== null && MONEY.test(input.runFigure) ? new Decimal(input.runFigure) : null;
   const known = countedInvoice !== null && printed !== null && printed.kind === "valid" && run !== null;
-  const original = known ? counted(countedInvoice, findings.map(countedFinding)) : null;
+  const original = known ? provenAmount(countedInvoice, findings) : null;
   const total: Pick<DisputeAmounts, "original_total" | "original_total_state"> =
     original === null
       ? { original_total: null, original_total_state: "not_calculable" }
@@ -287,9 +290,29 @@ export function disputeAmounts(input: Pick<DisputeDraftInput, "invoice" | "findi
   if (dollars.length === 0) return none("whole_invoice_only");
   if (countedInvoice === null || printed === null || printed.kind !== "valid") return none("printed_total_not_valid");
   if (run === null) return none("calculated_amount_unknown");
-  const requested = counted(countedInvoice, dollars.map(countedFinding));
+  const requested = provenAmount(countedInvoice, dollars);
   if (!requested.greaterThan(0)) return none("calculated_amount_zero");
   return { ...total, requested_amount: requested.toFixed(2), amount_state: "established", amount_reason: null };
+}
+
+/** The database refuses a held invoice before a draft is built, so a hold here stops the draft rather than ask for less. */
+function provenAmount(invoice: CountedInvoice, findings: readonly DraftFinding[]): Decimal {
+  const { amount, hold } = counted(invoice, findings.map(countedFinding));
+  if (hold !== null) throw new FactsError("facts_unavailable", holdText(hold, invoice.currency));
+  return amount;
+}
+
+/**
+ * How the requested amount was put together, for staff. Recorded with the draft and never part of the email.
+ * differs_from_findings: the amount is not the listed R3, R4 and R5 amounts added up, and the email does not say why.
+ */
+function calculation(input: DisputeDraftInput, amounts: DisputeAmounts): Record<string, unknown> | null {
+  const invoice = countedInvoiceOf(input.invoice);
+  if (invoice === null || amounts.requested_amount === null) return null;
+  const dollars = input.findings.filter((finding) => finding.rule === "R3" || finding.rule === "R4" || finding.rule === "R5");
+  const { parts } = counted(invoice, dollars.map(countedFinding));
+  const added = dollars.reduce((sum, finding) => sum.plus(finding.amount), new Decimal(0));
+  return { ...parts, findings_added_up: added.toFixed(2), differs_from_findings: !added.equals(amounts.requested_amount) };
 }
 
 function countedFinding(finding: DraftFinding): CountedFinding {
@@ -298,6 +321,7 @@ function countedFinding(finding: DraftFinding): CountedFinding {
     line_ids: finding.lineIds,
     disputable_amount: finding.amount,
     evidence: finding.evidence.map((item) => ({ field: item.field })),
+    day_amounts: finding.dayAmounts ?? null,
   };
 }
 

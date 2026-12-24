@@ -87,15 +87,15 @@ describe("rules run", () => {
     expect(success.summary.total_disputable.day0).toEqual([{ currency: "USD", amount: "300.00" }]);
     expect(success.summary.total_disputable.day1).toEqual([{ currency: "USD", amount: "300.00" }]);
     const counted = [
-      { invoice_id: clean.id, disputable: "0.00", do_not_pursue: false, superseded_by: "" },
-      { invoice_id: missing.id, disputable: "300.00", do_not_pursue: false, superseded_by: "" },
+      { invoice_id: clean.id, disputable: "0.00", do_not_pursue: false, superseded_by: "", hold: null },
+      { invoice_id: missing.id, disputable: "300.00", do_not_pursue: false, superseded_by: "", hold: null },
     ];
     expect(success.summary.invoices.day0).toEqual(counted);
     expect(success.summary.invoices.day1).toEqual(counted);
     expect(success.summary.reissue_link_ids).toEqual([]);
     expect(success.summary.run_date).toBe("2026-11-30");
     expect(success.summary.time_limit_policy).toBe("time-limits-v1");
-    expect(success.summary.money_policy).toBe("money-v1");
+    expect(success.summary.money_policy).toBe("money-v2");
     expect(success.summary.date_basis).toBe("charge_days");
     expect(success.summary.inputs_loaded_at).toBe("2026-11-30T16:00:00.000Z");
     expect(success.summary.eligibility_revision).toBe("0");

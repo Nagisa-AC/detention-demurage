@@ -8,7 +8,7 @@ vi.mock("./dispute-drafts-actions", () => ({ generateDraftsNow: async () => unde
 const { DisputeDraftsView, draftRow, draftSections } = await import("./dispute-drafts-view");
 
 function state(over: Partial<DraftState>): DraftState {
-  return { invoiceId: "inv-1", invoiceNumber: "EXL-1", state: "awaiting", reason: null, detail: null, versionId: null, failure: null, newerTemplate: false, work: true, recipient: null, ...over };
+  return { invoiceId: "inv-1", invoiceNumber: "EXL-1", state: "awaiting", reason: null, detail: null, versionId: null, failure: null, newerTemplate: false, work: true, recipient: null, held: null, ...over };
 }
 
 function render(rows: DraftState[]): string {
@@ -35,6 +35,17 @@ describe("Dispute drafts list", () => {
     });
     expect(draftRow(state({ state: "none", reason: "checks_not_published", work: false }))).toMatchObject({ label: "Waiting for checks", note: "The latest checks are not published yet.", action: null });
     expect(draftRow(state({ state: "available", versionId: "v1", newerTemplate: true, work: false }))).toMatchObject({ label: "Written by a newer version", action: null });
+  });
+
+  it("says why an amount is held and when the dispute deadline is, and offers no button", () => {
+    const held = { reasons: ["The same days are billed on invoice EXL-A."], deadline: "No dispute deadline is known." };
+    expect(draftRow(state({ state: "none", reason: "amount_held", work: false, held }))).toMatchObject({
+      label: "Amount held",
+      tone: "warn",
+      note: "No amount can be requested yet. The same days are billed on invoice EXL-A. No dispute deadline is known.",
+      action: null,
+    });
+    expect(draftRow(state({ state: "none", reason: "amount_held", versionId: "v1", held }))?.note).toMatch(/The earlier draft can't be used\.$/);
   });
 
   it("shows a failure as failed even when an older draft is stored, with what failed and when", () => {

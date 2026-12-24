@@ -127,6 +127,23 @@ describe("customer findings table links", () => {
     expect(html).toMatch(/SYN-1006<\/a> · Dispute window open/);
   });
 
+  it("shows why an amount is held with its deadline, in place of a figure, and how a counted amount was made", () => {
+    const check = { label: "Free time", reason: "too many days", findingIds: ["f-held"] };
+    const held = render(
+      row("inv-7", "SYN-1007", {
+        checks: [check],
+        limits: [limit("f-held", "open")],
+        recorded: true,
+        held: { reasons: ["The same days are billed on invoice SYN-1001."], deadline: "Dispute deadline on the invoice: 30 days (page 1)." },
+      }),
+    );
+    expect(held).toContain("Amount held. The same days are billed on invoice SYN-1001. Dispute deadline on the invoice: 30 days (page 1).");
+    expect(held).toContain('<span class="none">Held</span>');
+    const counted = render(row("inv-8", "SYN-1008", { checks: [check], limits: [limit("f-held", "open")], calculation: "500.00 free time + 300.00 already billed on an earlier invoice" }));
+    expect(counted).toContain("500.00 free time + 300.00 already billed on an earlier invoice");
+    expect(counted).not.toContain("Amount held");
+  });
+
   it("words every window state as a status", () => {
     expect(windowLines(limit("a", "open"), today)).toEqual(["Dispute window open"]);
     expect(windowLines(limit("a", "expired"), today)).toEqual(["Dispute window closed"]);
@@ -186,7 +203,7 @@ function limit(findingId: string, timeLimit: string | null): FindingLimitView {
   };
 }
 
-function row(invoiceId: string, number: string, patch: Pick<ConventionSlice, "checks" | "limits">): FindingsTableRow {
+function row(invoiceId: string, number: string, patch: Pick<ConventionSlice, "checks" | "limits"> & Partial<ConventionSlice>): FindingsTableRow {
   const slice: ConventionSlice = {
     amounts: patch.checks.map(() => "10.00"),
     disputable: null,

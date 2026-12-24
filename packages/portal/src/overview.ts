@@ -2,15 +2,21 @@ import { Decimal } from "decimal.js";
 import {
   confirmedAbsentFromStore,
   counted,
+  countedV1,
   type ConfirmedAbsent,
   type CountedFinding,
   type CountedInvoice,
+  type DayAmount,
   type ElementValue,
+  MONEY_POLICY,
+  MONEY_POLICY_V1,
 } from "dd-core";
 
 /**
  * The Overview totals, built on the portal server from portal_overview's reviewed inputs.
- * Every total is money-v1's counted() per invoice, then a sum of whole invoices in one currency.
+ * Every total is dd-core's counted() per invoice, then a sum of whole invoices in one currency. A stage whose
+ * findings were all found under money-v1 is counted as money-v1 counted it, so a dispute sent then still shows
+ * what its email asked for. An amount the rules hold as unproven is Pending, never 0.00.
  * Every finding's own run must have recorded the invoice's current review revision; otherwise the invoice
  * changed after that finding (Changed), or that can't be shown (Pending). Only then are findings on one
  * invoice combined, and only when they come from one rules run and convention, or all have an equivalent
@@ -91,6 +97,10 @@ export type Item = {
   amount: string | null;
   currency: string | null;
   recovered: OverviewMoney[];
+  moneyPolicy: string | null;
+  dayAmounts: DayAmount[] | null;
+  /** The finding's own run could not tell which overlapping days to count on this invoice. */
+  unclearOverlap: boolean;
 };
 
 type Invoice = {
@@ -212,8 +222,13 @@ function stageOf(invoice: Invoice, items: readonly Item[]): InvoiceStage {
     line_ids: item.lineIds,
     disputable_amount: item.amount,
     evidence: item.evidenceFields.map((field) => ({ field })),
+    day_amounts: item.dayAmounts,
   }));
-  return { kind: "counted", currency, amount: counted(input, findings) };
+  if (priced.every((item) => item.moneyPolicy === MONEY_POLICY_V1)) return { kind: "counted", currency, amount: countedV1(input, findings) };
+  if (!priced.every((item) => item.moneyPolicy === MONEY_POLICY || item.moneyPolicy === MONEY_POLICY_V1)) return { kind: "pending", currency };
+  if (priced.some((item) => item.unclearOverlap)) return { kind: "pending", currency };
+  const { amount, hold } = counted(input, findings);
+  return hold === null ? { kind: "counted", currency, amount } : { kind: "pending", currency };
 }
 
 /** The one currency every finding was authorized in, or null. */
@@ -395,6 +410,9 @@ function itemOf(value: unknown): Item[] {
               : [],
           )
         : [],
+      moneyPolicy: stringOrNull(value.money_policy),
+      dayAmounts: dayAmountsOf(value.day_amounts),
+      unclearOverlap: value.unclear_overlap !== false,
     },
   ];
 }
@@ -424,6 +442,17 @@ function linesOf(value: unknown): { id: string; amount: string }[] | null {
     lines.push({ id: line.id, amount: line.amount });
   }
   return lines;
+}
+
+/** Null when the record is missing or malformed. counted() then holds the amount instead of guessing. */
+function dayAmountsOf(value: unknown): DayAmount[] | null {
+  if (!Array.isArray(value)) return null;
+  const days: DayAmount[] = [];
+  for (const item of value) {
+    if (!isRecord(item) || typeof item.day !== "string" || typeof item.amount !== "string" || !MONEY.test(item.amount)) return null;
+    days.push({ day: item.day, amount: item.amount });
+  }
+  return days;
 }
 
 function stringList(value: unknown): string[] {

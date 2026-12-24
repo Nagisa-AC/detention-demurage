@@ -1,4 +1,4 @@
-import { customerConfigSchema, isRuleSetId, MONEY_POLICY, ruleSetLabel, type CustomerConfig } from "dd-core";
+import { customerConfigSchema, holdText, isRuleSetId, MONEY_POLICY, ruleSetLabel, type CustomerConfig, type DayAmount } from "dd-core";
 import type { ReportFindingSource, ReportOutcome, SourceInvoice } from "./model.js";
 import { ReportJobError } from "./reasons.js";
 import { REPORT_SERIES, type RateBand } from "./wording.js";
@@ -94,7 +94,7 @@ export type PreparedReport = {
 
 type Convention = {
   total: { currency: string; amount: string }[];
-  invoices: { number: string; disputable: string; currency: string; doNotPursue: boolean; supersededBy: string }[];
+  invoices: { number: string; disputable: string; currency: string; doNotPursue: boolean; supersededBy: string; held: string[] }[];
   findings: ReportFindingSource[];
   outcomes: ReportOutcome[];
 };
@@ -121,7 +121,14 @@ type OutcomeRow = {
 
 const OUTCOMES = ["finding", "none", "not_evaluable", "not_applicable", "needs_info"] as const;
 
-type AmountRow = { invoice_id: string; disputable: string; do_not_pursue: boolean; superseded_by: string };
+type AmountRow = {
+  invoice_id: string;
+  disputable: string;
+  do_not_pursue: boolean;
+  superseded_by: string;
+  /** The stored hold's reasons. Empty when nothing holds the invoice. */
+  hold: readonly unknown[];
+};
 
 type LoadedInvoice = {
   id: string;
@@ -399,8 +406,9 @@ async function loadFindings(sql: Sql, runId: string, invoices: readonly LoadedIn
     contract_version_id: string | null;
     free_time_basis: string | null;
     time_limit: string | null;
+    day_amounts: unknown;
   }>(
-    `SELECT invoice_id, rule, rule_set, citations, line_ids, expected, actual, disputable_amount::text AS amount, explain, convention, evidence, contract_version_id, free_time_basis, time_limit
+    `SELECT invoice_id, rule, rule_set, citations, line_ids, expected, actual, disputable_amount::text AS amount, explain, convention, evidence, contract_version_id, free_time_basis, time_limit, day_amounts
      FROM "Finding"
      WHERE processing_run_id = $1::uuid
      ORDER BY invoice_id, rule, id`,
@@ -423,6 +431,7 @@ async function loadFindings(sql: Sql, runId: string, invoices: readonly LoadedIn
       contractVersionId: row.contract_version_id,
       freeTimeBasis: row.free_time_basis === "contract" || row.free_time_basis === "printed" ? row.free_time_basis : null,
       timeLimit: row.time_limit,
+      dayAmounts: dayAmountsOf(row.day_amounts),
     };
     const label = ruleSetOf(row.rule_set);
     if (label !== undefined) finding.ruleSet = label;
@@ -466,6 +475,7 @@ function conventionOf(
         currency: invoice.currency,
         doNotPursue: row.do_not_pursue,
         supersededBy: row.superseded_by,
+        held: row.hold.map((reason) => heldReason(reason, invoice.currency)),
       }];
     }),
     findings: findings.flatMap((finding) => {
@@ -613,14 +623,44 @@ function parseAmounts(value: unknown): AmountRow[] | null {
   for (const item of value) {
     if (!isRecord(item) || typeof item.invoice_id !== "string" || typeof item.disputable !== "string") return null;
     if (typeof item.do_not_pursue !== "boolean" || typeof item.superseded_by !== "string") return null;
+    const hold = holdOf(item.hold);
+    if (hold === null) return null;
     rows.push({
       invoice_id: item.invoice_id,
       disputable: item.disputable,
       do_not_pursue: item.do_not_pursue,
       superseded_by: item.superseded_by,
+      hold,
     });
   }
   return rows;
+}
+
+/** A run must say for every invoice whether it is held. Null when it does not. */
+function holdOf(value: unknown): readonly unknown[] | null {
+  if (value === null) return [];
+  return isRecord(value) && Array.isArray(value.reasons) && value.reasons.length > 0 ? value.reasons : null;
+}
+
+/** The reason in words. One this worker does not know still reads as held. */
+function heldReason(value: unknown, currency: string): string {
+  if (isRecord(value)) {
+    const { code, total, lines, invoices } = value;
+    if ((code === "overlap_amount" || code === "overlap_same_date") && Array.isArray(invoices)) return holdText({ code, invoices: stringList(invoices) }, currency);
+    if (code === "short_total" && typeof total === "string" && typeof lines === "string") return holdText({ code, total, lines }, currency);
+    if (code === "day_records") return holdText({ code }, currency);
+  }
+  return "The amount can't be proven from the checks.";
+}
+
+function dayAmountsOf(value: unknown): DayAmount[] | null {
+  if (!Array.isArray(value)) return null;
+  const days: DayAmount[] = [];
+  for (const item of value) {
+    if (!isRecord(item) || typeof item.day !== "string" || typeof item.amount !== "string" || !MONEY.test(item.amount)) return null;
+    days.push({ day: item.day, amount: item.amount });
+  }
+  return days;
 }
 
 function group<T>(rows: readonly T[], key: (row: T) => string): Map<string, T[]> {

@@ -5,6 +5,7 @@ import { parseMoney } from "../normalize/money.js";
 import { forRules } from "../presence.js";
 import type { ConfirmedAbsent } from "../review.js";
 import { findingSchema, type ElementValue, type Finding } from "../schema.js";
+import type { HoldReason } from "./counted.js";
 import { R5_OVERLAP_UNDETERMINED } from "./moneyPolicy.js";
 
 export type DuplicateLine = {
@@ -41,10 +42,18 @@ export type DuplicateNeedsInfo = {
   missing: string;
 };
 
+/** An overlap whose amount can't be proven, by invoice. It names the other invoices so staff know where to look. */
+export type DuplicateHold = {
+  invoice_id: string;
+  reason: Extract<HoldReason, { invoices: readonly string[] }>;
+};
+
+type DuplicateNotes = { not_evaluable: string[]; needs_info: DuplicateNeedsInfo[]; holds: DuplicateHold[] };
+
 export type DuplicateResult =
-  | { outcome: "finding"; findings: Finding[]; not_evaluable: string[]; needs_info: DuplicateNeedsInfo[] }
-  | { outcome: "none"; not_evaluable: string[]; needs_info: DuplicateNeedsInfo[] }
-  | { outcome: "not_evaluable"; not_evaluable: string[]; needs_info: DuplicateNeedsInfo[] };
+  | ({ outcome: "finding"; findings: Finding[] } & DuplicateNotes)
+  | ({ outcome: "none" } & DuplicateNotes)
+  | ({ outcome: "not_evaluable" } & DuplicateNotes);
 
 const moneyText = /^\d+\.\d{2}$/;
 const isoDate = /^\d{4}-\d{2}-\d{2}$/;
@@ -69,8 +78,8 @@ export function duplicates(invoices: readonly DuplicateInvoice[], reissues: read
     }
   }
 
-  const unresolved = new Set<string>();
-  const indeterminate = new Set<string>();
+  const unresolved = new Map<string, Set<string>>();
+  const indeterminate = new Map<string, Set<string>>();
   const overlaps = new Map<string, Overlap>();
   for (let leftIndex = 0; leftIndex < ready.length; leftIndex += 1) {
     for (let rightIndex = leftIndex + 1; rightIndex < ready.length; rightIndex += 1) {
@@ -92,15 +101,32 @@ export function duplicates(invoices: readonly DuplicateInvoice[], reissues: read
     if (finding !== undefined) findings.push(finding);
   }
 
-  const notEvaluable = uniqueSorted([...blocked, ...unresolved]);
-  const needsInfo = [...indeterminate].sort().map((invoiceId) => ({
+  const notEvaluable = uniqueSorted([...blocked, ...unresolved.keys()]);
+  const needsInfo = [...indeterminate.keys()].sort().map((invoiceId) => ({
     invoice_id: invoiceId,
     missing: R5_OVERLAP_UNDETERMINED,
   }));
-  if (findings.length > 0) return { outcome: "finding", findings, not_evaluable: notEvaluable, needs_info: needsInfo };
-  if (notEvaluable.length > 0) return { outcome: "not_evaluable", not_evaluable: notEvaluable, needs_info: needsInfo };
-  if (needsInfo.length > 0) return { outcome: "none", not_evaluable: [], needs_info: needsInfo };
-  return { outcome: "none", not_evaluable: [], needs_info: [] };
+  const notes: DuplicateNotes = {
+    not_evaluable: notEvaluable,
+    needs_info: needsInfo,
+    holds: [...holdsOf(indeterminate, "overlap_amount"), ...holdsOf(unresolved, "overlap_same_date")],
+  };
+  if (findings.length > 0) return { outcome: "finding", findings, ...notes };
+  if (notEvaluable.length > 0) return { outcome: "not_evaluable", ...notes };
+  return { outcome: "none", ...notes };
+}
+
+function holdsOf(pairs: ReadonlyMap<string, ReadonlySet<string>>, code: DuplicateHold["reason"]["code"]): DuplicateHold[] {
+  return [...pairs.keys()].sort().map((invoiceId) => ({
+    invoice_id: invoiceId,
+    reason: { code, invoices: [...(pairs.get(invoiceId) ?? [])].sort() },
+  }));
+}
+
+function addPair(pairs: Map<string, Set<string>>, invoice: string, other: string): void {
+  const found = pairs.get(invoice) ?? new Set<string>();
+  found.add(other);
+  pairs.set(invoice, found);
 }
 
 type ReadyLine = {
@@ -222,15 +248,15 @@ function compare(
   right: ReadyInvoice,
   reissues: readonly ReissueLink[],
   overlaps: Map<string, Overlap>,
-  unresolved: Set<string>,
-  indeterminate: Set<string>,
+  unresolved: Map<string, Set<string>>,
+  indeterminate: Map<string, Set<string>>,
 ): void {
   if (left.party !== right.party || left.currency !== right.currency) return;
   if (linked(reissues, left.number, right.number)) return;
   if (left.date === right.date) {
     if (sharesOverlap(left, right)) {
-      unresolved.add(left.number);
-      unresolved.add(right.number);
+      addPair(unresolved, left.number, right.number);
+      addPair(unresolved, right.number, left.number);
     }
     return;
   }
@@ -242,7 +268,7 @@ function compare(
       const days = overlapDays(line.from, line.to, other.from, other.to);
       if (days.length === 0) continue;
       if (!line.exact || !other.exact) {
-        indeterminate.add(later.number);
+        addPair(indeterminate, later.number, earlier.number);
         continue;
       }
       const overlap = bucket(overlaps, later, line);
@@ -288,6 +314,7 @@ function toFinding(overlap: Overlap): Finding | null | undefined {
       { page: overlap.line.ratePage, field: "rate" },
     ],
     explain: `${sentences.join(" ")} Overlap on ${overlap.later.number} is ${phrase}, at ${rateText} ${overlap.later.currency} per day.`,
+    day_amounts: days.map((day) => ({ day, amount: rateText })),
   });
 }
 

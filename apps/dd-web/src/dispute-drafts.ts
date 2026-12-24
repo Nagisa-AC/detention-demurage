@@ -10,6 +10,7 @@ import {
   type DraftInvoice,
   type DraftLine,
 } from "dd-core";
+import { dayAmountsOf, heldAmount, type HeldAmount } from "./amount-holds";
 import type { ReviewSql } from "./review-data";
 
 /**
@@ -159,6 +160,8 @@ export type DraftState = {
    * waiting or written by a newer version. Those are listed for what they are, and are written again first.
    */
   recipient: { kind: "confirm" | "missing"; why: string; candidates: RoutingCandidate[] } | null;
+  /** Why no amount can be requested (reason amount_held), and the dispute deadline. Null when nothing holds it. */
+  held: HeldAmount | null;
 };
 
 /**
@@ -174,6 +177,8 @@ export async function draftStates(sql: ReviewSql, customerId: string, writer: Dr
     template: string | null;
     contact: unknown;
     event: LatestEvent | null;
+    currency: string;
+    held: { holds?: unknown; deadline?: unknown } | null;
   }>(
     `WITH wanted AS (
        SELECT s.invoice_id FROM "FindingStatus" s
@@ -181,8 +186,8 @@ export async function draftStates(sql: ReviewSql, customerId: string, writer: Dr
        UNION
        SELECT v.invoice_id FROM "DisputeDraftVersion" v WHERE v.customer_id = $1
      )
-     SELECT i.id, i.invoice_number,
-            dispute_draft_status(i.customer_id, i.id, $2) AS status,
+     SELECT i.id, i.invoice_number, i.currency::text AS currency, s.status,
+            CASE WHEN s.status->>'reason' = 'amount_held' THEN dispute_draft_basis(i.customer_id, i.id) END AS held,
             (SELECT v.template_version
              FROM "DisputeDraftVersion" v
              JOIN "DisputeCommunication" c ON c.id = v.communication_id
@@ -201,6 +206,7 @@ export async function draftStates(sql: ReviewSql, customerId: string, writer: Dr
              ORDER BY e.at DESC, e.id DESC LIMIT 1) AS event
      FROM "Invoice" i
      JOIN wanted w ON w.invoice_id = i.id
+     CROSS JOIN LATERAL (SELECT dispute_draft_status(i.customer_id, i.id, $2) AS status) s
      WHERE i.customer_id = $1
      ORDER BY i.invoice_number, i.id`,
     [customerId, writer.templateVersion],
@@ -236,6 +242,7 @@ export async function draftStates(sql: ReviewSql, customerId: string, writer: Dr
         state === "available" && hasVersion && !newerTemplate && stored.kind !== "set"
           ? { kind: stored.kind, why: stored.why, candidates: stored.candidates }
           : null,
+      held: reason === "amount_held" ? heldAmount(row.held?.holds, row.held?.deadline, row.currency) : null,
     };
   });
 }
@@ -388,9 +395,10 @@ async function readSnapshot(sql: ReviewSql, customerId: string, invoiceId: strin
     convention: string | null;
     contract_version_id: string | null;
     free_time_basis: string | null;
+    day_amounts: unknown;
   }>(
     `SELECT id, finding_status_id, rule, rule_version, line_ids, evidence, expected, actual,
-            disputable_amount::text AS amount, currency, convention, contract_version_id, free_time_basis
+            disputable_amount::text AS amount, currency, convention, contract_version_id, free_time_basis, day_amounts
      FROM "Finding" WHERE customer_id = $1 AND invoice_id = $2 AND id = ANY($3::uuid[])`,
     [customerId, invoiceId, basis.findings.map((finding) => finding.finding_id)],
   );
@@ -413,6 +421,7 @@ async function readSnapshot(sql: ReviewSql, customerId: string, invoiceId: strin
       convention: row.convention,
       contractVersionId: row.contract_version_id,
       freeTimeBasis: row.free_time_basis,
+      dayAmounts: dayAmountsOf(row.day_amounts),
     });
   }
 

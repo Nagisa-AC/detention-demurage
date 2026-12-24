@@ -114,6 +114,9 @@ function inputs(specs: Spec[], extra: { notAudited?: number } = {}) {
         amount: finding.amount === undefined ? "100.00" : finding.amount,
         currency: finding.currency ?? spec.currency ?? "USD",
         recovered: finding.recovered ?? [],
+        money_policy: "money-v2",
+        day_amounts: null,
+        unclear_overlap: false,
       })),
   }));
   return { lines, facts, findings, invoices, overview };

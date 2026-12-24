@@ -83,8 +83,10 @@ export {
   EXTRACTION_POLICY,
   FRAGMENTS_UNRESOLVED,
   MONEY_POLICY,
+  MONEY_POLICY_V1,
   REVIEW_POLICY,
   R5_OVERLAP_UNDETERMINED,
+  R5_SAME_DATE,
   RUN_CHECKS_FOR_MONEY,
   RUN_CHECKS_FOR_RESULTS,
   SET_BILLER_KIND,
@@ -134,9 +136,10 @@ export type { ArithmeticInvoice, ArithmeticLine, ArithmeticResult } from "./rule
 export { duplicates } from "./rules/duplicates.js";
 export type { DuplicateInvoice, DuplicateLine, DuplicateResult, ReissueLink } from "./rules/duplicates.js";
 
-export { capStoredFinding, classifyPrintedTotal, counted, present, runRules } from "./rules/runRules.js";
-export type { CountedFinding, CountedInvoice } from "./rules/counted.js";
+export { capStoredFinding, classifyPrintedTotal, counted, countedParts, countedV1, holdText, present, runRules } from "./rules/runRules.js";
+export type { Counted, CountedFinding, CountedInvoice, CountedParts, HoldReason } from "./rules/counted.js";
 export type {
+  InvoiceHold,
   ReportElement,
   ReportFinding,
   ReportInvoice,
@@ -232,6 +235,7 @@ export type {
   ChargeLine,
   ElementConflict,
   ElementRecord,
+  DayAmount,
   ElementValue,
   Finding,
   FixtureTruth,

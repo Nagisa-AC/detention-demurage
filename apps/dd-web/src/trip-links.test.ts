@@ -967,7 +967,7 @@ describe("staff matching: link charge lines to trips by hand", () => {
         world.customerId,
         JSON.stringify({
           failed: false,
-          money_policy: "money-v1",
+          money_policy: "money-v2",
           review_policy: "review-v1",
           eligibility_revision: eligibility.rows[0]?.v,
           inputs_loaded_at: new Date().toISOString(),
