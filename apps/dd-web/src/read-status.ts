@@ -11,10 +11,11 @@ import type { ReviewSql } from "./review-data";
 export const MAX_READ_TRIES = 3;
 
 /**
- * The worker's lease is 5 minutes and is not renewed, but a long PDF can take longer than that to read. After
- * the last try nothing claims the run again, so a run is called stopped only when its lease is well past.
+ * The worker's extraction lease is 15 minutes (main.ts: alternatingClaim(pool, 900)) and is not renewed. A
+ * long PDF can still be reading when it runs out. After the last try nothing claims the run again, so a run
+ * is called stopped only once its lease has been over for 5 minutes.
  */
-export const STOPPED_AFTER_SECONDS = 15 * 60;
+export const STOPPED_AFTER_SECONDS = 20 * 60;
 
 /** A run (as `r`) that crashed on its last try: not finished, no tries left, and no worker holds it. */
 const STOPPED_SQL = `(r.finished_at IS NULL AND r.attempts >= ${MAX_READ_TRIES}
@@ -32,7 +33,11 @@ export type ReadRun = {
   pageRecords: unknown;
   /** manual_entry_pages() of the page records. Null when they don't qualify for manual entry. */
   manualPages: readonly number[] | null;
-  /** manual_entry_run_stamp(). "Read again" sends it back, so a page that is out of date is refused. */
+  /**
+   * The run as the page saw it: manual_entry_run_stamp() plus the lease time. "Read again" sends it back, so
+   * a page that is out of date is refused. The lease time is in it because two crashes in a row leave the
+   * same finished_at, attempts, invoice and page records; only the lease differs.
+   */
   stamp: string;
 };
 
@@ -177,17 +182,18 @@ function pageSetNote(value: unknown): string {
 
 /**
  * The read status of every stored file with no invoice, by document: one customer's, one file's, or all.
- * An expired sample audit's files are left out unless `expired` is set.
+ * An expired sample audit's files are always left out: nothing read from them, not even a conflicting
+ * invoice number, is shown once the sample expired, whether or not the purge has run yet.
  */
 export async function readFileStatuses(
   sql: ReviewSql,
-  by: { customerId?: string; documentId?: string; expired?: boolean } = {},
+  by: { customerId?: string; documentId?: string } = {},
 ): Promise<Map<string, ReadStatus>> {
   const scope = `NOT EXISTS (SELECT 1 FROM "Invoice" i WHERE i.document_id = d.id)
        AND ($1::uuid IS NULL OR d.customer_id = $1::uuid)
        AND ($2::uuid IS NULL OR d.id = $2::uuid)
-       AND ($3::boolean OR ${NOT_EXPIRED_PROSPECT_SQL})`;
-  const values = [by.customerId ?? null, by.documentId ?? null, by.expired === true];
+       AND ${NOT_EXPIRED_PROSPECT_SQL}`;
+  const values = [by.customerId ?? null, by.documentId ?? null];
   const files = await sql.query<{ id: string; customer_id: string; kind: string }>(
     `SELECT d.id, d.customer_id, c.kind
      FROM "Document" d
@@ -209,7 +215,8 @@ export async function readFileStatuses(
     stamp: string;
   }>(
     `SELECT r.id, r.document_id, r.finished_at, r.attempts, r.lease_token IS NOT NULL AS leased, ${STOPPED_SQL} AS stopped,
-            r.page_records, manual_entry_pages(r.page_records) AS manual_pages, manual_entry_run_stamp(r.id) AS stamp
+            r.page_records, manual_entry_pages(r.page_records) AS manual_pages,
+            md5(concat_ws('|', manual_entry_run_stamp(r.id), r.leased_at::text)) AS stamp
      FROM "ProcessingRun" r
      WHERE r.kind = 'extract' AND r.document_id = ANY($1::uuid[])
      ORDER BY r.started_at DESC, r.id DESC`,

@@ -172,11 +172,12 @@ describe("a failed read on the staff pages", () => {
     expect(failed).toContain("Could not be read");
     expect(failed).toContain(blocks);
     expect(failed).not.toContain("Read into review");
-    const expired = shown({ kind: "failed", failure }, "expired");
-    expect(expired).toContain(failure.reason);
-    expect(expired).not.toContain(blocks);
-    expect(expired).not.toContain("Read again");
-    expect(shown({ kind: "reading", failedTries: 0 }, "expired")).toContain("Not read: the sample expired");
+    // Once the sample expired the server loads no read status. Even if one were given, nothing read is shown.
+    expect(shown(undefined, "expired")).toContain("Not shown: the sample expired");
+    const expired = shown({ kind: "failed", failure: { ...failure, conflicts: [{ field: "invoice_number", page: 2, text: "SYN-2" }] } }, "expired");
+    expect(expired).toContain("Not shown: the sample expired");
+    for (const part of [failure.reason, blocks, "Read again", RUN, "SYN-2"]) expect(expired).not.toContain(part);
+    expect(shown({ kind: "reading", failedTries: 0 }, "expired")).toContain("Not shown: the sample expired");
   });
 
   it("sends one retry for a double-click and names the run and version the page showed", async () => {

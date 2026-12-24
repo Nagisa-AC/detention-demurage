@@ -6,7 +6,7 @@ import { Client, Pool } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { runOnce } from "../../dd-worker/src/loop";
 import type { ProcessResult } from "../../dd-worker/src/process";
-import { claimNext, finishRun, runCustomerLive } from "../../dd-worker/src/queue";
+import { claimNext, finishRun, runCustomerLive, type ClaimedExtract } from "../../dd-worker/src/queue";
 import { appDatabaseUrl, testDatabaseUrl } from "./db/guard";
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./db/test-role";
 import { readAgain, READ_AGAIN_BUSY, READ_AGAIN_CHANGED, READ_AGAIN_NOT_FAILED } from "./read-again";
@@ -16,6 +16,8 @@ import { readWaitingInvoices } from "./waiting-invoices";
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const ADA = { name: "Ada", sub: "sub-ada" };
+/** The worker's extraction lease, as main.ts passes it (alternatingClaim(pool, 900)). */
+const LEASE = 900;
 
 /** Reads run through the worker's own claim, loop and finish, so the stored states are the real ones. */
 describe("failed reads against the worker's own states", () => {
@@ -99,23 +101,58 @@ describe("failed reads against the worker's own states", () => {
   it("shows a crash on the last try as failed once its lease is well past, and can read it again", async () => {
     const doc = await upload();
     await owner.query(`UPDATE "ProcessingRun" SET attempts = 2 WHERE document_id = $1`, [doc]);
-    const claimed = await claimNext(pool, 300);
+    const claimed = await claimNext(pool, LEASE);
     expect(claimed).toMatchObject({ kind: "extract", documentId: doc, attempts: 3 });
     expect(await statusOf(doc)).toEqual({ kind: "reading", failedTries: 2 });
     const runId = claimed?.id ?? "";
     const stamp = await stampOf(runId);
     expect(await readAgain(sqlOf(app), { customerId, runId, stamp, reviewer: ADA })).toEqual({ ok: false, message: READ_AGAIN_BUSY });
-    // A lease a little past its 5 minutes may still be a long read.
-    await owner.query(`UPDATE "ProcessingRun" SET leased_at = now() - interval '10 minutes' WHERE id = $1`, [runId]);
-    expect((await statusOf(doc))?.kind).toBe("reading");
+    // A lease a little past its 15 minutes may still be a long read.
     await owner.query(`UPDATE "ProcessingRun" SET leased_at = now() - interval '16 minutes' WHERE id = $1`, [runId]);
+    expect((await statusOf(doc))?.kind).toBe("reading");
+    expect(await readAgain(sqlOf(app), { customerId, runId, stamp: await stampOf(runId), reviewer: ADA })).toEqual({ ok: false, message: READ_AGAIN_BUSY });
+    await owner.query(`UPDATE "ProcessingRun" SET leased_at = now() - interval '21 minutes' WHERE id = $1`, [runId]);
     // The worker never takes it up again by itself.
-    expect(await claimNext(pool, 300)).toBeNull();
+    expect(await claimNext(pool, LEASE)).toBeNull();
 
     const failure = await failureOf(doc);
     expect(failure).toMatchObject({ reason: "The worker stopped during its last try.", exhausted: true });
     expect(await again(failure)).toMatchObject({ ok: true });
-    expect(await claimNext(pool, 300)).toMatchObject({ documentId: doc, attempts: 1 });
+    expect(await claimNext(pool, LEASE)).toMatchObject({ documentId: doc, attempts: 1 });
+  });
+
+  it("tells two crashes in a row apart, so a Read again button from before the first is refused", async () => {
+    const doc = await upload();
+    await crashOnLastTry(doc);
+    const first = await failureOf(doc);
+    expect(await again(first)).toMatchObject({ ok: true });
+    // The second crash leaves the same finished_at, attempts, invoice and page records as the first.
+    const second = await crashOnLastTry(doc);
+    const now = await failureOf(doc);
+    expect(now).toMatchObject({ runId: first.runId, reason: first.reason });
+    expect(now.stamp).not.toBe(first.stamp);
+    expect(await one(`SELECT manual_entry_run_stamp($1::uuid)`, second.id)).toBe(await one(`SELECT manual_entry_run_stamp($1::uuid)`, first.runId));
+    expect(await again(first)).toEqual({ ok: false, message: READ_AGAIN_CHANGED });
+    expect(await attemptsOf(doc)).toBe(3);
+    expect(await again(now)).toMatchObject({ ok: true });
+    expect(await attemptsOf(doc)).toBe(0);
+  });
+
+  it("refuses a slow worker's result once staff have read the run again", async () => {
+    const doc = await upload();
+    const claimed = await crashOnLastTry(doc);
+    expect(await again(await failureOf(doc))).toMatchObject({ ok: true });
+    // The worker was only slow. Its result arrives under the lease the reset cleared.
+    const late = { permanent: true, finish: "ok" as const, pages: [{ page: 1, status: "ok" as const, ungrounded: [] }], modelVersion: null, promptVersion: null, schemaVersion: null };
+    await expect(finishRun(pool, claimed, late)).rejects.toThrow("The run lease was lost.");
+    const row = await owner.query(`SELECT finished_at, attempts, lease_token, page_records, invoice_id FROM "ProcessingRun" WHERE id = $1`, [claimed.id]);
+    expect(row.rows).toEqual([{ finished_at: null, attempts: 0, lease_token: null, page_records: null, invoice_id: null }]);
+    expect(await statusOf(doc)).toEqual({ kind: "reading", failedTries: 0 });
+    // Nor after a new worker claimed it: the old lease token is not the new one.
+    const next = await claimNext(pool, LEASE);
+    expect(next).toMatchObject({ id: claimed.id, attempts: 1 });
+    await expect(finishRun(pool, claimed, late)).rejects.toThrow("The run lease was lost.");
+    expect((await owner.query(`SELECT count(*)::int AS n FROM "Invoice" WHERE document_id = $1`, [doc])).rows[0]).toEqual({ n: 0 });
   });
 
   it("keeps a scan under Needs manual entry", async () => {
@@ -164,7 +201,7 @@ describe("failed reads against the worker's own states", () => {
       expect((await owner.query(`SELECT count(*)::int AS n FROM "ProcessingRun" WHERE document_id = $1`, [doc])).rows[0]).toEqual({ n: 1 });
       const events = await owner.query(`SELECT actor, payload FROM "AuditEvent" WHERE customer_id = $1 AND action = 'read_again'`, [customerId]);
       expect(events.rows).toEqual([{ actor: "Ada", payload: { document_id: doc, run_id: failure.runId, reviewer_sub: "sub-ada", reason: failure.reason } }]);
-      expect(await claimNext(pool, 300)).toMatchObject({ id: failure.runId, attempts: 1 });
+      expect(await claimNext(pool, LEASE)).toMatchObject({ id: failure.runId, attempts: 1 });
     });
 
     it("queues once when two people click at the same moment", async () => {
@@ -200,7 +237,7 @@ describe("failed reads against the worker's own states", () => {
       expect(await stampOf(failure.runId)).toBe(before);
 
       expect(await again(failure)).toMatchObject({ ok: true });
-      await claimNext(pool, 300);
+      await claimNext(pool, LEASE);
       expect(await again({ ...failure, stamp: await stampOf(failure.runId) })).toEqual({ ok: false, message: READ_AGAIN_BUSY });
       expect(await statusOf(doc)).toEqual({ kind: "reading", failedTries: 0 });
     });
@@ -227,7 +264,7 @@ describe("failed reads against the worker's own states", () => {
   /** One turn of the worker's loop: a failed download, or a processed file with the given result. */
   async function work(outcome: "download" | (Partial<ProcessResult> & Pick<ProcessResult, "pages">)): Promise<void> {
     const done = await runOnce({
-      claim: () => claimNext(pool, 300),
+      claim: () => claimNext(pool, LEASE),
       download: async () => {
         if (outcome === "download") throw Object.assign(new Error("secret bucket detail"), { $metadata: { httpStatusCode: 503 } });
         return new Uint8Array();
@@ -259,7 +296,17 @@ describe("failed reads against the worker's own states", () => {
   const one = async (text: string, id: string) => Object.values((await owner.query<Record<string, unknown>>(text, [id])).rows[0] ?? {})[0];
   const runOf = async (doc: string) => String(await one(`SELECT id FROM "ProcessingRun" WHERE document_id = $1`, doc));
   const attemptsOf = (doc: string) => one(`SELECT attempts FROM "ProcessingRun" WHERE document_id = $1`, doc);
-  const stampOf = async (run: string) => String(await one(`SELECT manual_entry_run_stamp($1::uuid)`, run));
+  /** The version the pages send with Read again: the run stamp plus its lease time. */
+  const stampOf = async (run: string) =>
+    String(await one(`SELECT md5(concat_ws('|', manual_entry_run_stamp(id), leased_at::text)) FROM "ProcessingRun" WHERE id = $1`, run));
+  /** The worker crashing on the last try: claimed with no tries left, then its lease long over. */
+  async function crashOnLastTry(doc: string): Promise<ClaimedExtract> {
+    await owner.query(`UPDATE "ProcessingRun" SET attempts = 2 WHERE document_id = $1`, [doc]);
+    const claimed = await claimNext(pool, LEASE);
+    if (claimed?.kind !== "extract" || claimed.documentId !== doc) throw new Error("not claimed");
+    await owner.query(`UPDATE "ProcessingRun" SET leased_at = now() - interval '21 minutes' WHERE id = $1`, [claimed.id]);
+    return claimed;
+  }
 });
 
 function sqlOf(client: Pick<Client, "query">): ReviewSql {

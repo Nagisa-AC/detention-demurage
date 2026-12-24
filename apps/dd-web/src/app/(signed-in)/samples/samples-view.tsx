@@ -159,7 +159,7 @@ export function SampleDetailView({ detail, now = new Date() }: { detail: SampleD
               {detail.files.map((file) => (
                 <li key={file.id}>
                   {file.position}. {file.fileName ?? DETAILS_DELETED}
-                  {file.status?.kind === "failed" && detail.filesDeletedAt === null ? (
+                  {file.status?.kind === "failed" && detail.filesDeletedAt === null && detail.stage !== "expired" ? (
                     <>
                       {" "}
                       <StatusPill tone="bad">{COULD_NOT_BE_READ}</StatusPill>
@@ -312,8 +312,9 @@ function fileStatus(file: SampleDetail["files"][number], stage: SampleDetail["st
   // An expired sample's queued file is never read now (the worker and the database both refuse it).
   if (file.read === "queued") return stage === "expired" ? "Not read: the sample expired" : "Waiting to be read";
   if (file.read === "accepted") {
+    // Nothing read from an expired sample's files is shown, so the read's outcome is not loaded either.
+    if (stage === "expired") return "Not shown: the sample expired";
     if (file.status === undefined) return "Read into review";
-    if (stage === "expired") return "Not read: the sample expired";
     return file.status.kind === "manual" ? "Needs manual entry" : "Being read";
   }
   return `Not read: ${REFUSALS[file.readReason ?? ""] ?? "refused"}`;
