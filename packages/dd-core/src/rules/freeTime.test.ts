@@ -9,7 +9,7 @@ import { assignPresence } from "../presence.js";
 import { startReview } from "../review.js";
 import { catalogFromConfig, CONTRACT_MISSING } from "../contracts.js";
 import { freeTime, type FreeInvoice, type FreeLine } from "./freeTime.js";
-import { parseRateTiers, PRINTED_MISSING } from "./printedFreeTime.js";
+import { parseRateTiers, PRINTED_MISSING, rateCurrencyConflict } from "./printedFreeTime.js";
 import {
   fixtureTruthSchema,
   pageExtractionSchema,
@@ -325,7 +325,7 @@ describe("freeTime from the free time printed on the invoice", () => {
         findings: [
           {
             rule: "R3",
-            rule_version: 3,
+            rule_version: 4,
             ground: "billing_error",
             citations: [citation],
             invoice_id: "SYN-1004",
@@ -381,6 +381,19 @@ describe("freeTime from the free time printed on the invoice", () => {
     expect(result.findings[0]?.evidence).toContainEqual({ page: 1, field: "rate" });
     // The same answer whatever the billed lines' own split suggests: tier boundaries are never read from the lines.
     expect(judge(flat, none, party, "day0")).toMatchObject({ findings: [{ disputable_amount: "300.00" }] });
+  });
+
+  it("rates that name another currency go to review, and are never priced at the billed rates instead", () => {
+    // Priced with the tiers this is 500.00 or more; at the billed rates it would be 300.00. Neither is reported.
+    for (const text of ["USD 150.00 EUR per day", "150.00 EUR per day", "150.00 EUR per day for the first 4 charged days, then 250.00 USD per day"]) {
+      for (const convention of ["day1", "day0"] as const) {
+        expect(judge(withElements(overbill(), { rates: present(text) }), none, party, convention), text).toEqual({
+          outcome: "needs_info",
+          missing: CONTRACT_MISSING.noContract,
+          printed: PRINTED_MISSING.currency,
+        });
+      }
+    }
   });
 
   it("free time starting before availability: flagged, and only charges inside printed free time count", () => {
@@ -687,6 +700,26 @@ describe("parseRateTiers", () => {
       { from_day: 6, per_day: "200.00" },
     ]);
     expect(parseRateTiers("150.00 USD per day", "USD")).toEqual([{ from_day: 1, per_day: "150.00" }]);
+    expect(parseRateTiers("USD 150.00 USD per day", "USD")).toEqual([{ from_day: 1, per_day: "150.00" }]);
+  });
+
+  it("knows when the printed rates name another currency, and never takes a word for one", () => {
+    for (const text of ["USD 150.00 EUR per day", "EUR 150.00 USD per day", "150.00 EUR per day", "eur150 per day, then 250.00 USD per day", "€150 per day", "CA rate: 150 CAD a day"]) {
+      expect(rateCurrencyConflict(text, "USD"), text).toBe(true);
+      expect(parseRateTiers(text, "USD"), text).toBeNull();
+    }
+    expect(rateCurrencyConflict("$150.00 per day", "EUR")).toBe(true);
+    expect(rateCurrencyConflict("US$150.00 per day", "CAD")).toBe(true);
+    for (const text of [
+      "150.00 USD per day for the first 4 charged days, then 250.00 USD per day",
+      "$75 per day for the first 2 days, $125 per day for the next 3 days, then $200 per day thereafter",
+      "150.00 USD and 250.00 USD per day as billed",
+      "150.00 per day for all 5 days, then 250.00 per day",
+      "see tariff",
+    ]) {
+      expect(rateCurrencyConflict(text, "USD"), text).toBe(false);
+    }
+    expect(rateCurrencyConflict("$150.00 per day", "CAD")).toBe(false);
   });
 
   it("refuses anything that does not print where each tier starts and ends", () => {
@@ -696,6 +729,7 @@ describe("parseRateTiers", () => {
       "150.00 USD per day days 2-4, then 250.00 USD per day",
       "150.00 USD per day days 1-4, then 250.00 USD per day days 6-9, then 300.00 USD per day",
       "150.00 EUR per day",
+      "USD 150.00 EUR per day",
       "see tariff",
       "",
     ]) {

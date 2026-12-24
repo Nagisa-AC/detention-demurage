@@ -158,7 +158,7 @@ import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./test-role";
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const ADA = { name: "Ada", sub: "sub-ada" };
 /** The template this build writes with (v3 since the signature). draftStates() compares stored versions against it. */
-const TEMPLATE = "dispute-email-v3";
+const TEMPLATE = "dispute-email-v4";
 /** The charge of each of an invoice's two lines. Every world is all demurrage unless a test says otherwise. */
 const DEMURRAGE = ["demurrage", "demurrage"] as const;
 const TABLES = [
@@ -1012,16 +1012,16 @@ describe("dispute drafts (D1a)", () => {
       const draft = await storedDraft(w);
       expect(await draftStatus(w, inv(w, 0))).toMatchObject({ state: "available", version_id: draft.versionId });
       // The app is deployed with a corrected template: the same stored version is no longer current.
-      expect(await draftStatus(w, inv(w, 0), "dispute-email-v4")).toMatchObject({
+      expect(await draftStatus(w, inv(w, 0), "dispute-email-v5")).toMatchObject({
         state: "stale", reason: "template_changed", version_id: draft.versionId,
       });
       expect(await countVersions(inv(w, 0))).toBe(1);
       // Regenerating with the new template writes version 2, which is then the current one for that template only.
       const current = await basis(w, inv(w, 0));
-      const payload = { ...(await payloadFor(w, inv(w, 0), current, { original: "100.00", requested: "100.00" })), template_version: "dispute-email-v4" };
+      const payload = { ...(await payloadFor(w, inv(w, 0), current, { original: "100.00", requested: "100.00" })), template_version: "dispute-email-v5" };
       const next = await store(w, inv(w, 0), required(current.sha256), payload);
       expect(next).toMatchObject({ outcome: "created", version_number: 2 });
-      expect(await draftStatus(w, inv(w, 0), "dispute-email-v4")).toMatchObject({ state: "available", version_id: next.version_id });
+      expect(await draftStatus(w, inv(w, 0), "dispute-email-v5")).toMatchObject({ state: "available", version_id: next.version_id });
       expect(await draftStatus(w, inv(w, 0))).toMatchObject({ state: "stale", reason: "template_changed" });
       // A status cannot be read without naming the template, and the old two-argument form is gone.
       await expect(draftStatus(w, inv(w, 0), null)).rejects.toThrow(/needs the template version/);
@@ -3890,7 +3890,7 @@ describe("dispute drafts (D1a)", () => {
             },
             message: "The dispute window has passed. Late disputes are not sent.",
           },
-          { name: "template", setup: async () => undefined, over: { template: "dispute-email-v4" }, message: "This email was written with another template version than this build. Reload after the deploy." },
+          { name: "template", setup: async () => undefined, over: { template: "dispute-email-v5" }, message: "This email was written with another template version than this build. Reload after the deploy." },
           { name: "unconfirmed", setup: async () => undefined, over: { confirmed: false }, message: "Tick the box to confirm you are sending this email to the carrier." },
           {
             name: "files",
@@ -4531,7 +4531,7 @@ describe("dispute drafts (D1a)", () => {
       async function staffPanel(r: SendReady, packageId: string, all = false): Promise<{ html: string; text: string; item: StaffPackage }> {
         const read = await readStaffPackages(sqlOf(app), r.w.customerId, inv(r.w, 0));
         const item = required(read.packages.find((p) => p.id === packageId));
-        const preview = { customerId: r.w.customerId, invoiceId: inv(r.w, 0), invoiceNumber: "", state: null, version: null, history: [], events: [], excluded: [], packages: { selection: null, followUp: read.followUp, packages: all ? read.packages : [item], blockedAddresses: [] }, recipientOptions: null, prepareProblems: { billedParty: null, sender: null } };
+        const preview = { customerId: r.w.customerId, invoiceId: inv(r.w, 0), invoiceNumber: "", state: null, version: null, history: [], events: [], excluded: [], blocking: [], packages: { selection: null, followUp: read.followUp, packages: all ? read.packages : [item], blockedAddresses: [] }, recipientOptions: null, prepareProblems: { billedParty: null, sender: null } };
         const html = renderToStaticMarkup(createElement(DisputePackagesSection, { preview, current: false }));
         return { html, text: html.replace(/<[^>]+>/g, " ").replace(/&quot;/g, '"').replace(/&#x27;/g, "'").replace(/\s+/g, " "), item };
       }
@@ -5135,7 +5135,7 @@ describe("dispute drafts (D1a)", () => {
           const read = await readStaffPackages(sqlOf(app), r.w.customerId, inv(r.w, 1));
           const item = required(read.packages.find((p) => p.id === other));
           expect(item.recipientBounced).toBe(true);
-          const preview = { customerId: r.w.customerId, invoiceId: inv(r.w, 1), invoiceNumber: "", state: null, version: null, history: [], events: [], excluded: [], packages: { selection: null, followUp: null, packages: [item], blockedAddresses: [] }, recipientOptions: null, prepareProblems: { billedParty: null, sender: null } };
+          const preview = { customerId: r.w.customerId, invoiceId: inv(r.w, 1), invoiceNumber: "", state: null, version: null, history: [], events: [], excluded: [], blocking: [], packages: { selection: null, followUp: null, packages: [item], blockedAddresses: [] }, recipientOptions: null, prepareProblems: { billedParty: null, sender: null } };
           const html = renderToStaticMarkup(createElement(DisputePackagesSection, { preview, current: false }));
           expect(html).not.toContain("Send to carrier");
           expect(html).toContain(`An email to ${LINE_EMAIL} bounced, so this email can&#x27;t be sent. Verify the address on its latest bounce, or correct it on Dispute contacts and prepare the email again.`);

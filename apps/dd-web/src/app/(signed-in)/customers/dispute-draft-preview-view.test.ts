@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import type { DraftPreview, PreviewVersion } from "../../../dispute-draft-preview";
+import type { DraftPreview, PreviewExcluded, PreviewVersion } from "../../../dispute-draft-preview";
 import type { DraftState } from "../../../dispute-drafts";
 import type { StaffAttempt, StaffPackage } from "../../../dispute-packages";
 
@@ -68,11 +68,10 @@ function version(over: Partial<PreviewVersion> = {}): PreviewVersion {
     amountState: "established",
     amountReason: null,
     calculation: null,
-    differsFrom: null,
     authorizationRequired: true,
     findings: [
-      { findingId: "f-3", findingStatusId: "s-3", position: 1, rule: "R3", status: "validated", amount: "500.00", currency: "USD", role: "counted" },
-      { findingId: "f-5", findingStatusId: "s-5", position: 2, rule: "R5", status: "approved", amount: "250.00", currency: "USD", role: "counted" },
+      { findingId: "f-3", findingStatusId: "s-3", position: 1, rule: "R3", status: "validated", amount: "500.00", currency: "USD", role: "counted", printedFreeTime: false },
+      { findingId: "f-5", findingStatusId: "s-5", position: 2, rule: "R5", status: "approved", amount: "250.00", currency: "USD", role: "counted", printedFreeTime: false },
     ],
     evidence: [
       { findingStatusId: "s-3", position: 1, kind: "invoice_page", invoiceNumber: "EXL-1", page: 1, elementKey: null, section: null, sectionPage: null },
@@ -100,11 +99,16 @@ function preview(over: Partial<DraftPreview> = {}): DraftPreview {
     ],
     events: [],
     excluded: [],
+    blocking: [],
     packages: { selection: null, followUp: null, blockedAddresses: [], packages: [] },
     recipientOptions: { blockedRecipient: null, mode: "none", afterBounce: false, options: [] },
     prepareProblems: { billedParty: null, sender: null },
     ...over,
   };
+}
+
+function left(findingId: string, reason: string, over: Partial<PreviewExcluded> = {}): PreviewExcluded {
+  return { findingId, reason, rule: "R3", amount: "150.00", currency: "USD", problem: null, ...over };
 }
 
 function render(value: DraftPreview): string {
@@ -154,19 +158,40 @@ describe("Dispute email preview", () => {
     expect(html).toContain('href="/review/inv-1"');
   });
 
-  it("shows how the amount was made, and tells staff not to send an email whose amount differs from its findings", () => {
+  it("shows how the amount was made, and no longer warns about a difference: the email explains it (v4)", () => {
     const parts = "500.00 free time + 300.00 already billed on invoice EXL-A";
-    const differs = version({ requestedAmount: "800.00", originalTotal: "800.00", calculation: parts, differsFrom: "750.00" });
-    const text = textOf(render(preview({ version: differs })));
+    const text = textOf(render(preview({ version: version({ requestedAmount: "800.00", originalTotal: "800.00", calculation: parts }) })));
     expect(text).toContain(`How it was calculated ${parts}`);
-    expect(text).toContain("Do not send this email yet. It requests USD 800.00, but the findings it lists add up to USD 750.00, and the email does not explain the difference.");
-    // Nothing new is blocked: the page only warns. A draft that can't be used anyway has its own notice.
-    expect(text).toContain("Draft ready");
-    expect(textOf(render(preview({ version: differs, state: state({ state: "stale", reason: "inputs_changed", work: true }) })))).not.toContain("Do not send this email yet");
-    const same = textOf(render(preview({ version: version({ calculation: parts }) })));
-    expect(same).toContain(parts);
-    expect(same).not.toContain("Do not send this email yet");
+    expect(text).not.toContain("Do not send this email yet");
     expect(textOf(render(preview()))).not.toContain("How it was calculated");
+  });
+
+  it("warns before Prepare about each finding left out, with its amount, and that only one dispute can be sent", () => {
+    const problem = "The free time printed on the invoice conflicts in more than one way.";
+    const text = textOf(render(preview({ excluded: [left("f-9", "already_sent"), left("f-8", "status_dropped"), left("f-7", "status_identified", { amount: "1150.00", problem }), left("f-6", "authorization_changed", { rule: "R5" })] })));
+    const warning = "2 findings are left out of this email. Only one initial dispute can be sent per invoice, so a finding left out now can't be sent on its own later.";
+    expect(text).toContain(`${warning} R3 · USD 1,150.00 Its status is identified. ${problem} R5 · USD 150.00 Approved, but the approval is not current.`);
+    expect(text.indexOf(warning)).toBeLessThan(text.indexOf("Prepare for customer approval"));
+    expect(textOf(render(preview({ excluded: [left("f-7", "status_identified")] })))).toContain("1 finding is left out of this email.");
+    // Dropped and sent findings are settled, and a draft that can't be used has nothing to prepare.
+    expect(textOf(render(preview({ excluded: [left("f-9", "already_sent"), left("f-8", "status_dropped")] })))).not.toContain("left out of this email");
+    expect(textOf(render(preview({ state: state({ state: "stale", reason: "inputs_changed" }), excluded: [left("f-7", "status_identified")] })))).not.toContain("left out of this email");
+  });
+
+  it("reminds staff to ask about a contract when a finding rests on printed free time, without blocking", () => {
+    const reminder = "No contract is on file for these dates. Ask the customer if one applies before you send this.";
+    const printed = version({ findings: version().findings.map((item) => ({ ...item, printedFreeTime: item.rule === "R3" })) });
+    const text = textOf(render(preview({ version: printed })));
+    expect(text).toContain(reminder);
+    expect(text.indexOf(reminder)).toBeLessThan(text.indexOf("Prepare for customer approval"));
+    expect(textOf(render(preview()))).not.toContain(reminder);
+  });
+
+  it("says which finding holds back the email, and where to act", () => {
+    const text = render(preview({ state: state({ state: "failed", reason: "facts_unavailable", work: true }), blocking: [{ findingId: "f-3", rule: "R3", kind: "conflicts", text: "The dates conflict." }] }));
+    expect(textOf(text)).toContain("R3 holds back this email. The dates conflict. Open the finding and set it back to Identified.");
+    expect(text).toContain('href="/customers/c-1/findings/f-3"');
+    expect(textOf(render(preview({ blocking: [{ findingId: "f-3", rule: "R3", kind: "stale", text: "Run the checks again." }] })))).not.toContain("set it back");
   });
 
   it("says it is a draft and offers nothing to edit, approve or send", () => {
@@ -214,7 +239,7 @@ describe("Dispute email preview", () => {
             requestedAmount: null,
             amountState: "not_established",
             amountReason: "manual_finding_not_combined",
-            findings: [{ findingId: "f-m", findingStatusId: "s-m", position: 1, rule: "manual", status: "validated", amount: null, currency: "USD", role: "manual_not_combined" }],
+            findings: [{ findingId: "f-m", findingStatusId: "s-m", position: 1, rule: "manual", status: "validated", amount: null, currency: "USD", role: "manual_not_combined", printedFreeTime: false }],
             evidence: [],
           }),
         }),
@@ -228,7 +253,7 @@ describe("Dispute email preview", () => {
 
     const partial = textOf(render(preview({ version: version({ originalTotalState: "excludes_manual", requestedAmount: null, amountState: "not_established", amountReason: "whole_invoice_only" }) })));
     expect(partial).toContain("Original calculated total USD 500.00. This leaves out manual findings; it is not the complete total.");
-    const whole = textOf(render(preview({ version: version({ findings: [{ findingId: "f-1", findingStatusId: "s-1", position: 1, rule: "R1", status: "validated", amount: "1000.00", currency: "USD", role: "whole_invoice" }], evidence: [] }) })));
+    const whole = textOf(render(preview({ version: version({ findings: [{ findingId: "f-1", findingStatusId: "s-1", position: 1, rule: "R1", status: "validated", amount: "1000.00", currency: "USD", role: "whole_invoice", printedFreeTime: false }], evidence: [] }) })));
     expect(whole).toContain("Validated when the draft was written. Concerns the whole invoice. It requests no separate adjustment amount.");
     expect(whole).not.toContain("Not added to a total");
     expect(partial).toContain("No amount is requested. A finding concerns the whole invoice, so the email asks for a review and names no amount.");
@@ -375,9 +400,9 @@ describe("Dispute email preview", () => {
             { outcome: "failed", reason: "store_refused", detail: "The requested amount is above the checks' figure.", trigger: "publish", at: "2026-12-15T16:00:00Z" },
           ],
           excluded: [
-            { findingId: "f-9", reason: "already_sent" },
-            { findingId: "f-8", reason: "status_dropped" },
-            { findingId: "f-7", reason: "authorization_stale" },
+            left("f-9", "already_sent"),
+            left("f-8", "status_dropped"),
+            left("f-7", "authorization_stale"),
           ],
         }),
       ),

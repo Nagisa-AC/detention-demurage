@@ -9,7 +9,6 @@ import { loadPortalContainer, loadPortalContainers, loadPortalOverview, resolveP
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { assembleRead } from "../../../dd-worker/src/read";
 import { pagesFromFixture, textOf } from "../../../dd-worker/src/synthetic-pages";
-import { transitionFinding } from "../finding-status";
 import { recordPublication } from "../publish";
 import { recordBillingParty, type ReviewSql } from "../review-data";
 import { runCustomerChecks } from "../rules-run";
@@ -185,12 +184,9 @@ describe("the portal during the money-v2 rollout", () => {
     );
     expect(statuses.rows.map((item) => [item.rule, item.amount])).toEqual([["R3", "500.00"], ["R5", "500.00"]]);
     for (const { id } of statuses.rows) {
-      await transitionFinding(sqlOf(app), { customerId, findingStatusId: id, step: { to: "validated", actor: ADA.name } });
-      await transitionFinding(sqlOf(app), {
-        customerId,
-        findingStatusId: id,
-        step: { to: "approved", actor: ADA.name, sub: ADA.sub, runId: run.id, source: "customer", convention: "day1", instructionNote: "Email from Harbor" },
-      });
+      // The app of that time, on that time's tables: this build's steps read columns money_v2 adds.
+      await app.query(`UPDATE "FindingStatus" SET status = 'validated' WHERE id = $1`, [id]);
+      await app.query(`SELECT approve_finding($1, $2, $3, $4, $5, 'day1', 'customer', 'Email from Harbor')`, [customerId, id, run.id, ADA.sub, ADA.name]);
     }
     const sub = `sub-${configId}`;
     await owner.query(`INSERT INTO "PortalUser" (customer_id, cognito_sub, email) VALUES ($1, $2, $3)`, [customerId, sub, `${sub}@example.com`]);

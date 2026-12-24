@@ -552,6 +552,21 @@ before keep `dispute-material-v1` and their hashes. `prepare_dispute_package` re
 firm profile, a reply-to that is not `DISPUTE_FROM`, and an invoice billed to a name that is not the legal name or
 an alias (the gate's rule, 3.6, which stays). The Dispute email page shows these before Prepare.
 
+**Printed free time (`dispute-email-v4`, added 2026-12-24).** Adds an item for free-time findings that rest on the
+free time the invoice prints (`Finding.free_time_basis = 'printed'`), and one sentence that explains a requested
+amount that is not the listed findings added up, or that joins printed free time and an overlap. Every other email reads as it did in v3. The new version ends every
+open v3 package (`template_changed`), customer by customer as v4 drafts are stored; sent packages do not change, and a
+v3 send whose outcome is unknown can't be resent. The draft builder, "Mark validated", approval, re-authorization and
+the staff pages use one check, `printedFindingProblem`:
+
+- Two or more conflicts in the printed dates: refused everywhere. The finding stays Identified and is left out.
+- The reviewed invoice no longer gives the finding, or the checks are out of date: refused until the checks run again.
+
+A finding that gains a second conflict after it was validated or approved is set back to Identified from its page
+(`set_finding_back_to_identified`): only by a person, with a reason, only if it was never sent, and only while the
+latest fresh checks find two or more conflicts. Its authorizations, drafts and packages stay as history, and an open
+package that holds it lapses (`finding_changed`).
+
 ### 3.3 The package, its material and lapses (D3a-2)
 
 **`DisputePackage`** (immutable, written only by `prepare_dispute_package`, run by staff from the Dispute email
@@ -1248,7 +1263,7 @@ Carrier (per customer and carrier):
 
 First dispute:
 
-- [ ] Every finding approved and current; draft current on `dispute-email-v3`
+- [ ] Every finding approved and current; draft current on `dispute-email-v4`
 - [ ] Deadline decision recorded, cutoff not near
 - [ ] Package prepared; approver previewed the attachments and approved
 - [ ] Dry run on a staging copy to the SES mailbox simulator, including one forced `outcome_unknown` settled by

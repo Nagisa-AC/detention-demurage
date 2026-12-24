@@ -17,6 +17,7 @@ import {
   type StatusWrite,
 } from "dd-core";
 import type { DeliveryInput } from "./delivery-input";
+import { printedProblems, type PrintedProblem } from "./printed-finding";
 
 type Sql = {
   query<T extends Record<string, unknown> = Record<string, unknown>>(
@@ -102,6 +103,7 @@ export async function transitionFinding(
     const row = await lockStatus(sql, input.customerId, input.findingStatusId);
     // The TypeScript plan is the early message. The database function decides.
     const planned = await planCommand(sql, input.customerId, row, step);
+    if (step.to === "validated" || step.to === "approved") await assertDraftable(sql, input.customerId, row);
     if (step.to === "approved") {
       // approve_finding moves the status and writes the first authorization together. If either fails, nothing changes.
       await dbCall(sql, `SELECT approve_finding($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8)`, [
@@ -161,8 +163,49 @@ export async function reauthorizeFinding(
     const row = await lockStatus(sql, input.customerId, input.findingStatusId);
     const state = await authorizationState(sql, input.customerId, row.id, row.approved_convention);
     if (state !== "changed") throw new FindingStatusError(REAUTHORIZE_ONLY_CHANGED);
+    await assertDraftable(sql, input.customerId, row);
     await authorize(sql, input);
   });
+}
+
+/**
+ * Sets a validated or approved finding that was never sent back to Identified, with a reason. Only for printed free
+ * time that conflicts in two or more ways: no email can be written for it, and it would hold back the invoice's other
+ * findings. The authorization history stays. set_finding_back_to_identified decides, and writes the history row.
+ */
+export async function setFindingBack(
+  sql: Sql,
+  input: { customerId: string; findingStatusId: string; runId: string; reviewer: { name: string; sub: string }; reason: string },
+): Promise<void> {
+  await transaction(sql, async () => {
+    await lockCustomer(sql, input.customerId, input.findingStatusId);
+    const row = await lockStatus(sql, input.customerId, input.findingStatusId);
+    const problem = await problemOf(sql, input.customerId, row);
+    if (problem?.kind !== "conflicts") throw new FindingStatusError(problem?.text ?? SET_BACK_ONLY_CONFLICTS);
+    await dbCall(sql, `SELECT set_finding_back_to_identified($1::uuid, $2::uuid, $3::uuid, $4, $5, $6)`, [
+      input.customerId,
+      row.id,
+      input.runId,
+      input.reviewer.sub,
+      input.reviewer.name,
+      input.reason,
+    ]);
+  });
+}
+
+/**
+ * Refuses a finding the dispute email could not be written for: printed free time that conflicts in two or more ways,
+ * or that the invoice as reviewed now no longer gives. Called under the customer and invoice locks, which a rules run
+ * also takes, so the finding judged here is the latest one.
+ */
+async function assertDraftable(sql: Sql, customerId: string, row: StatusRow): Promise<void> {
+  const problem = await problemOf(sql, customerId, row);
+  if (problem === null) return;
+  throw new FindingStatusError(problem.kind === "conflicts" ? `${problem.text} ${STAYS_OUT}` : problem.text);
+}
+
+async function problemOf(sql: Sql, customerId: string, row: StatusRow): Promise<PrintedProblem | null> {
+  return (await printedProblems(sql, customerId, row.invoice_id)).get(row.id) ?? null;
 }
 
 /**
@@ -432,7 +475,8 @@ export async function readAuthorization(
     status: row.status,
     message: stateMessage(state, row.mismatch_note),
     authorized:
-      row.by_name === null || row.at === null
+      // Set back to Identified: the old authorization is history and authorizes nothing now.
+      state === "none" || row.by_name === null || row.at === null
         ? null
         : {
             amount: row.amount,
@@ -844,6 +888,8 @@ async function freshRun(sql: Sql, customerId: string, sentence: string, findingS
 
 const RUN_AGAIN = "Run the checks again first";
 const REAUTHORIZE_ONLY_CHANGED = "Only a finding that changed since it was authorized can be authorized again.";
+const STAYS_OUT = "It can't go in a dispute email.";
+const SET_BACK_ONLY_CONFLICTS = "Only a finding whose printed free time conflicts in more than one way can be set back.";
 const DROP_ONLY_NOT_FOUND = "An approved finding can be dropped only when the latest checks no longer find it.";
 const DEADLINE_PASSED = "Estimated deadline passed.";
 const NOT_IN_LATEST = "That finding is not in the latest checks.";

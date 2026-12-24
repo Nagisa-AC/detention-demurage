@@ -2,7 +2,8 @@ import { Decimal } from "decimal.js";
 import { ELEMENTS, type ElementKey } from "../elements.js";
 import { addDays, dayCount, isUnreadable, parseDate } from "../normalize/dates.js";
 import { confirmedAbsentFromStore, type ConfirmedAbsent } from "../review.js";
-import { classifyPrintedTotal, counted, holdText, isTotal, type CountedFinding, type CountedInvoice } from "../rules/counted.js";
+import { classifyPrintedTotal, counted, holdText, isTotal, type CountedFinding, type CountedInvoice, type CountedParts } from "../rules/counted.js";
+import { PRINTED_RULE_VERSION, printedFigures, type PrintedDay, type PrintedElementKey, type PrintedFigures } from "../rules/printedFreeTime.js";
 import type { DayAmount, ElementValue } from "../schema.js";
 import {
   DISPUTE_ELEMENT_PHRASES,
@@ -182,6 +183,10 @@ const RULE_ORDER = ["R1", "R2", "R3", "R4", "R5", "manual"];
 /** The rule versions whose fixed formats this template can read. Any other version stops the draft. */
 const RULE_VERSIONS: Record<string, number> = { R1: 2, R2: 2, R3: 3, R4: 1, R5: 1 };
 
+function knownVersion(finding: DraftFinding): number | undefined {
+  return finding.rule === "R3" && finding.freeTimeBasis === "printed" ? PRINTED_RULE_VERSION : RULE_VERSIONS[finding.rule];
+}
+
 export function buildDisputeDraft(input: DisputeDraftInput): DisputeDraftResult {
   try {
     return { ok: true, payload: build(input) };
@@ -201,8 +206,9 @@ function build(input: DisputeDraftInput): DisputeDraftPayload {
   const customer = legal !== "" ? legal : oneLine(input.customerName ?? "");
   if (customer === "") throw new FactsError("facts_unavailable", "The customer's legal name is missing from the customer record.");
   const ordered = [...input.findings].sort(byRuleThenLine);
-  const items = ordered.map((finding) => itemFor(finding, input));
   const amounts = disputeAmounts(input);
+  const requested = amounts.amount_state === "established";
+  const items = ordered.map((finding) => itemFor(finding, input, { ordered, requested }));
   const header = headerFacts(invoice);
 
   const lines: string[] = [fillTemplate("greeting"), "", fillTemplate("sender", { customer }), "", opening(header), ""];
@@ -210,6 +216,8 @@ function build(input: DisputeDraftInput): DisputeDraftPayload {
   items.forEach((item, index) => {
     lines.push(fillTemplate("item", { number: String(index + 1), heading: item.heading, text: item.text }), "");
   });
+  const explained = amountNote(input, ordered, amounts);
+  if (explained !== null) lines.push(explained, "");
   lines.push(closing(amounts, invoice.currency, items), "", fillTemplate("thanks"));
 
   const information = items.some((item) => item.information);
@@ -302,17 +310,95 @@ function provenAmount(invoice: CountedInvoice, findings: readonly DraftFinding[]
   return amount;
 }
 
-/**
- * How the requested amount was put together, for staff. Recorded with the draft and never part of the email.
- * differs_from_findings: the amount is not the listed R3, R4 and R5 amounts added up, and the email does not say why.
- */
-function calculation(input: DisputeDraftInput, amounts: DisputeAmounts): Record<string, unknown> | null {
+/** counted()'s own parts of the requested amount, and whether it is the listed R3, R4 and R5 amounts added up. */
+function requestedParts(input: DisputeDraftInput, amounts: DisputeAmounts): { parts: CountedParts; added: Decimal; differs: boolean } | null {
   const invoice = countedInvoiceOf(input.invoice);
   if (invoice === null || amounts.requested_amount === null) return null;
   const dollars = input.findings.filter((finding) => finding.rule === "R3" || finding.rule === "R4" || finding.rule === "R5");
   const { parts } = counted(invoice, dollars.map(countedFinding));
-  const added = dollars.reduce((sum, finding) => sum.plus(finding.amount), new Decimal(0));
-  return { ...parts, findings_added_up: added.toFixed(2), differs_from_findings: !added.equals(amounts.requested_amount) };
+  const added = sum(dollars.map((finding) => finding.amount));
+  return { parts, added, differs: !added.equals(amounts.requested_amount) };
+}
+
+/**
+ * How the requested amount was put together, for staff. Recorded with the draft and never part of the email.
+ * differs_from_findings: the amount is not the listed R3, R4 and R5 amounts added up. The email says how it is made up
+ * then, and in some other cases (amountNote).
+ */
+function calculation(input: DisputeDraftInput, amounts: DisputeAmounts): Record<string, unknown> | null {
+  const read = requestedParts(input, amounts);
+  return read === null ? null : { ...read.parts, findings_added_up: read.added.toFixed(2), differs_from_findings: read.differs };
+}
+
+/**
+ * How the requested amount is made up: when it is not the listed findings' amounts added up, and whenever printed
+ * free time and an overlap are asked for together, since the overlap's item names its days and not its dollars. Null otherwise.
+ * The parts are counted()'s own. If they don't add up to the requested amount, the email can't explain it and
+ * the draft stops.
+ */
+function amountNote(input: DisputeDraftInput, ordered: readonly DraftFinding[], amounts: DisputeAmounts): string | null {
+  const { invoice } = input;
+  const read = requestedParts(input, amounts);
+  const free = ordered.find((finding) => finding.rule === "R3");
+  const both = free?.freeTimeBasis === "printed" && ordered.some((finding) => finding.rule === "R5");
+  if (read === null || amounts.requested_amount === null || !(read.differs || both)) return null;
+  const { parts } = read;
+  const numbered = ordered.map((finding, index) => ({ finding, number: index + 1 }));
+  const money = numbered.filter(({ finding }) => finding.rule === "R3" || finding.rule === "R4" || finding.rule === "R5");
+  const shares = (finding: DraftFinding): boolean =>
+    free !== undefined && finding !== free && !(finding.rule === "R4" && isTotal(finding)) && finding.lineIds.some((id) => free.lineIds.includes(id));
+  const pieces: { amount: Decimal; text: (amount: string) => string; numbers: number[] }[] = [];
+  const own = (chosen: typeof money): void => {
+    if (chosen.length === 0) return;
+    const numbers = chosen.map((item) => item.number);
+    pieces.push({
+      amount: sum(chosen.map((item) => item.finding.amount)),
+      numbers,
+      text: (amount) => fillTemplate("amount_part", { amount, items: itemsText(numbers) }),
+    });
+  };
+  const shared = money.filter(({ finding }) => shares(finding));
+  if (free !== undefined && !parts.used_line_findings) {
+    const number = numbered.find((item) => item.finding === free)?.number ?? 0;
+    own(money.filter(({ finding }) => finding === free));
+    const left = sum(parts.overlap_days.map((item) => item.amount));
+    const owing = new Set(parts.overlap_days.filter((item) => !new Decimal(item.amount).isZero()).map((item) => item.day));
+    const overlaps = shared.filter(({ finding }) => finding.rule === "R5" && (finding.dayAmounts ?? []).some((item) => owing.has(item.day)));
+    // Free time takes nothing from these overlaps: each is asked for in full.
+    if (left.greaterThan(0) && left.equals(sum(overlaps.map((item) => item.finding.amount)))) own(overlaps);
+    else if (left.greaterThan(0)) {
+      const numbers = overlaps.map((item) => item.number);
+      pieces.push({
+        amount: left,
+        numbers,
+        text: (amount) => fillTemplate("amount_part_overlap", { amount, free_time: itemsText([number]), items: itemsText(numbers) }),
+      });
+    }
+  } else own(shared);
+  own(money.filter(({ finding }) => finding !== free && !shares(finding)));
+  pieces.sort((left, right) => (left.numbers[0] ?? 0) - (right.numbers[0] ?? 0));
+  const total = pieces.reduce((added, piece) => added.plus(piece.amount), new Decimal(0));
+  const only = pieces[0];
+  if (only === undefined || !total.equals(amounts.requested_amount)) {
+    throw new FactsError("facts_unavailable", "The requested amount can't be explained from the findings in this email.");
+  }
+  const requested = moneyText(invoice.currency, amounts.requested_amount);
+  const sentences = [
+    pieces.length === 1
+      ? fillTemplate("amount_one", { amount: requested, items: itemsText(only.numbers) })
+      : fillTemplate("amount_many", { total: requested, parts: list(pieces.map((piece) => piece.text(moneyText(invoice.currency, piece.amount.toFixed(2))))) }),
+  ];
+  const named = new Set(pieces.flatMap((piece) => piece.numbers));
+  const covered = money.map((item) => item.number).filter((number) => !named.has(number));
+  if (covered.length > 0) sentences.push(fillTemplate(covered.length === 1 ? "amount_covered_one" : "amount_covered_many", { items: itemsText(covered, true) }));
+  if (money.some(({ finding }) => finding.rule === "R5")) sentences.push(fillTemplate("amount_once"));
+  return sentences.join(" ");
+}
+
+/** "item 2", "items 2 and 3". */
+function itemsText(numbers: readonly number[], first = false): string {
+  if (numbers.length === 1) return fillTemplate(first ? "item_one_first" : "item_one", { number: String(numbers[0]) });
+  return fillTemplate(first ? "item_many_first" : "item_many", { numbers: list(numbers.map(String)) });
 }
 
 function countedFinding(finding: DraftFinding): CountedFinding {
@@ -449,15 +535,18 @@ function attachments(invoice: DraftInvoice, findings: readonly DraftFinding[], i
 // One item per finding.
 // ---------------------------------------------------------------------------
 
-function itemFor(finding: DraftFinding, input: DisputeDraftInput): Item {
+/** The email an item goes into: its findings in order, and whether an amount is requested. */
+type Around = { ordered: readonly DraftFinding[]; requested: boolean };
+
+function itemFor(finding: DraftFinding, input: DisputeDraftInput, around: Around): Item {
   if (finding.rule === "manual") return manualItem(finding, input.invoice);
-  const version = RULE_VERSIONS[finding.rule];
+  const version = knownVersion(finding);
   if (version === undefined || version !== finding.ruleVersion) {
     throw new FactsError("unknown_rule_version", `No template reads ${finding.rule} version ${finding.ruleVersion}.`);
   }
   if (finding.rule === "R1") return missingInformation(finding, input.invoice);
   if (finding.rule === "R2") return invoiceDate(finding, input.invoice);
-  if (finding.rule === "R3") return freeTime(finding, input);
+  if (finding.rule === "R3") return finding.freeTimeBasis === "printed" ? printedFreeTimeItem(finding, input.invoice, around) : freeTime(finding, input);
   if (finding.rule === "R4") return isTotal(finding) ? totalMismatch(finding, input.invoice) : lineMismatch(finding, input.invoice);
   return overlap(finding, input);
 }
@@ -539,10 +628,221 @@ function invoiceDate(finding: DraftFinding, invoice: DraftInvoice): Item {
   };
 }
 
+const PRINTED_KEYS: readonly PrintedElementKey[] = ["free_time_start", "free_time_end", "free_time_days", "charged_dates", "rates"];
+
+/**
+ * R3 from the free time printed on the invoice: the rule's own calculation (printedFigures), run again on the reviewed
+ * invoice. The finding's stored text, amount and days must be exactly its result, so a finding from before a
+ * correction never matches. Anything else is a reason for staff.
+ */
+function readPrintedFinding(finding: DraftFinding, invoice: DraftInvoice): { figures: PrintedFigures; lines: DraftLine[]; container: string } | { problem: string } {
+  const again = { problem: PRINTED_RUN_AGAIN };
+  if (finding.ruleVersion !== PRINTED_RULE_VERSION) return again;
+  const lines = invoice.lines.filter((line) => finding.lineIds.includes(line.lineId)).sort((left, right) => cmp(left.from, right.from));
+  const containers = unique(lines.map((line) => line.container));
+  const availability = elementDate(reviewedValue(invoice, "container_availability_date", []));
+  // The rule prices only an invoice whose lines are all demurrage for one container, on consecutive days.
+  if (
+    lines.length === 0
+    || lines.length !== invoice.lines.length
+    || !sameIds(finding.lineIds, lines.map((line) => line.lineId))
+    || containers.length !== 1
+    || lines.some((line, index) => line.charge !== "demurrage" || !validLine(line) || (index > 0 && line.from !== addDays(lines[index - 1]?.to ?? "", 1)))
+    || finding.currency !== invoice.currency
+    || finding.contractVersionId !== null
+    || availability === null
+  ) return again;
+  const elements: Partial<Record<PrintedElementKey, ElementValue | ConfirmedAbsent>> = {};
+  for (const key of PRINTED_KEYS) {
+    const element = storedElement(invoice.elements.find((row) => row.key === key));
+    if (element === null) return again;
+    elements[key] = element;
+  }
+  const figures = printedFigures({
+    currency: invoice.currency,
+    availability,
+    elements: elements as Record<PrintedElementKey, ElementValue | ConfirmedAbsent>,
+    lines: lines.map((line) => ({ charged_from: line.from, charged_to: line.to, amount: new Decimal(line.amount), days: String(line.days), rate: line.rate })),
+  });
+  if ("missing" in figures) return again;
+  const days = finding.dayAmounts ?? [];
+  if (
+    figures.free.length === 0
+    || finding.expected !== figures.expectedText
+    || finding.actual !== figures.actualText
+    || finding.amount !== figures.disputable
+    || days.length !== figures.owed.length
+    || figures.owed.some((owed, index) => days[index]?.day !== owed.day || days[index]?.amount !== owed.amount)
+  ) return again;
+  return { figures, lines, container: containers[0] ?? "" };
+}
+
+export const PRINTED_RUN_AGAIN = "the free time printed on the invoice no longer gives this finding. Run the checks again";
+
+/** A reviewed element as the rule reads it. Null when it is missing or not verified. */
+function storedElement(row: DraftElement | undefined): ElementValue | ConfirmedAbsent | null {
+  if (row === undefined) return null;
+  const state = informationState(row);
+  if (state === "confirmed_absent") return confirmedAbsentFromStore();
+  if (state === "not_applicable") return { state, page: null };
+  if ((state === "present" || state === "unreadable") && row.text !== null && row.text !== "" && row.page !== null) {
+    return { state, text: row.text, page: row.page, ...(row.value === null || row.value === "" ? {} : { value: row.value }) };
+  }
+  return null;
+}
+
+/** The printed dates conflict in two or more ways: the email would ask for money and question the same dates. */
+function conflictText(figures: PrintedFigures): string | null {
+  return figures.flags.length < 2 ? null : `the free time printed on the invoice conflicts in more than one way: ${figures.flags.join("; ")}`;
+}
+
+/**
+ * Why a finding can't go in a dispute email, or null. Only a finding based on printed free time can have one. "Mark
+ * validated", approval and the staff pages ask this; the draft refuses the same findings itself.
+ *   conflicts  the printed dates conflict in two or more ways. It stays Identified until the invoice is corrected.
+ *   stale      the reviewed invoice no longer gives this finding. The checks have to run again.
+ */
+export function printedFindingProblem(finding: DraftFinding, invoice: DraftInvoice): { kind: "conflicts" | "stale"; text: string } | null {
+  if (finding.rule !== "R3" || finding.freeTimeBasis !== "printed") return null;
+  const read = readPrintedFinding(finding, invoice);
+  if ("problem" in read) return { kind: "stale", text: `${sentence(read.problem)}.` };
+  const conflicts = conflictText(read.figures);
+  return conflicts === null ? null : { kind: "conflicts", text: `${sentence(conflicts)}.` };
+}
+
+function sentence(text: string): string {
+  return `${text.slice(0, 1).toUpperCase()}${text.slice(1)}`;
+}
+
+/**
+ * R3 without contract terms. States only what the carrier's invoice prints, and arithmetic on it. The rates are quoted
+ * only when the calculation used them. A day the invoice leaves in doubt gets a question, and one sentence says
+ * whether the requested amount holds it: it does only when an overlap in the same email covers that day.
+ */
+function printedFreeTimeItem(finding: DraftFinding, invoice: DraftInvoice, around: Around): Item {
+  const read = readPrintedFinding(finding, invoice);
+  if ("problem" in read) throw mismatch(finding, read.problem);
+  const { figures, lines, container } = read;
+  const conflicts = conflictText(figures);
+  if (conflicts !== null) throw mismatch(finding, conflicts);
+  const { printed, before, dayZero, early } = figures;
+  const money = (amount: string): string => moneyText(invoice.currency, amount);
+
+  let window = fillTemplate("r3p_ending", { end: dateText(printed.end) });
+  if (printed.start !== undefined && dayZero !== null && printed.days !== undefined) {
+    window = fillTemplate("r3p_window_days", { days: days(printed.days), range: rangeText(printed.start, printed.end) });
+  } else if (printed.start !== undefined) {
+    window = fillTemplate("r3p_window", { range: rangeText(printed.start, printed.end) });
+  } else if (printed.days !== undefined) {
+    window = fillTemplate("r3p_days_ending", { days: days(printed.days), end: dateText(printed.end) });
+  }
+  const billed = fillTemplate("r3p_billed", {
+    charge: chargeWord("demurrage"),
+    container: oneLine(container),
+    billed_days: days(figures.billedDays),
+    span: spanText(figures.first, figures.last),
+    billed: money(figures.billed.toFixed(2)),
+  });
+  const freeCount = figures.free.length;
+  const freeSpans = spansText(figures.free.map((item) => item.day));
+  const free = freeCount === 1
+    ? fillTemplate("r3p_free_one", { span: freeSpans, days: days(1) })
+    : fillTemplate("r3p_free_many", { spans: freeSpans, days: days(freeCount) });
+  // With no day left to price, the printed rates decide nothing and are not quoted.
+  const usesRates = figures.method === "tiers" && figures.kept.length > 0;
+  const priced = usesRates
+    ? fillTemplate("r3p_at_tiers", {
+        free,
+        rates: oneLine(printed.ratesText ?? ""),
+        next: dateText(addDays(printed.end, 1)),
+        breakdown: breakdown(figures.kept, invoice.currency),
+        expected: money(figures.expected.toFixed(2)),
+      })
+    : fillTemplate(freeCount === 1 ? "r3p_at_billed_one" : "r3p_at_billed_many", {
+        free,
+        breakdown: breakdown(figures.free, invoice.currency),
+        amount: money(finding.amount),
+      });
+  const paragraphs = [[window, billed, priced].join(" ")];
+
+  if (early !== null) paragraphs.push(fillTemplate("r3p_early", { availability: dateText(early.availability) }));
+  const open: string[] = [];
+  if (before !== null) {
+    for (let day = before.from; day <= before.to; day = addDays(day, 1)) open.push(day);
+    paragraphs.push(fillTemplate(open.length === 1 ? "r3p_before_one" : "r3p_before_many", { span: spanText(before.from, before.to), days: days(open.length) }));
+  }
+  if (dayZero !== null && printed.days !== undefined) {
+    open.push(dayZero);
+    paragraphs.push(fillTemplate("r3p_day_zero", { span_days: days(printed.days + 1), days: days(printed.days), date: dateText(dayZero) }));
+  }
+  if (around.requested && open.length > 0) {
+    const overlaps = around.ordered.map((other, index) => ({ days: new Set((other.dayAmounts ?? []).map((item) => item.day)), number: index + 1, rule: other.rule })).filter((other) => other.rule === "R5");
+    const claimed = open.filter((day) => overlaps.some((other) => other.days.has(day)));
+    const left = open.filter((day) => !claimed.includes(day));
+    const items = claimed.length === 0 ? "" : itemsText(overlaps.filter((other) => claimed.some((day) => other.days.has(day))).map((other) => other.number));
+    let says = fillTemplate(dayZero !== null ? "r3p_out_day_zero" : open.length === 1 ? "r3p_out_before_one" : "r3p_out_before_many");
+    if (claimed.length > 0) {
+      says = left.length === 0
+        ? fillTemplate(open.length === 1 ? "r3p_in_one" : "r3p_in_many", { items })
+        : fillTemplate("r3p_in_some", { claimed: spansText(claimed), items, left: spansText(left) });
+    }
+    paragraphs[paragraphs.length - 1] = `${paragraphs[paragraphs.length - 1] ?? ""} ${says}`;
+  }
+
+  const keys: string[] = [
+    "free_time_end",
+    ...(printed.start === undefined ? [] : ["free_time_start"]),
+    ...(printed.days === undefined ? [] : ["free_time_days"]),
+    ...(usesRates ? ["rates"] : []),
+    ...(early === null ? [] : ["container_availability_date"]),
+  ];
+  return {
+    heading: fillTemplate("r3p_heading"),
+    text: paragraphs.join("\n"),
+    facts: {
+      kind: "printed_free_time",
+      method: figures.method,
+      container,
+      lines: lines.map((line) => line.lineId),
+      free_time: { start: printed.start ?? null, end: printed.end, days: printed.days ?? null },
+      billed_days: figures.billedDays,
+      billed: figures.billed.toFixed(2),
+      expected: figures.expected.toFixed(2),
+      free: figures.free,
+      kept: figures.kept,
+      rates_quoted: usesRates ? oneLine(printed.ratesText ?? "") : null,
+      days_in_question: open,
+      starts_before_availability: early?.availability ?? null,
+    },
+    evidence: [...baseEvidence(finding, invoice, true), ...keys.map((key) => elementEvidence(finding, invoice, key))],
+    related: [],
+    information: false,
+  };
+}
+
+/** "4 days at USD 150.00 and 2 days at USD 250.00", in date order. */
+function breakdown(items: readonly PrintedDay[], currency: string): string {
+  const runs: { rate: string; count: number }[] = [];
+  for (const { rate } of items) {
+    const last = runs[runs.length - 1];
+    if (last !== undefined && last.rate === rate) last.count += 1;
+    else runs.push({ rate, count: 1 });
+  }
+  return list(runs.map((run) => fillTemplate("r3p_rate", { days: days(run.count), rate: moneyText(currency, run.rate) })));
+}
+
+function spansText(sorted: readonly string[]): string {
+  return list(blocks(sorted).map((block) => spanText(block.from, block.to)));
+}
+
+function elementDate(row: DraftElement | null): string | null {
+  if (row === null) return null;
+  const parsed = row.value !== null && ISO.test(row.value) ? row.value : parseDate(row.text ?? "");
+  return isUnreadable(parsed) ? null : parsed;
+}
+
 /** R3. The contract's free time against the billed demurrage days, with the day count the run chose. */
 function freeTime(finding: DraftFinding, input: DisputeDraftInput): Item {
-  // There is no dispute template for a finding based on the free time printed on the invoice yet.
-  if (finding.freeTimeBasis === "printed") throw mismatch(finding, PRINTED_DRAFT_REFUSED);
   const { invoice } = input;
   const expected = /^(\d+) chargeable days?, (\d+\.\d{2}) ([A-Z]{3}) \(counting (\d{4}-\d{2}-\d{2}) as day ([01])\)$/.exec(finding.expected);
   const actual = /^billed (\d+) days?, (\d+\.\d{2}) ([A-Z]{3})$/.exec(finding.actual);
@@ -916,12 +1216,16 @@ function linesOf(finding: DraftFinding, invoice: DraftInvoice): DraftLine[] {
   const lines: DraftLine[] = [];
   for (const id of finding.lineIds) {
     const line = invoice.lines.find((item) => item.lineId === id);
-    if (line === undefined || !ISO.test(line.from) || !ISO.test(line.to) || line.from > line.to || !MONEY.test(line.amount) || !MONEY.test(line.rate)) {
+    if (line === undefined || !validLine(line)) {
       throw mismatch(finding, "a charge line named by the finding is not on the reviewed invoice");
     }
     lines.push(line);
   }
   return lines;
+}
+
+function validLine(line: DraftLine): boolean {
+  return ISO.test(line.from) && ISO.test(line.to) && line.from <= line.to && MONEY.test(line.amount) && MONEY.test(line.rate);
 }
 
 /** The invoice pages the finding points at and, when asked, its charge lines. */
@@ -956,9 +1260,6 @@ function elementEvidence(finding: DraftFinding, invoice: DraftInvoice, key: stri
   if (row === undefined) throw mismatch(finding, `${key} is not a stored element`);
   return { finding_status_id: finding.findingStatusId, kind: "element", source_invoice_id: invoice.id, element_key: key, element_field_version: row.fieldVersion };
 }
-
-export const PRINTED_DRAFT_REFUSED =
-  "this finding is based on the free time printed on the invoice, and there is no dispute email for that yet";
 
 function mismatch(finding: DraftFinding, what: string): FactsError {
   return new FactsError("facts_unavailable", `${finding.rule}: ${what}.`);
