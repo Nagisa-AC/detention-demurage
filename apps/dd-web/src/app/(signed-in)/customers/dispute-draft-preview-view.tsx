@@ -158,7 +158,7 @@ function deadlineText(deadline: PreviewDeadline): string {
   return "Not known. The reviewed invoice states no deadline.";
 }
 
-function excludedText(reason: string): string {
+export function excludedText(reason: string): string {
   if (reason === "not_counted") return "Not counted in the published results.";
   if (reason === "not_a_carrier_finding") return "Not a carrier finding.";
   if (reason === "unknown_rule") return "From a check the email wording does not cover.";
@@ -336,12 +336,11 @@ export function DisputeDraftPreviewView({ customerName, preview }: { customerNam
           {preview.state?.work === true ? <a href={`/customers/${customerId}/dispute-drafts`}>Write it again from Dispute drafts.</a> : null}
         </Notice>
       )}
-      {version === null || version.differsFrom === null || !status.current ? null : (
-        <Notice tone="warn" className={styles.notice} title="Do not send this email yet.">
-          It requests {amountText(version.requestedAmount, version.currency)}, but the findings it lists add up to {amountText(version.differsFrom, version.currency)}, and the email
-          does not explain the difference. Emails with a difference can be sent once the wording that explains it is live.
+      {preview.blocking.map((item) => (
+        <Notice key={item.findingId} tone="warn" className={styles.notice} title={`${item.rule} holds back this email.`}>
+          {item.text} {item.kind === "conflicts" ? <a href={`/customers/${customerId}/findings/${item.findingId}`}>Open the finding and set it back to Identified.</a> : null}
         </Notice>
-      )}
+      ))}
       {version === null ? null : <Draft customerId={customerId} version={version} current={status.current} />}
       <DisputePackagesSection preview={preview} current={status.current} />
       {preview.excluded.length === 0 ? null : (
@@ -350,7 +349,11 @@ export function DisputeDraftPreviewView({ customerName, preview }: { customerNam
           <ul className={styles.rows}>
             {preview.excluded.map((item) => (
               <li key={item.findingId}>
-                <a href={`/customers/${customerId}/findings/${item.findingId}`}>Open finding</a> <span>{excludedText(item.reason)}</span>
+                <a href={`/customers/${customerId}/findings/${item.findingId}`}>Open finding</a>{" "}
+                <span>
+                  {excludedText(item.reason)}
+                  {item.problem === null ? "" : ` ${item.problem}`}
+                </span>
               </li>
             ))}
           </ul>

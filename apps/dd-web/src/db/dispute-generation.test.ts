@@ -311,9 +311,13 @@ Thank you,`);
       expect(version).toMatchObject({ original_total: "700.00", requested_amount: "700.00", amount_state: "established" });
       expect(version.body).toContain("We request a review and adjustment of USD 700.00 on this invoice.");
 
-      // Staff see how it was made, and that the email's own findings add up to something else.
+      // Staff see how it was made.
       const preview = required(required(await readDraftPreview(sqlOf(app), w.customerId, inv(w, 1))).version);
-      expect(preview).toMatchObject({ requestedAmount: "700.00", calculation: "400.00 free time + 300.00 already billed on invoice EXL-C", differsFrom: "650.00" });
+      expect(preview).toMatchObject({ requestedAmount: "700.00", calculation: "400.00 free time + 300.00 already billed on invoice EXL-C" });
+      // The email says so itself (v4): its listed findings add up to 650.00.
+      expect(version.body).toContain(
+        "The amount requested below is USD 700.00: USD 400.00 for item 1 and USD 300.00 that item 1 still leaves as charged for the overlapping dates in item 2. Each day is counted once.",
+      );
       const slice = await boardSlice(w, inv(w, 1));
       expect(slice).toMatchObject({ disputable: "700.00", held: null, calculation: "400.00 free time + 300.00 already billed on an earlier invoice" });
       expect(await portalValidated(w)).toEqual([{ currency: "USD", amount: "700.00", invoices: 1, changed: 0, pending: 0 }]);
@@ -750,7 +754,7 @@ Thank you,`);
       expect((await draftStates(sqlOf(app), w.customerId))[0]).toMatchObject({ state: "stale", reason: "inputs_changed" });
       expect((await generate(w, "reconcile"))[0]?.outcome).toBe("created");
       const second = required(await latest(inv(w, 0)));
-      expect(second).toMatchObject({ version_number: 2, template_version: "dispute-email-v3", change_reasons: ["representation_changed"] });
+      expect(second).toMatchObject({ version_number: 2, template_version: "dispute-email-v4", change_reasons: ["representation_changed"] });
       expect(second.body).toContain("Tidemark writes on behalf of Harbor Home Goods Holdings, LLC, the billed party");
       const facts2 = await owner.query<{ facts: { legal_name: unknown; customer_name: string } }>(`SELECT facts FROM "DisputeDraftVersion" WHERE id = $1`, [second.id]);
       expect(facts2.rows[0]?.facts).toMatchObject({ legal_name: { id: saved.id, name: "Harbor Home Goods Holdings, LLC" }, customer_name: "Harbor Home Goods Holdings, LLC" });
@@ -866,8 +870,8 @@ Thank you,`);
 
   // -------------------------------------------------------------------------
   describe("template versions", () => {
-    // A build newer than this one (this build writes dispute-email-v3).
-    const NEXT = "dispute-email-v4";
+    // A build newer than this one (this build writes dispute-email-v4).
+    const NEXT = "dispute-email-v5";
     const nextWriter: DraftWriter = {
       templateVersion: NEXT,
       knownVersions: [...DRAFT_WRITER.knownVersions, NEXT],

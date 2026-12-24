@@ -13,6 +13,7 @@ import {
   recordMoneyAction,
   recordReplyAction,
   reverseEntryAction,
+  setFindingBackAction,
   validateFindingAction,
   type FindingStatusFormState,
 } from "./finding-status-actions";
@@ -70,6 +71,26 @@ export function DropFindingForm({ customerId, findingStatusId }: { customerId: s
       </div>
       <button type="submit" className="btn" disabled={pending}>
         Drop
+      </button>
+      {state.message === "" ? null : <p role="status">{state.message}</p>}
+    </form>
+  );
+}
+
+/** For a finding no dispute email can be written for. It keeps its history and can be validated again once corrected. */
+export function SetBackForm({ customerId, findingStatusId, runId }: StatusIds & { runId: string }) {
+  const [state, form, pending] = useKeptForm(setFindingBackAction, initial, saved);
+  return (
+    <form className="firm-form" {...form}>
+      <Ids customerId={customerId} findingStatusId={findingStatusId} />
+      <input type="hidden" name="runId" value={runId} />
+      <div className="fld">
+        <label htmlFor="set-back-reason">Reason</label>
+        <input id="set-back-reason" name="reason" maxLength={2000} required />
+        <p className="help">The approval history is kept. An open package with this finding ends, and the email is written again without it.</p>
+      </div>
+      <button type="submit" className="btn primary" disabled={pending}>
+        Set back to Identified
       </button>
       {state.message === "" ? null : <p role="status">{state.message}</p>}
     </form>

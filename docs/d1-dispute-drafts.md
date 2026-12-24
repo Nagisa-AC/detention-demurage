@@ -39,7 +39,7 @@ calls `counted()` for money; the generator reads the rows and hands the result t
 transaction:
 
 - Publish to customer: every invoice of the customer whose draft is missing, out of date or failed, one batch.
-- A finding is validated, approved, sent, authorized again or dropped: that finding's invoice.
+- A finding is validated, approved, sent, authorized again, set back or dropped: that finding's invoice.
 - A dispute contact is saved or retired: as for publish.
 
 A failed draft never undoes the action. The failure is recorded on the invoice (`DisputeDraftEvent`, outcome

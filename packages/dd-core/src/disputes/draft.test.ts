@@ -12,7 +12,7 @@ import type { ContractCatalog } from "../contracts.js";
 import type { ElementValue, Finding } from "../schema.js";
 import {
   buildDisputeDraft,
-  PRINTED_DRAFT_REFUSED,
+  PRINTED_RUN_AGAIN,
   disputeAmounts,
   informationState,
   type DisputeDraftInput,
@@ -461,11 +461,17 @@ Please review the invoice and let us know whether it can be corrected, reduced o
     ]) {
       expect(buildDisputeDraft({ ...input, findings: [...others, broken] }), JSON.stringify(broken)).toMatchObject({ ok: false, reason: "facts_unavailable" });
     }
-    // A finding based on the free time printed on the invoice has no dispute template yet: the draft says so plainly.
+    // A finding on printed free time has its own version and its own item (printed.test.ts). A contract finding's text
+    // under that basis is never read as one.
     expect(buildDisputeDraft({ ...input, findings: [...others, { ...r3, contractVersionId: null, freeTimeBasis: "printed" }] })).toEqual({
       ok: false,
+      reason: "unknown_rule_version",
+      detail: "No template reads R3 version 3.",
+    });
+    expect(buildDisputeDraft({ ...input, findings: [...others, { ...r3, ruleVersion: 4, contractVersionId: null, freeTimeBasis: "printed" }] })).toEqual({
+      ok: false,
       reason: "facts_unavailable",
-      detail: `R3: ${PRINTED_DRAFT_REFUSED}.`,
+      detail: `R3: ${PRINTED_RUN_AGAIN}.`,
     });
     // An R2 in any other form (an upstream clock, say) stops the draft; it is never reworded.
     const r2 = found("R2", 2, ["ln_1", "ln_2"], "2675.00", "issued within 30 days of the upstream invoice", "issued 2026-04-20", ["invoice_date"]);
@@ -579,7 +585,7 @@ describe("dispute email wording", () => {
 
   it("names the verified legal name, and records that none is on file when the display name stands in", () => {
     const named = ok({ ...exampleAInput(), legalName: { id: "ln-1", name: " Harbor Home Goods,\nLLC " } });
-    expect(named.template_version).toBe("dispute-email-v3");
+    expect(named.template_version).toBe("dispute-email-v4");
     expect(named.body.split("\n")[2]).toBe(
       "Tidemark writes on behalf of Harbor Home Goods, LLC, the billed party for this invoice, who has authorized us to handle this review. The authorization is attached.",
     );
@@ -627,6 +633,7 @@ describe("dispute email wording", () => {
       "dispute-email-v1": "1ba3bb50403bafc41b3cc937aef7c91b07269f62cb49c7b194882ded07d5c113",
       "dispute-email-v2": "f6b8655d2edc68944baa6e0fd241fc4f4262ab7c9c60c5f4517cc28c970f81c7",
       "dispute-email-v3": "7561471c7eb73b3285c1dabd76a029a9589b4324d60f5dc584a9f45962b1929b",
+      "dispute-email-v4": "d9390e9d0b78f5e60a8740d20c7a741623683fdbcfbf17d7e1317257efb43737",
     };
     expect(DISPUTE_TEMPLATE_VERSION).toBe(DISPUTE_TEMPLATE_VERSIONS[DISPUTE_TEMPLATE_VERSIONS.length - 1]);
     expect(new Set(DISPUTE_TEMPLATE_VERSIONS).size).toBe(DISPUTE_TEMPLATE_VERSIONS.length);
@@ -634,6 +641,10 @@ describe("dispute email wording", () => {
     // If this fails, the wording changed. Append a new version to DISPUTE_TEMPLATE_VERSIONS and pin it here;
     // never edit the hash of a version that has shipped.
     expect(createHash("sha256").update(text).digest("hex")).toBe(pinned[DISPUTE_TEMPLATE_VERSION]);
+    // v4 only adds strings: without them, every word is v3's.
+    const added = /^(?:r3p_.*|amount_.*|item_(?:one|many)(?:_first)?)$/;
+    const v3 = Object.fromEntries(Object.entries(DISPUTE_TEMPLATES).filter(([name]) => !added.test(name)));
+    expect(createHash("sha256").update(JSON.stringify([v3, DISPUTE_ELEMENT_PHRASES, DISPUTE_MONTHS])).digest("hex")).toBe(pinned["dispute-email-v3"]);
   });
 });
 

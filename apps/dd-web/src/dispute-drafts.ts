@@ -382,24 +382,8 @@ async function readSnapshot(sql: ReviewSql, customerId: string, invoiceId: strin
     [customerId, invoiceId],
   );
 
-  const findingRows = await sql.query<{
-    id: string;
-    finding_status_id: string;
-    rule: string;
-    rule_version: number;
-    line_ids: unknown;
-    evidence: unknown;
-    expected: string;
-    actual: string;
-    amount: string;
-    currency: string;
-    convention: string | null;
-    contract_version_id: string | null;
-    free_time_basis: string | null;
-    day_amounts: unknown;
-  }>(
-    `SELECT id, finding_status_id, rule, rule_version, line_ids, evidence, expected, actual,
-            disputable_amount::text AS amount, currency, convention, contract_version_id, free_time_basis, day_amounts
+  const findingRows = await sql.query<FindingRow>(
+    `SELECT ${FINDING_COLUMNS}
      FROM "Finding" WHERE customer_id = $1 AND invoice_id = $2 AND id = ANY($3::uuid[])`,
     [customerId, invoiceId, basis.findings.map((finding) => finding.finding_id)],
   );
@@ -408,22 +392,7 @@ async function readSnapshot(sql: ReviewSql, customerId: string, invoiceId: strin
   for (const entry of basis.findings) {
     const row = findingRows.rows.find((candidate) => candidate.id === entry.finding_id && candidate.finding_status_id === entry.finding_status_id);
     if (row === undefined) continue;
-    findings.push({
-      findingStatusId: entry.finding_status_id,
-      findingId: row.id,
-      rule: row.rule,
-      ruleVersion: row.rule_version,
-      lineIds: stringList(row.line_ids),
-      evidence: evidenceList(row.evidence),
-      expected: row.expected,
-      actual: row.actual,
-      amount: row.amount,
-      currency: row.currency,
-      convention: row.convention,
-      contractVersionId: row.contract_version_id,
-      freeTimeBasis: row.free_time_basis,
-      dayAmounts: dayAmountsFromStore(row.day_amounts),
-    });
+    findings.push(draftFinding(row));
   }
 
   // R5 names earlier invoices. Only invoices approved in the same checks, for the same carrier and currency,
@@ -477,7 +446,47 @@ async function readSnapshot(sql: ReviewSql, customerId: string, invoiceId: strin
   };
 }
 
-async function readInvoices(sql: ReviewSql, customerId: string, ids: readonly string[]): Promise<DraftInvoice[]> {
+/** A stored finding as the draft builder reads it. */
+export type FindingRow = {
+  id: string;
+  finding_status_id: string;
+  rule: string;
+  rule_version: number;
+  line_ids: unknown;
+  evidence: unknown;
+  expected: string;
+  actual: string;
+  amount: string;
+  currency: string;
+  convention: string | null;
+  contract_version_id: string | null;
+  free_time_basis: string | null;
+  day_amounts: unknown;
+};
+
+export const FINDING_COLUMNS = `id, finding_status_id, rule, rule_version, line_ids, evidence, expected, actual,
+            disputable_amount::text AS amount, currency, convention, contract_version_id, free_time_basis, day_amounts`;
+
+export function draftFinding(row: FindingRow): DraftFinding {
+  return {
+    findingStatusId: row.finding_status_id,
+    findingId: row.id,
+    rule: row.rule,
+    ruleVersion: row.rule_version,
+    lineIds: stringList(row.line_ids),
+    evidence: evidenceList(row.evidence),
+    expected: row.expected,
+    actual: row.actual,
+    amount: row.amount,
+    currency: row.currency,
+    convention: row.convention,
+    contractVersionId: row.contract_version_id,
+    freeTimeBasis: row.free_time_basis,
+    dayAmounts: dayAmountsFromStore(row.day_amounts),
+  };
+}
+
+export async function readInvoices(sql: ReviewSql, customerId: string, ids: readonly string[]): Promise<DraftInvoice[]> {
   const invoices = await sql.query<{ id: string; invoice_number: string; currency: string; document_id: string; sha256: string }>(
     `SELECT i.id, i.invoice_number, i.currency, i.document_id, d.sha256
      FROM "Invoice" i JOIN "Document" d ON d.id = i.document_id AND d.customer_id = i.customer_id
