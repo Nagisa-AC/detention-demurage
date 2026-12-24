@@ -35,6 +35,7 @@ function detail(over: Partial<DisputePackageDetail> = {}): DisputePackageDetail 
     decline: null,
     withdrawal: null,
     sendState: "sent",
+    otherSendState: "none",
     updates: [],
     ...over,
   };
@@ -73,6 +74,26 @@ describe("what withdrawing does, by send state (D3a-4a)", () => {
     expect(offered("sending", "sending")).toContain("This email is being sent now. Withdrawing stops any further emails about this dispute. It does not recall this one.");
     expect(offered("sent", "submitted")).toContain("This email was sent to the carrier. Withdrawing stops any further emails about this dispute. It does not recall the first one.");
     for (const state of ["none", "sending", "uncertain", "sent"] as const) expect(offered(state, "submitted")).toContain("Withdraw approval");
+  });
+
+  it("an older or resend package that was not sent never claims its own email was, whatever the dispute's other emails came to", () => {
+    const withdrawal = { email: "a@harbor.test", byStaff: false, at: "2026-12-19T12:00:00Z", afterSendStarted: true };
+    const states = { ...detail().state, state: "lapsed" as const };
+    const others: [DisputeSendState, string, string][] = [
+      ["sending", "another email about this dispute is being sent now.", "Another email about this dispute was already being sent, and it is not recalled."],
+      ["uncertain", "Tidemark tried to send another email about this dispute and does not know whether the carrier has it.", "We do not know whether the carrier has another email about this dispute, and it is not recalled if it does."],
+      ["sent", "another email about this dispute was sent to the carrier.", "Another email about this dispute was already sent to the carrier, and it is not recalled."],
+    ];
+    for (const [otherSendState, before, after] of others) {
+      const open = text(detail({ sendState: "none", otherSendState, state: states }));
+      expect(open).toContain("This email has not been sent");
+      expect(open).toContain(before);
+      expect(open).toContain("Withdrawing stops any further emails about this dispute.");
+      const done = text(detail({ sendState: "none", otherSendState, state: states, withdrawal }));
+      expect(done).toContain(`Approval withdrawn after sending began. This email was not sent. ${after}`);
+      for (const page of [open, done]) expect(page).not.toMatch(/This email was sent|The email was already/);
+    }
+    expect(text(detail({ sendState: "none", otherSendState: "none", withdrawal }))).toContain("The send was refused, so the carrier did not get the email.");
   });
 
   it("an uncertain send is never said to have arrived", () => {

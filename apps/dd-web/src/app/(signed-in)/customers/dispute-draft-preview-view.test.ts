@@ -413,7 +413,7 @@ describe("Dispute packages on the preview", () => {
       expiresAt: "2027-01-07T05:00:00Z", lapseReason: null, preparedAt: "2026-12-18T21:00:00Z", preparedBy: "Ada",
       recipientEmail: "disputes@sample-line.example", recipientSource: "directory", requestedAmount: "100.00", currency: "USD", amountState: "established",
       deadline: { kind: "printed_open", lastDay: "2027-01-07", timeZone: null, cutoffAt: "2027-01-07T05:00:00Z", note: null },
-      legalName: "Harbor Home Goods LLC", staffNote: null, attachments: [], approval: null, changeRequest: null, decline: null, withdrawal: null, notices: [], unnotified: [],
+      legalName: "Harbor Home Goods LLC", staffNote: null, attachments: [], approval: null, changeRequest: null, decline: null, withdrawal: null, notices: [], unnotified: [], unfinishedNotices: [],
       kind: "initial", resendOfAttemptId: null, hold: false, attempts: [], recipientBounced: false, correspondence: [],
       ...over,
     };
@@ -593,10 +593,21 @@ describe("Dispute packages on the preview", () => {
 
     it("names steps that work on an open package, by where its address came from", () => {
       const say = (over: Partial<StaffPackage>) => textOf(render(blocked({ recipientOptions: afterBounce }, [PRINTED], [pkg({ state: "approved", recipientBounced: true, ...over })])));
-      expect(say({ recipientSource: "invoice" })).toContain("Verify the address on its latest bounce, or choose another recipient above and prepare the email again.");
+      expect(say({ recipientSource: "invoice" })).toContain("Verify the address on its latest bounce, or prepare the email again to another recipient, which ends this package.");
       expect(say({ recipientSource: "directory" })).toContain("or correct it on Dispute contacts and prepare the email again.");
       expect(say({ kind: "resend" })).toContain("A resend goes to the same address, so verify the address on its latest bounce first.");
     });
+  });
+
+  it("shows an approval notice with no result, and Retry only while the person may still be told", () => {
+    const tried = { id: "k1", portalUserId: "u1", email: "dana@harbor.test", at: "2026-12-24T15:00:00Z" };
+    const show = (item: StaffPackage) => textOf(render(preview({ packages: { selection: null, followUp: null, blockedAddresses: [], packages: [item] } })));
+    const stopped = show(pkg({ unfinishedNotices: [{ ...tried, status: "interrupted", canSend: true }] }));
+    expect(stopped).toContain("Approval notice to dana@harbor.test: sending stopped with no result. The email may have gone out, so a retry may be a second copy");
+    expect(stopped).toContain("Retry notice to dana@harbor.test");
+    const under = show(pkg({ unfinishedNotices: [{ ...tried, status: "sending", canSend: false }] }));
+    expect(under).toContain("being sent now");
+    expect(under).not.toContain("Retry notice");
   });
 
   it("tells staff about Send notice, not only Send again, when notifying stopped with an error", async () => {

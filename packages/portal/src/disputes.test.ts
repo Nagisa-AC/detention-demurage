@@ -66,7 +66,9 @@ describe("dispute package parsing", () => {
 
   it("reads what the sends came to, and treats anything unknown as uncertain (D3a-4a)", () => {
     for (const state of ["none", "sending", "uncertain", "sent"]) expect(parsePackageDetail({ ...DETAIL, send_state: state })?.sendState).toBe(state);
+    for (const state of ["none", "sending", "uncertain", "sent"]) expect(parsePackageDetail({ ...DETAIL, other_send_state: state })?.otherSendState).toBe(state);
     expect(parsePackageDetail(DETAIL)?.sendState).toBe("uncertain");
+    expect(parsePackageDetail(DETAIL)?.otherSendState).toBe("uncertain");
     expect(parsePackageDetail({ ...DETAIL, send_state: "delivered" })?.sendState).toBe("uncertain");
   });
 
@@ -232,6 +234,21 @@ describe("carrier email through SES (D3a-3)", () => {
     await expect(empty?.(EMAIL)).rejects.toThrow("SES returned no message id.");
   });
 
+  it("sends customer notices through the same client as carrier email when none is given, so without SDK retries", async () => {
+    const configs: unknown[] = [];
+    const send = SESv2Client.prototype.send;
+    SESv2Client.prototype.send = async function (this: SESv2Client) {
+      configs.push(await this.config.maxAttempts());
+      return { MessageId: "ses-1" };
+    } as never;
+    try {
+      await sesDisputeMailer({ DISPUTE_FROM: "audits@tidemarkaudit.com" })?.(approvalRequestedNotice("https://portal.tidemark.test", ID, "grace@harbor.test"));
+    } finally {
+      SESv2Client.prototype.send = send;
+    }
+    expect(configs).toEqual([1]);
+  });
+
   it("turns SDK retries off, so a failed call reaches SES once", async () => {
     expect(carrierSesConfig()).toMatchObject({ maxAttempts: 1, region: "us-east-2" });
     let calls = 0;
@@ -246,13 +263,20 @@ describe("carrier email through SES (D3a-3)", () => {
         },
       },
     });
-    const mailer = sesCarrierMailer({ DISPUTE_FROM: "audits@tidemarkaudit.com" }, client);
-    const error = await mailer?.(EMAIL).then(
+    const env = { DISPUTE_FROM: "audits@tidemarkaudit.com" };
+    const error = await sesCarrierMailer(env, client)?.(EMAIL).then(
       () => null,
       (caught: unknown) => caught,
     );
     expect(calls).toBe(1);
     expect(carrierSendOutcome(error).outcome).toBe("unknown");
+    // A customer notice too: one call, and the lost connection is not a refusal.
+    const lost = await sesDisputeMailer(env, client)?.(approvalRequestedNotice("https://portal.tidemark.test", ID, "grace@harbor.test")).then(
+      () => null,
+      (caught: unknown) => caught,
+    );
+    expect(calls).toBe(2);
+    expect(carrierSendOutcome(lost).outcome).toBe("unknown");
   });
 
   it("calls an SES refusal rejected, and a timeout, network failure, 5xx, throttling or anything else unknown", () => {

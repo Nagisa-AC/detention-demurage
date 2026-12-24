@@ -67,7 +67,7 @@ describe("portal database", () => {
 
   beforeEach(async () => {
     await owner.query(`TRUNCATE TABLE
-      "DisputeNoticeResolution", "DisputeNoticeClaim", "DisputeNoticeRecipient", "DisputeNextActionDone", "DisputeNextAction", "DisputeBounceResolution", "DisputeCorrespondence",
+      "DisputeNoticeResolution", "DisputeNoticeClaim", "DisputeApprovalNoticeClaim", "DisputeNoticeRecipient", "DisputeNextActionDone", "DisputeNextAction", "DisputeBounceResolution", "DisputeCorrespondence",
       "DisputeSendEvidence", "DisputeResendAcknowledgment", "DisputeSendAttempt",
       "DisputeCustomerNotice", "DisputePackageLapse", "DisputePackageWithdrawal", "DisputePackageDecline", "DisputePackageChangeRequest", "DisputePackageApproval",
       "DisputePackageAttachment", "DisputePackageFinding", "DisputePackage", "DisputeRecipientSelection",

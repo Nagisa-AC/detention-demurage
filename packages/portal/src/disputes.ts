@@ -55,8 +55,10 @@ export type DisputePackageDetail = DisputePackageSummary & {
   decline: (DisputeActor & { reason: string | null }) | null;
   /** afterSendStarted: the send had already begun, so the carrier may have the email (D3a-3). */
   withdrawal: { email: string | null; byStaff: boolean; at: string; afterSendStarted: boolean } | null;
-  /** What the dispute's sends to the carrier came to, a resend included. Decides what withdrawing can still do. */
+  /** What sending this package's own email came to. none also when SES refused it: the carrier did not get it. */
   sendState: DisputeSendState;
+  /** What the dispute's other emails to the carrier came to. Withdrawing this package stops those too. */
+  otherSendState: DisputeSendState;
   /** What Tidemark wrote for the customer after the email was sent, newest first (D3a-4a). */
   updates: DisputeUpdate[];
 };
@@ -162,6 +164,7 @@ export function parsePackageDetail(value: unknown): DisputePackageDetail | null 
       return at === null ? null : { email: text(raw, "email"), byStaff: field(raw, "by_staff") === true, at, afterSendStarted: field(raw, "after_send_started") === true };
     })(),
     sendState: sendStateOf(text(value, "send_state")),
+    otherSendState: sendStateOf(text(value, "other_send_state")),
     updates: list(field(value, "updates")).flatMap((item) => {
       const id = text(item, "id");
       const at = text(item, "at");

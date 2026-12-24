@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { sendByText } from "portal/dispute-deadline";
-import { approvalRequestedNotice, type DisputeMailer } from "portal/dispute-mail";
+import { approvalRequestedNotice, carrierSendOutcome, type DisputeMailer, type DisputeNotice } from "portal/dispute-mail";
 import { isAddress } from "portal/sample-mail";
 import { isUuid } from "./intake/limits";
 import { reviewMessage } from "./review-actions";
@@ -89,9 +89,10 @@ export type StaffCorrespondence = {
 
 /**
  * sent, resolved: done. sending: a try is under way. interrupted: a try ended with no result; the email may have gone
- * out. inactive: no longer an active approver. nobody: the customer had no active approver when it was recorded.
+ * out; interrupted_inactive when the person is no longer an active approver either. inactive: no longer an active
+ * approver. nobody: the customer had no active approver when it was recorded.
  */
-export type RecipientStatus = "sent" | "resolved" | "sending" | "interrupted" | "failed" | "not_sent" | "inactive" | "nobody";
+export type RecipientStatus = "sent" | "resolved" | "sending" | "interrupted" | "interrupted_inactive" | "failed" | "not_sent" | "inactive" | "nobody";
 
 export type UpdateRecipient = {
   id: string;
@@ -107,6 +108,8 @@ export type UpdateRecipient = {
 
 /** The dispute's latest follow-up, open or done. */
 export type StaffFollowUp = { id: string; followUpOn: string; action: string; by: string; at: string; done: { by: string; at: string } | null };
+
+export type UnfinishedNotice = { id: string; portalUserId: string; email: string; at: string; status: "sending" | "interrupted"; canSend: boolean };
 
 export type StaffPackage = {
   id: string;
@@ -133,6 +136,8 @@ export type StaffPackage = {
   notices: StaffNotice[];
   /** Active approvers with no notice recorded for a package still awaiting approval. The page offers Send notice. */
   unnotified: { portalUserId: string; email: string }[];
+  /** Approval notice tries without a result: under way, or stopped, so the email may have gone out. */
+  unfinishedNotices: UnfinishedNotice[];
   kind: "initial" | "resend";
   resendOfAttemptId: string | null;
   /** Authorization hold (3.10): the customer's authorization is not current or no longer covers the carrier. */
@@ -298,6 +303,12 @@ function packageOf(item: unknown): StaffPackage | null {
       const email = text(row, "email");
       return portalUserId === null || email === null ? [] : [{ portalUserId, email }];
     }),
+    unfinishedNotices: list(field(item, "unfinished_notices")).flatMap((row) => {
+      const claimId = text(row, "id");
+      const portalUserId = text(row, "portal_user_id");
+      if (claimId === null || portalUserId === null) return [];
+      return [{ id: claimId, portalUserId, email: text(row, "email") ?? "", at: text(row, "at") ?? "", status: text(row, "status") === "sending" ? "sending" : "interrupted", canSend: field(row, "can_send") === true }];
+    }),
     kind: text(item, "kind") === "resend" ? "resend" : "initial",
     resendOfAttemptId: text(item, "resend_of_attempt_id"),
     hold: field(state, "hold") === true,
@@ -332,7 +343,7 @@ function noteOf(raw: unknown): StaffNote | null {
   return at === null ? null : { note: text(raw, "note") ?? "", by: text(raw, "by") ?? "", at };
 }
 
-const RECIPIENT_STATUSES: ReadonlySet<string> = new Set(["sent", "resolved", "sending", "interrupted", "failed", "not_sent", "inactive", "nobody"]);
+const RECIPIENT_STATUSES: ReadonlySet<string> = new Set(["sent", "resolved", "sending", "interrupted", "interrupted_inactive", "failed", "not_sent", "inactive", "nobody"]);
 
 export function updateRecipients(raw: unknown): UpdateRecipient[] {
   return list(raw).flatMap((item) => {
@@ -605,57 +616,81 @@ export async function recordStaffWithdrawal(
 
 export const NOTICES_NOT_SET_UP = "Customer emails are not set up.";
 
+/** Who a round of notices reached. skipped: people the claim refused, with why (told already, resolved, being told now). */
+export type Notices<Skipped extends string> = { sent: number; failed: number; uncertain: number; skipped: Skipped[] };
+
+/** closed: the package no longer waits for approval. */
+export type ApprovalNotices = Notices<RecipientStatus | "closed">;
+
 /**
- * Tells each active approver that a package is ready, or one approver again after a failure. One row per try,
- * sent or failed; a failed notice can be sent again, a carrier email never can. Returns how many were sent.
- * Nobody is told unless the package belongs to this customer and is still awaiting approval, and only active
- * approvers are told (staff_dispute_notice_recipients checks both at the moment of reading).
+ * Tells each active approver not told yet that a package is ready, or the one named (first try or again). Each person
+ * is claimed right before their email: claim_dispute_approval_notice checks at that moment, under the customer's lock,
+ * that the package still waits for approval, that they are an active approver, not told, not resolved by hand, and not
+ * being told by someone else. A failed notice can be sent again; a carrier email never can.
  */
 export async function sendApprovalNotices(
   sql: ReviewSql,
   input: { customerId: string; packageId: string; actor: string; mailer: DisputeMailer | null; origin: string | null; only?: string },
-): Promise<{ sent: number; failed: number }> {
-  const recipients = await sql.query<{ v: unknown }>(`SELECT staff_dispute_notice_recipients($1::uuid, $2::uuid, clock_timestamp()) AS v`, [input.customerId, input.packageId]);
-  const found = recipients.rows[0]?.v;
-  const sendBy = sendByText(text(found, "cutoff_at"));
-  const people = list(field(found, "approvers")).flatMap((item) => {
-    const id = text(item, "portal_user_id");
-    const email = text(item, "email");
-    return id === null || email === null || (input.only !== undefined && id !== input.only) ? [] : [{ id, email }];
-  });
-  let sent = 0;
-  let failed = 0;
-  for (const person of people) {
-    let messageId: string | null = null;
-    let error: string | null = null;
-    if (input.mailer === null || input.origin === null) {
-      error = NOTICES_NOT_SET_UP;
-    } else {
-      try {
-        messageId = await input.mailer(approvalRequestedNotice(input.origin, input.packageId, person.email, sendBy));
-      } catch (caught) {
-        error = sesError(caught);
-      }
-    }
-    await sql.query(`SELECT record_dispute_notice($1::uuid, $2::uuid, 'approval_requested', $3::uuid, $4, $5, $6, $7)`, [
-      input.customerId,
-      input.packageId,
-      person.id,
-      messageId === null ? "failed" : "sent",
-      messageId,
-      error,
-      input.actor,
-    ]);
-    if (messageId === null) failed += 1;
-    else sent += 1;
+): Promise<ApprovalNotices> {
+  let people = [input.only ?? ""];
+  if (input.only === undefined) {
+    const recipients = await sql.query<{ v: unknown }>(`SELECT staff_dispute_notice_recipients($1::uuid, $2::uuid, clock_timestamp()) AS v`, [input.customerId, input.packageId]);
+    people = list(field(recipients.rows[0]?.v, "approvers")).flatMap((item) => text(item, "portal_user_id") ?? []);
   }
-  return { sent, failed };
+  const result: ApprovalNotices = { sent: 0, failed: 0, uncertain: 0, skipped: [] };
+  for (const person of people) {
+    const claimed = (
+      await sql.query<{ v: unknown }>(`SELECT claim_dispute_approval_notice($1::uuid, $2::uuid, $3::uuid, $4) AS v`, [input.customerId, input.packageId, person, input.actor])
+    ).rows[0]?.v;
+    const claimId = text(claimed, "claim_id");
+    const email = text(claimed, "email");
+    if (claimId === null || email === null) {
+      result.skipped.push((text(claimed, "status") ?? "inactive") as RecipientStatus | "closed");
+      continue;
+    }
+    const outcome = await sendNotice(input, (origin) => approvalRequestedNotice(origin, input.packageId, email, sendByText(text(claimed, "cutoff_at"))));
+    if (outcome.state !== "uncertain") await recordNotice(sql, "record_dispute_approval_notice", input, claimId, email, outcome);
+    result[outcome.state] += 1;
+  }
+  return result;
 }
 
-/** A short reason without the address or message: the SES error name, or a fixed sentence. */
-export function sesError(error: unknown): string {
-  const name = typeof error === "object" && error !== null ? (error as { name?: unknown }).name : undefined;
-  return typeof name === "string" && /^[A-Za-z]{1,80}$/.test(name) ? `SES refused: ${name}` : "SES refused the email.";
+export type NoticeOutcome = { state: "sent"; messageId: string } | { state: "failed"; error: string } | { state: "uncertain" };
+
+/**
+ * One notice, one SES call. failed only when the email certainly did not go out: nothing is configured, or SES refused
+ * it. A timeout, a lost connection, a 5xx, throttling or an answer without a message id is uncertain, by the same rule
+ * as a carrier email. An uncertain claim is left without a result: it reads as being sent for 5 minutes, then as
+ * stopped with no result, and staff are told that a retry may be a second copy.
+ */
+export async function sendNotice(via: { mailer: DisputeMailer | null; origin: string | null }, notice: (origin: string) => DisputeNotice): Promise<NoticeOutcome> {
+  if (via.mailer === null || via.origin === null) return { state: "failed", error: NOTICES_NOT_SET_UP };
+  try {
+    return { state: "sent", messageId: await via.mailer(notice(via.origin)) };
+  } catch (error) {
+    const { outcome, code } = carrierSendOutcome(error);
+    return outcome === "rejected" ? { state: "failed", error: `SES refused: ${code}` } : { state: "uncertain" };
+  }
+}
+
+/** Three tries: a result lost here would let staff email the person a second time. The email itself is never retried. */
+export async function recordNotice(
+  sql: ReviewSql,
+  writer: "record_dispute_approval_notice" | "record_dispute_update_notice",
+  input: { customerId: string; actor: string },
+  claimId: string,
+  email: string,
+  outcome: Exclude<NoticeOutcome, { state: "uncertain" }>,
+): Promise<void> {
+  const values = [input.customerId, claimId, email, outcome.state, outcome.state === "sent" ? outcome.messageId : null, outcome.state === "failed" ? outcome.error : null, input.actor];
+  for (let left = 2; ; left -= 1) {
+    try {
+      await sql.query(`SELECT ${writer}($1::uuid, $2::uuid, $3, $4, $5, $6, $7)`, values);
+      return;
+    } catch (error) {
+      if (left === 0 || reviewMessage(error) !== null) throw error;
+    }
+  }
 }
 
 export function oneLine(value: string): string {

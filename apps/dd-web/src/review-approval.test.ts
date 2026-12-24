@@ -175,6 +175,7 @@ describe("review approval", () => {
       // D3a-4a: trigger functions.
       "dispute_correspondence_guard",
       "dispute_package_bounced_guard",
+      "dispute_lapse_on_withdrawal",
       // E3b-1b conversion: the writer proof its row guard reads, and helpers called only from the conversion functions.
       "sample_conversion_writing",
       "sample_conversion_manifest",

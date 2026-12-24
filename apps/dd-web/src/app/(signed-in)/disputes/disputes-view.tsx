@@ -145,11 +145,11 @@ function NoticeItem({ row }: { row: NoticeRow }) {
       {row.correspondenceId === null
         ? null
         : row.addable.map((person) => <AddNoticeRecipientForm key={person.portalUserId} {...ids} correspondenceId={row.correspondenceId ?? ""} {...person} />)}
-      {row.canSend && row.noticeId !== null && row.portalUserId !== null ? <ResendNoticeForm {...ids} packageId={row.packageId} portalUserId={row.portalUserId} /> : null}
+      {row.canSend && row.correspondenceId === null && row.portalUserId !== null ? <ResendNoticeForm {...ids} packageId={row.packageId} portalUserId={row.portalUserId} /> : null}
       {row.status === "sending" ? null : (
         <details className={styles.more}>
           <summary>Resolve by hand</summary>
-          <ResolveNoticeForm {...ids} recipientId={row.recipientId ?? ""} noticeId={row.noticeId ?? ""} />
+          <ResolveNoticeForm {...ids} recipientId={row.recipientId ?? ""} noticeId={row.noticeId ?? ""} claimId={row.claimId ?? ""} />
         </details>
       )}
     </li>

@@ -224,13 +224,14 @@ export function AddNoticeRecipientForm({ correspondenceId, portalUserId, email, 
 }
 
 /** Closes one notice by hand: a recipient of a customer update, or a failed approval notice. */
-export function ResolveNoticeForm({ recipientId = "", noticeId = "", ...ids }: Dispute & { recipientId?: string; noticeId?: string }) {
+export function ResolveNoticeForm({ recipientId = "", noticeId = "", claimId = "", ...ids }: Dispute & { recipientId?: string; noticeId?: string; claimId?: string }) {
   const [state, form, pending] = useKeptForm(resolveNoticeAction, initial, done);
   return (
     <form className={styles.form} {...form}>
       <Ids {...ids} />
       <input type="hidden" name="recipientId" value={recipientId} />
       <input type="hidden" name="noticeId" value={noticeId} />
+      <input type="hidden" name="claimId" value={claimId} />
       <Field kind="text" label="How the customer was told" name="note" required autoComplete="off" maxLength={500} hint="Or why the notice no longer matters." />
       <div className={styles.actions}>
         <Button type="submit" variant="secondary" disabled={pending}>

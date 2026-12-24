@@ -159,7 +159,19 @@ their notices, and the staff Disputes page. **D3a-4b**: recovery resolution and 
   the material the customer approves. A choice made because of a bounce is used only while the block stands: if
   the printed address is verified first, the next package goes there again. A prepared package keeps its
   recipient. Choosing another recipient ends an open package whose address bounced, so the customer approves
-  again. The dispute that bounced is still never sent again.
+  again. Preparing again does the same: when the chosen contact bounces after the printed address was verified, no
+  choice is needed, so staff prepare to the printed address, which ends the blocked package (`recipient_changed`),
+  approved or not, and asks for a fresh approval. An open package whose address works still blocks a new one. The
+  dispute that bounced is still never sent again.
+- **A withdrawal is about the whole dispute once any send of it started.** `after_send_started` was decided from the
+  withdrawn package's own sends, so withdrawing an approved, unsent resend did not stop a later one. It now looks at
+  every send of the communication that SES did not refuse (`dispute_any_send_started`), for the portal and for staff.
+  `dispute_withdrawn(communication)` is the one check: the send gate, the resend acknowledgment, the resend
+  preparation and the insert of any package refuse after it, and the withdrawal ends the dispute's other open packages
+  (`dispute_withdrawn`). It also reads withdrawals recorded before this rule by comparing times. Confirming an
+  uncertain send from audits@ stays possible. The portal says what this package's own email came to (`send_state`)
+  and, apart from it, what the dispute's other emails came to (`other_send_state`), so a package that was never sent
+  never says it was.
 - **`/disputes` is a staff page** with four lists over every customer: Follow-ups due (open follow-ups due by
   today, and unhandled bounces), Uncertain sends (every attempt whose effective state is uncertain, a stale
   `sending` included), Notices not sent (approval notices that failed, and every person a
@@ -170,12 +182,20 @@ their notices, and the staff Disputes page. **D3a-4b**: recovery resolution and 
   records the update, one per active approver, so an interruption loses nobody. Each email is claimed first
   (`DisputeNoticeClaim`): the claim checks, under the customer's lock, that the person is still an active
   approver and that no send succeeded, was resolved, or is running. The result is saved against the claim. A
-  claim with no result can be retried after 5 minutes; in that rare case the person may get the notice twice. A
+  claim with no result can be retried after 5 minutes; in that rare case the person may get the notice twice. SES is
+  called once per notice, with no SDK retries. Only a definite refusal is recorded as failed. A timeout, a lost
+  connection, a 5xx, throttling or an answer without a message id leaves the claim without a result, by the same rule
+  as a carrier email (3.7), so it shows as being sent for 5 minutes and then warns that a retry may be a second copy. A
   retry names one person and emails nobody else. Someone who stopped being an approver is not emailed and stays
   listed until staff resolve it.
 - **Notices after the authorization ends.** With no active approver, one recipient row for nobody is recorded;
   staff tell the customer another way and resolve it by hand. Inactive approvers are never notified. While
   nobody an update was for could be told, staff may add an approver who is active now, on purpose.
+- **Approval notices are claimed too** (`DisputeApprovalNoticeClaim`), first tries and retries.
+  `claim_dispute_approval_notice` checks right before the email, under the customer's lock, that the package still
+  waits for approval, that the person is an active approver, and that no try succeeded, was resolved by hand or is
+  running. A page opened earlier, or two retries at once, cannot send a second email. An approval notice whose try has
+  no result can be retried after 5 minutes or resolved by hand.
 - **One saved email is one record per dispute.** A partial unique index on the dispute and the file's SHA-256
   holds it. The same details again return the record on file and send nothing. Different details are refused with
   the record on file, unless staff confirm a second record, which names the first (`duplicate_of`). The same
@@ -196,8 +216,8 @@ their notices, and the staff Disputes page. **D3a-4b**: recovery resolution and 
   from a sample audit: replies, customer updates, the accepted reply on the finding, money, and follow-ups are
   recorded; a new send, and the resend of a separate otherwise eligible uncertain send, are refused; a delivery
   record on the finding is refused (D3a-3's gate).
-- Every new customer-owned table is in `sample_purge_empty_tables()`. The approval notice writer and the
-  approval notice rows are unchanged.
+- Every new customer-owned table is in `sample_purge_empty_tables()`. `record_dispute_notice` keeps
+  its signature for the old app until the merge; the new app records approval notices against their claim.
 
 **4b requirement, found in review:** when a finding's claim changed after its email was sent, `acceptance_cap()`
 refuses the carrier's accepted reply and says to send the finding again, which a sent dispute cannot do. 4b

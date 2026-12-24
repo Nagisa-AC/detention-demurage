@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { portalOrigin, sesCarrierMailer, sesDisputeMailer } from "portal/dispute-mail";
-import { addNoticeRecipient, finishFollowUp, noticesText, resolveBounce, resolveNotice, sendUpdateNotices, setFollowUp } from "../../../dispute-correspondence";
+import { addNoticeRecipient, finishFollowUp, oneNoticeText, resolveBounce, resolveNotice, sendUpdateNotices, setFollowUp } from "../../../dispute-correspondence";
 import { DRAFT_WRITER } from "../../../dispute-drafts";
 import { s3PackageObjects } from "../../../dispute-packages-s3";
 import {
@@ -11,11 +11,13 @@ import {
   recordStaffWithdrawal,
   selectDisputeRecipient,
   sendApprovalNotices,
+  type ApprovalNotices,
   type PackageResult,
 } from "../../../dispute-packages";
 import { acknowledgeResendRisk, prepareResendPackage, sendDisputePackage, settleDisputeSend } from "../../../dispute-sending";
 import { s3SentObjects } from "../../../dispute-sending-s3";
 import { uploadConfig, webS3 } from "../../../intake/aws";
+import { isUuid } from "../../../intake/limits";
 import { withReviewDb, type ReviewSql } from "../../../review-data";
 import { ReviewerRequired, SIGN_IN_AGAIN, requireSession, reviewerOf, type Reviewer } from "../../../session";
 
@@ -23,6 +25,7 @@ export type PackageFormState = { message: string; ok?: boolean };
 
 const NOT_CONFIGURED = "The database is not configured.";
 const NOT_SAVED = "This could not be saved.";
+const STOPPED = "Sending stopped with an error. Reload and check this notice before trying again.";
 
 /** Prepares a package for the customer's approval, then tells each active approver. Nothing goes to the carrier. */
 export async function preparePackageAction(_previous: PackageFormState, formData: FormData): Promise<PackageFormState> {
@@ -56,16 +59,17 @@ export async function preparePackageAction(_previous: PackageFormState, formData
     return prepared;
   });
   if (!result.ok) return result.state;
-  let notices: { sent: number; failed: number } = { sent: 0, failed: 0 };
+  let notices: ApprovalNotices | null;
   try {
-    notices = (await withReviewDb((sql) => notify(sql, customerId, packageId, result.staff.name))) ?? notices;
+    notices = await withReviewDb((sql) => notify(sql, customerId, packageId, result.staff.name));
   } catch {
     // Nothing may have been recorded, so there may be no failed notice to Send again. Each active approver
-    // without a recorded notice gets Send notice on the package instead (staff_dispute_packages unnotified).
+    // without a notice or a try gets Send notice on the package instead (staff_dispute_packages unnotified).
     return { ok: true, message: NOTICES_STOPPED };
   }
   revalidatePath(`/customers/${customerId}/dispute-drafts/${invoiceId}`);
-  if (notices.sent === 0 && notices.failed === 0) return { ok: true, message: "Prepared. No active approver to tell." };
+  if (notices === null || (notices.sent === 0 && notices.failed === 0 && notices.uncertain === 0)) return { ok: true, message: "Prepared. No active approver to tell." };
+  if (notices.uncertain > 0) return { ok: true, message: "Prepared. We don't know whether every approver's email went out. Check each notice on the package." };
   return { ok: true, message: notices.failed === 0 ? "Prepared. The approvers were told." : "Prepared. Some approvers could not be told; use Send again." };
 }
 
@@ -96,7 +100,7 @@ export async function recordWithdrawalAction(_previous: PackageFormState, formDa
   return result.ok ? { ok: true, message: "Withdrawal recorded." } : result.state;
 }
 
-/** Sends one failed approval notice again, as a new attempt. */
+/** Sends one approval notice, first try or again. Whether that person may still be told is checked when it is claimed. */
 export async function resendNoticeAction(_previous: PackageFormState, formData: FormData): Promise<PackageFormState> {
   const session = await requireSession({ path: "/customers/dispute-packages/notice" });
   let staff: Reviewer;
@@ -108,17 +112,16 @@ export async function resendNoticeAction(_previous: PackageFormState, formData: 
   }
   const customerId = text(formData, "customerId");
   const invoiceId = text(formData, "invoiceId");
-  let outcome: { sent: number; failed: number } | null;
+  if (!isUuid(text(formData, "packageId")) || !isUuid(text(formData, "portalUserId"))) return { message: NOT_SAVED };
+  let outcome: ApprovalNotices | null;
   try {
     outcome = await withReviewDb((sql) => notify(sql, customerId, text(formData, "packageId"), staff.name, text(formData, "portalUserId")));
   } catch {
-    return { message: NOT_SAVED };
+    return { message: STOPPED };
   }
   if (outcome === null) return { message: NOT_CONFIGURED };
   refresh(customerId, invoiceId);
-  if (outcome.sent > 0) return { ok: true, message: "Sent." };
-  if (outcome.failed > 0) return { message: "It failed. The failure is recorded." };
-  return { message: "Nothing was sent. The package is no longer waiting for approval, or that person is no longer an active approver." };
+  return { ...(outcome.sent > 0 ? { ok: true } : {}), message: oneNoticeText(outcome) };
 }
 
 /**
@@ -237,7 +240,7 @@ export async function finishFollowUpAction(_previous: PackageFormState, formData
 export async function resolveNoticeAction(_previous: PackageFormState, formData: FormData): Promise<PackageFormState> {
   const customerId = text(formData, "customerId");
   const result = await run("/customers/dispute-packages/resolve-notice", customerId, text(formData, "invoiceId"), (sql, staff) =>
-    resolveNotice(sql, { customerId, recipientId: text(formData, "recipientId"), noticeId: text(formData, "noticeId"), note: text(formData, "note"), staff }),
+    resolveNotice(sql, { customerId, recipientId: text(formData, "recipientId"), noticeId: text(formData, "noticeId"), claimId: text(formData, "claimId"), note: text(formData, "note"), staff }),
   );
   return result.ok ? { ok: true, message: "Resolved." } : result.state;
 }
@@ -277,13 +280,11 @@ async function tellOne(formData: FormData, staff: Reviewer, recipientId: string)
       }),
     );
   } catch {
-    return { message: "Sending stopped with an error. Reload and check this notice before trying again." };
+    return { message: STOPPED };
   }
   if (outcome === null) return { message: NOT_CONFIGURED };
   refresh(customerId, text(formData, "invoiceId"));
-  if (outcome.sent > 0) return { ok: true, message: "Sent." };
-  if (outcome.failed > 0) return { message: "It failed. The failure is recorded." };
-  return { message: noticesText(outcome) };
+  return { ...(outcome.sent > 0 ? { ok: true } : {}), message: oneNoticeText(outcome) };
 }
 
 async function staffOf(path: string): Promise<Reviewer | null> {
@@ -296,7 +297,7 @@ async function staffOf(path: string): Promise<Reviewer | null> {
   }
 }
 
-async function notify(sql: ReviewSql, customerId: string, packageId: string, actor: string, only?: string): Promise<{ sent: number; failed: number }> {
+async function notify(sql: ReviewSql, customerId: string, packageId: string, actor: string, only?: string): Promise<ApprovalNotices> {
   return sendApprovalNotices(sql, {
     customerId,
     packageId,

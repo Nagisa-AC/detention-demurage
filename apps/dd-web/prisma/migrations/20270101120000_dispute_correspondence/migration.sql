@@ -9,7 +9,8 @@
 --
 -- Rollout (owner): terraform apply (dd-web disputes/correspondence/*), apply this migration, merge. No worker change.
 -- In the window the old app keeps working: record_dispute_notice keeps its signature and writes the same approval
--- rows, and 'notices' in staff_dispute_packages still lists approval notices only.
+-- rows, and 'notices' in staff_dispute_packages still lists approval notices only. The withdrawal functions keep their
+-- signatures, so the dispute-wide rule applies to the old apps at once.
 
 -- ---------------------------------------------------------------------------
 -- 1. Correspondence. One row per email that came back, tied to one dispute: the communication, the package whose
@@ -249,16 +250,44 @@ ALTER TABLE "DisputeNoticeClaim" ADD CONSTRAINT "DisputeNoticeClaim_recipient_fk
 ALTER TABLE "DisputeNoticeClaim" ADD CONSTRAINT "DisputeNoticeClaim_audit_event_id_fkey"
   FOREIGN KEY ("audit_event_id") REFERENCES "AuditEvent"("id") ON DELETE RESTRICT ON UPDATE RESTRICT;
 
+-- One try to tell one approver that a package waits for them, taken before the email is handed to SES. Its result is a
+-- DisputeCustomerNotice; a claim without one may be tried again after 5 minutes. Notices from before this migration,
+-- and any the old app writes until the merge, have no claim.
+CREATE TABLE "DisputeApprovalNoticeClaim" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "customer_id" UUID NOT NULL,
+    "package_id" UUID NOT NULL,
+    "portal_user_id" UUID NOT NULL,
+    "actor" TEXT NOT NULL,
+    "at" TIMESTAMPTZ(6) NOT NULL DEFAULT clock_timestamp(),
+    "audit_event_id" UUID NOT NULL,
+    CONSTRAINT "DisputeApprovalNoticeClaim_pkey" PRIMARY KEY ("id"),
+    CONSTRAINT "DisputeApprovalNoticeClaim_actor_check" CHECK (char_length(btrim(actor)) BETWEEN 1 AND 200)
+);
+CREATE UNIQUE INDEX "DisputeApprovalNoticeClaim_id_customer_key" ON "DisputeApprovalNoticeClaim"("id", "customer_id");
+CREATE UNIQUE INDEX "DisputeApprovalNoticeClaim_id_person_key" ON "DisputeApprovalNoticeClaim"("id", "package_id", "portal_user_id");
+CREATE INDEX "DisputeApprovalNoticeClaim_customer_id_idx" ON "DisputeApprovalNoticeClaim"("customer_id");
+CREATE INDEX "DisputeApprovalNoticeClaim_person_idx" ON "DisputeApprovalNoticeClaim"("package_id", "portal_user_id", "at");
+ALTER TABLE "DisputeApprovalNoticeClaim" ADD CONSTRAINT "DisputeApprovalNoticeClaim_package_fkey"
+  FOREIGN KEY ("package_id", "customer_id") REFERENCES "DisputePackage"("id", "customer_id") ON DELETE RESTRICT ON UPDATE RESTRICT;
+ALTER TABLE "DisputeApprovalNoticeClaim" ADD CONSTRAINT "DisputeApprovalNoticeClaim_portal_user_fkey"
+  FOREIGN KEY ("portal_user_id", "customer_id") REFERENCES "PortalUser"("id", "customer_id") ON DELETE RESTRICT ON UPDATE RESTRICT;
+ALTER TABLE "DisputeApprovalNoticeClaim" ADD CONSTRAINT "DisputeApprovalNoticeClaim_audit_event_id_fkey"
+  FOREIGN KEY ("audit_event_id") REFERENCES "AuditEvent"("id") ON DELETE RESTRICT ON UPDATE RESTRICT;
+
 ALTER TABLE "DisputeCustomerNotice" ADD COLUMN "correspondence_id" UUID;
 ALTER TABLE "DisputeCustomerNotice" ADD COLUMN "recipient_id" UUID;
 ALTER TABLE "DisputeCustomerNotice" ADD COLUMN "claim_id" UUID;
+ALTER TABLE "DisputeCustomerNotice" ADD COLUMN "approval_claim_id" UUID;
 ALTER TABLE "DisputeCustomerNotice" DROP CONSTRAINT "DisputeCustomerNotice_kind_check";
 ALTER TABLE "DisputeCustomerNotice" ADD CONSTRAINT "DisputeCustomerNotice_kind_check" CHECK (
   (kind = 'approval_requested' AND num_nonnulls(correspondence_id, recipient_id, claim_id) = 0)
-  OR (kind IN ('carrier_response', 'action_required') AND num_nonnulls(correspondence_id, recipient_id, claim_id) = 3)
+  OR (kind IN ('carrier_response', 'action_required') AND num_nonnulls(correspondence_id, recipient_id, claim_id) = 3
+      AND approval_claim_id IS NULL)
 );
 CREATE UNIQUE INDEX "DisputeCustomerNotice_id_customer_key" ON "DisputeCustomerNotice"("id", "customer_id");
 CREATE UNIQUE INDEX "DisputeCustomerNotice_claim_key" ON "DisputeCustomerNotice"("claim_id");
+CREATE UNIQUE INDEX "DisputeCustomerNotice_approval_claim_key" ON "DisputeCustomerNotice"("approval_claim_id");
 CREATE INDEX "DisputeCustomerNotice_correspondence_id_idx" ON "DisputeCustomerNotice"("correspondence_id");
 CREATE INDEX "DisputeCustomerNotice_recipient_id_idx" ON "DisputeCustomerNotice"("recipient_id");
 ALTER TABLE "DisputeCustomerNotice" ADD CONSTRAINT "DisputeCustomerNotice_correspondence_fkey"
@@ -267,29 +296,37 @@ ALTER TABLE "DisputeCustomerNotice" ADD CONSTRAINT "DisputeCustomerNotice_recipi
   FOREIGN KEY ("recipient_id", "correspondence_id") REFERENCES "DisputeNoticeRecipient"("id", "correspondence_id") ON DELETE RESTRICT ON UPDATE RESTRICT;
 ALTER TABLE "DisputeCustomerNotice" ADD CONSTRAINT "DisputeCustomerNotice_claim_fkey"
   FOREIGN KEY ("claim_id", "recipient_id") REFERENCES "DisputeNoticeClaim"("id", "recipient_id") ON DELETE RESTRICT ON UPDATE RESTRICT;
+ALTER TABLE "DisputeCustomerNotice" ADD CONSTRAINT "DisputeCustomerNotice_approval_claim_fkey"
+  FOREIGN KEY ("approval_claim_id", "package_id", "portal_user_id")
+  REFERENCES "DisputeApprovalNoticeClaim"("id", "package_id", "portal_user_id") ON DELETE RESTRICT ON UPDATE RESTRICT;
 
--- Staff told the customer another way, or it no longer matters: one failed approval notice, or one recipient of an update.
+-- Staff told the customer another way, or it no longer matters: one failed approval notice, one approval notice whose
+-- try has no result (approval_claim_id), or one recipient of an update.
 CREATE TABLE "DisputeNoticeResolution" (
     "id" UUID NOT NULL DEFAULT gen_random_uuid(),
     "customer_id" UUID NOT NULL,
     "notice_id" UUID,
     "recipient_id" UUID,
+    "approval_claim_id" UUID,
     "note" TEXT NOT NULL,
     "staff_sub" TEXT NOT NULL,
     "staff_name" TEXT NOT NULL,
     "at" TIMESTAMPTZ(6) NOT NULL DEFAULT clock_timestamp(),
     "audit_event_id" UUID NOT NULL,
     CONSTRAINT "DisputeNoticeResolution_pkey" PRIMARY KEY ("id"),
-    CONSTRAINT "DisputeNoticeResolution_subject_check" CHECK (num_nonnulls(notice_id, recipient_id) = 1),
+    CONSTRAINT "DisputeNoticeResolution_subject_check" CHECK (num_nonnulls(notice_id, recipient_id, approval_claim_id) = 1),
     CONSTRAINT "DisputeNoticeResolution_note_check" CHECK (char_length(btrim(note)) BETWEEN 3 AND 500)
 );
 CREATE UNIQUE INDEX "DisputeNoticeResolution_notice_key" ON "DisputeNoticeResolution"("notice_id");
 CREATE UNIQUE INDEX "DisputeNoticeResolution_recipient_key" ON "DisputeNoticeResolution"("recipient_id");
+CREATE UNIQUE INDEX "DisputeNoticeResolution_approval_claim_key" ON "DisputeNoticeResolution"("approval_claim_id");
 CREATE INDEX "DisputeNoticeResolution_customer_id_idx" ON "DisputeNoticeResolution"("customer_id");
 ALTER TABLE "DisputeNoticeResolution" ADD CONSTRAINT "DisputeNoticeResolution_notice_fkey"
   FOREIGN KEY ("notice_id", "customer_id") REFERENCES "DisputeCustomerNotice"("id", "customer_id") ON DELETE RESTRICT ON UPDATE RESTRICT;
 ALTER TABLE "DisputeNoticeResolution" ADD CONSTRAINT "DisputeNoticeResolution_recipient_fkey"
   FOREIGN KEY ("recipient_id", "customer_id") REFERENCES "DisputeNoticeRecipient"("id", "customer_id") ON DELETE RESTRICT ON UPDATE RESTRICT;
+ALTER TABLE "DisputeNoticeResolution" ADD CONSTRAINT "DisputeNoticeResolution_approval_claim_fkey"
+  FOREIGN KEY ("approval_claim_id", "customer_id") REFERENCES "DisputeApprovalNoticeClaim"("id", "customer_id") ON DELETE RESTRICT ON UPDATE RESTRICT;
 ALTER TABLE "DisputeNoticeResolution" ADD CONSTRAINT "DisputeNoticeResolution_audit_event_id_fkey"
   FOREIGN KEY ("audit_event_id") REFERENCES "AuditEvent"("id") ON DELETE RESTRICT ON UPDATE RESTRICT;
 
@@ -298,7 +335,7 @@ DECLARE
   t text;
 BEGIN
   FOREACH t IN ARRAY ARRAY['DisputeCorrespondence', 'DisputeBounceResolution', 'DisputeNextAction', 'DisputeNextActionDone',
-                           'DisputeNoticeRecipient', 'DisputeNoticeClaim', 'DisputeNoticeResolution'] LOOP
+                           'DisputeNoticeRecipient', 'DisputeNoticeClaim', 'DisputeApprovalNoticeClaim', 'DisputeNoticeResolution'] LOOP
     EXECUTE format('CREATE TRIGGER dispute_row_immutable BEFORE UPDATE OR DELETE ON %I FOR EACH ROW EXECUTE FUNCTION dispute_row_immutable()', t);
     EXECUTE format('CREATE TRIGGER prospect_refused BEFORE INSERT ON %I FOR EACH ROW EXECUTE FUNCTION prospect_refused(%L)', t, 'carrier correspondence');
     EXECUTE format('REVOKE ALL ON TABLE %I FROM PUBLIC', t);
@@ -306,6 +343,195 @@ BEGIN
   END LOOP;
 END
 $$;
+
+-- ---------------------------------------------------------------------------
+-- 3b. Withdrawal is about the whole dispute once any send of it started (3.5). The functions here are those of
+--     20261229120000_dispute_sending with that one rule: they looked at the withdrawn package's own sends, so
+--     withdrawing an approved, unsent resend did not stop a later one.
+-- ---------------------------------------------------------------------------
+-- A send of any package of this package's dispute started and was not refused.
+CREATE FUNCTION dispute_any_send_started(p_package uuid) RETURNS boolean
+LANGUAGE sql
+STABLE
+SET search_path = pg_catalog, public
+AS $$
+  SELECT EXISTS (
+    SELECT 1 FROM "DisputePackage" p JOIN "DisputeSendAttempt" a ON a.communication_id = p.communication_id
+    WHERE p.id = p_package AND a.state <> 'failed'
+  )
+$$;
+
+-- This withdrawal came after a send of the dispute started. The second half reads a withdrawal recorded before this
+-- migration, whose after_send_started looked at its own package only.
+CREATE FUNCTION dispute_withdrawal_after_send(p_withdrawal uuid) RETURNS boolean
+LANGUAGE sql
+STABLE
+SET search_path = pg_catalog, public
+AS $$
+  SELECT w.after_send_started OR EXISTS (
+    SELECT 1 FROM "DisputeSendAttempt" a WHERE a.communication_id = p.communication_id AND a.state <> 'failed' AND a.started_at <= w.at
+  )
+  FROM "DisputePackageWithdrawal" w JOIN "DisputePackage" p ON p.id = w.package_id
+  WHERE w.id = p_withdrawal
+$$;
+
+-- The customer withdrew the dispute after a send of it started: nothing more is prepared, approved or sent for it.
+CREATE FUNCTION dispute_withdrawn(p_communication uuid) RETURNS boolean
+LANGUAGE sql
+STABLE
+SET search_path = pg_catalog, public
+AS $$
+  SELECT EXISTS (
+    SELECT 1 FROM "DisputePackageWithdrawal" w JOIN "DisputePackage" o ON o.id = w.package_id
+    WHERE o.communication_id = p_communication AND dispute_withdrawal_after_send(w.id)
+  )
+$$;
+
+-- Any package, a resend included, once the dispute is withdrawn.
+CREATE OR REPLACE FUNCTION dispute_package_after_send_guard() RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+BEGIN
+  IF NEW.kind = 'initial' AND EXISTS (
+    SELECT 1 FROM "DisputeSendAttempt" a
+    WHERE a.communication_id = NEW.communication_id AND a.state IN ('sending', 'outcome_unknown', 'submitted')
+  ) THEN
+    RAISE EXCEPTION 'This dispute was already sent, or its send is in progress or uncertain.';
+  END IF;
+  IF dispute_withdrawn(NEW.communication_id) IS NOT FALSE THEN
+    RAISE EXCEPTION 'The customer withdrew this dispute. Nothing more is sent to the carrier.';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+-- Also what the staff page offers: no acknowledgment, resend package or resend once the dispute is withdrawn.
+CREATE OR REPLACE FUNCTION dispute_resend_refusal(p_attempt uuid, p_at timestamptz) RETURNS text
+LANGUAGE plpgsql
+STABLE
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+  a "DisputeSendAttempt"%ROWTYPE;
+BEGIN
+  SELECT * INTO a FROM "DisputeSendAttempt" WHERE id = p_attempt;
+  IF NOT FOUND THEN
+    RETURN 'That send was not found.';
+  END IF;
+  IF a.resend_of_attempt_id IS NOT NULL THEN
+    RETURN 'A resend cannot be resent.';
+  END IF;
+  IF dispute_attempt_effective_state(a.state, a.started_at, p_at) IS DISTINCT FROM 'outcome_unknown' THEN
+    RETURN 'Only a send whose outcome is uncertain can be resent.';
+  END IF;
+  IF dispute_submission_written(a.customer_id, a.submission_id) THEN
+    RETURN 'This dispute was already confirmed as sent.';
+  END IF;
+  IF dispute_withdrawn(a.communication_id) IS NOT FALSE THEN
+    RETURN 'The customer withdrew this dispute. Nothing more is sent to the carrier.';
+  END IF;
+  IF p_at < a.started_at + interval '24 hours' THEN
+    RETURN 'A resend is possible 24 hours after the first send started. Keep searching audits@ meanwhile.';
+  END IF;
+  IF EXISTS (SELECT 1 FROM "DisputeSendAttempt" r WHERE r.resend_of_attempt_id = a.id) THEN
+    RETURN 'This send was already resent once.';
+  END IF;
+  RETURN NULL;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION portal_withdraw_dispute_approval(p_sub text, p_package uuid, p_material_sha256 text) RETURNS uuid
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+  v_actor jsonb;
+  v_after boolean;
+  v_event uuid;
+  v_id uuid;
+BEGIN
+  v_actor := dispute_portal_action(p_sub, p_package, p_material_sha256);
+  IF dispute_withdrawable(p_package) IS NOT TRUE THEN
+    RAISE EXCEPTION 'There is no approval to withdraw.';
+  END IF;
+  v_after := dispute_any_send_started(p_package);
+  INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
+  VALUES ((v_actor->>'customer_id')::uuid, v_actor->>'email', 'dispute_package_withdrawn', jsonb_build_object(
+    'package_id', p_package, 'material_sha256', p_material_sha256, 'portal_user_id', v_actor->>'portal_user_id',
+    'after_send_started', v_after
+  ))
+  RETURNING id INTO v_event;
+  INSERT INTO "DisputePackageWithdrawal" (package_id, customer_id, material_sha256, portal_user_id, cognito_sub, email, after_send_started, at, audit_event_id)
+  VALUES (p_package, (v_actor->>'customer_id')::uuid, p_material_sha256, (v_actor->>'portal_user_id')::uuid, p_sub,
+          v_actor->>'email', v_after, (v_actor->>'now')::timestamptz, v_event)
+  RETURNING id INTO v_id;
+  RETURN v_id;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION staff_record_dispute_withdrawal(p_customer uuid, p_package uuid, p_instruction_ref text, p_sub text, p_name text) RETURNS uuid
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+  p "DisputePackage"%ROWTYPE;
+  v_ref text;
+  v_after boolean;
+  v_event uuid;
+  v_id uuid;
+BEGIN
+  PERFORM review_reviewer(p_sub, p_name);
+  v_ref := dispute_staff_text(p_instruction_ref, 3, 500, 'Say where the customer''s instruction came from, 3 to 500 characters.');
+  SELECT * INTO p FROM "DisputePackage" WHERE id = p_package AND customer_id = p_customer;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'That package was not found.';
+  END IF;
+  PERFORM dispute_send_locks(p_customer, p.id);
+  IF dispute_withdrawable(p.id) IS NOT TRUE THEN
+    RAISE EXCEPTION 'There is no approval to withdraw.';
+  END IF;
+  v_after := dispute_any_send_started(p.id);
+  INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
+  VALUES (p_customer, btrim(p_name), 'dispute_package_withdrawn', jsonb_build_object(
+    'package_id', p.id, 'material_sha256', p.material_sha256, 'instruction_ref', v_ref, 'after_send_started', v_after,
+    'staff_sub', btrim(p_sub)
+  ))
+  RETURNING id INTO v_event;
+  INSERT INTO "DisputePackageWithdrawal" (package_id, customer_id, material_sha256, staff_sub, staff_name, instruction_ref, after_send_started, audit_event_id)
+  VALUES (p.id, p_customer, p.material_sha256, btrim(p_sub), btrim(p_name), v_ref, v_after, v_event)
+  RETURNING id INTO v_id;
+  RETURN v_id;
+END;
+$$;
+
+-- The withdrawal ends every other open package of the dispute, so no one is asked to approve an email that is never sent.
+ALTER TABLE "DisputePackageLapse" DROP CONSTRAINT "DisputePackageLapse_reason_check";
+ALTER TABLE "DisputePackageLapse" ADD CONSTRAINT "DisputePackageLapse_reason_check" CHECK (reason IN (
+  'material_changed', 'draft_withdrawn', 'finding_changed', 'authorization_changed', 'recipient_changed', 'legal_name_changed', 'approver_removed', 'template_changed',
+  'dispute_withdrawn'
+));
+
+CREATE FUNCTION dispute_lapse_on_withdrawal() RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+BEGIN
+  IF dispute_withdrawal_after_send(NEW.id) THEN
+    PERFORM lapse_dispute_packages(ARRAY(
+      SELECT o.id FROM "DisputePackage" p JOIN "DisputePackage" o ON o.communication_id = p.communication_id AND o.id <> p.id
+      WHERE p.id = NEW.package_id
+    ), 'dispute_withdrawn', NULL);
+  END IF;
+  RETURN NULL;
+END;
+$$;
+CREATE TRIGGER dispute_package_lapse AFTER INSERT ON "DisputePackageWithdrawal"
+  FOR EACH ROW EXECUTE FUNCTION dispute_lapse_on_withdrawal();
 
 -- ---------------------------------------------------------------------------
 -- 4. Bounced addresses. Blocked per customer until staff verify the address after its latest bounce.
@@ -338,8 +564,8 @@ AS $$
     WHEN p_kind = 'resend' THEN 'A resend goes to the same address, so verify the address on its latest bounce first.'
     WHEN p_source = 'directory' THEN 'Verify the address on its latest bounce, or correct it on Dispute contacts'
       || CASE WHEN p_prepared THEN ' and prepare the email again.' ELSE ' and wait for the draft to be written again.' END
-    ELSE 'Verify the address on its latest bounce, or choose another recipient'
-      || CASE WHEN p_prepared THEN ' and prepare the email again.' ELSE ' first.' END
+    WHEN p_prepared THEN 'Verify the address on its latest bounce, or prepare the email again to another recipient, which ends this package.'
+    ELSE 'Verify the address on its latest bounce, or choose another recipient first.'
   END
 $$;
 
@@ -633,7 +859,8 @@ BEGIN
 END;
 $$;
 
--- As in 20261231120000_dispute_signature; only the recipient section changed.
+-- As in 20261231120000_dispute_signature; the recipient section changed, and an open package whose address bounced is
+-- ended before the check for an open package.
 CREATE OR REPLACE FUNCTION prepare_dispute_package(
   p_package uuid,
   p_customer uuid,
@@ -835,6 +1062,14 @@ BEGIN
     RAISE EXCEPTION 'Choose what the deadline is.';
   END IF;
 
+  -- An open package whose address bounced can never be sent as it is, and this one goes to an address that works:
+  -- preparing ends it, and the customer approves the new one. This is the way back to the draft's own recipient, which
+  -- needs no choice. (Choosing another recipient ends it too, in dispute_lapse_on_selection.)
+  PERFORM lapse_dispute_packages(ARRAY(
+    SELECT p.id FROM "DisputePackage" p
+    WHERE p.communication_id = v_comm AND dispute_address_bounced(p.customer_id, p.recipient_email)
+  ), 'recipient_changed', 'prepared again to another address');
+
   -- One open package per communication. After a decline, a new one needs a staff note.
   IF EXISTS (
     SELECT 1 FROM "DisputePackage" p WHERE p.communication_id = v_comm
@@ -957,7 +1192,8 @@ BEGIN
 END;
 $$;
 
--- The common checks as in 20261229120000_dispute_sending, with one new check after the recipient's: a bounced address.
+-- The common checks as in 20261229120000_dispute_sending, with one new check after the recipient's, a bounced address, and
+-- the withdrawal check now dispute_withdrawn().
 CREATE OR REPLACE FUNCTION dispute_common_checks(p_package uuid, p_at timestamptz, p_hashes jsonb, p_template text) RETURNS void
 LANGUAGE plpgsql
 STABLE
@@ -1090,10 +1326,7 @@ BEGIN
     RAISE EXCEPTION 'The person who approved this email is no longer an active approver.';
   END IF;
   -- A withdrawal after an earlier send of this dispute stops every later email to the carrier.
-  IF EXISTS (
-    SELECT 1 FROM "DisputePackageWithdrawal" w JOIN "DisputePackage" o ON o.id = w.package_id
-    WHERE o.communication_id = p.communication_id AND w.after_send_started
-  ) THEN
+  IF dispute_withdrawn(p.communication_id) IS NOT FALSE THEN
     RAISE EXCEPTION 'The customer withdrew this dispute. Nothing more is sent to the carrier.';
   END IF;
 
@@ -1404,7 +1637,9 @@ $$;
 --   sending: claimed less than 5 minutes ago, no result yet.
 --   nobody: the row written when the customer had no active approver.
 --   inactive: no longer an active approver; not emailed, and listed until staff resolve it.
---   interrupted: the latest claim is older than 5 minutes and has no result. The email may have gone out.
+--   interrupted: the latest claim is older than 5 minutes and has no result, because the app stopped or SES gave no
+--     clear answer. The email may have gone out.
+--   interrupted_inactive: the same, and the person is no longer an active approver, so there is no retry.
 --   failed: the latest try failed. not_sent: never tried.
 CREATE FUNCTION dispute_recipient_status(p_recipient uuid, p_at timestamptz) RETURNS text
 LANGUAGE sql
@@ -1416,7 +1651,8 @@ AS $$
     WHEN EXISTS (SELECT 1 FROM "DisputeNoticeResolution" x WHERE x.recipient_id = r.id) THEN 'resolved'
     WHEN c.id IS NOT NULL AND NOT c.done AND p_at < c.at + interval '5 minutes' THEN 'sending'
     WHEN r.portal_user_id IS NULL THEN 'nobody'
-    WHEN dispute_approver_active(r.customer_id, r.portal_user_id, p_at) IS NOT TRUE THEN 'inactive'
+    WHEN dispute_approver_active(r.customer_id, r.portal_user_id, p_at) IS NOT TRUE
+      THEN CASE WHEN c.id IS NOT NULL AND NOT c.done THEN 'interrupted_inactive' ELSE 'inactive' END
     WHEN c.id IS NULL THEN 'not_sent'
     WHEN c.done THEN 'failed'
     ELSE 'interrupted'
@@ -1464,7 +1700,7 @@ AS $$
     AND dispute_approver_active(c.customer_id, u.id, p_at) IS TRUE
     AND EXISTS (SELECT 1 FROM "DisputeNoticeRecipient" r WHERE r.correspondence_id = c.id)
     AND NOT EXISTS (SELECT 1 FROM "DisputeNoticeRecipient" r WHERE r.correspondence_id = c.id
-                    AND (r.portal_user_id = u.id OR dispute_recipient_status(r.id, p_at) NOT IN ('nobody', 'inactive')))
+                    AND (r.portal_user_id = u.id OR dispute_recipient_status(r.id, p_at) NOT IN ('nobody', 'inactive', 'interrupted_inactive')))
 $$;
 
 CREATE FUNCTION staff_dispute_update_recipients(p_customer uuid, p_correspondence uuid, p_at timestamptz) RETURNS jsonb
@@ -1597,33 +1833,145 @@ BEGIN
 END;
 $$;
 
--- A failed approval notice still needs someone: no later try for the same person and package, not resolved by hand,
--- and the package still waits for approval.
-CREATE FUNCTION dispute_notice_outstanding(p_notice uuid, p_at timestamptz) RETURNS boolean
+-- Where one approver's notice about one package stands at p_at, the approval notices' dispute_recipient_status:
+--   sent: told by any try; never emailed again. resolved: staff dealt with it by hand; never emailed again.
+--   sending: claimed less than 5 minutes ago, no result yet. closed: the package no longer waits for approval.
+--   interrupted: the latest claim is older than 5 minutes and has no result. The email may have gone out.
+--   failed: the latest try failed. not_sent: never tried.
+-- claim_id: the latest claim while it has no result. notice_id: the latest result. The state names the one staff resolve.
+CREATE FUNCTION dispute_approval_notice_state(p_package uuid, p_portal_user uuid, p_at timestamptz) RETURNS jsonb
 LANGUAGE sql
 STABLE
 SET search_path = pg_catalog, public
 AS $$
-  SELECT n.kind = 'approval_requested' AND n.state = 'failed'
-     AND NOT EXISTS (SELECT 1 FROM "DisputeNoticeResolution" r WHERE r.notice_id = n.id)
-     AND NOT EXISTS (
-       SELECT 1 FROM "DisputeCustomerNotice" later
-       WHERE later.package_id = n.package_id AND later.kind = n.kind AND later.portal_user_id = n.portal_user_id
-         AND (later.at, later.id) > (n.at, n.id)
-     )
-     AND (dispute_package_state(n.package_id, p_at)->>'state') IS NOT DISTINCT FROM 'awaiting_approval'
-  FROM "DisputeCustomerNotice" n WHERE n.id = p_notice
+  SELECT jsonb_build_object('claim_id', k.id, 'notice_id', n.id, 'status', CASE
+    WHEN EXISTS (SELECT 1 FROM "DisputeCustomerNotice" x WHERE x.package_id = p_package AND x.portal_user_id = p_portal_user
+                 AND x.kind = 'approval_requested' AND x.state = 'sent') THEN 'sent'
+    WHEN EXISTS (SELECT 1 FROM "DisputeNoticeResolution" r JOIN "DisputeCustomerNotice" x ON x.id = r.notice_id
+                 WHERE x.package_id = p_package AND x.portal_user_id = p_portal_user)
+      OR EXISTS (SELECT 1 FROM "DisputeNoticeResolution" r JOIN "DisputeApprovalNoticeClaim" x ON x.id = r.approval_claim_id
+                 WHERE x.package_id = p_package AND x.portal_user_id = p_portal_user) THEN 'resolved'
+    WHEN k.id IS NOT NULL AND p_at < k.at + interval '5 minutes' THEN 'sending'
+    WHEN (dispute_package_state(p_package, p_at)->>'state') IS DISTINCT FROM 'awaiting_approval' THEN 'closed'
+    WHEN k.id IS NOT NULL THEN 'interrupted'
+    WHEN n.id IS NOT NULL THEN 'failed'
+    ELSE 'not_sent'
+  END)
+  FROM (SELECT 1) one
+  LEFT JOIN LATERAL (
+    SELECT l.id, l.at FROM (
+      SELECT c.id, c.at FROM "DisputeApprovalNoticeClaim" c
+      WHERE c.package_id = p_package AND c.portal_user_id = p_portal_user ORDER BY c.at DESC, c.id DESC LIMIT 1
+    ) l WHERE NOT EXISTS (SELECT 1 FROM "DisputeCustomerNotice" x WHERE x.approval_claim_id = l.id)
+  ) k ON true
+  LEFT JOIN LATERAL (
+    SELECT x.id FROM "DisputeCustomerNotice" x
+    WHERE x.package_id = p_package AND x.portal_user_id = p_portal_user AND x.kind = 'approval_requested'
+    ORDER BY x.at DESC, x.id DESC LIMIT 1
+  ) n ON true
 $$;
 
--- Staff told the customer another way, or the notice no longer matters: one recipient of an update (p_recipient), or
--- one failed approval notice (p_notice).
-CREATE FUNCTION resolve_dispute_notice(p_customer uuid, p_recipient uuid, p_notice uuid, p_note text, p_sub text, p_name text) RETURNS uuid
+-- Claims one approver right before their email about a package, as claim_dispute_notice does for an update: under the
+-- customer's lock, so a page opened earlier, a resolution, an earlier success and a second try at the same moment are
+-- all seen. Returns { status } alone when they must not be emailed, else { status: 'claimed', claim_id, email, cutoff_at }.
+CREATE FUNCTION claim_dispute_approval_notice(p_customer uuid, p_package uuid, p_portal_user uuid, p_actor text) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+  v_now timestamptz;
+  v_cutoff timestamptz;
+  v_email text;
+  v_status text;
+  v_event uuid;
+  v_claim uuid;
+BEGIN
+  IF p_actor IS NULL OR char_length(btrim(p_actor)) NOT BETWEEN 1 AND 200 THEN
+    RAISE EXCEPTION 'A notice needs an actor.';
+  END IF;
+  PERFORM 1 FROM "Customer" WHERE id = p_customer FOR UPDATE;
+  v_now := clock_timestamp();
+  SELECT deadline_cutoff_at INTO v_cutoff FROM "DisputePackage" WHERE id = p_package AND customer_id = p_customer;
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('status', 'closed');
+  END IF;
+  v_status := dispute_approval_notice_state(p_package, p_portal_user, v_now)->>'status';
+  IF (v_status IN ('not_sent', 'failed', 'interrupted')) IS NOT TRUE THEN
+    RETURN jsonb_build_object('status', v_status);
+  END IF;
+  SELECT email INTO v_email FROM "PortalUser" WHERE id = p_portal_user AND customer_id = p_customer;
+  IF v_email IS NULL OR dispute_approver_active(p_customer, p_portal_user, v_now) IS NOT TRUE THEN
+    RETURN jsonb_build_object('status', 'inactive');
+  END IF;
+  INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
+  VALUES (p_customer, btrim(p_actor), 'dispute_notice_claimed', jsonb_build_object(
+    'package_id', p_package, 'kind', 'approval_requested', 'portal_user_id', p_portal_user, 'was', v_status))
+  RETURNING id INTO v_event;
+  INSERT INTO "DisputeApprovalNoticeClaim" (customer_id, package_id, portal_user_id, actor, audit_event_id)
+  VALUES (p_customer, p_package, p_portal_user, btrim(p_actor), v_event) RETURNING id INTO v_claim;
+  RETURN jsonb_build_object('status', 'claimed', 'claim_id', v_claim, 'email', v_email, 'cutoff_at', v_cutoff);
+END;
+$$;
+
+-- The result of one claim, as record_dispute_update_notice. record_dispute_notice (20261226120000_dispute_packages)
+-- stays for the old app until the merge; the new app does not call it.
+CREATE FUNCTION record_dispute_approval_notice(
+  p_customer uuid,
+  p_claim uuid,
+  p_email text,
+  p_state text,
+  p_ses_message_id text,
+  p_error text,
+  p_actor text
+) RETURNS uuid
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+  k "DisputeApprovalNoticeClaim"%ROWTYPE;
+  v_event uuid;
+  v_id uuid;
+BEGIN
+  IF p_actor IS NULL OR char_length(btrim(p_actor)) NOT BETWEEN 1 AND 200 THEN
+    RAISE EXCEPTION 'A notice needs an actor.';
+  END IF;
+  PERFORM 1 FROM "Customer" WHERE id = p_customer FOR UPDATE;
+  SELECT * INTO k FROM "DisputeApprovalNoticeClaim" WHERE id = p_claim AND customer_id = p_customer;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'That notice was not found.';
+  END IF;
+  SELECT n.id INTO v_id FROM "DisputeCustomerNotice" n WHERE n.approval_claim_id = p_claim;
+  IF v_id IS NOT NULL THEN
+    IF EXISTS (SELECT 1 FROM "DisputeCustomerNotice" n WHERE n.id = v_id AND n.state = p_state AND n.ses_message_id IS NOT DISTINCT FROM p_ses_message_id) THEN
+      RETURN v_id;
+    END IF;
+    RAISE EXCEPTION 'That notice already has a result.';
+  END IF;
+  INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
+  VALUES (p_customer, btrim(p_actor), 'dispute_notice_' || p_state, jsonb_build_object(
+    'package_id', k.package_id, 'claim_id', p_claim, 'kind', 'approval_requested', 'portal_user_id', k.portal_user_id,
+    'ses_message_id', p_ses_message_id, 'error', left(p_error, 200)
+  ))
+  RETURNING id INTO v_event;
+  INSERT INTO "DisputeCustomerNotice" (customer_id, package_id, approval_claim_id, kind, portal_user_id, email, state, ses_message_id, error, actor, audit_event_id)
+  VALUES (p_customer, k.package_id, p_claim, 'approval_requested', k.portal_user_id, p_email, p_state, p_ses_message_id, left(p_error, 200), btrim(p_actor), v_event)
+  RETURNING id INTO v_id;
+  RETURN v_id;
+END;
+$$;
+
+-- Staff told the customer another way, or the notice no longer matters: one recipient of an update (p_recipient),
+-- one failed approval notice (p_notice), or one approval notice whose try has no result (p_claim).
+CREATE FUNCTION resolve_dispute_notice(p_customer uuid, p_recipient uuid, p_notice uuid, p_claim uuid, p_note text, p_sub text, p_name text) RETURNS uuid
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $$
 DECLARE
   v_note text;
+  v_state jsonb;
   v_open boolean;
   v_event uuid;
   v_id uuid;
@@ -1631,7 +1979,7 @@ BEGIN
   PERFORM review_reviewer(p_sub, p_name);
   v_note := dispute_staff_text(p_note, 3, 500, 'Say how the customer was told, or why it no longer matters, 3 to 500 characters.');
   PERFORM 1 FROM "Customer" WHERE id = p_customer FOR UPDATE;
-  IF num_nonnulls(p_recipient, p_notice) <> 1 THEN
+  IF num_nonnulls(p_recipient, p_notice, p_claim) <> 1 THEN
     RAISE EXCEPTION 'That notice was not found.';
   ELSIF p_recipient IS NOT NULL THEN
     IF dispute_recipient_status(p_recipient, clock_timestamp()) = 'sending' THEN
@@ -1641,18 +1989,27 @@ BEGIN
     FROM "DisputeNoticeRecipient" r, jsonb_array_elements(dispute_update_recipients(r.correspondence_id, clock_timestamp())) x
     WHERE r.id = p_recipient AND r.customer_id = p_customer AND x->>'id' = r.id::text;
   ELSE
-    SELECT dispute_notice_outstanding(n.id, clock_timestamp()) INTO v_open
-    FROM "DisputeCustomerNotice" n WHERE n.id = p_notice AND n.customer_id = p_customer;
+    SELECT dispute_approval_notice_state(x.package_id, x.portal_user_id, clock_timestamp()) INTO v_state FROM (
+      SELECT n.package_id, n.portal_user_id FROM "DisputeCustomerNotice" n
+      WHERE n.id = p_notice AND n.customer_id = p_customer AND n.kind = 'approval_requested'
+      UNION ALL
+      SELECT k.package_id, k.portal_user_id FROM "DisputeApprovalNoticeClaim" k WHERE k.id = p_claim AND k.customer_id = p_customer
+    ) x;
+    IF v_state->>'status' = 'sending' THEN
+      RAISE EXCEPTION 'This notice is being sent. Reload in a few minutes.';
+    END IF;
+    v_open := CASE WHEN p_claim IS NOT NULL THEN v_state->>'status' = 'interrupted' AND v_state->>'claim_id' = p_claim::text
+                   ELSE v_state->>'status' = 'failed' AND v_state->>'notice_id' = p_notice::text END;
   END IF;
   IF v_open IS NOT TRUE THEN
     RAISE EXCEPTION 'That notice no longer needs resolving. Reload.';
   END IF;
   INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
   VALUES (p_customer, btrim(p_name), 'dispute_notice_resolved', jsonb_build_object(
-    'recipient_id', p_recipient, 'notice_id', p_notice, 'note', v_note, 'staff_sub', btrim(p_sub)))
+    'recipient_id', p_recipient, 'notice_id', p_notice, 'approval_claim_id', p_claim, 'note', v_note, 'staff_sub', btrim(p_sub)))
   RETURNING id INTO v_event;
-  INSERT INTO "DisputeNoticeResolution" (customer_id, recipient_id, notice_id, note, staff_sub, staff_name, audit_event_id)
-  VALUES (p_customer, p_recipient, p_notice, v_note, btrim(p_sub), btrim(p_name), v_event)
+  INSERT INTO "DisputeNoticeResolution" (customer_id, recipient_id, notice_id, approval_claim_id, note, staff_sub, staff_name, audit_event_id)
+  VALUES (p_customer, p_recipient, p_notice, p_claim, v_note, btrim(p_sub), btrim(p_name), v_event)
   RETURNING id INTO v_id;
   RETURN v_id;
 END;
@@ -1707,10 +2064,19 @@ AS $$
 $$;
 
 -- ---------------------------------------------------------------------------
--- 8. Readers. The portal's package page gains 'updates', the customer-facing words only, and 'send_state', the
---    dispute's sends to the carrier in one word (every package of the dispute, so a resend package says what the first
---    send came to): sent, sending, uncertain or none.
+-- 8. Readers. The portal's package page gains 'updates', the customer-facing words only, and what the
+--    sends to the carrier came to, in one word each (sent, sending, uncertain or none): 'send_state' for this package's
+--    own email, 'other_send_state' for the dispute's other emails. A package that was never sent never says it was.
 -- ---------------------------------------------------------------------------
+CREATE FUNCTION dispute_send_word(p_states text[]) RETURNS text
+LANGUAGE sql
+IMMUTABLE
+SET search_path = pg_catalog, public
+AS $$
+  SELECT CASE WHEN 'submitted' = ANY (p_states) THEN 'sent' WHEN 'sending' = ANY (p_states) THEN 'sending'
+              WHEN 'outcome_unknown' = ANY (p_states) THEN 'uncertain' ELSE 'none' END
+$$;
+
 CREATE OR REPLACE FUNCTION dispute_portal_package_json(p_package uuid, p_at timestamptz, p_full boolean) RETURNS jsonb
 LANGUAGE sql
 STABLE
@@ -1742,14 +2108,12 @@ AS $$
     'change_request', (SELECT jsonb_build_object('email', x.email, 'at', x.at, 'note', x.note) FROM "DisputePackageChangeRequest" x WHERE x.package_id = p.id),
     'decline', (SELECT jsonb_build_object('email', x.email, 'at', x.at, 'reason', x.reason) FROM "DisputePackageDecline" x WHERE x.package_id = p.id),
     'withdrawal', (SELECT jsonb_build_object('email', x.email, 'by_staff', x.staff_sub IS NOT NULL, 'at', x.at,
-                                             'after_send_started', x.after_send_started)
+                                             'after_send_started', dispute_withdrawal_after_send(x.id))
                    FROM "DisputePackageWithdrawal" x WHERE x.package_id = p.id),
-    'send_state', (
-      SELECT CASE WHEN bool_or(e.state = 'submitted') THEN 'sent' WHEN bool_or(e.state = 'sending') THEN 'sending'
-                  WHEN bool_or(e.state = 'outcome_unknown') THEN 'uncertain' ELSE 'none' END
-      FROM (SELECT dispute_attempt_effective_state(a.state, a.started_at, p_at) AS state
-            FROM "DisputeSendAttempt" a WHERE a.communication_id = p.communication_id) e
-    ),
+    'send_state', (SELECT dispute_send_word(array_agg(dispute_attempt_effective_state(a.state, a.started_at, p_at)))
+                   FROM "DisputeSendAttempt" a WHERE a.package_id = p.id),
+    'other_send_state', (SELECT dispute_send_word(array_agg(dispute_attempt_effective_state(a.state, a.started_at, p_at)))
+                         FROM "DisputeSendAttempt" a WHERE a.communication_id = p.communication_id AND a.package_id <> p.id),
     'updates', COALESCE((
       SELECT jsonb_agg(jsonb_build_object('id', c.id, 'at', c.recorded_at, 'update', c.customer_update, 'action', c.customer_action,
                                           'due_on', c.customer_due_on) ORDER BY c.recorded_at DESC, c.id)
@@ -1838,16 +2202,28 @@ AS $$
         'notices', COALESCE((
           SELECT jsonb_agg(jsonb_build_object('id', n.id, 'portal_user_id', n.portal_user_id, 'email', n.email, 'state', n.state,
                                               'error', n.error, 'at', n.at,
-                                              'resend', dispute_notice_outstanding(n.id, p_at)
+                                              'resend', x.state->>'status' = 'failed' AND x.state->>'notice_id' = n.id::text
                                                 AND dispute_approver_active(p_customer, n.portal_user_id, p_at) IS TRUE) ORDER BY n.at, n.id)
-          FROM "DisputeCustomerNotice" n WHERE n.package_id = p.id AND n.kind = 'approval_requested'
+          FROM "DisputeCustomerNotice" n
+          CROSS JOIN LATERAL (SELECT dispute_approval_notice_state(p.id, n.portal_user_id, p_at) AS state) x
+          WHERE n.package_id = p.id AND n.kind = 'approval_requested'
         ), '[]'::jsonb),
         'unnotified', COALESCE((
           SELECT jsonb_agg(a ORDER BY a->>'email', a->>'portal_user_id')
           FROM jsonb_array_elements(staff_dispute_notice_recipients(p_customer, p.id, p_at)->'approvers') a
-          WHERE NOT EXISTS (SELECT 1 FROM "DisputeCustomerNotice" n
-                            WHERE n.package_id = p.id AND n.kind = 'approval_requested'
-                              AND n.portal_user_id = (a->>'portal_user_id')::uuid)
+          WHERE dispute_approval_notice_state(p.id, (a->>'portal_user_id')::uuid, p_at)->>'status' = 'not_sent'
+        ), '[]'::jsonb),
+        -- Tries that have no result: under way, or stopped. Only a person's latest one may be tried again.
+        'unfinished_notices', COALESCE((
+          SELECT jsonb_agg(jsonb_build_object(
+            'id', k.id, 'portal_user_id', k.portal_user_id, 'email', u.email, 'at', k.at,
+            'status', CASE WHEN p_at < k.at + interval '5 minutes' THEN 'sending' ELSE 'interrupted' END,
+            'can_send', x.state->>'status' = 'interrupted' AND x.state->>'claim_id' = k.id::text
+              AND dispute_approver_active(p_customer, k.portal_user_id, p_at) IS TRUE) ORDER BY k.at, k.id)
+          FROM "DisputeApprovalNoticeClaim" k
+          JOIN "PortalUser" u ON u.id = k.portal_user_id
+          CROSS JOIN LATERAL (SELECT dispute_approval_notice_state(p.id, k.portal_user_id, p_at) AS state) x
+          WHERE k.package_id = p.id AND NOT EXISTS (SELECT 1 FROM "DisputeCustomerNotice" n WHERE n.approval_claim_id = k.id)
         ), '[]'::jsonb)
       ) ORDER BY p.prepared_at DESC, p.id DESC)
       FROM "DisputePackage" p WHERE p.customer_id = p_customer AND p.invoice_id = p_invoice
@@ -1940,20 +2316,28 @@ BEGIN
     ), '[]'::jsonb),
     'notices', COALESCE((
       SELECT jsonb_agg(jsonb_build_object(
-        'notice_id', x.notice_id, 'recipient_id', x.recipient_id, 'status', x.status, 'kind', x.kind,
+        'notice_id', x.notice_id, 'claim_id', x.claim_id, 'recipient_id', x.recipient_id, 'status', x.status, 'kind', x.kind,
         'correspondence_id', x.correspondence_id, 'package_id', x.package_id, 'portal_user_id', x.portal_user_id,
         'email', x.email, 'error', x.error, 'at', x.at, 'can_send', x.can_send, 'addable', x.addable,
         'customer_id', x.customer_id, 'customer', cu.display_name, 'invoice_id', p.invoice_id,
         'invoice_number', i.invoice_number, 'carrier', i.billing_party
-      ) ORDER BY x.at, x.notice_id, x.recipient_id)
+      ) ORDER BY x.at, x.notice_id, x.claim_id, x.recipient_id)
       FROM (
-        SELECT n.id AS notice_id, NULL::text AS recipient_id, 'failed' AS status, n.kind, NULL::uuid AS correspondence_id, n.package_id,
-               n.portal_user_id, n.email, n.error, n.at, n.customer_id,
-               dispute_approver_active(n.customer_id, n.portal_user_id, p_at) AS can_send, '[]'::jsonb AS addable
-        FROM "DisputeCustomerNotice" n
-        WHERE n.kind = 'approval_requested' AND n.state = 'failed' AND dispute_notice_outstanding(n.id, p_at)
+        -- One row per approver and package: the failed notice, or the try that has no result.
+        SELECT n.id AS notice_id, k.id AS claim_id, NULL::text AS recipient_id, z.state->>'status' AS status, 'approval_requested' AS kind,
+               NULL::uuid AS correspondence_id, q.package_id, q.portal_user_id, u.email, n.error, COALESCE(k.at, n.at) AS at, q.customer_id,
+               z.state->>'status' <> 'sending' AND dispute_approver_active(q.customer_id, q.portal_user_id, p_at) AS can_send, '[]'::jsonb AS addable
+        FROM (
+          SELECT f.customer_id, f.package_id, f.portal_user_id FROM "DisputeCustomerNotice" f WHERE f.kind = 'approval_requested' AND f.state = 'failed'
+          UNION SELECT c.customer_id, c.package_id, c.portal_user_id FROM "DisputeApprovalNoticeClaim" c
+        ) q
+        JOIN "PortalUser" u ON u.id = q.portal_user_id
+        CROSS JOIN LATERAL (SELECT dispute_approval_notice_state(q.package_id, q.portal_user_id, p_at) AS state) z
+        LEFT JOIN "DisputeApprovalNoticeClaim" k ON k.id = (z.state->>'claim_id')::uuid
+        LEFT JOIN "DisputeCustomerNotice" n ON k.id IS NULL AND n.id = (z.state->>'notice_id')::uuid
+        WHERE z.state->>'status' IN ('failed', 'sending', 'interrupted')
         UNION ALL
-        SELECT NULL, r->>'id', r->>'status', CASE WHEN c.customer_action IS NULL THEN 'carrier_response' ELSE 'action_required' END, c.id, c.package_id,
+        SELECT NULL, NULL, r->>'id', r->>'status', CASE WHEN c.customer_action IS NULL THEN 'carrier_response' ELSE 'action_required' END, c.id, c.package_id,
                NULL, r->>'email', r->>'error', (r->>'at')::timestamptz, c.customer_id, (r->>'can_send')::boolean, dispute_update_addable(c.id, p_at)
         FROM "DisputeCorrespondence" c, jsonb_array_elements(dispute_update_recipients(c.id, p_at)) r
         WHERE c.customer_update IS NOT NULL AND (r->>'outstanding')::boolean
@@ -2011,8 +2395,15 @@ REVOKE ALL ON FUNCTION record_dispute_next_action(uuid, uuid, date, text, uuid, 
 REVOKE ALL ON FUNCTION finish_dispute_next_action(uuid, uuid, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION staff_dispute_update_recipients(uuid, uuid, timestamptz) FROM PUBLIC;
 REVOKE ALL ON FUNCTION record_dispute_update_notice(uuid, uuid, text, text, text, text, text) FROM PUBLIC;
-REVOKE ALL ON FUNCTION dispute_notice_outstanding(uuid, timestamptz) FROM PUBLIC;
-REVOKE ALL ON FUNCTION resolve_dispute_notice(uuid, uuid, uuid, text, text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION dispute_any_send_started(uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION dispute_withdrawal_after_send(uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION dispute_withdrawn(uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION dispute_lapse_on_withdrawal() FROM PUBLIC;
+REVOKE ALL ON FUNCTION dispute_send_word(text[]) FROM PUBLIC;
+REVOKE ALL ON FUNCTION dispute_approval_notice_state(uuid, uuid, timestamptz) FROM PUBLIC;
+REVOKE ALL ON FUNCTION claim_dispute_approval_notice(uuid, uuid, uuid, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION record_dispute_approval_notice(uuid, uuid, text, text, text, text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION resolve_dispute_notice(uuid, uuid, uuid, uuid, text, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION dispute_reply_reference(uuid, uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION staff_finding_replies(uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION staff_dispute_correspondence_file(uuid, uuid) FROM PUBLIC;
@@ -2026,16 +2417,18 @@ GRANT EXECUTE ON FUNCTION record_dispute_next_action(uuid, uuid, date, text, uui
 GRANT EXECUTE ON FUNCTION finish_dispute_next_action(uuid, uuid, text, text) TO dd_app;
 GRANT EXECUTE ON FUNCTION staff_dispute_update_recipients(uuid, uuid, timestamptz) TO dd_app;
 GRANT EXECUTE ON FUNCTION claim_dispute_notice(uuid, uuid, text) TO dd_app;
+GRANT EXECUTE ON FUNCTION claim_dispute_approval_notice(uuid, uuid, uuid, text) TO dd_app;
+GRANT EXECUTE ON FUNCTION record_dispute_approval_notice(uuid, uuid, text, text, text, text, text) TO dd_app;
 GRANT EXECUTE ON FUNCTION add_dispute_notice_recipient(uuid, uuid, uuid, text, text) TO dd_app;
 GRANT EXECUTE ON FUNCTION record_dispute_update_notice(uuid, uuid, text, text, text, text, text) TO dd_app;
-GRANT EXECUTE ON FUNCTION resolve_dispute_notice(uuid, uuid, uuid, text, text, text) TO dd_app;
+GRANT EXECUTE ON FUNCTION resolve_dispute_notice(uuid, uuid, uuid, uuid, text, text, text) TO dd_app;
 GRANT EXECUTE ON FUNCTION dispute_reply_reference(uuid, uuid, uuid) TO dd_app;
 GRANT EXECUTE ON FUNCTION staff_finding_replies(uuid, uuid) TO dd_app;
 GRANT EXECUTE ON FUNCTION staff_dispute_correspondence_file(uuid, uuid) TO dd_app;
 GRANT EXECUTE ON FUNCTION staff_dispute_lists(timestamptz) TO dd_app;
 
 -- ---------------------------------------------------------------------------
--- 10. Sample data purge (as redefined by 20261229120000_dispute_sending). The seven new tables refuse a prospect,
+-- 10. Sample data purge (as redefined by 20261229120000_dispute_sending). The eight new tables refuse a prospect,
 --     so the purge checks they are empty.
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION sample_purge_empty_tables() RETURNS text[]
@@ -2063,6 +2456,6 @@ AS $fn$
     'DisputeSendAttempt', 'DisputeResendAcknowledgment', 'DisputeSendEvidence',
     -- D3a-4a (this migration).
     'DisputeCorrespondence', 'DisputeBounceResolution', 'DisputeNextAction', 'DisputeNextActionDone',
-    'DisputeNoticeRecipient', 'DisputeNoticeClaim', 'DisputeNoticeResolution'
+    'DisputeNoticeRecipient', 'DisputeNoticeClaim', 'DisputeApprovalNoticeClaim', 'DisputeNoticeResolution'
   ]::text[]
 $fn$;

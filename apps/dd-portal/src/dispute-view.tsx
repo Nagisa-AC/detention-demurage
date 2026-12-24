@@ -66,22 +66,46 @@ export function MissingDispute() {
 
 const NEW_YORK_DAY = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", year: "numeric" });
 
-/** What withdrawing does now. It never recalls an email, and an uncertain send is never said to have arrived. */
-const WITHDRAWING: Readonly<Record<DisputeSendState, string>> = {
-  none: "This email has not been sent. Withdrawing stops Tidemark from sending it.",
+type SendStates = Pick<DisputePackageDetail, "sendState" | "otherSendState">;
+
+/** What withdrawing does now, by what this email's own send came to. It never recalls an email, and an uncertain send is never said to have arrived. */
+const WITHDRAWING: Readonly<Record<Exclude<DisputeSendState, "none">, string>> = {
   sending: "This email is being sent now. Withdrawing stops any further emails about this dispute. It does not recall this one.",
   uncertain:
     "Tidemark tried to send this email and does not know whether the carrier has it. Withdrawing stops any further emails about this dispute. It does not recall the first one if it was sent.",
   sent: "This email was sent to the carrier. Withdrawing stops any further emails about this dispute. It does not recall the first one.",
 };
 
-/** After a withdrawal that came once sending had begun, by what the send came to. */
-const WITHDRAWN_AFTER: Readonly<Record<DisputeSendState, string>> = {
-  none: "The send was refused, so the carrier did not get the email.",
+/** The same for an email that was not sent, by what the dispute's other emails came to: never that this one was sent. */
+const WITHDRAWING_UNSENT: Readonly<Record<DisputeSendState, string>> = {
+  none: "This email has not been sent. Withdrawing stops Tidemark from sending it.",
+  sending: "This email has not been sent, but another email about this dispute is being sent now. Withdrawing stops any further emails about this dispute. It does not recall that one.",
+  uncertain:
+    "This email has not been sent. Tidemark tried to send another email about this dispute and does not know whether the carrier has it. Withdrawing stops any further emails about this dispute. It does not recall that one if it was sent.",
+  sent: "This email has not been sent, but another email about this dispute was sent to the carrier. Withdrawing stops any further emails about this dispute. It does not recall that one.",
+};
+
+/** After a withdrawal that came once sending had begun, by what this email's own send came to. */
+const WITHDRAWN_AFTER: Readonly<Record<Exclude<DisputeSendState, "none">, string>> = {
   sending: "The email was already being sent, and it is not recalled.",
   uncertain: "We do not know whether the carrier has the email, and it is not recalled if it does.",
   sent: "The email was already sent to the carrier, and it is not recalled.",
 };
+
+const WITHDRAWN_AFTER_UNSENT: Readonly<Record<DisputeSendState, string>> = {
+  none: "The send was refused, so the carrier did not get the email.",
+  sending: "This email was not sent. Another email about this dispute was already being sent, and it is not recalled.",
+  uncertain: "This email was not sent. We do not know whether the carrier has another email about this dispute, and it is not recalled if it does.",
+  sent: "This email was not sent. Another email about this dispute was already sent to the carrier, and it is not recalled.",
+};
+
+function withdrawing({ sendState, otherSendState }: SendStates): string {
+  return sendState === "none" ? WITHDRAWING_UNSENT[otherSendState] : WITHDRAWING[sendState];
+}
+
+function withdrawnAfter({ sendState, otherSendState }: SendStates): string {
+  return sendState === "none" ? WITHDRAWN_AFTER_UNSENT[otherSendState] : WITHDRAWN_AFTER[sendState];
+}
 
 /**
  * What Tidemark wrote for the customer after the email was sent: the update, what is asked of them, how to send it,
@@ -169,12 +193,12 @@ export function DisputeDetailView({ detail, replyTo }: { detail: DisputePackageD
       {detail.withdrawal === null ? null : (
         <p className="lede">
           {detail.withdrawal.afterSendStarted
-            ? `Approval withdrawn after sending began. ${WITHDRAWN_AFTER[detail.sendState]} Tidemark sends no further dispute emails about it, and will tell the carrier it is withdrawn.`
+            ? `Approval withdrawn after sending began. ${withdrawnAfter(detail)} Tidemark sends no further dispute emails about it, and will tell the carrier it is withdrawn.`
             : "Approval withdrawn."}
         </p>
       )}
       {waiting ? <DecisionForms packageId={detail.id} sha={detail.materialSha256} carrier={detail.carrier} /> : null}
-      {withdrawable ? <WithdrawForm packageId={detail.id} sha={detail.materialSha256} effect={WITHDRAWING[detail.sendState]} /> : null}
+      {withdrawable ? <WithdrawForm packageId={detail.id} sha={detail.materialSha256} effect={withdrawing(detail)} /> : null}
     </div>
   );
 }

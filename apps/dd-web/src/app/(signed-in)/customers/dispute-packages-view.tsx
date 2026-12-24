@@ -1,6 +1,7 @@
 import { FactList, ListPanel, Notice, StatusPill, type PillTone } from "ui";
 import { candidateLimits } from "../../../contact-routing";
 import type { DraftPreview } from "../../../dispute-draft-preview";
+import { recipientText } from "../../../dispute-correspondence";
 import type { PackageStateName, StaffAttempt, StaffPackage } from "../../../dispute-packages";
 import { cutoffBasis, mustBeSentBy, sendByText } from "portal/dispute-deadline";
 import { formatSavedAt } from "../../../settings";
@@ -59,6 +60,7 @@ const LAPSES: Readonly<Record<string, string>> = {
   legal_name_changed: "The customer's legal name changed.",
   approver_removed: "The approver who approved it was removed.",
   template_changed: "Tidemark's email wording changed, so this version can't be sent. Prepare a new package for the customer to approve.",
+  dispute_withdrawn: "The customer withdrew the dispute. Nothing more is sent to the carrier.",
 };
 
 const DEADLINES: Readonly<Record<string, string>> = {
@@ -94,7 +96,7 @@ export function packageNotes(item: StaffPackage): string[] {
     notes.push("SES refused this resend. A dispute is resent only once, so it cannot be sent again. Keep searching audits@ for the first send.");
   }
   if (item.withdrawal?.afterSendStarted === true) {
-    notes.push("The withdrawal came after the send started. Tell the carrier by hand from audits@ that the dispute is withdrawn.");
+    notes.push("The withdrawal came after a send of this dispute started, so nothing more is prepared or sent. Tell the carrier by hand from audits@ that the dispute is withdrawn.");
   }
   if (item.withdrawal !== null) {
     notes.push(
@@ -111,7 +113,7 @@ export function packageNotes(item: StaffPackage): string[] {
 function bouncedSteps(item: StaffPackage): string {
   if (item.kind === "resend") return "A resend goes to the same address, so verify the address on its latest bounce first.";
   if (item.recipientSource === "directory") return "Verify the address on its latest bounce, or correct it on Dispute contacts and prepare the email again.";
-  return "Verify the address on its latest bounce, or choose another recipient above and prepare the email again.";
+  return "Verify the address on its latest bounce, or prepare the email again to another recipient, which ends this package.";
 }
 
 function deadlineText(item: StaffPackage): string {
@@ -135,10 +137,10 @@ function attemptLine(attempt: StaffAttempt): string {
  * An uncertain send (3.8): staff look for the reference in audits@ and say what they found. After 24 hours with no
  * copy, one resend: acknowledge the duplicate risk, then prepare a "Resent: " package for fresh approval.
  */
-function UncertainPanel({ customerId, invoiceId, item, attempt }: { customerId: string; invoiceId: string; item: StaffPackage; attempt: StaffAttempt }) {
+function UncertainPanel({ customerId, invoiceId, item, attempt, withdrawn }: { customerId: string; invoiceId: string; item: StaffPackage; attempt: StaffAttempt; withdrawn: boolean }) {
   // The settle's own count: a resend that SES refused leaves the original the only send (only_attempt).
   const twoSends = attempt.otherSends > 0;
-  const resendable = attempt.resendOfAttemptId === null && attempt.resentByAttemptId === null && !attempt.submissionWritten;
+  const resendable = !withdrawn && attempt.resendOfAttemptId === null && attempt.resentByAttemptId === null && !attempt.submissionWritten;
   return (
     <div className={styles.pad}>
       <p className={styles.text}>
@@ -171,7 +173,7 @@ function UncertainPanel({ customerId, invoiceId, item, attempt }: { customerId: 
   );
 }
 
-function Package({ customerId, invoiceId, item }: { customerId: string; invoiceId: string; item: StaffPackage }) {
+function Package({ customerId, invoiceId, item, withdrawn }: { customerId: string; invoiceId: string; item: StaffPackage; withdrawn: boolean }) {
   const state = PACKAGE_STATES[item.state];
   const withdrawable = item.approval !== null && item.withdrawal === null;
   // Send again only for a person's outstanding failed notice on a package still awaiting approval, to an active
@@ -210,6 +212,11 @@ function Package({ customerId, invoiceId, item }: { customerId: string; invoiceI
             Approval notice to {notice.email}: {notice.state === "sent" ? "sent" : `failed (${notice.error ?? "no reason"})`}, {formatSavedAt(notice.at)}
           </li>
         ))}
+        {item.unfinishedNotices.map((tried) => (
+          <li key={tried.id}>
+            Approval notice to {tried.email}: {recipientText(tried.status, null)}, {formatSavedAt(tried.at)}
+          </li>
+        ))}
         {item.unnotified.map((person) => (
           <li key={`unnotified-${person.portalUserId}`}>Approval notice to {person.email}: not sent yet</li>
         ))}
@@ -227,7 +234,7 @@ function Package({ customerId, invoiceId, item }: { customerId: string; invoiceI
       </ul>
       {sendable ? <SendForm customerId={customerId} invoiceId={invoiceId} packageId={item.id} recipient={item.recipientEmail} /> : null}
       {uncertain.map((attempt) => (
-        <UncertainPanel key={attempt.id} customerId={customerId} invoiceId={invoiceId} item={item} attempt={attempt} />
+        <UncertainPanel key={attempt.id} customerId={customerId} invoiceId={invoiceId} item={item} attempt={attempt} withdrawn={withdrawn} />
       ))}
       {item.unnotified.map((person) => (
         <ResendNoticeForm
@@ -242,6 +249,11 @@ function Package({ customerId, invoiceId, item }: { customerId: string; invoiceI
       {retry.map((notice) => (
         <ResendNoticeForm key={notice.portalUserId} customerId={customerId} invoiceId={invoiceId} packageId={item.id} portalUserId={notice.portalUserId} />
       ))}
+      {item.unfinishedNotices
+        .filter((tried) => tried.canSend)
+        .map((tried) => (
+          <ResendNoticeForm key={tried.id} customerId={customerId} invoiceId={invoiceId} packageId={item.id} portalUserId={tried.portalUserId} label={`Retry notice to ${tried.email}`} />
+        ))}
       {withdrawable ? <WithdrawalForm customerId={customerId} invoiceId={invoiceId} packageId={item.id} /> : null}
       <PackageCorrespondence customerId={customerId} invoiceId={invoiceId} item={item} />
     </li>
@@ -318,14 +330,19 @@ export function DisputePackagesSection({ preview, current }: { preview: DraftPre
   const sendStarted = packages.packages.some((item) => SEND_STARTED.has(item.state));
   // The billed party matters until the dispute is sent, an open package included: the send gate refuses it. The
   // firm profile matters only for a package not made yet: a prepared one keeps its own signature.
-  const problems = sendStarted || version === null ? [] : [prepareProblems.billedParty, open === undefined ? prepareProblems.sender : null].filter((item) => item !== null);
+  // Withdrawn after a send started: the database refuses any package, even once that send was refused.
+  const withdrawn = packages.packages.some((item) => item.withdrawal?.afterSendStarted === true);
+  // An open package whose address bounced can never be sent as it is, so preparing again replaces it.
+  const replaces = open?.recipientBounced === true ? open : undefined;
+  const preparable = open === undefined || replaces !== undefined;
+  const problems = sendStarted || withdrawn || version === null ? [] : [prepareProblems.billedParty, preparable ? prepareProblems.sender : null].filter((item) => item !== null);
   return (
     <ListPanel title="Customer approval" side={`${packages.packages.length} ${packages.packages.length === 1 ? "package" : "packages"}`} className={styles.below}>
       <p className={`${styles.text} ${styles.mute}`}>
         A package is the exact email, with copies of its attachments, that an approver named in the customer&apos;s authorization approves in the portal. Once approved, staff send it to the carrier from here, once.
       </p>
-      {current && version !== null && !sendStarted ? <BouncedRecipient preview={preview} /> : null}
-      {current && version !== null && !sendStarted && toChoose && options.options.length > 0 ? (
+      {current && version !== null && !sendStarted && !withdrawn ? <BouncedRecipient preview={preview} /> : null}
+      {current && version !== null && !sendStarted && !withdrawn && toChoose && options.options.length > 0 ? (
         <div className={styles.pad}>
           {selection === null ? null : (
             <p className={styles.text}>
@@ -336,7 +353,7 @@ export function DisputePackagesSection({ preview, current }: { preview: DraftPre
           <RecipientForm customerId={customerId} invoiceId={invoiceId} versionId={version.id} choices={recipientChoices(preview)} replaces={packages.selection?.id ?? null} />
         </div>
       ) : null}
-      {current && version !== null && !sendStarted && toChoose && options.options.length === 0 && !options.afterBounce ? (
+      {current && version !== null && !sendStarted && !withdrawn && toChoose && options.options.length === 0 && !options.afterBounce ? (
         <p className={styles.text}>No dispute contact on file fits this invoice&apos;s charges. Add and verify one on Dispute contacts, then choose it here.</p>
       ) : null}
       {current && version !== null && recipient?.kind === "missing" ? (
@@ -347,8 +364,13 @@ export function DisputePackagesSection({ preview, current }: { preview: DraftPre
           <Notice tone="warn" title={problem} />
         </div>
       ))}
-      {current && version !== null && open === undefined && !sendStarted && problems.length === 0 && recipientReady ? (
+      {current && version !== null && preparable && !sendStarted && !withdrawn && problems.length === 0 && recipientReady ? (
         <div className={styles.pad}>
+          {replaces === undefined ? null : (
+            <p className={styles.text}>
+              <strong>An email to {replaces.recipientEmail} bounced.</strong> Preparing again ends package {replaces.reference} and asks the customer to approve the email to {toChoose ? selection?.email : version.contact.recipientEmail}.
+            </p>
+          )}
           <PrepareForm customerId={customerId} invoiceId={invoiceId} versionId={version.id} related={related} afterDecline={afterDecline} />
         </div>
       ) : null}
@@ -356,7 +378,7 @@ export function DisputePackagesSection({ preview, current }: { preview: DraftPre
       {packages.packages.length === 0 ? null : <FollowUp customerId={customerId} invoiceId={invoiceId} followUp={packages.followUp} />}
       <ul className={styles.rows}>
         {packages.packages.map((item) => (
-          <Package key={item.id} customerId={customerId} invoiceId={invoiceId} item={item} />
+          <Package key={item.id} customerId={customerId} invoiceId={invoiceId} item={item} withdrawn={withdrawn} />
         ))}
       </ul>
     </ListPanel>

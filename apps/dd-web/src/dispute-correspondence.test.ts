@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { noticesText, parseDisputeLists, correspondenceFieldsProblem, type CorrespondenceFields } from "./dispute-correspondence";
+import { NOTICE_UNCERTAIN, noticesText, oneNoticeText, parseDisputeLists, correspondenceFieldsProblem, type CorrespondenceFields } from "./dispute-correspondence";
 import { looksLikeEmail, representationFileKey, representationFileTypes, fileRejectMessage } from "./dispute-representation";
 import { disputeUpdateNotice } from "portal/dispute-mail";
 
@@ -78,10 +78,19 @@ describe("saved emails as evidence (D3a-4a)", () => {
     expect(lists.notices).toEqual([expect.objectContaining({ noticeId: null, recipientId: "r1", status: "nobody", addable: [{ portalUserId: "u9", email: "new@acme.test" }], correspondenceId: "c1", canSend: false, email: null })]);
     expect(lists.authorizations).toEqual([{ customerId: CUSTOMER, customer: "Acme", state: "current", validUntil: "2027-01-05", openDisputes: 2 }]);
     expect(parseDisputeLists(undefined)).toEqual({ followUps: [], uncertain: [], notices: [], authorizations: [] });
-    expect(noticesText({ sent: 0, failed: 0, skipped: ["nobody"] })).toBe("No active approver to tell. Tell the customer another way, then resolve the notice.");
-    expect(noticesText({ sent: 1, failed: 1, skipped: [] })).toBe("Some approvers could not be told. Retry each one on the update.");
-    expect(noticesText({ sent: 1, failed: 0, skipped: ["inactive"] })).toBe("That person is no longer an active approver, so nothing was sent to them. Tell the customer another way, then resolve the notice.");
-    expect(noticesText({ sent: 0, failed: 0, skipped: ["sending"] })).toBe("That notice is already being sent. Reload in a few minutes.");
-    expect(noticesText({ sent: 0, failed: 0, skipped: [] })).toBe("Nobody is left to tell.");
+    expect(noticesText({ sent: 0, failed: 0, uncertain: 0, skipped: ["nobody"] })).toBe("No active approver to tell. Tell the customer another way, then resolve the notice.");
+    expect(noticesText({ sent: 1, failed: 1, uncertain: 0, skipped: [] })).toBe("Some approvers could not be told. Retry each one on the update.");
+    expect(noticesText({ sent: 1, failed: 0, uncertain: 0, skipped: ["inactive"] })).toBe("That person is no longer an active approver, so nothing was sent to them. Tell the customer another way, then resolve the notice.");
+    expect(noticesText({ sent: 0, failed: 0, uncertain: 0, skipped: ["sending"] })).toBe("That notice is already being sent. Reload in a few minutes.");
+    expect(noticesText({ sent: 0, failed: 0, uncertain: 0, skipped: [] })).toBe("Nobody is left to tell.");
+    expect(noticesText({ sent: 1, failed: 0, uncertain: 1, skipped: [] })).toBe("We don't know whether every notice went out. Check each one on the update; a retry may be a second copy.");
+    // One person's notice: an uncertain one is never called a failure, and a stale tab is told why nothing was sent.
+    const one = (over: Partial<Parameters<typeof oneNoticeText>[0]>) => oneNoticeText({ sent: 0, failed: 0, uncertain: 0, skipped: [], ...over });
+    expect(one({ sent: 1 })).toBe("Sent.");
+    expect(one({ failed: 1 })).toBe("It failed. The failure is recorded.");
+    expect(one({ uncertain: 1 })).toBe(NOTICE_UNCERTAIN);
+    expect(one({ skipped: ["resolved"] })).toBe("This notice was already resolved by hand, so nothing was sent.");
+    expect(one({ skipped: ["sent"] })).toBe("That person was already told, so nothing was sent.");
+    expect(one({ skipped: ["closed"] })).toBe("Nothing was sent. The package is no longer waiting for approval.");
   });
 });
