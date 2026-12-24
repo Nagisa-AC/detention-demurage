@@ -75,9 +75,9 @@ describe("the staff Disputes page", () => {
     expect(html).toContain(">Done<");
     expect(plain).toContain("We don't know whether TM-ABC reached disputes@sample-line.test.");
     expect(plain).toContain("Deadline passed");
-    expect(plain).toContain("Carrier answered to dana@acme.test: not sent yet.");
-    expect(plain).toContain("Carrier answered to lee@acme.test: being sent now.");
-    expect(plain).toContain("Approval request to dana@acme.test: failed (SES refused: Throttling).");
+    expect(plain).toContain("Carrier answered, to dana@acme.test: not sent yet.");
+    expect(plain).toContain("Carrier answered, to lee@acme.test: being sent now.");
+    expect(plain).toContain("Approval request, to dana@acme.test: failed (SES refused: Throttling).");
     expect(plain).toContain("Something needed from the customer: not sent. The customer had no active approver.");
     expect(plain).toContain("Send this update to new@acme.test");
     expect(html.match(/>Send notice</g)?.length).toBe(1);
