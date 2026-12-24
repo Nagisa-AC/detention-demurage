@@ -43,6 +43,9 @@
 .cameRow + .cameRow { border-top: 1px solid var(--tm-line-2); }
 .more { margin-top: 4px; }
 .more > summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; color: var(--tm-ink); font-size: 13.5px; font-weight: 600; }
+.more > summary::-webkit-details-marker { display: none; }
+.more > summary::before { content: ""; flex: none; width: 7px; height: 7px; margin: 0 11px 0 4px; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(-45deg); }
+.more[open] > summary::before { transform: rotate(45deg); }
 .more > summary:focus-visible { outline: 2px solid var(--tm-focus); outline-offset: 2px; }
 .more[open] { padding-bottom: 12px; }
 .follow { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 8px 0; font-size: 13.5px; line-height: 1.55; }

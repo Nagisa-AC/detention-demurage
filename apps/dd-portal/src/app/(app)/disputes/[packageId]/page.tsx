@@ -1,4 +1,5 @@
 import { withPortalDisputes } from "portal";
+import { disputeAddress } from "portal/dispute-mail";
 import { requireAccount } from "../../../../auth/session";
 import { DisputeDetailView, MissingDispute } from "../../../../dispute-view";
 import { PageError } from "../../../../views";
@@ -11,7 +12,7 @@ export default async function DisputePage({ params }: { params: Promise<{ packag
   const { packageId } = await params;
   try {
     const detail = await withPortalDisputes(account, (disputes) => disputes.get(packageId));
-    return detail === null ? <MissingDispute /> : <DisputeDetailView detail={detail} />;
+    return detail === null ? <MissingDispute /> : <DisputeDetailView detail={detail} replyTo={disputeAddress(process.env)} />;
   } catch {
     return <PageError />;
   }

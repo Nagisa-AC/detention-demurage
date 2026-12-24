@@ -9,10 +9,10 @@ import { resolvePortalCustomer, withPortalDisputes, type PortalAccount, type Por
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { recipientState } from "../contact-routing";
+import { recipientOptions, recipientState } from "../contact-routing";
 import { addDisputeContact, readDisputeContacts, retireDisputeContact, type ContactChargeType } from "../dispute-contacts";
 import { readDraftPreview } from "../dispute-draft-preview";
-import { draftStates } from "../dispute-drafts";
+import { DRAFT_WRITER, draftStates } from "../dispute-drafts";
 import {
   NOTICES_NOT_SET_UP,
   prepareDisputePackage,
@@ -25,6 +25,7 @@ import {
   type PackageObjects,
   type PackageResult,
   type StaffPackage,
+  type UpdateRecipient,
 } from "../dispute-packages";
 import {
   addApprover,
@@ -47,6 +48,9 @@ import {
   sendUpdateNotices,
   setFollowUp,
   type CorrespondenceFields,
+  addNoticeRecipient,
+  readUpdateRecipients,
+  type CorrespondenceResult,
 } from "../dispute-correspondence";
 import type { StoredFile } from "../dispute-representation";
 import { linkFinding, recordLedgerEntry, recordedReplyRef, transitionFinding } from "../finding-status";
@@ -86,6 +90,7 @@ vi.mock("../app/(signed-in)/customers/dispute-package-actions", () => ({
   finishFollowUpAction: async () => ({ message: "" }),
   resolveNoticeAction: async () => ({ message: "" }),
   sendUpdateNoticeAction: async () => ({ message: "" }),
+  addNoticeRecipientAction: async () => ({ message: "" }),
 }));
 const { DisputePackagesSection } = await import("../app/(signed-in)/customers/dispute-packages-view");
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./test-role";
@@ -3093,6 +3098,38 @@ describe("dispute drafts (D1a)", () => {
         const kind = recipientState(shape).kind;
         expect(row.rows[0]?.s, JSON.stringify(shape)).toBe(kind);
       }
+
+      // What may be chosen (D3a-4a): the same shapes and the ones a bounce changes, under each set of blocked addresses.
+      const candidates = [
+        { id: randomUUID(), channel: "email", email: "Desk@x.test", scope: "all_invoices" },
+        { id: randomUUID(), channel: "email", email: "a@x.test", scope: "all_invoices" },
+        { id: randomUUID(), channel: "email", email: "dem@x.test", scope: "limited", charge_type: "demurrage", office: "Rail" },
+        { id: randomUUID(), channel: "email", email: "det@x.test", scope: "all_invoices", charge_type: "detention", office: null },
+        { id: randomUUID(), channel: "carrier_portal", email: null, portal_url: "https://x.test", scope: "all_invoices" },
+      ];
+      const demurrage = { reason: "invoice_contact", charge_types: ["demurrage"], charge_types_known: true };
+      shapes.push(
+        { channel: "email", source: "invoice", recipient_email: "a@x.test", invoice_emails: ["a@x.test"], candidates, routing: demurrage },
+        { channel: "email", source: "invoice", recipient_email: "A@x.test", invoice_emails: ["A@x.test"], candidates },
+        { channel: "email", source: "invoice", recipient_email: "a@x.test", invoice_emails: ["a@x.test"], candidates: [] },
+        { channel: "email", source: "directory", recipient_email: "a@x.test", invoice_emails: [], candidates, routing: demurrage },
+        { channel: "unknown", notes: ["invoice_contact_ambiguous"], needs_confirmation: true, invoice_emails: ["b@x.test", "a@x.test"], candidates, routing: demurrage },
+        { channel: "unknown", notes: ["invoice_contact_instructions"], needs_confirmation: true, invoice_emails: [], candidates, routing: { ...demurrage, charge_types_known: false } },
+        { channel: "unknown", notes: ["conflicting"], invoice_emails: [], candidates, routing: { reason: "tie", charge_types: ["detention"], charge_types_known: true } },
+      );
+      for (const shape of shapes) {
+        for (const blocked of [[], ["a@x.test"], ["a@x.test", "b@x.test"], ["a@x.test", "desk@x.test"], ["desk@x.test", "det@x.test"]]) {
+          const row = await owner.query<{ o: { blocked_recipient: string | null; mode: string; after_bounce: boolean; options: { kind: string; contact_id: string | null; email: string }[] } }>(
+            `SELECT dispute_recipient_options($1::jsonb, $2::text[]) AS o`,
+            [JSON.stringify(shape), blocked],
+          );
+          const sql = required(row.rows[0]).o;
+          expect(
+            { blockedRecipient: sql.blocked_recipient, mode: sql.mode, afterBounce: sql.after_bounce, options: sql.options.map((o) => ({ kind: o.kind, contactId: o.contact_id, email: o.email })) },
+            `${JSON.stringify(shape)} blocked ${blocked.join(" ")}`,
+          ).toEqual(recipientOptions(shape, blocked));
+        }
+      }
     });
 
     it("lets only an active approver of the customer act, on the material they saw; change and decline are final", async () => {
@@ -3933,7 +3970,7 @@ describe("dispute drafts (D1a)", () => {
       async function staffPanel(r: SendReady, packageId: string): Promise<{ html: string; text: string; item: StaffPackage }> {
         const read = await readStaffPackages(sqlOf(app), r.w.customerId, inv(r.w, 0));
         const item = required(read.packages.find((p) => p.id === packageId));
-        const preview = { customerId: r.w.customerId, invoiceId: inv(r.w, 0), invoiceNumber: "", state: null, version: null, history: [], events: [], excluded: [], packages: { selection: null, followUp: read.followUp, packages: [item] }, prepareProblems: { billedParty: null, sender: null } };
+        const preview = { customerId: r.w.customerId, invoiceId: inv(r.w, 0), invoiceNumber: "", state: null, version: null, history: [], events: [], excluded: [], packages: { selection: null, followUp: read.followUp, packages: [item], blockedAddresses: [] }, recipientOptions: null, prepareProblems: { billedParty: null, sender: null } };
         const html = renderToStaticMarkup(createElement(DisputePackagesSection, { preview, current: false }));
         return { html, text: html.replace(/<[^>]+>/g, " ").replace(/&quot;/g, '"').replace(/&#x27;/g, "'").replace(/\s+/g, " "), item };
       }
@@ -4152,7 +4189,7 @@ describe("dispute drafts (D1a)", () => {
 
       // ---------------------------------------------------------------------
       describe("what comes back: correspondence, bounces, follow-ups, notices and the Disputes page (D3a-4a)", () => {
-        const NEW_TABLES = ["DisputeCorrespondence", "DisputeBounceResolution", "DisputeNextAction", "DisputeNextActionDone", "DisputeNoticeResolution"];
+        const NEW_TABLES = ["DisputeCorrespondence", "DisputeBounceResolution", "DisputeNextAction", "DisputeNextActionDone", "DisputeNoticeRecipient", "DisputeNoticeClaim", "DisputeNoticeResolution"];
         const today = () => new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
 
         function emailFile(): StoredFile {
@@ -4177,11 +4214,12 @@ describe("dispute drafts (D1a)", () => {
         }
 
         /** Records one email about the package. The key is the one the server builds for the customer. */
-        async function record(r: SendReady, over: Partial<CorrespondenceFields> = {}, file = emailFile(), customerId = r.w.customerId): Promise<PackageResult> {
-          return recordCorrespondence(sqlOf(app), {
+        async function record(r: SendReady, over: Partial<CorrespondenceFields> = {}, file = emailFile(), customerId = r.w.customerId, second = false, sql: ReviewSql = sqlOf(app)): Promise<CorrespondenceResult> {
+          return recordCorrespondence(sql, {
             customerId,
             file: { ...file, key: `disputes/correspondence/${customerId}/${file.sha256}.eml` },
             fields: fields(r, over),
+            second,
             staff: ADA,
           });
         }
@@ -4199,8 +4237,48 @@ describe("dispute drafts (D1a)", () => {
           };
         }
 
-        async function tell(r: SendReady, correspondenceId: string, box = notices()) {
-          return sendUpdateNotices(sqlOf(app), { customerId: r.w.customerId, correspondenceId, actor: "Ada", mailer: box.mailer, origin: "https://portal.tidemark.test" });
+        async function tell(r: SendReady, correspondenceId: string, box: { mailer: (notice: DisputeNotice) => Promise<string> } = notices(), over: { only?: string; sql?: ReviewSql } = {}) {
+          return sendUpdateNotices(over.sql ?? sqlOf(app), {
+            customerId: r.w.customerId,
+            correspondenceId,
+            ...(over.only === undefined ? {} : { only: over.only }),
+            actor: "Ada",
+            mailer: box.mailer,
+            origin: "https://portal.tidemark.test",
+          });
+        }
+
+        async function recipients(r: SendReady, correspondenceId: string): Promise<UpdateRecipient[]> {
+          return readUpdateRecipients(sqlOf(app), r.w.customerId, correspondenceId);
+        }
+
+        /** Another approver of the customer, active at once. */
+        async function anotherApprover(r: SendReady, sub: string): Promise<{ userId: string; approverId: string; email: string }> {
+          const userId = await portalUser(r.w, sub);
+          const added = await addApprover(sqlOf(app), { customerId: r.w.customerId, portalUserId: userId, authorizationId: r.authorizationId, staff: ADA });
+          if (!added.ok) throw new Error(added.message);
+          return { userId, approverId: added.id, email: `${sub}@example.com` };
+        }
+
+        /** The customer's rows on the Disputes page's notice list. */
+        async function listed(r: SendReady) {
+          return (await lists()).notices.filter((n) => n.customerId === r.w.customerId);
+        }
+
+        /** The same connection, failing on every query that names one function: the process died there. */
+        function dyingAt(name: string, after = 0): ReviewSql {
+          const sql = sqlOf(app);
+          let seen = 0;
+          return {
+            ...sql,
+            query: ((text: string, values?: unknown[]) => {
+              if (text.includes(name)) {
+                seen += 1;
+                if (seen > after) return Promise.reject(new Error("Connection terminated unexpectedly"));
+              }
+              return sql.query(text, values);
+            }) as ReviewSql["query"],
+          };
         }
 
         /** A dispute sent and accepted by SES: its attempt is submitted and the finding history is written. */
@@ -4236,13 +4314,15 @@ describe("dispute drafts (D1a)", () => {
             "finish_dispute_next_action",
             "staff_dispute_update_recipients",
             "record_dispute_update_notice",
+            "claim_dispute_notice",
+            "add_dispute_notice_recipient",
             "resolve_dispute_notice",
             "dispute_reply_reference",
             "staff_finding_replies",
             "staff_dispute_correspondence_file",
             "staff_dispute_lists",
           ];
-          const closed = ["dispute_address_bounced", "dispute_notice_outstanding", "dispute_staff_correspondence", "dispute_deadline_state", "dispute_correspondence_guard", "dispute_package_bounced_guard"];
+          const closed = ["dispute_address_bounced", "dispute_notice_outstanding", "dispute_staff_correspondence", "dispute_deadline_state", "dispute_correspondence_guard", "dispute_package_bounced_guard", "dispute_bounced_message", "dispute_recipient_options", "dispute_blocked_addresses", "dispute_selection_fits", "dispute_correspondence_summary", "dispute_latest_bounce", "dispute_recipient_status", "dispute_update_recipients", "dispute_update_addable"];
           const fns = await owner.query<{ name: string; app: boolean; portal: boolean; public: boolean }>(
             `SELECT p.proname AS name, has_function_privilege('dd_app', p.oid, 'EXECUTE') AS app,
                     has_function_privilege('dd_portal', p.oid, 'EXECUTE') AS portal,
@@ -4280,7 +4360,7 @@ describe("dispute drafts (D1a)", () => {
 
           // The notice: active approver, portal link, due date, nothing about the dispute.
           const box = notices();
-          expect(await tell(r, saved.id, box)).toEqual({ sent: 1, failed: 0, noApprover: false });
+          expect(await tell(r, saved.id, box)).toEqual({ sent: 1, failed: 0, skipped: [] });
           expect(box.sent).toHaveLength(1);
           const notice = required(box.sent[0]);
           expect(notice.to).toBe(`${r.sub}@example.com`);
@@ -4289,7 +4369,7 @@ describe("dispute drafts (D1a)", () => {
           expect(notice.text).toContain("by Mar 1, 2027");
           for (const secret of ["SL-1", "gate receipt", "example-line", "100", "review the charges"]) expect(notice.text).not.toContain(secret);
           // Everyone told: nothing more goes out, and nothing more is recorded.
-          expect(await tell(r, saved.id, box)).toEqual({ sent: 0, failed: 0, noApprover: false });
+          expect(await tell(r, saved.id, box)).toEqual({ sent: 0, failed: 0, skipped: [] });
           expect(box.sent).toHaveLength(1);
           expect((await owner.query(`SELECT * FROM "DisputeCustomerNotice" WHERE correspondence_id = $1`, [saved.id])).rows).toHaveLength(1);
 
@@ -4377,7 +4457,7 @@ describe("dispute drafts (D1a)", () => {
                FROM "DisputePackage" p WHERE p.id = $1`,
               [r.packageId, newComm, inv(r.w, 1)],
             );
-          const BOUNCED = "An email to that address bounced. Correct the carrier's dispute contact, or verify the address on the bounce, first.";
+          const BOUNCED = "An email to that address bounced. Verify the address on its latest bounce, or correct it on Dispute contacts and wait for the draft to be written again.";
           await expect(copyPackage()).rejects.toThrow(BOUNCED);
 
           // The Disputes page: the bounce, with the dispute's deadline, and the address blocked.
@@ -4428,26 +4508,39 @@ describe("dispute drafts (D1a)", () => {
           expect(after.text).toContain("Dispute handled by Ada");
         }, 120_000);
 
-        /** A second dispute of the customer, to the same address: the other invoice, drafted, packaged and approved. */
-        async function secondDispute(r: SendReady): Promise<string> {
+        /** Writes the second invoice's draft from what its basis says now, contacts included. */
+        async function writeSecond(r: SendReady): Promise<string> {
+          const current = await basis(r.w, inv(r.w, 1));
+          const payload = await payloadFor(r.w, inv(r.w, 1), current, { original: "100.00", requested: "100.00" });
+          payload.facts = { invoice_number: "SL-2", legal_name: r.legal };
+          return required((await store(r.w, inv(r.w, 1), required(current.sha256), payload)).version_id);
+        }
+
+        async function prepareSecond(r: SendReady, versionId: string): Promise<PackageResult> {
+          return prepareDisputePackage(
+            sqlOf(app),
+            { customerId: r.w.customerId, invoiceId: inv(r.w, 1), versionId, templateVersion: TEMPLATE, relatedDocumentIds: [], deadline: NO_DEADLINE, note: "", from: FROM, staff: ADA },
+            objects,
+          );
+        }
+
+        /** The customer's second invoice, approved for a dispute and drafted. element: the dispute contact it prints. */
+        async function secondDraft(r: SendReady, element = "Call 555-0100"): Promise<string> {
           const w = r.w;
           await asReplica(async () => {
             await owner.query(`UPDATE "Invoice" SET billed_party = $2 WHERE id = $1`, [inv(w, 1), r.legal.name.toUpperCase()]);
           });
-          await setElement(inv(w, 1), "dispute_contact", "Call 555-0100");
+          await setElement(inv(w, 1), "dispute_contact", element);
           const statusId = await status(w, inv(w, 1), "ln_1");
           await validate(w, statusId);
           const runId = await run(w, [{ invoiceId: inv(w, 0), statusId: r.statusId, amount: "100.00" }, { invoiceId: inv(w, 1), statusId, amount: "100.00" }]);
           await approve(w, statusId, runId);
-          const current = await basis(w, inv(w, 1));
-          const payload = await payloadFor(w, inv(w, 1), current, { original: "100.00", requested: "100.00" });
-          payload.facts = { invoice_number: "SL-2", legal_name: r.legal };
-          const written = await store(w, inv(w, 1), required(current.sha256), payload);
-          const prepared2 = await prepareDisputePackage(
-            sqlOf(app),
-            { customerId: w.customerId, invoiceId: inv(w, 1), versionId: required(written.version_id), templateVersion: TEMPLATE, relatedDocumentIds: [], deadline: NO_DEADLINE, note: "", from: FROM, staff: ADA },
-            objects,
-          );
+          return writeSecond(r);
+        }
+
+        /** A second dispute of the customer, to the same address: the other invoice, drafted, packaged and approved. */
+        async function secondDispute(r: SendReady): Promise<string> {
+          const prepared2 = await prepareSecond(r, await secondDraft(r));
           if (!prepared2.ok) throw new Error(prepared2.message);
           await approveInPortal(r, prepared2.id);
           return prepared2.id;
@@ -4461,21 +4554,349 @@ describe("dispute drafts (D1a)", () => {
           const s = ses();
           expect(await send(r, s, { packageId: other })).toEqual({
             ok: false,
-            message: "An email to that address bounced. Correct the carrier's dispute contact, or verify the address on the bounce, first.",
+            message: "An email to that address bounced. Verify the address on its latest bounce, or correct it on Dispute contacts and prepare the email again.",
           });
           expect(s.calls).toHaveLength(0);
           expect(await attempts(other)).toEqual([]);
           const read = await readStaffPackages(sqlOf(app), r.w.customerId, inv(r.w, 1));
           const item = required(read.packages.find((p) => p.id === other));
           expect(item.recipientBounced).toBe(true);
-          const preview = { customerId: r.w.customerId, invoiceId: inv(r.w, 1), invoiceNumber: "", state: null, version: null, history: [], events: [], excluded: [], packages: { selection: null, followUp: null, packages: [item] }, prepareProblems: { billedParty: null, sender: null } };
+          const preview = { customerId: r.w.customerId, invoiceId: inv(r.w, 1), invoiceNumber: "", state: null, version: null, history: [], events: [], excluded: [], packages: { selection: null, followUp: null, packages: [item], blockedAddresses: [] }, recipientOptions: null, prepareProblems: { billedParty: null, sender: null } };
           const html = renderToStaticMarkup(createElement(DisputePackagesSection, { preview, current: false }));
           expect(html).not.toContain("Send to carrier");
-          expect(html).toContain(`An email to ${LINE_EMAIL} bounced, so nothing can be sent there.`);
+          expect(html).toContain(`An email to ${LINE_EMAIL} bounced, so this email can&#x27;t be sent. Verify the address on its latest bounce, or correct it on Dispute contacts and prepare the email again.`);
           // Verified: the gate lets it through again.
           expect((await resolveBounce(sqlOf(app), { customerId: r.w.customerId, correspondenceId: bounce.id, kind: "address_verified", note: "The carrier confirmed the mailbox by phone.", staff: ADA })).ok).toBe(true);
           expect(await send(r, s, { packageId: other })).toMatchObject({ ok: true, state: "submitted" });
           expect(s.calls).toHaveLength(1);
+        }, 120_000);
+
+        /** Dispute 1 sent and bounced: LINE_EMAIL is blocked for the customer. */
+        async function bounced(name: string): Promise<{ r: Awaited<ReturnType<typeof submitted>>; bounceId: string }> {
+          const r = await submitted(name);
+          const bounce = await record(r, { kind: "bounce", attemptId: r.attempt.id, from: "mailer-daemon@example-line.test", subject: "Undeliverable", summary: "550 user unknown." });
+          if (!bounce.ok) throw new Error(bounce.message);
+          return { r, bounceId: bounce.id };
+        }
+
+        async function addContact(r: SendReady, email: string, chargeType: ContactChargeType = "both", party = "sample_line", replaces: string | null = null): Promise<string> {
+          const added = await addDisputeContact(sqlOf(app), {
+            customerId: r.w.customerId, billerId: await billerOf(r.w, party), replaces, channel: "email", email, portalUrl: null, scope: "all_invoices", scopeNote: null, chargeType, sourceRef: "Phoned the billing desk", staff: ADA,
+          });
+          if (!added.ok) throw new Error(added.message);
+          return added.id;
+        }
+
+        const pick = (r: SendReady, versionId: string, choice: string, replaces: string | null = null, reason = "The printed address bounced.") =>
+          selectDisputeRecipient(sqlOf(app), { customerId: r.w.customerId, invoiceId: inv(r.w, 1), versionId, choice, reason, replaces, staff: ADA });
+
+        const verify = (r: SendReady, correspondenceId: string) =>
+          resolveBounce(sqlOf(app), { customerId: r.w.customerId, correspondenceId, kind: "address_verified", note: "The carrier confirmed the mailbox by phone.", staff: ADA });
+
+        /** The Dispute email page's approval section for the second invoice, from the page's own reader. */
+        async function secondPage(r: SendReady): Promise<{ html: string; text: string }> {
+          const preview = required(await readDraftPreview(sqlOf(app), r.w.customerId, inv(r.w, 1), { ...DRAFT_WRITER, templateVersion: TEMPLATE }));
+          const html = renderToStaticMarkup(createElement(DisputePackagesSection, { preview: { ...preview, prepareProblems: { billedParty: null, sender: null } }, current: true }));
+          return { html, text: html.replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ") };
+        }
+
+        it("a printed address that bounced: staff choose a contact on file, the customer approves that recipient, and the gate sends to it", async () => {
+          const { r } = await bounced("bounce-choose");
+          let versionId = await secondDraft(r, LINE_EMAIL);
+          expect((await owner.query(`SELECT channel, recipient_email, contact->>'source' AS source FROM "DisputeDraftVersion" WHERE id = $1`, [versionId])).rows[0]).toEqual({ channel: "email", recipient_email: LINE_EMAIL, source: "invoice" });
+
+          // The only contact on file is the blocked address: nothing to choose, and every message says what works.
+          expect(await prepareSecond(r, versionId)).toEqual({ ok: false, message: "Every address the invoice gives bounced, and no dispute contact on file fits this invoice. Add and verify one, then choose it here." });
+          expect(await pick(r, versionId, `contact:${required(r.contactId)}`)).toEqual({ ok: false, message: "An email to that address bounced. Choose another, or verify the address on its latest bounce." });
+          expect(await pick(r, versionId, `invoice:${LINE_EMAIL}`)).toEqual({ ok: false, message: "An email to that address bounced. Choose another, or verify the address on its latest bounce." });
+          let page = await secondPage(r);
+          expect(page.text).toContain(`The address printed on the invoice bounced: ${LINE_EMAIL}.`);
+          expect(page.text).toContain("No dispute contact on file fits this invoice. Add and verify one on Dispute contacts");
+          expect(page.html).not.toContain("Save recipient");
+          expect(page.html).not.toContain("Prepare for customer approval");
+
+          // A contact is added; until the draft is written again it cannot be chosen, then it can.
+          const contact = await addContact(r, "claims@example-line.test");
+          expect(await pick(r, versionId, `contact:${contact}`)).toEqual({ ok: false, message: "That contact is newer than this draft. Wait for the draft to be written again." });
+          const wrongCharge = await addContact(r, "detention@example-line.test", "detention");
+          const retired = await addContact(r, "old@example-line.test");
+          versionId = await writeSecond(r);
+          expect((await retireDisputeContact(sqlOf(app), { customerId: r.w.customerId, contactId: retired, reason: "Desk closed", staff: ADA })).ok).toBe(true);
+          expect(await prepareSecond(r, versionId)).toMatchObject({ ok: false });
+          expect(await pick(r, versionId, `contact:${wrongCharge}`)).toEqual({ ok: false, message: "That contact is not for this invoice's charges." });
+          expect(await pick(r, versionId, `contact:${retired}`)).toEqual({ ok: false, message: "That contact is not current. Reload." });
+          expect(await pick(r, versionId, `contact:${contact}`, null, "")).toEqual({ ok: false, message: "Say why this recipient, 3 to 500 characters." });
+
+          versionId = await writeSecond(r);
+          expect(await prepareSecond(r, versionId)).toEqual({ ok: false, message: "Every address the invoice gives bounced. Choose a dispute contact on file first." });
+          page = await secondPage(r);
+          expect(page.text).toContain("Choose a dispute contact on file for this carrier below.");
+          expect(page.html).toContain(`value="contact:${contact}"`);
+          for (const hidden of [wrongCharge, retired, required(r.contactId)]) expect(page.html).not.toContain(`value="contact:${hidden}"`);
+          expect(page.html).not.toContain("Prepare for customer approval");
+          const chosen = await pick(r, versionId, `contact:${contact}`);
+          if (!chosen.ok) throw new Error(chosen.message);
+          expect((await secondPage(r)).html).toContain("Prepare for customer approval");
+
+          const made = await prepareSecond(r, versionId);
+          if (!made.ok) throw new Error(made.message);
+          const row = await pkgRow(made.id);
+          expect(row).toMatchObject({ recipient_source: "selection", recipient_email: "claims@example-line.test", recipient_selection_id: chosen.id });
+          expect(row.choices).toMatchObject({ recipient: { source: "selection", kind: "directory", contact_id: contact, email: "claims@example-line.test", bounced: [LINE_EMAIL] } });
+          // The recipient is in what the customer approves, and the portal shows it.
+          expect(row.material).toMatchObject({ channel: "email", recipient_email: "claims@example-line.test" });
+          expect(required(await asPortal(r.account, (d) => d.get(made.id))).recipientEmail).toBe("claims@example-line.test");
+          await approveInPortal(r, made.id);
+
+          // The dispute that bounced still cannot be prepared or sent again.
+          expect((await send(r, ses())).ok).toBe(false);
+          // The printed address is verified later: the approved package keeps its recipient, and the gate sends to it.
+          const bounceRow = required((await correspondenceRows(r.packageId))[0]);
+          expect((await verify(r, String(bounceRow.id))).ok).toBe(true);
+          expect((await pkgState(made.id)).state).toBe("approved");
+          const s = ses();
+          expect(await send(r, s, { packageId: made.id })).toMatchObject({ ok: true, state: "submitted" });
+          expect(required(s.calls[0])).toMatchObject({ to: "claims@example-line.test" });
+        }, 180_000);
+
+        it("another carrier's contact is refused after a bounce", async () => {
+          const { r } = await bounced("bounce-other-carrier");
+          await owner.query(`INSERT INTO "Biller" (customer_id, party_id, kind) VALUES ($1, 'other_line', 'ocean_carrier')`, [r.w.customerId]);
+          const other = await addContact(r, "claims@other-line.test", "both", "other_line");
+          const versionId = await secondDraft(r, LINE_EMAIL);
+          expect(await pick(r, versionId, `contact:${other}`)).toEqual({ ok: false, message: "That contact is for another carrier." });
+        }, 120_000);
+
+        it("before any bounce, or with another printed address that works, the directory is never offered", async () => {
+          // One printed address, no bounce: the normal rule, and no choice.
+          const plain = await submitted("bounce-none");
+          const spare = await addContact(plain, "claims@example-line.test");
+          let versionId = await secondDraft(plain, "printed@example-line.test");
+          expect(await pick(plain, versionId, `contact:${spare}`)).toEqual({ ok: false, message: "This draft's recipient does not need a person to choose." });
+
+          // Two printed addresses, one bounced: only the other one.
+          const { r, bounceId } = await bounced("bounce-second-address");
+          const contact = await addContact(r, "claims@example-line.test");
+          versionId = await secondDraft(r, `Email ${LINE_EMAIL} or ar@example-line.test`);
+          expect(await pick(r, versionId, `contact:${contact}`)).toEqual({ ok: false, message: "The invoice gives its own address. Choose one of the invoice's addresses." });
+          expect(await pick(r, versionId, `invoice:${LINE_EMAIL}`)).toEqual({ ok: false, message: "An email to that address bounced. Choose another, or verify the address on its latest bounce." });
+          const page = await secondPage(r);
+          expect(page.text).toContain(`An email to ${LINE_EMAIL} bounced. Choose one of the invoice's other addresses.`);
+          expect(page.html).toContain('value="invoice:ar@example-line.test"');
+          expect(page.html).not.toContain(`value="invoice:${LINE_EMAIL}"`);
+          expect(page.html).not.toContain('value="contact:');
+          expect((await pick(r, versionId, "invoice:ar@example-line.test")).ok).toBe(true);
+          const made = await prepareSecond(r, versionId);
+          if (!made.ok) throw new Error(made.message);
+          const row = await pkgRow(made.id);
+          expect(row).toMatchObject({ recipient_source: "selection", recipient_email: "ar@example-line.test" });
+          expect((row.choices as { recipient: object }).recipient).not.toHaveProperty("bounced");
+          expect((await verify(r, bounceId)).ok).toBe(true);
+          expect((await pkgState(made.id)).state).toBe("awaiting_approval");
+        }, 180_000);
+
+        it("the printed address verified before preparing: the normal rule applies again and the choice is not used", async () => {
+          const { r, bounceId } = await bounced("bounce-verified-first");
+          const contact = await addContact(r, "claims@example-line.test");
+          const versionId = await secondDraft(r, LINE_EMAIL);
+          expect((await pick(r, versionId, `contact:${contact}`)).ok).toBe(true);
+          expect((await verify(r, bounceId)).ok).toBe(true);
+          const made = await prepareSecond(r, versionId);
+          if (!made.ok) throw new Error(made.message);
+          expect(await pkgRow(made.id)).toMatchObject({ recipient_source: "invoice", recipient_email: LINE_EMAIL, recipient_selection_id: null });
+        }, 120_000);
+
+        it("the choice changed after preparing ends that package, and an open package whose address bounced ends when staff choose another", async () => {
+          const { r } = await bounced("bounce-choice-changed");
+          const first = await addContact(r, "claims@example-line.test");
+          const second = await addContact(r, "desk@example-line.test");
+          const versionId = await secondDraft(r, LINE_EMAIL);
+          const chosen = await pick(r, versionId, `contact:${first}`);
+          if (!chosen.ok) throw new Error(chosen.message);
+          const made = await prepareSecond(r, versionId);
+          if (!made.ok) throw new Error(made.message);
+          await approveInPortal(r, made.id);
+          expect((await pick(r, versionId, `contact:${second}`, chosen.id)).ok).toBe(true);
+          expect(await pkgState(made.id)).toMatchObject({ state: "lapsed", lapse_reason: "recipient_changed" });
+          const s = ses();
+          expect(await send(r, s, { packageId: made.id })).toEqual({ ok: false, message: "The recipient changed. Prepare the email again." });
+          expect(s.calls).toHaveLength(0);
+
+          // Prepared to the printed address first, which then bounces on the other dispute.
+          const late = await submitted("bounce-after-preparing");
+          const contact = await addContact(late, "claims@example-line.test");
+          const lateVersion = await secondDraft(late, LINE_EMAIL);
+          const open = await prepareSecond(late, lateVersion);
+          if (!open.ok) throw new Error(open.message);
+          expect((await record(late, { kind: "bounce", attemptId: late.attempt.id, summary: "550 user unknown." })).ok).toBe(true);
+          expect((await pkgState(open.id)).state).toBe("awaiting_approval");
+          expect((await secondPage(late)).text).toContain("Verify the address on its latest bounce, or choose another recipient above and prepare the email again.");
+          expect((await pick(late, lateVersion, `contact:${contact}`)).ok).toBe(true);
+          expect(await pkgState(open.id)).toMatchObject({ state: "lapsed", lapse_reason: "recipient_changed" });
+          const again = await prepareSecond(late, lateVersion);
+          if (!again.ok) throw new Error(again.message);
+          expect(await pkgRow(again.id)).toMatchObject({ recipient_email: "claims@example-line.test" });
+        }, 180_000);
+
+        it("after preparing, an invoice that gives a new working address ends the package chosen because of the bounce", async () => {
+          const { r } = await bounced("bounce-new-address");
+          const contact = await addContact(r, "claims@example-line.test");
+          const versionId = await secondDraft(r, LINE_EMAIL);
+          expect((await pick(r, versionId, `contact:${contact}`)).ok).toBe(true);
+          const made = await prepareSecond(r, versionId);
+          if (!made.ok) throw new Error(made.message);
+          await setElement(inv(r.w, 1), "dispute_contact", "new@example-line.test");
+          await writeSecond(r);
+          expect(await pkgState(made.id)).toMatchObject({ state: "lapsed", lapse_reason: "material_changed" });
+        }, 120_000);
+
+        it("an address is verified only on its latest bounce; handling an older one is separate", async () => {
+          const r = await submitted("bounce-stale");
+          const other = await secondDispute(r);
+          expect(await send(r, ses(), { packageId: other })).toMatchObject({ ok: true, state: "submitted" });
+          const otherAttempt = required((await attempts(other))[0]);
+          const bounceOf = async (packageId: string, attemptId: string) => {
+            const saved = await record(r, { packageId, attemptId, kind: "bounce", summary: "550 user unknown." });
+            if (!saved.ok) throw new Error(saved.message);
+            return saved.id;
+          };
+          const older = await bounceOf(r.packageId, r.attempt.id);
+          const newer = await bounceOf(other, otherAttempt.id);
+          const blocked = async () => (await owner.query<{ b: boolean }>(`SELECT dispute_address_bounced($1, $2) AS b`, [r.w.customerId, LINE_EMAIL])).rows[0]?.b;
+          expect(await verify(r, older)).toEqual({ ok: false, message: "A newer bounce of this address was recorded. Reload, and verify the address on the latest one." });
+          expect(await blocked()).toBe(true);
+          const panel = await staffPanel(r, r.packageId);
+          expect(panel.text).toContain("This address bounced again later. To unblock it, verify it on its latest bounce.");
+          expect(panel.html).not.toContain("Mark address verified");
+          // Handling the older dispute works, and says nothing about the address.
+          expect((await resolveBounce(sqlOf(app), { customerId: r.w.customerId, correspondenceId: older, kind: "dispute_handled", note: "Sent through the web form.", staff: ADA })).ok).toBe(true);
+          expect(await blocked()).toBe(true);
+          expect((await verify(r, newer)).ok).toBe(true);
+          expect(await blocked()).toBe(false);
+          // A bounce after the verification blocks it again, and only that one can be verified.
+          const latest = await bounceOf(r.packageId, r.attempt.id);
+          expect(await blocked()).toBe(true);
+          expect(await verify(r, older)).toMatchObject({ ok: false });
+          expect((await verify(r, latest)).ok).toBe(true);
+        }, 180_000);
+
+        // -------------------------------------------------------------------
+        it("the same saved email twice: the same details return the record on file, with a new upload ID too, and nothing is sent again", async () => {
+          const r = await submitted("twice-same");
+          const file = emailFile();
+          const over = { attemptId: r.attempt.id, customerUpdate: "The carrier is reviewing the charges." };
+          const first = await record(r, over, file);
+          if (!first.ok) throw new Error(first.message);
+          expect(first.existing).toBe(false);
+          const box = notices();
+          expect(await tell(r, first.id, box)).toMatchObject({ sent: 1 });
+          const audits = await auditCount(r.w, "dispute_correspondence_recorded");
+          // Again, and as a retry after a lost response: another upload of the same bytes.
+          expect(await record(r, over, file)).toEqual({ ok: true, id: first.id, existing: true });
+          expect(await record(r, over, { ...file, versionId: `eml-${randomUUID()}` })).toEqual({ ok: true, id: first.id, existing: true });
+          expect(await correspondenceRows(r.packageId)).toHaveLength(1);
+          expect(await recipients(r, first.id)).toHaveLength(1);
+          expect(await tell(r, first.id, box)).toEqual({ sent: 0, failed: 0, skipped: [] });
+          expect(box.sent).toHaveLength(1);
+          expect(await auditCount(r.w, "dispute_correspondence_recorded")).toBe(audits);
+          expect(required(await asPortal(r.account, (d) => d.get(r.packageId))).updates).toHaveLength(1);
+        }, 120_000);
+
+        it("the first response was lost before anyone was told: the retry finds the record, and its notice is still outstanding", async () => {
+          const r = await submitted("twice-lost");
+          const file = emailFile();
+          const over = { customerUpdate: "The carrier is reviewing the charges." };
+          const lost = await record(r, over, file);
+          const retry = await record(r, over, { ...file, versionId: `eml-${randomUUID()}` });
+          expect(retry).toEqual({ ok: true, id: lost.ok ? lost.id : "", existing: true });
+          if (!retry.ok) throw new Error(retry.message);
+          expect(await recipients(r, retry.id)).toEqual([expect.objectContaining({ email: `${r.sub}@example.com`, status: "not_sent", outstanding: true, canSend: true })]);
+          expect(await listed(r)).toHaveLength(1);
+        }, 120_000);
+
+        it("two confirmations of the same email at once make one record", async () => {
+          const r = await submitted("twice-race");
+          const second = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
+          await second.connect();
+          try {
+            const file = emailFile();
+            const over = { customerUpdate: "The carrier is reviewing the charges." };
+            const both = await Promise.all([record(r, over, file), record(r, over, file, r.w.customerId, false, sqlOf(second))]);
+            expect(both.map((x) => x.ok && x.existing).sort()).toEqual([false, true]);
+            expect(new Set(both.map((x) => (x.ok ? x.id : ""))).size).toBe(1);
+            // Different details at once: one is recorded, the other is refused with it.
+            const other = emailFile();
+            const mixed = await Promise.all([record(r, { summary: "One reading." }, other), record(r, { summary: "Another reading." }, other, r.w.customerId, false, sqlOf(second))]);
+            expect(mixed.filter((x) => x.ok)).toHaveLength(1);
+            expect(mixed.filter((x) => !x.ok && x.duplicate !== undefined)).toHaveLength(1);
+            expect(await correspondenceRows(r.packageId)).toHaveLength(2);
+          } finally {
+            await second.end();
+          }
+        }, 120_000);
+
+        it("the same email with other details is refused with the record on file, unless staff confirm a second one; both stay", async () => {
+          const r = await submitted("twice-different");
+          const file = emailFile();
+          const first = await record(r, { summary: "The carrier will answer in 30 days." }, file);
+          if (!first.ok) throw new Error(first.message);
+          const other = { summary: "The carrier will answer in 60 days.", customerUpdate: "The carrier needs 60 days." };
+          expect(await record(r, other, file)).toEqual({
+            ok: false,
+            message: "This saved email is already on this dispute with other details. Nothing was recorded.",
+            duplicate: { id: first.id, kind: "carrier_reply", receivedOn: today(), from: "claims@example-line.test", subject: "RE: Invoice SL-1 dispute", summary: "The carrier will answer in 30 days.", customerUpdate: null, by: "Ada", at: expect.any(String) },
+          });
+          expect(await correspondenceRows(r.packageId)).toHaveLength(1);
+          const second = await record(r, other, file, r.w.customerId, true);
+          if (!second.ok) throw new Error(second.message);
+          expect(second.existing).toBe(false);
+          const rows = await correspondenceRows(r.packageId);
+          expect(rows.map((row) => row.duplicate_of)).toEqual([null, first.id]);
+          expect(await recipients(r, second.id)).toHaveLength(1);
+          // Confirming the same second record again returns it.
+          expect(await record(r, other, file, r.w.customerId, true)).toEqual({ ok: true, id: second.id, existing: true });
+          const panel = await staffPanel(r, r.packageId);
+          expect(panel.text).toContain("Second record of the same email");
+          expect(panel.text).toContain("30 days");
+          expect(panel.text).toContain("60 days");
+          // The database holds it without the function: a second first record of the file is refused.
+          await expect(
+            owner.query(`INSERT INTO "DisputeCorrespondence" SELECT (jsonb_populate_record(c, jsonb_build_object('id', gen_random_uuid()))).* FROM "DisputeCorrespondence" c WHERE c.id = $1`, [first.id]),
+          ).rejects.toThrow("DisputeCorrespondence_file_key");
+        }, 120_000);
+
+        it("the same email may be recorded on two disputes", async () => {
+          const r = await submitted("twice-two-disputes");
+          const other = await secondDispute(r);
+          expect(await send(r, ses(), { packageId: other })).toMatchObject({ ok: true, state: "submitted" });
+          const file = emailFile();
+          const a = await record(r, {}, file);
+          const b = await record(r, { packageId: other }, file);
+          expect(a).toMatchObject({ ok: true, existing: false });
+          expect(b).toMatchObject({ ok: true, existing: false });
+          expect((await correspondenceRows(other)).map((row) => row.duplicate_of)).toEqual([null]);
+        }, 120_000);
+
+        it("the portal is told what the send came to: none, sending, uncertain, sent, and none again after a refusal", async () => {
+          const at = async (r: SendReady) => required(await asPortal(r.account, (d) => d.get(r.packageId))).sendState;
+          const r = await sendReady("send-state");
+          expect(await at(r)).toBe("none");
+          const s = ses("rejected");
+          await send(r, s);
+          expect(await at(r)).toBe("none");
+          let finish: () => void = () => undefined;
+          s.outcome = "accepted";
+          s.hold = new Promise<void>((resolve) => (finish = resolve));
+          const started = new Promise<void>((resolve) => (s.started = resolve));
+          const sending = send(r, s);
+          await started;
+          expect(await at(r)).toBe("sending");
+          finish();
+          expect(await sending).toMatchObject({ ok: true, state: "submitted" });
+          expect(await at(r)).toBe("sent");
+          const u = await sendReady("send-state-uncertain");
+          await send(u, ses("unknown"));
+          expect(await at(u)).toBe("uncertain");
         }, 120_000);
 
         it("keeps one follow-up per dispute: due from its day, replaced by the next, closed by Done, and a stale page is refused", async () => {
@@ -4510,63 +4931,203 @@ describe("dispute drafts (D1a)", () => {
           expect((await setFollowUp(sqlOf(app), { customerId: n.w.customerId, invoiceId: inv(n.w, 1), followUpOn: today(), action: "Nothing here.", replaces: "", staff: ADA }))).toEqual({ ok: false, message: "That dispute was not found." });
         }, 120_000);
 
-        it("notices: a failure is listed until a later try succeeds or staff resolve it; with no active approver one failed row is kept and nobody inactive is told", async () => {
+        it("notices: a failure is listed until a later try succeeds or staff resolve it, and a resolved one is never emailed", async () => {
           const r = await submitted("came-back-notices");
+          const mail = `${r.sub}@example.com`;
           const first = await record(r, { attemptId: r.attempt.id, customerUpdate: "The carrier confirmed it received the dispute." });
           if (!first.ok) throw new Error(first.message);
-          // Not told yet: on the Disputes page as an update nobody was told about.
-          let page = await lists();
-          expect(page.notices.filter((n) => n.customerId === r.w.customerId)).toEqual([
-            expect.objectContaining({ noticeId: null, kind: "carrier_response", correspondenceId: first.id, error: "Not sent yet", canSend: true }),
-          ]);
-          // SES refuses: a failed row, listed, with Send notice on the row and on the page.
-          expect(await tell(r, first.id, notices(true))).toEqual({ sent: 0, failed: 1, noApprover: false });
-          page = await lists();
-          const failed = page.notices.filter((n) => n.customerId === r.w.customerId);
-          expect(failed).toHaveLength(1);
-          expect(required(failed[0])).toMatchObject({ kind: "carrier_response", correspondenceId: first.id, email: `${r.sub}@example.com`, error: "SES refused: LimitExceededException", canSend: true });
-          expect((await staffPanel(r, r.packageId)).html).toContain("Send notice");
-          // A later success supersedes it: nothing left to do.
+          // Recorded with the update, before anything is sent: on the Disputes page at once.
+          expect(await listed(r)).toEqual([expect.objectContaining({ noticeId: null, status: "not_sent", kind: "carrier_response", correspondenceId: first.id, email: mail, error: null, canSend: true })]);
+          // SES refuses: listed as failed, with Retry on the row and on the page.
+          expect(await tell(r, first.id, notices(true))).toEqual({ sent: 0, failed: 1, skipped: [] });
+          expect(await listed(r)).toEqual([expect.objectContaining({ status: "failed", correspondenceId: first.id, email: mail, error: "SES refused: LimitExceededException", canSend: true })]);
+          const failedPanel = await staffPanel(r, r.packageId);
+          expect(failedPanel.text).toContain("failed (SES refused: LimitExceededException)");
+          expect(failedPanel.text).toContain(`Retry notice to ${mail}`);
+          // A later success ends it.
           const box = notices();
-          expect(await tell(r, first.id, box)).toEqual({ sent: 1, failed: 0, noApprover: false });
+          expect(await tell(r, first.id, box)).toEqual({ sent: 1, failed: 0, skipped: [] });
           expect(required(box.sent[0]).subject).toBe("An update on your dispute");
-          expect((await lists()).notices.filter((n) => n.customerId === r.w.customerId)).toEqual([]);
+          expect(await listed(r)).toEqual([]);
           const panel = await staffPanel(r, r.packageId);
-          expect(panel.html).not.toContain("Send notice");
-          expect(panel.text).toContain("failed (SES refused: LimitExceededException)");
-          expect(panel.text).toContain("sent");
+          expect(panel.html).not.toContain("Retry notice");
+          expect(panel.text).toContain(`Customer notice to ${mail}: sent`);
 
-          // Resolved by hand: a second failure, then staff say how the customer was told.
+          // Resolved by hand: a second failure, then staff say how the customer was told. A retry emails nobody.
           const second = await record(r, { attemptId: r.attempt.id, customerUpdate: "The carrier asked for 15 more days." });
           if (!second.ok) throw new Error(second.message);
-          expect(await tell(r, second.id, notices(true))).toEqual({ sent: 0, failed: 1, noApprover: false });
-          const noticeId = required((await lists()).notices.find((n) => n.correspondenceId === second.id)?.noticeId);
-          expect(await resolveNotice(sqlOf(app), { customerId: r.w.customerId, noticeId, note: "Told Dana by phone.", staff: ADA })).toMatchObject({ ok: true });
-          expect(await resolveNotice(sqlOf(app), { customerId: r.w.customerId, noticeId, note: "Again.", staff: ADA })).toEqual({ ok: false, message: "That notice no longer needs resolving. Reload." });
-          expect((await lists()).notices.filter((n) => n.customerId === r.w.customerId)).toEqual([]);
+          expect(await tell(r, second.id, notices(true))).toMatchObject({ failed: 1 });
+          const recipientId = required((await listed(r))[0]?.recipientId);
+          const resolve = (note: string) => resolveNotice(sqlOf(app), { customerId: r.w.customerId, recipientId, noticeId: "", note, staff: ADA });
+          expect(await resolve("Told Dana by phone.")).toMatchObject({ ok: true });
+          expect(await resolve("Again.")).toEqual({ ok: false, message: "That notice no longer needs resolving. Reload." });
+          expect(await listed(r)).toEqual([]);
+          expect(await tell(r, second.id, box, { only: recipientId })).toEqual({ sent: 0, failed: 0, skipped: ["resolved"] });
+          expect(box.sent).toHaveLength(1);
           expect((await staffPanel(r, r.packageId)).text).toContain("Resolved by Ada: Told Dana by phone.");
+        }, 120_000);
 
-          // No active approver: the approver is removed. One failed row without a recipient; the mailer is never called.
+        it("with no active approver one row for nobody is kept; an approver added later is told only when staff send it to them", async () => {
+          const r = await submitted("notice-nobody");
           expect((await removeApprover(sqlOf(app), { customerId: r.w.customerId, approverId: r.approverId, reason: "Left the company", staff: ADA })).ok).toBe(true);
-          const third = await record(r, { attemptId: r.attempt.id, customerUpdate: "The carrier accepted the dispute in part." });
-          if (!third.ok) throw new Error(third.message);
-          const quiet = notices();
-          expect(await tell(r, third.id, quiet)).toEqual({ sent: 0, failed: 0, noApprover: true });
-          expect(await tell(r, third.id, quiet)).toEqual({ sent: 0, failed: 0, noApprover: true });
-          expect(quiet.sent).toEqual([]);
-          const rows = await owner.query(`SELECT portal_user_id, email, state, error FROM "DisputeCustomerNotice" WHERE correspondence_id = $1`, [third.id]);
-          expect(rows.rows).toEqual([{ portal_user_id: null, email: null, state: "failed", error: "No active approver" }]);
-          page = await lists();
-          expect(page.notices.filter((n) => n.customerId === r.w.customerId)).toEqual([
-            expect.objectContaining({ kind: "carrier_response", correspondenceId: third.id, email: null, error: "No active approver", canSend: false }),
-          ]);
-          // The database refuses a no-recipient row while someone is active, and a notice to someone not an approver.
-          await expect(app.query(`SELECT record_dispute_update_notice($1, $2, $3, 'sent', 'x', NULL, 'Ada')`, [r.w.customerId, third.id, r.userId])).rejects.toThrow("That person is not an approver.");
-          const resolvedId = required(page.notices.find((n) => n.correspondenceId === third.id)?.noticeId);
-          expect((await resolveNotice(sqlOf(app), { customerId: r.w.customerId, noticeId: resolvedId, note: "Emailed the CFO directly.", staff: ADA })).ok).toBe(true);
-          expect((await lists()).notices.filter((n) => n.customerId === r.w.customerId)).toEqual([]);
+          const saved = await record(r, { attemptId: r.attempt.id, customerUpdate: "The carrier accepted the dispute in part." });
+          if (!saved.ok) throw new Error(saved.message);
+          const box = notices();
+          expect(await tell(r, saved.id, box)).toEqual({ sent: 0, failed: 0, skipped: ["nobody"] });
+          expect(await listed(r)).toEqual([expect.objectContaining({ status: "nobody", email: null, canSend: false, addable: [] })]);
+          expect((await staffPanel(r, r.packageId)).text).toContain("Customer notice: not sent. The customer had no active approver");
+
+          const later = await anotherApprover(r, `later-${r.w.configId}`);
+          // A retry still emails nobody; staff may add the new approver on purpose.
+          expect(await tell(r, saved.id, box)).toEqual({ sent: 0, failed: 0, skipped: ["nobody"] });
+          expect(box.sent).toEqual([]);
+          expect(await listed(r)).toEqual([expect.objectContaining({ status: "nobody", addable: [{ portalUserId: later.userId, email: later.email }] })]);
+          expect((await staffPanel(r, r.packageId)).text).toContain(`Send this update to ${later.email}`);
+          const add = (portalUserId: string) => addNoticeRecipient(sqlOf(app), { customerId: r.w.customerId, correspondenceId: saved.id, portalUserId, staff: ADA });
+          expect(await add(r.userId)).toEqual({ ok: false, message: "That person cannot be added to this update. Reload." });
+          const added = await add(later.userId);
+          if (!added.ok) throw new Error(added.message);
+          expect(await add(later.userId)).toEqual({ ok: false, message: "That person cannot be added to this update. Reload." });
+          expect(await tell(r, saved.id, box, { only: added.id })).toEqual({ sent: 1, failed: 0, skipped: [] });
+          expect(box.sent.map((n) => n.to)).toEqual([later.email]);
+          expect(await listed(r)).toEqual([]);
+
+          // Resolved by hand instead: nobody can be added after that.
+          expect((await removeApprover(sqlOf(app), { customerId: r.w.customerId, approverId: later.approverId, reason: "Left too", staff: ADA })).ok).toBe(true);
+          const quiet = await record(r, { attemptId: r.attempt.id, customerUpdate: "The carrier paid." });
+          if (!quiet.ok) throw new Error(quiet.message);
+          const nobody = required((await recipients(r, quiet.id))[0]);
+          expect((await resolveNotice(sqlOf(app), { customerId: r.w.customerId, recipientId: nobody.id, noticeId: "", note: "Emailed the CFO directly.", staff: ADA })).ok).toBe(true);
+          await anotherApprover(r, `last-${r.w.configId}`);
+          expect(await listed(r)).toEqual([]);
+          expect((await staffPanel(r, r.packageId)).item.correspondence.find((c) => c.id === quiet.id)?.addable).toEqual([]);
           // The approval notice writer and its reader are as before (D3a-2): the package is sent, so nothing is owed.
           expect(await sendApprovalNotices(sqlOf(app), { customerId: r.w.customerId, packageId: r.packageId, actor: "Ada", mailer: null, origin: null })).toEqual({ sent: 0, failed: 0 });
+        }, 120_000);
+
+        it("two approvers, stopped after the first: the second stays listed, and a retry emails only them, not the first and not an approver added later", async () => {
+          const r = await submitted("notice-interrupted");
+          const b = await anotherApprover(r, `b-${r.w.configId}`);
+          const saved = await record(r, { customerUpdate: "The carrier is reviewing the charges." });
+          if (!saved.ok) throw new Error(saved.message);
+          expect(await recipients(r, saved.id)).toHaveLength(2);
+          const box = notices();
+          await expect(tell(r, saved.id, box, { sql: dyingAt("claim_dispute_notice", 1) })).rejects.toThrow("Connection terminated");
+          expect(box.sent).toHaveLength(1);
+          const told = required(box.sent[0]).to;
+          const left = required((await recipients(r, saved.id)).find((x) => x.email !== told));
+          expect(left).toMatchObject({ status: "not_sent", outstanding: true, canSend: true });
+          expect((await listed(r)).map((n) => n.email)).toEqual([left.email]);
+          // Someone is added after the update: not on it, and not offered while it reached someone.
+          const c = await anotherApprover(r, `c-${r.w.configId}`);
+          expect((await listed(r))[0]?.addable).toEqual([]);
+          expect(await tell(r, saved.id, box, { only: left.id })).toEqual({ sent: 1, failed: 0, skipped: [] });
+          expect(box.sent.map((n) => n.to).sort()).toEqual([`${r.sub}@example.com`, b.email].sort());
+          expect(box.sent.map((n) => n.to)).not.toContain(c.email);
+          expect(await listed(r)).toEqual([]);
+          expect(await tell(r, saved.id, box)).toEqual({ sent: 0, failed: 0, skipped: [] });
+          expect(box.sent).toHaveLength(2);
+        }, 120_000);
+
+        it("two retries at once: one claims and sends, the other sends nothing", async () => {
+          const r = await submitted("notice-race");
+          const saved = await record(r, { customerUpdate: "The carrier is reviewing the charges." });
+          if (!saved.ok) throw new Error(saved.message);
+          const only = required((await recipients(r, saved.id))[0]).id;
+          const second = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
+          await second.connect();
+          try {
+            const sent: string[] = [];
+            let open: () => void = () => undefined;
+            const hold = new Promise<void>((resolve) => (open = resolve));
+            const box = {
+              mailer: async (notice: DisputeNotice) => {
+                sent.push(notice.to);
+                await hold;
+                return `ses-${randomUUID()}`;
+              },
+            };
+            const tries = [tell(r, saved.id, box, { only }), tell(r, saved.id, box, { only, sql: sqlOf(second) })];
+            // The loser answers while the winner's email is still on its way.
+            expect(await Promise.race(tries)).toEqual({ sent: 0, failed: 0, skipped: ["sending"] });
+            open();
+            const results = await Promise.all(tries);
+            expect(results.filter((x) => x.sent === 1)).toHaveLength(1);
+            expect(sent).toHaveLength(1);
+          } finally {
+            await second.end();
+          }
+        }, 120_000);
+
+        it("one resolved and one failed: the retry emails only the failed one", async () => {
+          const r = await submitted("notice-mixed");
+          await anotherApprover(r, `b-${r.w.configId}`);
+          const saved = await record(r, { customerUpdate: "The carrier is reviewing the charges." });
+          if (!saved.ok) throw new Error(saved.message);
+          expect(await tell(r, saved.id, notices(true))).toEqual({ sent: 0, failed: 2, skipped: [] });
+          const [one, two] = await recipients(r, saved.id);
+          expect((await resolveNotice(sqlOf(app), { customerId: r.w.customerId, recipientId: required(one).id, noticeId: "", note: "Told them by phone.", staff: ADA })).ok).toBe(true);
+          expect((await listed(r)).map((n) => n.recipientId)).toEqual([required(two).id]);
+          const box = notices();
+          expect(await tell(r, saved.id, box)).toEqual({ sent: 1, failed: 0, skipped: [] });
+          expect(box.sent.map((n) => n.to)).toEqual([required(two).email]);
+          expect((await recipients(r, saved.id)).map((x) => x.status)).toEqual(["resolved", "sent"]);
+        }, 120_000);
+
+        it("an approver removed, or the authorization revoked or expired, between two emails: the next person is not emailed and stays listed until resolved", async () => {
+          const changes: [string, (r: SendReady, second: { approverId: string }) => Promise<void>][] = [
+            ["removed", async (r, second) => expect((await removeApprover(sqlOf(app), { customerId: r.w.customerId, approverId: second.approverId, reason: "Left", staff: ADA })).ok).toBe(true)],
+            ["revoked", async (r) => expect((await revokeAuthorization(sqlOf(app), { customerId: r.w.customerId, authorizationId: r.authorizationId, reason: "Ended", staff: ADA })).ok).toBe(true)],
+            ["expired", async (r) => expire(r)],
+          ];
+          for (const [name, change] of changes) {
+            const r = await submitted(`notice-between-${name}`);
+            // Sorts after the first approver ("sub-…"), so it is the second email.
+            const second = await anotherApprover(r, `zz-${r.w.configId}`);
+            const saved = await record(r, { customerUpdate: "The carrier is reviewing the charges." });
+            if (!saved.ok) throw new Error(saved.message);
+            const sent: string[] = [];
+            const box = {
+              mailer: async (notice: DisputeNotice) => {
+                sent.push(notice.to);
+                await change(r, second);
+                return `ses-${randomUUID()}`;
+              },
+            };
+            expect(await tell(r, saved.id, box), name).toEqual({ sent: 1, failed: 0, skipped: ["inactive"] });
+            expect(sent).toEqual([`${r.sub}@example.com`]);
+            expect(await listed(r)).toEqual([expect.objectContaining({ email: second.email, status: "inactive", canSend: false })]);
+            const recipientId = required((await listed(r))[0]?.recipientId);
+            expect(await tell(r, saved.id, box, { only: recipientId })).toEqual({ sent: 0, failed: 0, skipped: ["inactive"] });
+            expect(sent).toHaveLength(1);
+            expect((await resolveNotice(sqlOf(app), { customerId: r.w.customerId, recipientId, noticeId: "", note: "They left; the CFO knows.", staff: ADA })).ok).toBe(true);
+            expect(await listed(r)).toEqual([]);
+          }
+        }, 180_000);
+
+        it("a claim left with no result blocks a retry for 5 minutes, then staff may retry it", async () => {
+          const r = await submitted("notice-abandoned");
+          const saved = await record(r, { customerUpdate: "The carrier is reviewing the charges." });
+          if (!saved.ok) throw new Error(saved.message);
+          const box = notices();
+          // SES took the email, and the result was never saved.
+          await expect(tell(r, saved.id, box, { sql: dyingAt("record_dispute_update_notice") })).rejects.toThrow("Connection terminated");
+          expect(box.sent).toHaveLength(1);
+          const recipientId = required((await recipients(r, saved.id))[0]).id;
+          expect(await listed(r)).toEqual([expect.objectContaining({ status: "sending", canSend: false })]);
+          expect(await tell(r, saved.id, box, { only: recipientId })).toEqual({ sent: 0, failed: 0, skipped: ["sending"] });
+          expect(await resolveNotice(sqlOf(app), { customerId: r.w.customerId, recipientId, noticeId: "", note: "Told by phone.", staff: ADA })).toEqual({ ok: false, message: "This notice is being sent. Reload in a few minutes." });
+          await asReplica(async () => {
+            await owner.query(`UPDATE "DisputeNoticeClaim" SET at = at - interval '6 minutes' WHERE recipient_id = $1`, [recipientId]);
+          });
+          expect(await listed(r)).toEqual([expect.objectContaining({ status: "interrupted", canSend: true })]);
+          expect((await staffPanel(r, r.packageId)).text).toContain("The email may have gone out, so a retry may be a second copy");
+          expect(await tell(r, saved.id, box, { only: recipientId })).toEqual({ sent: 1, failed: 0, skipped: [] });
+          expect(await listed(r)).toEqual([]);
+          // A claim has one result, whoever writes it; another customer cannot claim it.
+          const claim = required((await owner.query<{ id: string }>(`SELECT id FROM "DisputeNoticeClaim" WHERE recipient_id = $1 ORDER BY at DESC LIMIT 1`, [recipientId])).rows[0]).id;
+          await expect(app.query(`SELECT record_dispute_update_notice($1, $2, 'x@y.test', 'failed', NULL, 'late', 'Ada')`, [r.w.customerId, claim])).rejects.toThrow("That notice already has a result.");
+          await expect(app.query(`SELECT claim_dispute_notice($1, $2, 'Ada')`, [randomUUID(), recipientId])).rejects.toThrow("That notice was not found.");
         }, 120_000);
 
         it("lists every uncertain send, a stale 'sending' included, and marks a dispute whose deadline is close", async () => {
@@ -4634,7 +5195,7 @@ describe("dispute drafts (D1a)", () => {
           const reply = await record(r, { attemptId: r.attempt.id, customerUpdate: `The carrier accepted the dispute (${by}).` });
           if (!reply.ok) throw new Error(reply.message);
           const quiet = notices();
-          expect(await tell(r, reply.id, quiet)).toEqual({ sent: 0, failed: 0, noApprover: true });
+          expect(await tell(r, reply.id, quiet)).toEqual({ sent: 0, failed: 0, skipped: ["nobody"] });
           expect(quiet.sent).toEqual([]);
           // The accepted reply on the finding, naming the recorded email, then the money.
           const fs = await owner.query<{ id: string }>(`SELECT id FROM "FindingSubmission" WHERE finding_status_id = $1 AND submission_id = $2`, [r.statusId, r.attempt.submission_id]);
@@ -4662,7 +5223,7 @@ describe("dispute drafts (D1a)", () => {
           // The Disputes page: the customer is in Authorizations ending soon with the open dispute, and the failed notice is listed.
           const page = await lists();
           expect(page.authorizations.filter((row) => row.customerId === r.w.customerId)).toEqual([expect.objectContaining({ openDisputes: 1 })]);
-          expect(page.notices.filter((row) => row.customerId === r.w.customerId)).toEqual([expect.objectContaining({ correspondenceId: reply.id, error: "No active approver", canSend: false })]);
+          expect(page.notices.filter((row) => row.customerId === r.w.customerId)).toEqual([expect.objectContaining({ correspondenceId: reply.id, status: "nobody", email: null, canSend: false, addable: [] })]);
         }
 
         it("after the authorization expires, a sample-converted customer's replies, money and follow-ups are recorded; a new send is refused", async () => {

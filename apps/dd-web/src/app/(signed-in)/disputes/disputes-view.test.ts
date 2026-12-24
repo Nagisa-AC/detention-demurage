@@ -11,6 +11,7 @@ vi.mock("../customers/dispute-package-actions", () => ({
   finishFollowUpAction: refuse,
   resolveNoticeAction: refuse,
   sendUpdateNoticeAction: refuse,
+  addNoticeRecipientAction: refuse,
   preparePackageAction: refuse,
   selectRecipientAction: refuse,
   recordWithdrawalAction: refuse,
@@ -32,7 +33,7 @@ function text(html: string): string {
 describe("the staff Disputes page", () => {
   it("says when nothing needs anyone", () => {
     const html = text(renderToStaticMarkup(createElement(DisputesView, { lists: empty })));
-    expect(html).toContain("0 items need someone");
+    expect(html).toContain("0 items need someone, plus 0 authorization reminders");
     expect(html).toContain("No follow-up is due and no bounce is waiting.");
     expect(html).toContain("Every send has a known outcome.");
     expect(html).toContain("Every customer notice was sent or resolved.");
@@ -49,9 +50,10 @@ describe("the staff Disputes page", () => {
           ],
           uncertain: [{ ...ref, id: "a1", reference: "TM-ABC", recipientEmail: "disputes@sample-line.test", startedAt: "2026-12-21T15:00:00Z", confirmed: false, cutoffAt: "2026-12-10T05:00:00Z", deadlineState: "passed" }],
           notices: [
-            { ...ref, noticeId: null, kind: "carrier_response", correspondenceId: "c1", packageId: "p1", portalUserId: null, email: null, error: "Not sent yet", at: "2026-12-21T15:00:00Z", canSend: true },
-            { ...ref, noticeId: "x1", kind: "approval_requested", correspondenceId: null, packageId: "p1", portalUserId: "u1", email: "dana@acme.test", error: "SES refused: Throttling", at: "2026-12-21T15:00:00Z", canSend: true },
-            { ...ref, noticeId: "x2", kind: "action_required", correspondenceId: "c2", packageId: "p1", portalUserId: null, email: null, error: "No active approver", at: "2026-12-21T15:00:00Z", canSend: false },
+            { ...ref, noticeId: null, recipientId: "r1", status: "not_sent", addable: [], kind: "carrier_response", correspondenceId: "c1", packageId: "p1", portalUserId: "u1", email: "dana@acme.test", error: null, at: "2026-12-21T15:00:00Z", canSend: true },
+            { ...ref, noticeId: null, recipientId: "r3", status: "sending", addable: [], kind: "carrier_response", correspondenceId: "c1", packageId: "p1", portalUserId: "u2", email: "lee@acme.test", error: null, at: "2026-12-21T15:00:00Z", canSend: false },
+            { ...ref, noticeId: "x1", recipientId: null, status: "failed", addable: [], kind: "approval_requested", correspondenceId: null, packageId: "p1", portalUserId: "u1", email: "dana@acme.test", error: "SES refused: Throttling", at: "2026-12-21T15:00:00Z", canSend: true },
+            { ...ref, noticeId: null, recipientId: "r2", status: "nobody", addable: [{ portalUserId: "u9", email: "new@acme.test" }], kind: "action_required", correspondenceId: "c2", packageId: "p1", portalUserId: null, email: null, error: null, at: "2026-12-21T15:00:00Z", canSend: false },
           ],
           authorizations: [
             { customerId: CUSTOMER, customer: "Acme Imports", state: "current", validUntil: "2027-01-05", openDisputes: 2 },
@@ -61,7 +63,8 @@ describe("the staff Disputes page", () => {
       }),
     );
     const plain = text(html);
-    expect(plain).toContain("6 items need someone");
+    // The two authorization reminders are named, not counted in.
+    expect(plain).toContain("7 items need someone, plus 2 authorization reminders");
     expect(plain).toContain("Bounced");
     expect(plain).toContain("Deadline close");
     expect(plain).toContain("The dispute email to disputes@sample-line.test bounced, Dec 20, 2026.");
@@ -72,12 +75,16 @@ describe("the staff Disputes page", () => {
     expect(html).toContain(">Done<");
     expect(plain).toContain("We don't know whether TM-ABC reached disputes@sample-line.test.");
     expect(plain).toContain("Deadline passed");
-    expect(plain).toContain("Carrier answered: Not sent yet.");
-    expect(plain).toContain("Approval request to dana@acme.test: SES refused: Throttling.");
-    expect(plain).toContain("Something needed from the customer: No active approver.");
+    expect(plain).toContain("Carrier answered to dana@acme.test: not sent yet.");
+    expect(plain).toContain("Carrier answered to lee@acme.test: being sent now.");
+    expect(plain).toContain("Approval request to dana@acme.test: failed (SES refused: Throttling).");
+    expect(plain).toContain("Something needed from the customer: not sent. The customer had no active approver.");
+    expect(plain).toContain("Send this update to new@acme.test");
     expect(html.match(/>Send notice</g)?.length).toBe(1);
     expect(html.match(/>Send again</g)?.length).toBe(1);
-    expect(html.match(/Resolve by hand/g)?.length).toBe(2);
+    // Every notice but the one being sent now. The arrow that shows it opens is drawn by the stylesheet.
+    expect(html.match(/<summary>Resolve by hand/g)?.length).toBe(3);
+    expect(html).toContain('name="recipientId" value="r1"');
     expect(plain).toContain("Ends soon");
     expect(plain).toContain("Last day: Jan 5, 2027. 2 open disputes. Ask for a new one before then.");
     expect(plain).toContain("Revoked");

@@ -1,9 +1,9 @@
 import type { ReactNode } from "react";
 import { formatDeadlineDay, sendByText } from "portal/dispute-deadline";
 import { ListPanel, PageTitle, StatusPill } from "ui";
-import type { AuthorizationRow, DeadlineState, DisputeLists, DisputeRowRef, FollowUpRow, NoticeRow } from "../../../dispute-correspondence";
+import { recipientText, type AuthorizationRow, type DeadlineState, type DisputeLists, type DisputeRowRef, type FollowUpRow, type NoticeRow } from "../../../dispute-correspondence";
 import { formatSavedAt } from "../../../settings";
-import { FollowUpDoneForm, ResolveNoticeForm, UpdateNoticeForm } from "../customers/dispute-correspondence-forms";
+import { AddNoticeRecipientForm, FollowUpDoneForm, ResolveNoticeForm, UpdateNoticeForm } from "../customers/dispute-correspondence-forms";
 import { ResendNoticeForm } from "../customers/dispute-package-forms";
 import styles from "./disputes.module.css";
 
@@ -22,12 +22,17 @@ const AUTHORIZATIONS: Readonly<Record<string, string>> = {
   legal_name_changed: "Legal name changed",
 };
 
-/** Everything about sent disputes that needs a person, over all customers. The lists come from staff_dispute_lists(). */
+/**
+ * Everything about sent disputes that needs a person, over all customers. The lists come from staff_dispute_lists().
+ * The headline counts the first three lists; authorization reminders are named on their own, never added in.
+ */
 export function DisputesView({ lists }: { lists: DisputeLists }) {
   const open = lists.followUps.length + lists.uncertain.length + lists.notices.length;
+  const reminders = lists.authorizations.length;
+  const meta = `${open === 1 ? "1 item needs" : `${open} items need`} someone, plus ${reminders} authorization ${reminders === 1 ? "reminder" : "reminders"}`;
   return (
     <>
-      <PageTitle eyebrow="Disputes" title="Disputes" meta={open === 1 ? "1 item needs someone" : `${open} items need someone`} />
+      <PageTitle eyebrow="Disputes" title="Disputes" meta={meta} />
       <div className={styles.lists}>
         <List title="Follow-ups due" count={lists.followUps.length} empty="No follow-up is due and no bounce is waiting.">
           {lists.followUps.map((row) => (
@@ -48,9 +53,9 @@ export function DisputesView({ lists }: { lists: DisputeLists }) {
             </li>
           ))}
         </List>
-        <List title="Failed notices" count={lists.notices.length} empty="Every customer notice was sent or resolved.">
+        <List title="Notices not sent" count={lists.notices.length} empty="Every customer notice was sent or resolved.">
           {lists.notices.map((row) => (
-            <NoticeItem key={row.noticeId ?? row.correspondenceId} row={row} />
+            <NoticeItem key={row.noticeId ?? row.recipientId} row={row} />
           ))}
         </List>
         <List title="Authorizations ending soon" count={lists.authorizations.length} empty="No authorization ends in the next 30 days, and none has ended with disputes open.">
@@ -132,14 +137,19 @@ function NoticeItem({ row }: { row: NoticeRow }) {
       <DisputeLink row={row} />
       <p>
         {NOTICES[row.kind] ?? row.kind}
-        {row.email === null ? "" : ` to ${row.email}`}: {row.error}. {formatSavedAt(row.at)}
+        {row.email === null ? "" : ` to ${row.email}`}: {recipientText(row.status, row.error)}. {formatSavedAt(row.at)}
       </p>
-      {row.canSend && row.correspondenceId !== null ? <UpdateNoticeForm {...ids} correspondenceId={row.correspondenceId} /> : null}
-      {row.canSend && row.correspondenceId === null && row.portalUserId !== null ? <ResendNoticeForm {...ids} packageId={row.packageId} portalUserId={row.portalUserId} /> : null}
-      {row.noticeId === null ? null : (
+      {row.canSend && row.correspondenceId !== null && row.recipientId !== null ? (
+        <UpdateNoticeForm {...ids} correspondenceId={row.correspondenceId} recipientId={row.recipientId} label={row.status === "not_sent" ? "Send notice" : "Retry notice"} />
+      ) : null}
+      {row.correspondenceId === null
+        ? null
+        : row.addable.map((person) => <AddNoticeRecipientForm key={person.portalUserId} {...ids} correspondenceId={row.correspondenceId ?? ""} {...person} />)}
+      {row.canSend && row.noticeId !== null && row.portalUserId !== null ? <ResendNoticeForm {...ids} packageId={row.packageId} portalUserId={row.portalUserId} /> : null}
+      {row.status === "sending" ? null : (
         <details className={styles.more}>
           <summary>Resolve by hand</summary>
-          <ResolveNoticeForm {...ids} noticeId={row.noticeId} />
+          <ResolveNoticeForm {...ids} recipientId={row.recipientId ?? ""} noticeId={row.noticeId ?? ""} />
         </details>
       )}
     </li>

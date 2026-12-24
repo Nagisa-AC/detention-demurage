@@ -1,4 +1,4 @@
-import type { DisputePackageDetail, DisputePackageList, DisputePackageSummary, DisputeUpdate } from "portal";
+import type { DisputePackageDetail, DisputePackageList, DisputePackageSummary, DisputeSendState, DisputeUpdate } from "portal";
 import { cutoffBasis, formatDeadlineDay, mustBeSentBy } from "portal/dispute-deadline";
 import { PageTitle } from "ui";
 import { DecisionForms, WithdrawForm } from "./dispute-forms";
@@ -66,8 +66,28 @@ export function MissingDispute() {
 
 const NEW_YORK_DAY = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", year: "numeric" });
 
-/** What Tidemark wrote for the customer after the email was sent: the update, what is asked of them, and by when. */
-function Updates({ updates }: { updates: DisputeUpdate[] }) {
+/** What withdrawing does now. It never recalls an email, and an uncertain send is never said to have arrived. */
+const WITHDRAWING: Readonly<Record<DisputeSendState, string>> = {
+  none: "This email has not been sent. Withdrawing stops Tidemark from sending it.",
+  sending: "This email is being sent now. Withdrawing stops any further emails about this dispute. It does not recall this one.",
+  uncertain:
+    "Tidemark tried to send this email and does not know whether the carrier has it. Withdrawing stops any further emails about this dispute. It does not recall the first one if it was sent.",
+  sent: "This email was sent to the carrier. Withdrawing stops any further emails about this dispute. It does not recall the first one.",
+};
+
+/** After a withdrawal that came once sending had begun, by what the send came to. */
+const WITHDRAWN_AFTER: Readonly<Record<DisputeSendState, string>> = {
+  none: "The send was refused, so the carrier did not get the email.",
+  sending: "The email was already being sent, and it is not recalled.",
+  uncertain: "We do not know whether the carrier has the email, and it is not recalled if it does.",
+  sent: "The email was already sent to the carrier, and it is not recalled.",
+};
+
+/**
+ * What Tidemark wrote for the customer after the email was sent: the update, what is asked of them, how to send it,
+ * and by when. replyTo is null when no address is configured; the reference still says which dispute it is about.
+ */
+function Updates({ updates, reference, replyTo }: { updates: DisputeUpdate[]; reference: string; replyTo: string | null }) {
   if (updates.length === 0) return null;
   return (
     <section className="box box-body stack dispute-box" aria-labelledby="dispute-updates">
@@ -81,6 +101,12 @@ function Updates({ updates }: { updates: DisputeUpdate[] }) {
               <strong>What we need from you:</strong> {item.action}
             </p>
           )}
+          {item.action === null ? null : (
+            <p>
+              <strong>How to send it:</strong>{" "}
+              {replyTo === null ? "Email it to your Tidemark contact" : <>Email it to <a href={`mailto:${replyTo}?subject=${encodeURIComponent(reference)}`}>{replyTo}</a></>} and quote the dispute reference {reference}.
+            </p>
+          )}
           {item.dueOn === null ? null : (
             <p>
               <strong>Due by:</strong> {formatDeadlineDay(item.dueOn)}
@@ -92,7 +118,7 @@ function Updates({ updates }: { updates: DisputeUpdate[] }) {
   );
 }
 
-export function DisputeDetailView({ detail }: { detail: DisputePackageDetail }) {
+export function DisputeDetailView({ detail, replyTo }: { detail: DisputePackageDetail; replyTo: string | null }) {
   const waiting = detail.state.state === "awaiting_approval";
   const withdrawable = detail.approval !== null && detail.withdrawal === null;
   return (
@@ -102,7 +128,7 @@ export function DisputeDetailView({ detail }: { detail: DisputePackageDetail }) 
         All disputes
       </a>
       <PageTitle eyebrow={`Dispute · ${stateText(detail)}`} title={waiting ? "Dispute ready for your approval" : `Invoice ${detail.invoiceNumber}`} meta={detail.reference} />
-      <Updates updates={detail.updates} />
+      <Updates updates={detail.updates} reference={detail.reference} replyTo={replyTo} />
       <div className="box box-body stack dispute-box">
         <p>
           <strong>To:</strong> {detail.recipientEmail}
@@ -143,12 +169,12 @@ export function DisputeDetailView({ detail }: { detail: DisputePackageDetail }) 
       {detail.withdrawal === null ? null : (
         <p className="lede">
           {detail.withdrawal.afterSendStarted
-            ? "Approval withdrawn after sending began. The carrier may already have this email. We will tell them it is withdrawn."
+            ? `Approval withdrawn after sending began. ${WITHDRAWN_AFTER[detail.sendState]} Tidemark sends no further dispute emails about it, and will tell the carrier it is withdrawn.`
             : "Approval withdrawn."}
         </p>
       )}
       {waiting ? <DecisionForms packageId={detail.id} sha={detail.materialSha256} carrier={detail.carrier} /> : null}
-      {withdrawable ? <WithdrawForm packageId={detail.id} sha={detail.materialSha256} /> : null}
+      {withdrawable ? <WithdrawForm packageId={detail.id} sha={detail.materialSha256} effect={WITHDRAWING[detail.sendState]} /> : null}
     </div>
   );
 }

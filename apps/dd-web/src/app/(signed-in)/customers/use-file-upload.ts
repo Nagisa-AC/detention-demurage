@@ -4,6 +4,8 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 
 const EXPIRES = "This upload was not accepted. The incoming object expires within a day.";
+/** The file was handed over and no answer came back: it may be recorded. */
+export const UNKNOWN = "We don't know whether this was recorded. Reload this page and check before trying again.";
 const MAX_BYTES = 20 * 1024 * 1024;
 
 export type UploadKind = {
@@ -16,15 +18,26 @@ export type UploadKind = {
   done: string;
 };
 
-/** Hashes the chosen file, PUTs it to incoming/ and asks the server to check and record it with the form's fields. */
+type Answer =
+  | { ok: true; value: Record<string, unknown> }
+  /** answered: the server said why. False for a server error without a reason, when the work may have been done. */
+  | { ok: false; message: string; answered: boolean; value: Record<string, unknown> };
+
+/**
+ * Hashes the chosen file, PUTs it to incoming/ and asks the server to check and record it with the form's fields.
+ * refused is the server's whole answer when it did not record the file, for a form that shows more than the message.
+ */
 export function useFileUpload() {
   const router = useRouter();
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
+  const [refused, setRefused] = useState<Record<string, unknown> | null>(null);
   async function run(form: HTMLFormElement, kind: UploadKind, fields: Record<string, unknown>) {
     if (busy) return;
     setDone(false);
+    setRefused(null);
+    let confirming = false;
     const input = form.elements.namedItem("file");
     const file = input instanceof HTMLInputElement ? input.files?.[0] : undefined;
     const contentType = file === undefined ? "" : fileType(file);
@@ -57,6 +70,7 @@ export function useFileUpload() {
         body: bytes,
       });
       if (!put.ok) return setMessage(EXPIRES);
+      confirming = true;
       const confirmed = await postJson(kind.confirmPath, {
         ...fields,
         purpose: kind.purpose,
@@ -65,18 +79,26 @@ export function useFileUpload() {
         byteSize: bytes.byteLength,
         contentType,
       });
-      if (!confirmed.ok) return setMessage(confirmed.message);
+      if (!confirmed.ok) {
+        setRefused(confirmed.value);
+        return setMessage(confirmed.answered ? confirmed.message : UNKNOWN);
+      }
+      if (confirmed.value.accepted !== true) return setMessage(UNKNOWN);
       setDone(true);
       setMessage(typeof confirmed.value.message === "string" ? confirmed.value.message : kind.done);
       form.reset();
       router.refresh();
     } catch {
-      setMessage(EXPIRES);
+      setMessage(confirming ? UNKNOWN : EXPIRES);
     } finally {
       setBusy(false);
     }
   }
-  return { message, busy, done, run };
+  /** Another file was chosen: what the server said about the last one no longer applies. */
+  function forget() {
+    setRefused(null);
+  }
+  return { message, busy, done, refused, run, forget };
 }
 
 /** Browsers do not all name the type of a saved email, so its extension does. */
@@ -84,7 +106,7 @@ function fileType(file: File): string {
   return file.name.toLowerCase().endsWith(".eml") ? "message/rfc822" : file.type;
 }
 
-async function postJson(path: string, body: unknown): Promise<{ ok: true; value: Record<string, unknown> } | { ok: false; message: string }> {
+async function postJson(path: string, body: unknown): Promise<Answer> {
   const response = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   let value: Record<string, unknown> = {};
   try {
@@ -92,7 +114,10 @@ async function postJson(path: string, body: unknown): Promise<{ ok: true; value:
   } catch {
     // No body: the status says enough.
   }
-  if (!response.ok) return { ok: false, message: typeof value.error === "string" ? value.error : "This was not accepted. Sign in again if it keeps happening." };
+  if (!response.ok) {
+    const said = typeof value.error === "string";
+    return { ok: false, message: said ? String(value.error) : "This was not accepted. Sign in again if it keeps happening.", answered: said || response.status < 500, value };
+  }
   return { ok: true, value };
 }
 

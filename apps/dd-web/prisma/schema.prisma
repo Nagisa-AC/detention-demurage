@@ -1922,10 +1922,12 @@ model DisputeCustomerNotice {
   packageId        String   @map("package_id") @db.Uuid
   /// The customer update a carrier_response or action_required notice is about (D3a-4a). Null for approval_requested.
   correspondenceId String?  @map("correspondence_id") @db.Uuid
+  /// The person an update's notice is for, and the claim it is the result of. Null for approval_requested.
+  recipientId      String?  @map("recipient_id") @db.Uuid
+  claimId          String?  @unique(map: "DisputeCustomerNotice_claim_key") @map("claim_id") @db.Uuid
   kind             String
-  /// Null, with email, only on the failed row that says there was no active approver to tell.
-  portalUserId     String?  @map("portal_user_id") @db.Uuid
-  email            String?
+  portalUserId     String   @map("portal_user_id") @db.Uuid
+  email            String
   state            String
   sesMessageId     String?  @map("ses_message_id")
   error            String?
@@ -1936,6 +1938,7 @@ model DisputeCustomerNotice {
   @@unique([id, customerId], map: "DisputeCustomerNotice_id_customer_key")
   @@index([customerId])
   @@index([correspondenceId])
+  @@index([recipientId])
   @@index([packageId, at], map: "DisputeCustomerNotice_package_id_idx")
   @@map("DisputeCustomerNotice")
 }
@@ -2036,6 +2039,8 @@ model DisputeCorrespondence {
   customerUpdate    String?   @map("customer_update")
   customerAction    String?   @map("customer_action")
   customerDueOn     DateTime? @map("customer_due_on") @db.Date
+  /// The first record of the same saved email on this dispute, when staff confirmed a second one.
+  duplicateOf       String?   @map("duplicate_of") @db.Uuid
   recordedBySub     String    @map("recorded_by_sub")
   recordedByName    String    @map("recorded_by_name")
   recordedAt        DateTime  @default(dbgenerated("clock_timestamp()")) @map("recorded_at") @db.Timestamptz(6)
@@ -2043,6 +2048,7 @@ model DisputeCorrespondence {
 
   @@unique([id, customerId], map: "DisputeCorrespondence_id_customer_key")
   @@unique([id, packageId], map: "DisputeCorrespondence_id_package_key")
+  @@unique([id, communicationId, evidenceSha256], map: "DisputeCorrespondence_id_dispute_file_key")
   @@index([customerId])
   @@index([packageId, recordedAt], map: "DisputeCorrespondence_package_id_idx")
   @@index([submissionId])
@@ -2101,11 +2107,46 @@ model DisputeNextActionDone {
   @@map("DisputeNextActionDone")
 }
 
+/// D3a-4a: who one customer update is for, written with the update. portalUserId is null on the one row that says the
+/// customer had no active approver.
+model DisputeNoticeRecipient {
+  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId       String   @map("customer_id") @db.Uuid
+  correspondenceId String   @map("correspondence_id") @db.Uuid
+  portalUserId     String?  @map("portal_user_id") @db.Uuid
+  addedBySub       String   @map("added_by_sub")
+  addedByName      String   @map("added_by_name")
+  at               DateTime @default(dbgenerated("clock_timestamp()")) @db.Timestamptz(6)
+  auditEventId     String   @map("audit_event_id") @db.Uuid
+
+  @@unique([id, customerId], map: "DisputeNoticeRecipient_id_customer_key")
+  @@unique([id, correspondenceId], map: "DisputeNoticeRecipient_id_correspondence_key")
+  @@index([customerId])
+  @@map("DisputeNoticeRecipient")
+}
+
+/// D3a-4a: one try to tell one recipient, taken before the email goes to SES. Its result is a DisputeCustomerNotice.
+model DisputeNoticeClaim {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId   String   @map("customer_id") @db.Uuid
+  recipientId  String   @map("recipient_id") @db.Uuid
+  actor        String
+  at           DateTime @default(dbgenerated("clock_timestamp()")) @db.Timestamptz(6)
+  auditEventId String   @map("audit_event_id") @db.Uuid
+
+  @@unique([id, recipientId], map: "DisputeNoticeClaim_id_recipient_key")
+  @@index([customerId])
+  @@index([recipientId, at], map: "DisputeNoticeClaim_recipient_id_idx")
+  @@map("DisputeNoticeClaim")
+}
+
 /// D3a-4a: a failed customer notice staff resolved by hand.
 model DisputeNoticeResolution {
   id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   customerId   String   @map("customer_id") @db.Uuid
-  noticeId     String   @unique(map: "DisputeNoticeResolution_notice_key") @map("notice_id") @db.Uuid
+  /// A failed approval notice, or one recipient of a customer update: exactly one is set.
+  noticeId     String?  @unique(map: "DisputeNoticeResolution_notice_key") @map("notice_id") @db.Uuid
+  recipientId  String?  @unique(map: "DisputeNoticeResolution_recipient_key") @map("recipient_id") @db.Uuid
   note         String
   staffSub     String   @map("staff_sub")
   staffName    String   @map("staff_name")

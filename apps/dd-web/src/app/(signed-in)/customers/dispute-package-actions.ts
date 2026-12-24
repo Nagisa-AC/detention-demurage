@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { portalOrigin, sesCarrierMailer, sesDisputeMailer } from "portal/dispute-mail";
-import { finishFollowUp, noticesText, resolveBounce, resolveNotice, sendUpdateNotices, setFollowUp } from "../../../dispute-correspondence";
+import { addNoticeRecipient, finishFollowUp, noticesText, resolveBounce, resolveNotice, sendUpdateNotices, setFollowUp } from "../../../dispute-correspondence";
 import { DRAFT_WRITER } from "../../../dispute-drafts";
 import { s3PackageObjects } from "../../../dispute-packages-s3";
 import {
@@ -233,37 +233,57 @@ export async function finishFollowUpAction(_previous: PackageFormState, formData
   return result.ok ? { ok: true, message: "Done." } : result.state;
 }
 
-/** Closes a failed notice by hand: the customer was told another way, or it no longer matters. */
+/** Closes one notice by hand: the customer was told another way, or it no longer matters. */
 export async function resolveNoticeAction(_previous: PackageFormState, formData: FormData): Promise<PackageFormState> {
   const customerId = text(formData, "customerId");
   const result = await run("/customers/dispute-packages/resolve-notice", customerId, text(formData, "invoiceId"), (sql, staff) =>
-    resolveNotice(sql, { customerId, noticeId: text(formData, "noticeId"), note: text(formData, "note"), staff }),
+    resolveNotice(sql, { customerId, recipientId: text(formData, "recipientId"), noticeId: text(formData, "noticeId"), note: text(formData, "note"), staff }),
   );
   return result.ok ? { ok: true, message: "Resolved." } : result.state;
 }
 
-/** Tells the active approvers who have not been told about one customer update. */
+/** Tells one person a customer update is for, and nobody else. */
 export async function sendUpdateNoticeAction(_previous: PackageFormState, formData: FormData): Promise<PackageFormState> {
   const staff = await staffOf("/customers/dispute-packages/update-notice");
   if (staff === null) return { message: SIGN_IN_AGAIN };
+  return tellOne(formData, staff, text(formData, "recipientId"));
+}
+
+/** Adds one active approver to an update nobody could be told about, then tells that person. */
+export async function addNoticeRecipientAction(_previous: PackageFormState, formData: FormData): Promise<PackageFormState> {
   const customerId = text(formData, "customerId");
+  let recipientId = "";
+  const result = await run("/customers/dispute-packages/add-recipient", customerId, text(formData, "invoiceId"), async (sql, staff) => {
+    const added = await addNoticeRecipient(sql, { customerId, correspondenceId: text(formData, "correspondenceId"), portalUserId: text(formData, "portalUserId"), staff });
+    if (added.ok) recipientId = added.id;
+    return added;
+  });
+  return result.ok ? tellOne(formData, result.staff, recipientId) : result.state;
+}
+
+async function tellOne(formData: FormData, staff: Reviewer, recipientId: string): Promise<PackageFormState> {
+  const customerId = text(formData, "customerId");
+  if (recipientId === "") return { message: NOT_SAVED };
   let outcome: Awaited<ReturnType<typeof sendUpdateNotices>> | null;
   try {
     outcome = await withReviewDb((sql) =>
       sendUpdateNotices(sql, {
         customerId,
         correspondenceId: text(formData, "correspondenceId"),
+        only: recipientId,
         actor: staff.name,
         mailer: sesDisputeMailer(process.env),
         origin: portalOrigin(process.env.PORTAL_URL),
       }),
     );
   } catch {
-    return { message: NOT_SAVED };
+    return { message: "Sending stopped with an error. Reload and check this notice before trying again." };
   }
   if (outcome === null) return { message: NOT_CONFIGURED };
   refresh(customerId, text(formData, "invoiceId"));
-  return { ok: !outcome.noApprover && outcome.failed === 0, message: noticesText(outcome) };
+  if (outcome.sent > 0) return { ok: true, message: "Sent." };
+  if (outcome.failed > 0) return { message: "It failed. The failure is recorded." };
+  return { message: noticesText(outcome) };
 }
 
 async function staffOf(path: string): Promise<Reviewer | null> {

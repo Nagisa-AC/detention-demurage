@@ -1,6 +1,6 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { DisputePackageDetail } from "portal";
+import type { DisputePackageDetail, DisputeSendState } from "portal";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("./app/dispute-actions", () => ({
@@ -34,12 +34,14 @@ function detail(over: Partial<DisputePackageDetail> = {}): DisputePackageDetail 
     changeRequest: null,
     decline: null,
     withdrawal: null,
+    sendState: "sent",
     updates: [],
     ...over,
   };
 }
 
-const text = (value: DisputePackageDetail) => renderToStaticMarkup(createElement(DisputeDetailView, { detail: value })).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+const REPLY_TO = "audits@example.test";
+const text = (value: DisputePackageDetail) => renderToStaticMarkup(createElement(DisputeDetailView, { detail: value, replyTo: REPLY_TO })).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
 
 describe("portal dispute page after sending (D3a-3)", () => {
   it("names the send state, and an uncertain send reads as still being sent", () => {
@@ -48,11 +50,35 @@ describe("portal dispute page after sending (D3a-3)", () => {
   });
 
   it("tells the customer when a withdrawal came after sending began", () => {
-    const after = text(detail({ withdrawal: { email: "a@harbor.test", byStaff: false, at: "2026-12-19T12:00:00Z", afterSendStarted: true } }));
-    expect(after).toContain("Approval withdrawn after sending began. The carrier may already have this email.");
+    const withdrawal = { email: "a@harbor.test", byStaff: false, at: "2026-12-19T12:00:00Z", afterSendStarted: true };
+    const told = "Tidemark sends no further dispute emails about it, and will tell the carrier it is withdrawn.";
+    const after: [DisputeSendState, string][] = [
+      ["sent", "The email was already sent to the carrier, and it is not recalled."],
+      ["sending", "The email was already being sent, and it is not recalled."],
+      ["uncertain", "We do not know whether the carrier has the email, and it is not recalled if it does."],
+    ];
+    for (const [sendState, says] of after) expect(text(detail({ withdrawal, sendState }))).toContain(`Approval withdrawn after sending began. ${says} ${told}`);
     const before = text(detail({ state: { ...detail().state, state: "withdrawn" }, withdrawal: { email: "a@harbor.test", byStaff: false, at: "2026-12-19T12:00:00Z", afterSendStarted: false } }));
     expect(before).toContain("Approval withdrawn.");
     expect(before).not.toContain("after sending began");
+  });
+});
+
+describe("what withdrawing does, by send state (D3a-4a)", () => {
+  const offered = (sendState: DisputeSendState, state: DisputePackageDetail["state"]["state"]) => text(detail({ sendState, state: { ...detail().state, state } }));
+
+  it("before a send it stops the email; after one it stops further emails and recalls nothing", () => {
+    expect(offered("none", "approved")).toContain("This email has not been sent. Withdrawing stops Tidemark from sending it.");
+    expect(offered("none", "approved")).not.toContain("recall");
+    expect(offered("sending", "sending")).toContain("This email is being sent now. Withdrawing stops any further emails about this dispute. It does not recall this one.");
+    expect(offered("sent", "submitted")).toContain("This email was sent to the carrier. Withdrawing stops any further emails about this dispute. It does not recall the first one.");
+    for (const state of ["none", "sending", "uncertain", "sent"] as const) expect(offered(state, "submitted")).toContain("Withdraw approval");
+  });
+
+  it("an uncertain send is never said to have arrived", () => {
+    const uncertain = offered("uncertain", "outcome_unknown");
+    expect(uncertain).toContain("does not know whether the carrier has it. Withdrawing stops any further emails about this dispute. It does not recall the first one if it was sent.");
+    expect(uncertain).not.toContain("was sent to the carrier");
   });
 });
 
@@ -66,6 +92,7 @@ describe("updates from Tidemark (D3a-4a)", () => {
             { id: "33333333-3333-4333-8333-333333333333", at: "2026-12-20T15:00:00Z", update: "The carrier confirmed it received the dispute.", action: null, dueOn: null },
           ],
         }),
+        replyTo: REPLY_TO,
       }),
     );
     expect(html).toContain("Updates from Tidemark");
@@ -74,9 +101,20 @@ describe("updates from Tidemark (D3a-4a)", () => {
     expect(html).toContain("Due by:</strong> Jan 10, 2027");
     expect(html).toContain("The carrier confirmed it received the dispute.");
     expect(html.match(/What we need from you/g)?.length).toBe(1);
+    // How to send it goes with the action only, with the configured address and the reference to quote.
+    expect(html.match(/How to send it/g)?.length).toBe(1);
+    expect(html.replace(/<[^>]+>/g, "")).toContain(`How to send it: Email it to ${REPLY_TO} and quote the dispute reference TM-0123456789.`);
+    expect(html).toContain(`href="mailto:${REPLY_TO}?subject=TM-0123456789"`);
+  });
+
+  it("without a configured address it names no address, and still gives the reference", () => {
+    const updates = [{ id: "22222222-2222-4222-8222-222222222222", at: "2026-12-21T15:00:00Z", update: "The carrier wants a receipt.", action: "Send us the gate receipt.", dueOn: null }];
+    const html = renderToStaticMarkup(createElement(DisputeDetailView, { detail: detail({ updates }), replyTo: null }));
+    expect(html.replace(/<[^>]+>/g, "")).toContain("How to send it: Email it to your Tidemark contact and quote the dispute reference TM-0123456789.");
+    expect(html).not.toContain("mailto:");
   });
 
   it("shows no updates section before anything came back", () => {
-    expect(renderToStaticMarkup(createElement(DisputeDetailView, { detail: detail() }))).not.toContain("Updates from Tidemark");
+    expect(renderToStaticMarkup(createElement(DisputeDetailView, { detail: detail(), replyTo: REPLY_TO }))).not.toContain("Updates from Tidemark");
   });
 });

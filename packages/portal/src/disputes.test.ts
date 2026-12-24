@@ -2,7 +2,7 @@ import { GetObjectCommand, type S3Client } from "@aws-sdk/client-s3";
 import { SendEmailCommand, SESv2Client } from "@aws-sdk/client-sesv2";
 import { describe, expect, it } from "vitest";
 import { cutoffBasis, formatDeadlineDay, mustBeSentBy, sendByText } from "./dispute-deadline";
-import { approvalRequestedNotice, carrierSendOutcome, carrierSesConfig, portalOrigin, sesCarrierMailer, sesDisputeMailer } from "./dispute-mail";
+import { approvalRequestedNotice, carrierSendOutcome, carrierSesConfig, disputeAddress, portalOrigin, sesCarrierMailer, sesDisputeMailer } from "./dispute-mail";
 import { s3DisputeStore } from "./dispute-store";
 import { isAddress } from "./sample-mail";
 import { isMaterialSha, isPackageId, parsePackageDetail, parsePackageList } from "./disputes";
@@ -62,6 +62,18 @@ describe("dispute package parsing", () => {
     expect(after?.withdrawal).toEqual({ email: "a@harbor.test", byStaff: false, at: "2026-12-19T12:00:00Z", afterSendStarted: true });
     const before = parsePackageDetail({ ...DETAIL, withdrawal: { email: "a@harbor.test", by_staff: false, at: "2026-12-19T12:00:00Z" } });
     expect(before?.withdrawal?.afterSendStarted).toBe(false);
+  });
+
+  it("reads what the sends came to, and treats anything unknown as uncertain (D3a-4a)", () => {
+    for (const state of ["none", "sending", "uncertain", "sent"]) expect(parsePackageDetail({ ...DETAIL, send_state: state })?.sendState).toBe(state);
+    expect(parsePackageDetail(DETAIL)?.sendState).toBe("uncertain");
+    expect(parsePackageDetail({ ...DETAIL, send_state: "delivered" })?.sendState).toBe("uncertain");
+  });
+
+  it("gives customers the configured dispute address only", () => {
+    expect(disputeAddress({ DISPUTE_FROM: "audits@example.test" })).toBe("audits@example.test");
+    expect(disputeAddress({})).toBeNull();
+    expect(disputeAddress({ DISPUTE_FROM: "not an address" })).toBeNull();
   });
 
   it("lists packages only for an approver", () => {

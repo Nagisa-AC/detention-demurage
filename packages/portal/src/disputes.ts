@@ -55,9 +55,14 @@ export type DisputePackageDetail = DisputePackageSummary & {
   decline: (DisputeActor & { reason: string | null }) | null;
   /** afterSendStarted: the send had already begun, so the carrier may have the email (D3a-3). */
   withdrawal: { email: string | null; byStaff: boolean; at: string; afterSendStarted: boolean } | null;
+  /** What the dispute's sends to the carrier came to, a resend included. Decides what withdrawing can still do. */
+  sendState: DisputeSendState;
   /** What Tidemark wrote for the customer after the email was sent, newest first (D3a-4a). */
   updates: DisputeUpdate[];
 };
+
+/** uncertain: Tidemark does not know whether the carrier has the email. */
+export type DisputeSendState = "none" | "sending" | "uncertain" | "sent";
 
 /** dueOn is an ISO day, only with an action. */
 export type DisputeUpdate = { id: string; at: string; update: string; action: string | null; dueOn: string | null };
@@ -156,6 +161,7 @@ export function parsePackageDetail(value: unknown): DisputePackageDetail | null 
       const at = text(raw, "at");
       return at === null ? null : { email: text(raw, "email"), byStaff: field(raw, "by_staff") === true, at, afterSendStarted: field(raw, "after_send_started") === true };
     })(),
+    sendState: sendStateOf(text(value, "send_state")),
     updates: list(field(value, "updates")).flatMap((item) => {
       const id = text(item, "id");
       const at = text(item, "at");
@@ -224,4 +230,9 @@ function text(value: unknown, key: string): string | null {
 
 function list(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
+}
+
+/** Anything unknown reads as uncertain, which promises the least. */
+function sendStateOf(value: string | null): DisputeSendState {
+  return value === "none" || value === "sending" || value === "sent" ? value : "uncertain";
 }

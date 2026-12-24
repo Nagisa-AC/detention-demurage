@@ -44,6 +44,11 @@ export function sesDisputeMailer(
   };
 }
 
+/** The address customers write to about a dispute: DISPUTE_FROM, the audits mailbox. Null when it is not set. */
+export function disputeAddress(env: Record<string, string | undefined>): string | null {
+  return isAddress(env.DISPUTE_FROM) ? env.DISPUTE_FROM : null;
+}
+
 /** The portal's own origin, https only, no path. Null when unset or not a plain https origin. */
 export function portalOrigin(value: string | undefined): string | null {
   if (value === undefined || value.trim() === "") return null;

@@ -1,6 +1,6 @@
 import { Client } from "pg";
 import { portalOrigin, sesDisputeMailer } from "portal/dispute-mail";
-import { correspondenceFieldsProblem, noticesText, recordCorrespondence, sendUpdateNotices, type CorrespondenceFields } from "../../../../dispute-correspondence";
+import { correspondenceFieldsProblem, noticesText, readUpdateRecipients, recordCorrespondence, sendUpdateNotices, type CorrespondenceFields } from "../../../../dispute-correspondence";
 import { fileRejectMessage, storeRepresentationFile } from "../../../../dispute-representation";
 import { s3RepresentationStore } from "../../../../dispute-representation-s3";
 import { uploadConfig, webS3 } from "../../../../intake/aws";
@@ -14,7 +14,8 @@ export const runtime = "nodejs";
 
 /**
  * Checks the uploaded .eml, copies it to disputes/correspondence/<customer>/, records what came back with the
- * version id it pins, then tells the customer's active approvers when staff wrote an update for them.
+ * version id it pins, then tells the customer's active approvers when staff wrote an update for them. The same email
+ * recorded again with the same details answers with the record on file and sends nothing.
  */
 export async function POST(request: Request): Promise<Response> {
   let staff: Reviewer;
@@ -74,8 +75,13 @@ export async function POST(request: Request): Promise<Response> {
       objects: s3RepresentationStore(webS3(), config.bucket),
     });
     if (stored.kind === "rejected") return json(422, { error: fileRejectMessage(stored.reason, "correspondence") });
-    const saved = await recordCorrespondence(sql, { customerId, file: stored.file, fields, staff });
-    if (!saved.ok) return json(422, { error: saved.message });
+    const saved = await recordCorrespondence(sql, { customerId, file: stored.file, fields, second: record.second === true, staff });
+    if (!saved.ok) return saved.duplicate === undefined ? json(422, { error: saved.message }) : json(409, { error: saved.message, duplicate: saved.duplicate });
+    if (saved.existing) {
+      const waiting = (await readUpdateRecipients(sql, customerId, saved.id)).some((person) => person.outstanding);
+      const message = `This email was already recorded, so nothing was recorded or sent again.${waiting ? " Its customer notice still needs someone: see it under the email." : ""}`;
+      return json(200, { accepted: true, id: saved.id, message });
+    }
     if (fields.customerUpdate.trim() === "") return json(200, { accepted: true, id: saved.id, message: "Recorded." });
     let told: string;
     try {
@@ -89,8 +95,8 @@ export async function POST(request: Request): Promise<Response> {
         }),
       );
     } catch {
-      // The email is recorded. Whoever has no notice yet is offered Send notice on the row and on Disputes.
-      told = "Telling the approvers stopped with an error. Use Send notice on it.";
+      // The email and who it is for are recorded. Everyone not told is listed on the update and on Disputes.
+      told = "Telling the approvers stopped with an error. Check each one on the update and retry.";
     }
     return json(200, { accepted: true, id: saved.id, message: `Recorded. ${told}` });
   } finally {

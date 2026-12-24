@@ -1,8 +1,9 @@
 import { StatusPill } from "ui";
 import { formatDeadlineDay } from "portal/dispute-deadline";
+import { recipientText } from "../../../dispute-correspondence";
 import type { CorrespondenceKind, StaffCorrespondence, StaffFollowUp, StaffPackage } from "../../../dispute-packages";
 import { formatSavedAt } from "../../../settings";
-import { BounceForm, FollowUpDoneForm, FollowUpForm, RecordCorrespondenceForm, ResolveNoticeForm, UpdateNoticeForm } from "./dispute-correspondence-forms";
+import { AddNoticeRecipientForm, BounceForm, FollowUpDoneForm, FollowUpForm, RecordCorrespondenceForm, ResolveNoticeForm, UpdateNoticeForm } from "./dispute-correspondence-forms";
 import styles from "./dispute-draft-preview.module.css";
 
 const KINDS: Readonly<Record<CorrespondenceKind, string>> = {
@@ -44,13 +45,14 @@ export function PackageCorrespondence({ customerId, invoiceId, item }: Dispute &
 function Correspondence({ customerId, invoiceId, row }: Dispute & { row: StaffCorrespondence }) {
   const ids = { customerId, invoiceId };
   const bounce = row.kind === "bounce";
-  const outstanding = row.notices.filter((notice) => notice.outstanding);
+  const outstanding = row.recipients.filter((person) => person.outstanding);
   return (
     <div className={styles.cameRow}>
       <p className={styles.cameHead}>
         <strong>
           {KINDS[row.kind]}, {formatDeadlineDay(row.receivedOn)}
         </strong>{" "}
+        {row.duplicate ? <StatusPill tone="neutral">Second record of the same email</StatusPill> : null}
         {bounce && row.disputeHandled === null ? <StatusPill tone="bad">Needs handling</StatusPill> : null}
         {bounce && row.addressBlocked ? <StatusPill tone="warn">Address blocked</StatusPill> : null}
       </p>
@@ -79,22 +81,31 @@ function Correspondence({ customerId, invoiceId, row }: Dispute & { row: StaffCo
             Dispute handled by {row.disputeHandled.by}, {formatSavedAt(row.disputeHandled.at)}: {row.disputeHandled.note}
           </li>
         )}
-        {row.notices.map((notice) => (
-          <li key={notice.id}>
-            {notice.email === null ? "Customer notice" : `Customer notice to ${notice.email}`}: {notice.state === "sent" ? "sent" : `failed (${notice.error ?? "no reason"})`},{" "}
-            {formatSavedAt(notice.at)}
-            {notice.resolution === null ? "" : `. Resolved by ${notice.resolution.by}: ${notice.resolution.note}`}
-          </li>
-        ))}
-        {row.notNotified ? <li>Customer notice: not sent yet</li> : null}
+        {row.recipients
+          .filter((person) => person.email !== null || person.outstanding || person.resolution !== null)
+          .map((person) => (
+            <li key={person.id}>
+              {person.email === null ? "Customer notice" : `Customer notice to ${person.email}`}: {recipientText(person.status, person.error)}, {formatSavedAt(person.at)}
+              {person.resolution === null ? "" : `. Resolved by ${person.resolution.by}: ${person.resolution.note}`}
+            </li>
+          ))}
       </ul>
-      {row.notNotified || outstanding.length > 0 ? <UpdateNoticeForm {...ids} correspondenceId={row.id} /> : null}
-      {outstanding.map((notice) => (
-        <details key={notice.id} className={styles.more}>
-          <summary>Resolve the failed notice{notice.email === null ? "" : ` to ${notice.email}`} by hand</summary>
-          <ResolveNoticeForm {...ids} noticeId={notice.id} />
-        </details>
+      {outstanding
+        .filter((person) => person.canSend)
+        .map((person) => (
+          <UpdateNoticeForm key={person.id} {...ids} correspondenceId={row.id} recipientId={person.id} label={`${person.status === "not_sent" ? "Send" : "Retry"} notice to ${person.email ?? ""}`} />
+        ))}
+      {row.addable.map((person) => (
+        <AddNoticeRecipientForm key={person.portalUserId} {...ids} correspondenceId={row.id} {...person} />
       ))}
+      {outstanding
+        .filter((person) => person.status !== "sending")
+        .map((person) => (
+          <details key={person.id} className={styles.more}>
+            <summary>Resolve the notice{person.email === null ? "" : ` to ${person.email}`} by hand</summary>
+            <ResolveNoticeForm {...ids} recipientId={person.id} />
+          </details>
+        ))}
       {bounce ? (
         <>
           {row.disputeHandled === null ? (
@@ -103,12 +114,13 @@ function Correspondence({ customerId, invoiceId, row }: Dispute & { row: StaffCo
               <BounceForm {...ids} kind="dispute_handled" correspondenceId={row.id} />
             </details>
           ) : null}
-          {row.addressBlocked && row.addressVerified === null ? (
+          {row.addressBlocked && row.latestBounce ? (
             <details className={styles.more}>
               <summary>The address works after all</summary>
               <BounceForm {...ids} kind="address_verified" correspondenceId={row.id} />
             </details>
           ) : null}
+          {row.addressBlocked && !row.latestBounce ? <p className={styles.cameNote}>This address bounced again later. To unblock it, verify it on its latest bounce.</p> : null}
         </>
       ) : null}
     </div>

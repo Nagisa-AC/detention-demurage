@@ -285,8 +285,10 @@ export type SendChoice = { id: string; label: string };
 /** The reply names the send it answers. The newest send is listed first. */
 export function RecordReplyForm({ sends, replies = [], ...ids }: StatusIds & { sends: readonly SendChoice[]; replies?: readonly SendChoice[] }) {
   const [state, form, pending] = useKeptForm(recordReplyAction, initial, saved);
+  // The recorded reply becomes the reference, so there is nothing to type while one is chosen.
+  const [chosen, setChosen] = useState("");
   return (
-    <form className="firm-form" {...form}>
+    <form className="firm-form" {...form} onReset={() => setChosen("")}>
       <Ids {...ids} />
       <div className="fld">
         <label htmlFor="reply-send">Reply to</label>
@@ -315,7 +317,7 @@ export function RecordReplyForm({ sends, replies = [], ...ids }: StatusIds & { s
       {replies.length === 0 ? null : (
         <div className="fld">
           <label htmlFor="reply-email">Recorded reply</label>
-          <select id="reply-email" name="correspondenceId" defaultValue="">
+          <select id="reply-email" name="correspondenceId" defaultValue="" onChange={(event) => setChosen(event.currentTarget.value)}>
             <option value="">None, type a reference</option>
             {replies.map((reply) => (
               <option key={reply.id} value={reply.id}>
@@ -326,10 +328,12 @@ export function RecordReplyForm({ sends, replies = [], ...ids }: StatusIds & { s
           <p className="help">The carrier email recorded on the dispute. It becomes the reference.</p>
         </div>
       )}
-      <div className="fld">
-        <label htmlFor="reply-ref">Reply reference</label>
-        <input id="reply-ref" name="replyRef" maxLength={2000} required={replies.length === 0} />
-      </div>
+      {chosen !== "" ? null : (
+        <div className="fld">
+          <label htmlFor="reply-ref">Reply reference</label>
+          <input id="reply-ref" name="replyRef" maxLength={2000} required />
+        </div>
+      )}
       <button type="submit" className="btn primary" disabled={pending}>
         Record reply
       </button>

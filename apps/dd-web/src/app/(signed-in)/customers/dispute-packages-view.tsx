@@ -87,7 +87,7 @@ export function packageNotes(item: StaffPackage): string[] {
   if (item.decline !== null) notes.push(`${item.decline.email} declined, ${formatSavedAt(item.decline.at)}${item.decline.reason === null ? "." : `: ${item.decline.reason}`}`);
   if (item.hold && item.state !== "submitted") notes.push("On hold: the customer's authorization is not current or no longer covers this carrier. Nothing can be sent.");
   if (item.recipientBounced && (item.state === "awaiting_approval" || item.state === "approved" || item.state === "on_hold")) {
-    notes.push(`An email to ${item.recipientEmail} bounced, so nothing can be sent there. Correct the carrier's dispute contact, or verify the address on the bounce.`);
+    notes.push(`An email to ${item.recipientEmail} bounced, so this email can't be sent. ${bouncedSteps(item)}`);
   }
   if (item.kind === "resend") notes.push("Resend of an uncertain send. The subject starts with \"Resent: \" and keeps the same reference.");
   if (resendUsed(item) && item.attempts.every((attempt) => attempt.state === "failed")) {
@@ -105,6 +105,13 @@ export function packageNotes(item: StaffPackage): string[] {
   }
   if (item.expiresAt !== null && (item.state === "awaiting_approval" || item.state === "approved")) notes.push(`Expires unless sent by ${sendByText(item.expiresAt) ?? formatSavedAt(item.expiresAt)}.`);
   return notes;
+}
+
+/** What works when an open package's address bounced: the same three cases as dispute_bounced_message() in SQL. */
+function bouncedSteps(item: StaffPackage): string {
+  if (item.kind === "resend") return "A resend goes to the same address, so verify the address on its latest bounce first.";
+  if (item.recipientSource === "directory") return "Verify the address on its latest bounce, or correct it on Dispute contacts and prepare the email again.";
+  return "Verify the address on its latest bounce, or choose another recipient above and prepare the email again.";
 }
 
 function deadlineText(item: StaffPackage): string {
@@ -241,16 +248,54 @@ function Package({ customerId, invoiceId, item }: { customerId: string; invoiceI
   );
 }
 
-/** Choices for a "confirm" recipient: the invoice's own addresses first; the directory only when the invoice gives none. */
+/** What recipientOptions allows, with what staff need to tell the choices apart. */
 export function recipientChoices(preview: DraftPreview): RecipientChoice[] {
   const contact = preview.version?.contact;
-  if (contact === undefined) return [];
-  if (contact.invoiceEmails.length > 0) {
-    return contact.invoiceEmails.map((email) => ({ value: `invoice:${email}`, label: email, note: "Address on the invoice" }));
+  if (contact === undefined || preview.recipientOptions === null) return [];
+  const onFile = [...(contact.chosen === null ? [] : [contact.chosen]), ...contact.others];
+  return preview.recipientOptions.options.flatMap((option): RecipientChoice[] => {
+    if (option.kind === "invoice_address") return [{ value: `invoice:${option.email}`, label: option.email, note: "Address on the invoice" }];
+    const item = onFile.find((found) => found.id === option.contactId);
+    if (item === undefined) return [];
+    return [{ value: `contact:${item.id ?? ""}`, label: item.destination, note: `Dispute contact on file · ${candidateLimits(item)}${item.scopeNote === null ? "" : ` · ${item.scopeNote}`}` }];
+  });
+}
+
+/** What a bounce means for the draft's recipient, and the steps that work. Null when none of its addresses is blocked. */
+function BouncedRecipient({ preview }: { preview: DraftPreview }) {
+  const options = preview.recipientOptions;
+  const contact = preview.version?.contact;
+  if (options === null || contact === undefined) return null;
+  const contacts = <a href={`/customers/${preview.customerId}/dispute-contacts`}>Dispute contacts</a>;
+  const blocked = contact.invoiceEmails.filter((email) => preview.packages.blockedAddresses.includes(email.toLowerCase()));
+  if (options.afterBounce) {
+    return (
+      <p className={styles.text}>
+        <strong>
+          {blocked.length === 1 ? "The address printed on the invoice bounced" : "Every address the invoice gives bounced"}: {blocked.join(", ")}.
+        </strong>{" "}
+        {options.options.length > 0 ? (
+          "Choose a dispute contact on file for this carrier below. If the printed address works after all, verify it on its latest bounce instead."
+        ) : (
+          <>
+            No dispute contact on file fits this invoice. Add and verify one on {contacts}, wait for the draft to be written again, then choose it here. If the printed address works after all, verify it on its latest bounce
+            instead.
+          </>
+        )}
+      </p>
+    );
   }
-  return [...(contact.chosen === null ? [] : [contact.chosen]), ...contact.others]
-    .filter((item) => item.channel === "email" && item.id !== null)
-    .map((item) => ({ value: `contact:${item.id ?? ""}`, label: item.destination, note: `Dispute contact on file · ${candidateLimits(item)}${item.scopeNote === null ? "" : ` · ${item.scopeNote}`}` }));
+  if (options.mode === "invoice_addresses" && blocked.length > 0) {
+    return <p className={styles.text}>An email to {blocked.join(", ")} bounced. Choose one of the invoice&apos;s other addresses.</p>;
+  }
+  if (options.mode === "none" && options.blockedRecipient !== null) {
+    return (
+      <p className={styles.text}>
+        <strong>The dispute contact on file bounced: {options.blockedRecipient}.</strong> Correct it on {contacts} and wait for the draft to be written again, or verify the address on its latest bounce.
+      </p>
+    );
+  }
+  return null;
 }
 
 /**
@@ -263,6 +308,11 @@ export function DisputePackagesSection({ preview, current }: { preview: DraftPre
   const open = packages.packages.find((item) => item.state === "awaiting_approval" || item.state === "approved" || item.state === "on_hold");
   const recipient = preview.state?.recipient ?? null;
   const selection = packages.selection !== null && version !== null && packages.selection.draftVersionId === version.id ? packages.selection : null;
+  const options = preview.recipientOptions;
+  const toChoose = options !== null && options.mode !== "none";
+  // A choice made before a bounce, or before an address was verified, may no longer be allowed. The database checks again.
+  const chosenFits = selection !== null && options !== null && options.options.some((option) => option.email === selection.email.toLowerCase() && option.contactId === selection.contactId);
+  const recipientReady = toChoose ? chosenFits : recipient?.kind !== "missing" && options?.blockedRecipient === null;
   const related = (version?.attachments ?? []).filter((item) => item.role === "related_invoice").map((item) => ({ documentId: item.documentId, invoiceNumber: item.invoiceNumber }));
   const afterDecline = packages.packages[0]?.state === "declined";
   const sendStarted = packages.packages.some((item) => SEND_STARTED.has(item.state));
@@ -274,15 +324,20 @@ export function DisputePackagesSection({ preview, current }: { preview: DraftPre
       <p className={`${styles.text} ${styles.mute}`}>
         A package is the exact email, with copies of its attachments, that an approver named in the customer&apos;s authorization approves in the portal. Once approved, staff send it to the carrier from here, once.
       </p>
-      {current && version !== null && recipient?.kind === "confirm" ? (
+      {current && version !== null && !sendStarted ? <BouncedRecipient preview={preview} /> : null}
+      {current && version !== null && !sendStarted && toChoose && options.options.length > 0 ? (
         <div className={styles.pad}>
           {selection === null ? null : (
             <p className={styles.text}>
               Chosen: {selection.email} by {selection.by}, {formatSavedAt(selection.at)}. {selection.reason}
+              {chosenFits ? null : <strong> This choice can no longer be used. Choose again.</strong>}
             </p>
           )}
           <RecipientForm customerId={customerId} invoiceId={invoiceId} versionId={version.id} choices={recipientChoices(preview)} replaces={packages.selection?.id ?? null} />
         </div>
+      ) : null}
+      {current && version !== null && !sendStarted && toChoose && options.options.length === 0 && !options.afterBounce ? (
+        <p className={styles.text}>No dispute contact on file fits this invoice&apos;s charges. Add and verify one on Dispute contacts, then choose it here.</p>
       ) : null}
       {current && version !== null && recipient?.kind === "missing" ? (
         <p className={styles.text}>No dispute contact on file fits this invoice. Add and verify one on Dispute contacts before preparing a package.</p>
@@ -292,7 +347,7 @@ export function DisputePackagesSection({ preview, current }: { preview: DraftPre
           <Notice tone="warn" title={problem} />
         </div>
       ))}
-      {current && version !== null && open === undefined && !sendStarted && problems.length === 0 && recipient?.kind !== "missing" && (recipient?.kind !== "confirm" || selection !== null) ? (
+      {current && version !== null && open === undefined && !sendStarted && problems.length === 0 && recipientReady ? (
         <div className={styles.pad}>
           <PrepareForm customerId={customerId} invoiceId={invoiceId} versionId={version.id} related={related} afterDecline={afterDecline} />
         </div>

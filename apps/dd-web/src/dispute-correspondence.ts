@@ -1,7 +1,21 @@
 import { disputeUpdateNotice, type DisputeMailer } from "portal/dispute-mail";
 import type { StoredFile } from "./dispute-representation";
-import { NOTICES_NOT_SET_UP, field, list, oneLine, sesError, text, write, type PackageResult } from "./dispute-packages";
+import {
+  NOTICES_NOT_SET_UP,
+  addablePeople,
+  field,
+  list,
+  oneLine,
+  sesError,
+  text,
+  updateRecipients,
+  write,
+  type PackageResult,
+  type RecipientStatus,
+  type UpdateRecipient,
+} from "./dispute-packages";
 import { isUuid } from "./intake/limits";
+import { reviewMessage } from "./review-actions";
 import type { ReviewSql } from "./review-data";
 import type { Reviewer } from "./session";
 
@@ -54,17 +68,28 @@ function outside(value: string, min: number, max: number): boolean {
   return length < min || length > max;
 }
 
-/** Records one email that came back. The database ties it to one dispute and refuses a send of another. */
+/** The record already on file, as staff see it when they record the same saved email again. */
+export type RecordedEmail = { id: string; kind: string; receivedOn: string; from: string; subject: string; summary: string; customerUpdate: string | null; by: string; at: string };
+
+/** existing: the same email with the same details was already recorded, and nothing was written. */
+export type CorrespondenceResult = { ok: true; id: string; existing: boolean } | { ok: false; message: string; duplicate?: RecordedEmail };
+
+/**
+ * Records one email that came back, and who its customer update is for. The database ties it to one dispute and refuses
+ * a send of another. The same saved email is recorded once per dispute: again with the same details returns the record
+ * on file; with other details it is refused with that record, unless staff confirmed a second one.
+ */
 export async function recordCorrespondence(
   sql: ReviewSql,
-  input: { customerId: string; file: StoredFile; fields: CorrespondenceFields; staff: Reviewer },
-): Promise<PackageResult> {
+  input: { customerId: string; file: StoredFile; fields: CorrespondenceFields; second?: boolean; staff: Reviewer },
+): Promise<CorrespondenceResult> {
   const { fields, file } = input;
   const problem = correspondenceFieldsProblem(fields);
   if (problem !== null) return { ok: false, message: problem };
-  return write(() =>
-    sql.query<{ id: string }>(
-      `SELECT record_dispute_correspondence($1::uuid, $2::uuid, $3::uuid, $4, $5::date, $6, $7, $8, $9::jsonb, $10, $11, $12::date, $13, $14) AS id`,
+  let value: unknown;
+  try {
+    const result = await sql.query<{ v: unknown }>(
+      `SELECT record_dispute_correspondence($1::uuid, $2::uuid, $3::uuid, $4, $5::date, $6, $7, $8, $9::jsonb, $10, $11, $12::date, $13::boolean, $14, $15) AS v`,
       [
         input.customerId,
         fields.packageId,
@@ -78,14 +103,41 @@ export async function recordCorrespondence(
         orNull(oneLine(fields.customerUpdate)),
         orNull(oneLine(fields.customerAction)),
         orNull(fields.customerDueOn),
+        input.second === true,
         input.staff.sub,
         input.staff.name,
       ],
-    ),
-  );
+    );
+    value = result.rows[0]?.v;
+  } catch (error) {
+    const message = reviewMessage(error);
+    if (message === null) throw error;
+    return { ok: false, message };
+  }
+  const id = text(value, "id");
+  const outcome = text(value, "outcome");
+  if (id === null) throw new Error("record_dispute_correspondence returned no id.");
+  if (outcome === "duplicate") return { ok: false, message: ALREADY_RECORDED, duplicate: recordedEmail(field(value, "record")) };
+  return { ok: true, id, existing: outcome === "existing" };
 }
 
-/** address_verified lifts the block on the address; dispute_handled takes the bounce off Follow-ups due. */
+export const ALREADY_RECORDED = "This saved email is already on this dispute with other details. Nothing was recorded.";
+
+function recordedEmail(row: unknown): RecordedEmail {
+  return {
+    id: text(row, "id") ?? "",
+    kind: text(row, "kind") ?? "",
+    receivedOn: text(row, "received_on") ?? "",
+    from: text(row, "from") ?? "",
+    subject: text(row, "subject") ?? "",
+    summary: text(row, "summary") ?? "",
+    customerUpdate: text(row, "customer_update"),
+    by: text(row, "by") ?? "",
+    at: text(row, "at") ?? "",
+  };
+}
+
+/** address_verified lifts the block on the address, and only on its latest bounce; dispute_handled takes the bounce off Follow-ups due. */
 export async function resolveBounce(
   sql: ReviewSql,
   input: { customerId: string; correspondenceId: string; kind: string; note: string; staff: Reviewer },
@@ -130,13 +182,21 @@ export async function finishFollowUp(sql: ReviewSql, input: { customerId: string
   );
 }
 
-/** Staff told the customer another way, or the notice no longer matters. */
-export async function resolveNotice(sql: ReviewSql, input: { customerId: string; noticeId: string; note: string; staff: Reviewer }): Promise<PackageResult> {
-  if (!isUuid(input.customerId) || !isUuid(input.noticeId)) return { ok: false, message: CHANGED };
+/**
+ * Staff told the customer another way, or the notice no longer matters: one recipient of a customer update, or one
+ * failed approval notice. Exactly one of the two ids is set.
+ */
+export async function resolveNotice(
+  sql: ReviewSql,
+  input: { customerId: string; recipientId: string; noticeId: string; note: string; staff: Reviewer },
+): Promise<PackageResult> {
+  const { recipientId, noticeId } = input;
+  if (!isUuid(input.customerId) || (recipientId === "") === (noticeId === "") || !isUuid(recipientId === "" ? noticeId : recipientId)) return { ok: false, message: CHANGED };
   return write(() =>
-    sql.query<{ id: string }>(`SELECT resolve_dispute_notice($1::uuid, $2::uuid, $3, $4, $5) AS id`, [
+    sql.query<{ id: string }>(`SELECT resolve_dispute_notice($1::uuid, $2::uuid, $3::uuid, $4, $5, $6) AS id`, [
       input.customerId,
-      input.noticeId,
+      orNull(recipientId),
+      orNull(noticeId),
       oneLine(input.note),
       input.staff.sub,
       input.staff.name,
@@ -144,65 +204,114 @@ export async function resolveNotice(sql: ReviewSql, input: { customerId: string;
   );
 }
 
-export type UpdateNotices = { sent: number; failed: number; noApprover: boolean };
+/** Adds one active approver to an update nobody it was for could be told about. Returns the recipient's id; sends nothing. */
+export async function addNoticeRecipient(
+  sql: ReviewSql,
+  input: { customerId: string; correspondenceId: string; portalUserId: string; staff: Reviewer },
+): Promise<PackageResult> {
+  if (!isUuid(input.customerId) || !isUuid(input.correspondenceId) || !isUuid(input.portalUserId)) return { ok: false, message: CHANGED };
+  return write(() =>
+    sql.query<{ id: string }>(`SELECT add_dispute_notice_recipient($1::uuid, $2::uuid, $3::uuid, $4, $5) AS id`, [
+      input.customerId,
+      input.correspondenceId,
+      input.portalUserId,
+      input.staff.sub,
+      input.staff.name,
+    ]),
+  );
+}
+
+/** skipped: recipients the claim refused, with why (someone else is sending, no longer an approver, already done). */
+export type UpdateNotices = { sent: number; failed: number; skipped: RecipientStatus[] };
+
+export async function readUpdateRecipients(sql: ReviewSql, customerId: string, correspondenceId: string): Promise<UpdateRecipient[]> {
+  const read = await sql.query<{ v: unknown }>(`SELECT staff_dispute_update_recipients($1::uuid, $2::uuid, clock_timestamp()) AS v`, [customerId, correspondenceId]);
+  return updateRecipients(read.rows[0]?.v);
+}
 
 /**
- * Tells each active approver who has not been told about one customer update. One row per try, sent or failed. With
- * no active approver (the authorization ended, or nobody is named) nothing is sent, least of all to an inactive
- * approver: one failed row without a recipient is kept, for staff to tell the customer another way and resolve.
+ * Tells the people one customer update is for: all who were not told, or only the one named. Each is claimed right
+ * before their email, which checks again that they are an active approver, not told, not resolved, and not being told
+ * by someone else. Whatever stops this half way, everyone not told keeps their row and can be tried again.
  */
 export async function sendUpdateNotices(
   sql: ReviewSql,
-  input: { customerId: string; correspondenceId: string; actor: string; mailer: DisputeMailer | null; origin: string | null },
+  input: { customerId: string; correspondenceId: string; only?: string; actor: string; mailer: DisputeMailer | null; origin: string | null },
 ): Promise<UpdateNotices> {
-  const read = await sql.query<{ v: unknown }>(`SELECT staff_dispute_update_recipients($1::uuid, $2::uuid, clock_timestamp()) AS v`, [input.customerId, input.correspondenceId]);
-  const found = read.rows[0]?.v;
-  const packageId = text(found, "package_id");
-  if (packageId === null) return { sent: 0, failed: 0, noApprover: false };
-  const record = (portalUserId: string | null, messageId: string | null, error: string | null) =>
-    sql.query(`SELECT record_dispute_update_notice($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7)`, [
-      input.customerId,
-      input.correspondenceId,
-      portalUserId,
-      messageId === null ? "failed" : "sent",
-      messageId,
-      error,
-      input.actor,
-    ]);
-  if (field(found, "active") !== true) {
-    if (field(found, "recorded") !== true) await record(null, null, null);
-    return { sent: 0, failed: 0, noApprover: true };
-  }
-  const kind = text(found, "kind") === "action_required" ? "action_required" : "carrier_response";
-  let sent = 0;
-  let failed = 0;
-  for (const person of list(field(found, "approvers"))) {
-    const id = text(person, "portal_user_id");
-    const email = text(person, "email");
-    if (id === null || email === null) continue;
+  const people = (await readUpdateRecipients(sql, input.customerId, input.correspondenceId)).filter((person) =>
+    input.only === undefined ? person.outstanding : person.id === input.only,
+  );
+  const result: UpdateNotices = { sent: 0, failed: 0, skipped: [] };
+  for (const person of people) {
+    const claimed = (await sql.query<{ v: unknown }>(`SELECT claim_dispute_notice($1::uuid, $2::uuid, $3) AS v`, [input.customerId, person.id, input.actor])).rows[0]?.v;
+    const claimId = text(claimed, "claim_id");
+    const packageId = text(claimed, "package_id");
+    const email = text(claimed, "email");
+    if (claimId === null || packageId === null || email === null) {
+      result.skipped.push((text(claimed, "status") ?? "inactive") as RecipientStatus);
+      continue;
+    }
     let messageId: string | null = null;
     let error: string | null = null;
     if (input.mailer === null || input.origin === null) {
       error = NOTICES_NOT_SET_UP;
     } else {
       try {
-        messageId = await input.mailer(disputeUpdateNotice(input.origin, packageId, email, kind, text(found, "due_on")));
+        const kind = text(claimed, "kind") === "action_required" ? "action_required" : "carrier_response";
+        messageId = await input.mailer(disputeUpdateNotice(input.origin, packageId, email, kind, text(claimed, "due_on")));
       } catch (caught) {
         error = sesError(caught);
       }
     }
-    await record(id, messageId, error);
-    if (messageId === null) failed += 1;
-    else sent += 1;
+    await recordNotice(sql, [input.customerId, claimId, email, messageId === null ? "failed" : "sent", messageId, error, input.actor]);
+    if (messageId === null) result.failed += 1;
+    else result.sent += 1;
   }
-  return { sent, failed, noApprover: false };
+  return result;
+}
+
+/** Three tries: a result lost here would let staff email the person a second time. The email itself is never retried. */
+async function recordNotice(sql: ReviewSql, values: (string | null)[]): Promise<void> {
+  for (let left = 2; ; left -= 1) {
+    try {
+      await sql.query(`SELECT record_dispute_update_notice($1::uuid, $2::uuid, $3, $4, $5, $6, $7)`, values);
+      return;
+    } catch (error) {
+      if (left === 0 || reviewMessage(error) !== null) throw error;
+    }
+  }
 }
 
 /** What staff read after an update's notices were tried. */
 export function noticesText(result: UpdateNotices): string {
-  if (result.noApprover) return "No active approver to tell. Tell the customer another way, then resolve the notice.";
-  if (result.failed > 0) return "Some approvers could not be told. Use Send notice again.";
-  return result.sent > 0 ? "The approvers were told." : "Every active approver was already told.";
+  if (result.failed > 0) return "Some approvers could not be told. Retry each one on the update.";
+  if (result.skipped.includes("nobody")) return "No active approver to tell. Tell the customer another way, then resolve the notice.";
+  if (result.skipped.includes("sending")) return "That notice is already being sent. Reload in a few minutes.";
+  if (result.skipped.includes("inactive")) return "That person is no longer an active approver, so nothing was sent to them. Tell the customer another way, then resolve the notice.";
+  if (result.sent > 0) return "The approvers were told.";
+  return "Nobody is left to tell.";
+}
+
+/** Where one recipient of an update stands, in words. */
+export function recipientText(status: RecipientStatus, error: string | null): string {
+  switch (status) {
+    case "sent":
+      return "sent";
+    case "resolved":
+      return "not sent";
+    case "sending":
+      return "being sent now";
+    case "interrupted":
+      return "sending stopped with no result. The email may have gone out, so a retry may be a second copy";
+    case "failed":
+      return `failed (${error ?? "no reason"})`;
+    case "not_sent":
+      return "not sent yet";
+    case "inactive":
+      return "not sent. No longer an active approver, so not emailed";
+    case "nobody":
+      return "not sent. The customer had no active approver";
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -236,16 +345,21 @@ export type UncertainRow = DisputeRowRef & {
 };
 
 export type NoticeRow = DisputeRowRef & {
-  /** Null for a customer update no notice was recorded for. */
+  /** A failed approval notice. Null for a customer update's recipient. */
   noticeId: string | null;
+  /** One person a customer update is for, or its no-approver row. Null for an approval notice. */
+  recipientId: string | null;
+  status: RecipientStatus;
   kind: string;
   correspondenceId: string | null;
   packageId: string;
   portalUserId: string | null;
   email: string | null;
-  error: string;
+  error: string | null;
   at: string;
   canSend: boolean;
+  /** Active approvers staff may add to the update instead. */
+  addable: { portalUserId: string; email: string }[];
 };
 
 export type AuthorizationRow = { customerId: string; customer: string; state: string; validUntil: string; openDisputes: number };
@@ -280,14 +394,17 @@ export function parseDisputeLists(value: unknown): DisputeLists {
     notices: list(field(value, "notices")).map((row) => ({
       ...refOf(row),
       noticeId: text(row, "notice_id"),
+      recipientId: text(row, "recipient_id"),
+      status: (text(row, "status") ?? "failed") as RecipientStatus,
       kind: text(row, "kind") ?? "",
       correspondenceId: text(row, "correspondence_id"),
       packageId: text(row, "package_id") ?? "",
       portalUserId: text(row, "portal_user_id"),
       email: text(row, "email"),
-      error: text(row, "error") ?? "",
+      error: text(row, "error"),
       at: text(row, "at") ?? "",
       canSend: field(row, "can_send") === true,
+      addable: addablePeople(field(row, "addable")),
     })),
     authorizations: list(field(value, "authorizations")).map((row) => ({
       customerId: text(row, "customer_id") ?? "",

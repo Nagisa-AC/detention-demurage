@@ -77,10 +77,32 @@ export type StaffCorrespondence = {
   customerDueOn: string | null;
   by: string;
   at: string;
-  /** Has a customer update that no notice was recorded for. */
-  notNotified: boolean;
-  /** email is null when the customer had no active approver to tell. */
-  notices: { id: string; email: string | null; state: "sent" | "failed"; error: string | null; at: string; outstanding: boolean; resolution: StaffNote | null }[];
+  /** The latest bounce of its address: the only one an address can be verified on. */
+  latestBounce: boolean;
+  /** Staff confirmed a second record of an email already recorded on the dispute. */
+  duplicate: boolean;
+  /** Who the customer update is for, written with it. Empty without an update. */
+  recipients: UpdateRecipient[];
+  /** Active approvers staff may add, only while nobody the update is for could be told. */
+  addable: { portalUserId: string; email: string }[];
+};
+
+/**
+ * sent, resolved: done. sending: a try is under way. interrupted: a try ended with no result; the email may have gone
+ * out. inactive: no longer an active approver. nobody: the customer had no active approver when it was recorded.
+ */
+export type RecipientStatus = "sent" | "resolved" | "sending" | "interrupted" | "failed" | "not_sent" | "inactive" | "nobody";
+
+export type UpdateRecipient = {
+  id: string;
+  email: string | null;
+  status: RecipientStatus;
+  canSend: boolean;
+  /** Still needs someone. */
+  outstanding: boolean;
+  error: string | null;
+  at: string;
+  resolution: StaffNote | null;
 };
 
 /** The dispute's latest follow-up, open or done. */
@@ -123,7 +145,13 @@ export type StaffPackage = {
 
 export type StaffSelection = { id: string; draftVersionId: string; kind: string; contactId: string | null; email: string; reason: string; by: string; at: string };
 
-export type StaffPackages = { selection: StaffSelection | null; packages: StaffPackage[]; followUp: StaffFollowUp | null };
+export type StaffPackages = {
+  selection: StaffSelection | null;
+  packages: StaffPackage[];
+  followUp: StaffFollowUp | null;
+  /** Addresses in the latest draft's contact that a bounce blocks for this customer, lower case. */
+  blockedAddresses: string[];
+};
 
 /**
  * Telling the approvers threw after the package was prepared. Some notices may not be recorded, so there may be no
@@ -183,6 +211,7 @@ export function parseStaffPackages(value: unknown): StaffPackages {
   const selectionId = text(raw, "id");
   return {
     followUp: followUpOf(field(value, "follow_up")),
+    blockedAddresses: list(field(value, "blocked_addresses")).filter((item): item is string => typeof item === "string"),
     selection:
       selectionId === null
         ? null
@@ -303,6 +332,36 @@ function noteOf(raw: unknown): StaffNote | null {
   return at === null ? null : { note: text(raw, "note") ?? "", by: text(raw, "by") ?? "", at };
 }
 
+const RECIPIENT_STATUSES: ReadonlySet<string> = new Set(["sent", "resolved", "sending", "interrupted", "failed", "not_sent", "inactive", "nobody"]);
+
+export function updateRecipients(raw: unknown): UpdateRecipient[] {
+  return list(raw).flatMap((item) => {
+    const id = text(item, "id");
+    const status = text(item, "status");
+    if (id === null || status === null || !RECIPIENT_STATUSES.has(status)) return [];
+    return [
+      {
+        id,
+        email: text(item, "email"),
+        status: status as RecipientStatus,
+        canSend: field(item, "can_send") === true,
+        outstanding: field(item, "outstanding") === true,
+        error: text(item, "error"),
+        at: text(item, "at") ?? "",
+        resolution: noteOf(field(item, "resolution")),
+      },
+    ];
+  });
+}
+
+export function addablePeople(raw: unknown): { portalUserId: string; email: string }[] {
+  return list(raw).flatMap((item) => {
+    const portalUserId = text(item, "portal_user_id");
+    const email = text(item, "email");
+    return portalUserId === null || email === null ? [] : [{ portalUserId, email }];
+  });
+}
+
 function correspondenceOf(row: unknown): StaffCorrespondence | null {
   const id = text(row, "id");
   const kind = text(row, "kind");
@@ -323,23 +382,10 @@ function correspondenceOf(row: unknown): StaffCorrespondence | null {
     customerDueOn: text(row, "customer_due_on"),
     by: text(row, "by") ?? "",
     at: text(row, "at") ?? "",
-    notNotified: field(row, "not_notified") === true,
-    notices: list(field(row, "notices")).flatMap((item) => {
-      const noticeId = text(item, "id");
-      const state = text(item, "state");
-      if (noticeId === null || (state !== "sent" && state !== "failed")) return [];
-      return [
-        {
-          id: noticeId,
-          email: text(item, "email"),
-          state,
-          error: text(item, "error"),
-          at: text(item, "at") ?? "",
-          outstanding: field(item, "outstanding") === true,
-          resolution: noteOf(field(item, "resolution")),
-        },
-      ];
-    }),
+    latestBounce: field(row, "latest_bounce") === true,
+    duplicate: text(row, "duplicate_of") !== null,
+    recipients: updateRecipients(field(row, "recipients")),
+    addable: addablePeople(field(row, "addable")),
   };
 }
 
