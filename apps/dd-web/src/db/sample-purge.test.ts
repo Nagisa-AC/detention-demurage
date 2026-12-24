@@ -9,6 +9,7 @@ import { customerConfigSchema, realPdfLimits } from "dd-core";
 import { stringifyCustomerConfig } from "dd-core/config-write";
 import { appDatabaseUrl, testDatabaseUrl } from "./guard";
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./test-role";
+import { closeFile } from "../file-closure";
 import { recordApproval, recordBillingParty } from "../review-data";
 import { runCustomerChecks } from "../rules-run";
 import { readPurgeDeadline, readSampleDetail } from "../samples";
@@ -644,6 +645,46 @@ describe("sample audit data purge", () => {
     // The purged link now opens nothing, like any unknown token.
     expect(await open(hash, "c".repeat(64))).toBe("refused");
     expect(await open(otherHash, "c".repeat(64))).toBe("opened");
+  }, 120_000);
+
+
+  it("deletes a prospect's closed files with it, and keeps them outside the purge", async () => {
+    const sample = await auditedSample();
+    const other = await auditedSample({ company: "Other Co", email: "lee@other.com" });
+    const invoiceDoc = (await owner.query<{ id: string }>(`SELECT id FROM "Document" WHERE customer_id = $1`, [sample.customer])).rows[0]?.id ?? "";
+    // A second file of the request, stored as the intake stores it, whose read failed; replaced by the one that read.
+    const fileId = randomUUID();
+    const key = `samples/kept/${sample.submission}/${fileId}/${randomUUID()}.pdf`;
+    await owner.query(
+      `INSERT INTO "SampleFile" (id, submission_id, position, file_name, declared_size, state, byte_size, incoming_version, storage_key, kept_version, checked_at)
+       VALUES ($1, $2, 2, 'SL-2.pdf', 32, 'passed', 32, 'incoming-1', $3, 'kept-1', now())`,
+      [fileId, sample.submission, key],
+    );
+    bucket.add(key, "kept-1");
+    const failed = (await owner.query<{ id: string }>(`INSERT INTO "Document" (customer_id, sha256, byte_size, storage_key, storage_version) VALUES ($1, $2, 32, $3, 'kept-1') RETURNING id`, [sample.customer, "d".repeat(64), key])).rows[0]?.id ?? "";
+    await owner.query(
+      `INSERT INTO "SampleIntake" (file_id, submission_id, customer_id, state, document_id, attempts, finished_at) VALUES ($1, $2, $3, 'accepted', $4, 1, now())`,
+      [fileId, sample.submission, sample.customer, failed],
+    );
+    await owner.query(
+      `INSERT INTO "ProcessingRun" (customer_id, document_id, kind, finished_at, attempts, page_records)
+       VALUES ($1, $2, 'extract', now(), 3, '[{"page":1,"status":"failed","reason":"download Error 503","ungrounded":[]}]')`,
+      [sample.customer, failed],
+    );
+    const closed = await closeFile(sqlOf(app), { customerId: sample.customer, documentId: failed, outcome: "replaced", reason: "", staffNote: "Staff only", replacements: [invoiceDoc], coversAll: true, reviewer: ADA });
+    expect(closed).toMatchObject({ ok: true });
+    const before = await rowsOf(sample.customer);
+    expect(before).toMatchObject({ FileClosure: 1, FileReplacement: 1 });
+    // Outside the purge the rows stay put, even for the owner.
+    await expect(owner.query(`DELETE FROM "FileReplacement" WHERE customer_id = $1`, [sample.customer])).rejects.toThrow("A file replacement is kept.");
+    await expect(owner.query(`DELETE FROM "FileClosure" WHERE customer_id = $1`, [sample.customer])).rejects.toThrow("A file closure is kept.");
+
+    await expire(sample.submission);
+    expect(await purge()).toEqual({ purged: 1, done: 0, failed: 0 });
+    expect(Object.values(await rowsOf(sample.customer)).every((n) => n === 0)).toBe(true);
+    expect(await proofOf(sample.submission, "day30")).toMatchObject({ counts: { FileClosure: 1, FileReplacement: 1 } });
+    expect(JSON.stringify(await proofOf(sample.submission, "day30"))).not.toContain("Staff only");
+    expect(await rowsOf(other.customer)).toMatchObject({ FileClosure: 0, Document: 1 });
   }, 120_000);
 
   it("deletes report attempts that matched no link once they are 24 hours old, and keeps the rate limit", async () => {

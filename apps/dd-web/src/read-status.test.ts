@@ -22,7 +22,7 @@ const { SampleDetailView } = await import("./app/(signed-in)/samples/samples-vie
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const CUSTOMER = { customerId: "11111111-1111-4111-8111-111111111111", prospect: false };
+const CUSTOMER = { customerId: "11111111-1111-4111-8111-111111111111", documentId: "33333333-3333-4333-8333-333333333333", prospect: false };
 const RUN = "22222222-2222-4222-8222-222222222222";
 
 function run(patch: Partial<ReadRun> = {}): ReadRun {
@@ -88,7 +88,9 @@ describe("read status", () => {
       const failure = failedWith(code, { attempts: 1 });
       expect(failure).toMatchObject({ reason, retry: false });
       expect(failure.next).toContain("does not clear this file");
-      expect(failedWith(code, { attempts: 1 }, true).next).toBe("A sample audit can't take a new copy of a file yet.");
+      expect(failedWith(code, { attempts: 1 }, true).next).toBe(
+        "A sample audit can't take a new copy of a file. Mark it replaced by another file from the same request, or close it as not audited.",
+      );
     }
     expect(failedWith("not_synthetic")).toMatchObject({ reason: "Only a synthetic sample is accepted.", retry: true });
     expect(failedWith("checksum")).toMatchObject({ reason: "The file did not match its checksum.", retry: true });

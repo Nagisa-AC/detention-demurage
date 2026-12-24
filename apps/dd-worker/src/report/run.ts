@@ -135,13 +135,14 @@ async function finishReport(input: {
         pdfKey,
         csvKey,
         request.actor,
+        // The issued report's exact Not audited list: set-aside invoices and files closed as not audited. The
+        // customer's reason only; a closure's staff note is never recorded here.
         JSON.stringify(
-          prepared.notAudited.map((item) => ({
-            invoice_id: item.invoiceId,
-            set_aside_id: item.decisionId,
-            invoice_number: item.invoiceNumber,
-            reason: item.reason,
-          })),
+          prepared.notAudited.map((item) =>
+            item.kind === "invoice"
+              ? { invoice_id: item.invoiceId, set_aside_id: item.decisionId, invoice_number: item.invoiceNumber, reason: item.reason }
+              : { document_id: item.documentId, closure_id: item.closureId, file_name: item.fileName, reason: item.reason },
+          ),
         ),
       ],
     );
@@ -159,7 +160,7 @@ async function finishReport(input: {
           pdf_sha256: pdfSha,
           csv_sha256: csvSha,
           report_number: number,
-          not_audited: prepared.notAudited.map((item) => item.invoiceId),
+          not_audited: prepared.notAudited.map((item) => (item.kind === "invoice" ? item.invoiceId : item.documentId)),
         }),
       ],
     );

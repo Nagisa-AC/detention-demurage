@@ -10,6 +10,7 @@ import { stringifyCustomerConfig } from "dd-core/config-write";
 import { appDatabaseUrl, testDatabaseUrl } from "./guard";
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./test-role";
 import { recordAuthorization, recordLegalName, revokeAuthorization } from "../dispute-representation";
+import { closeFile, readCloseView } from "../file-closure";
 import { openReport } from "../report/export";
 import { recordApproval, recordBillingParty } from "../review-data";
 import { runCustomerChecks } from "../rules-run";
@@ -208,6 +209,26 @@ describe("sample audit conversion (E3b-1b)", () => {
     return { submission: seeded.id, customer, invoice, documentId, kept: { key: seeded.key, version: seeded.version } };
   }
 
+
+  /** Another file of the request, stored as the intake stores it: a passed SampleFile, its Document and the intake row. */
+  async function sampleFile(sample: Sample, position: number, fileName: string): Promise<string> {
+    const fileId = randomUUID();
+    const key = `samples/kept/${sample.submission}/${fileId}/${randomUUID()}.pdf`;
+    const bytes = new TextEncoder().encode(`%PDF-1.7 ${fileName}`);
+    const version = bucket.add(key, bytes);
+    await owner.query(
+      `INSERT INTO "SampleFile" (id, submission_id, position, file_name, declared_size, state, byte_size, incoming_version, storage_key, kept_version, checked_at)
+       VALUES ($1, $2, $3, $4, $5, 'passed', $5, 'incoming-1', $6, $7, now())`,
+      [fileId, sample.submission, position, fileName, bytes.byteLength, key, version],
+    );
+    const documentId = (await owner.query<{ id: string }>(`INSERT INTO "Document" (customer_id, sha256, byte_size, storage_key, storage_version) VALUES ($1, $2, $3, $4, $5) RETURNING id`, [sample.customer, sha256(bytes), bytes.byteLength, key, version])).rows[0]?.id ?? "";
+    await owner.query(
+      `INSERT INTO "SampleIntake" (file_id, submission_id, customer_id, state, document_id, attempts, finished_at) VALUES ($1, $2, $3, 'accepted', $4, 1, now())`,
+      [fileId, sample.submission, sample.customer, documentId],
+    );
+    return documentId;
+  }
+
   async function latestConfig(customer: string): Promise<Record<string, unknown>> {
     return (await owner.query<{ config: Record<string, unknown> }>(`SELECT config FROM "CustomerConfigVersion" WHERE customer_id = $1 ORDER BY version DESC LIMIT 1`, [customer])).rows[0]?.config ?? {};
   }
@@ -352,6 +373,43 @@ describe("sample audit conversion (E3b-1b)", () => {
     expect(await step()).toBe("idle");
     // The kept sample file is untouched (it follows the submission's own 12-month rule).
     expect(hashAt(sample.kept.key)).toBe(sha256(MISSING_PDF));
+  }, 120_000);
+
+
+  it("converts once a crashed read is closed, and lets a sample file be replaced only by another file of the same request", async () => {
+    const sample = await auditedSample();
+    // A second file of the request whose read crashed on its last try: the worker's lease is long over.
+    const crashed = await sampleFile(sample, 2, "SL-2.pdf");
+    const run = (await owner.query<{ id: string }>(
+      `INSERT INTO "ProcessingRun" (customer_id, document_id, kind, attempts, lease_token, leased_at)
+       VALUES ($1, $2, 'extract', 3, gen_random_uuid(), now() - interval '25 minutes') RETURNING id`,
+      [sample.customer, crashed],
+    )).rows[0]?.id ?? "";
+    await expect(convert(sample)).rejects.toThrow("Wait until every read, check and report has finished.");
+    // A stray stored file of the prospect that came from no request (forced in; the document guard never lets one in)
+    // cannot stand in for it; the request's own file can.
+    await owner.query(`SET session_replication_role = replica`);
+    const stray = (await owner.query<{ id: string }>(`INSERT INTO "Document" (customer_id, sha256, byte_size, storage_key) VALUES ($1, $2, 32, 'documents/stray.pdf') RETURNING id`, [sample.customer, "c".repeat(64)])).rows[0]?.id ?? "";
+    await owner.query(`SET session_replication_role = DEFAULT`);
+    const close = (replacements: string[]) =>
+      closeFile(sqlOf(app), { customerId: sample.customer, documentId: crashed, outcome: "replaced", reason: "", staffNote: "", replacements, coversAll: true, reviewer: ADA });
+    expect(await close([stray])).toEqual({ ok: false, message: "A sample audit file can be replaced only by another file from the same request." });
+    await owner.query(`SET session_replication_role = replica`);
+    await owner.query(`DELETE FROM "Document" WHERE id = $1`, [stray]);
+    await owner.query(`SET session_replication_role = DEFAULT`);
+    const view = await readCloseView(sqlOf(app), crashed);
+    expect(view).toMatchObject({ prospect: true, fileName: "SL-2.pdf", status: { kind: "failed" } });
+    expect(view?.candidates.map((candidate) => candidate.documentId)).toEqual([sample.documentId]);
+    expect(await close([sample.documentId])).toMatchObject({ ok: true });
+    // Closing ended the crashed run in the same transaction: its tries are kept, its lease is gone.
+    expect((await owner.query(`SELECT finished_at IS NOT NULL AS ended, attempts, lease_token FROM "ProcessingRun" WHERE id = $1`, [run])).rows).toEqual([{ ended: true, attempts: 3, lease_token: null }]);
+    expect(await claimNext(worker, 900)).toBeNull();
+    // The conversion goes through now, and carries the closure with the customer.
+    const id = await convert(sample);
+    expect(id).not.toBe("");
+    expect(await step()).toBe("converted");
+    expect((await owner.query(`SELECT outcome, undone_at FROM "FileClosure" WHERE customer_id = $1`, [sample.customer])).rows).toEqual([{ outcome: "replaced", undone_at: null }]);
+    expect((await owner.query(`SELECT kind FROM "Customer" WHERE id = $1`, [sample.customer])).rows).toEqual([{ kind: "customer" }]);
   }, 120_000);
 
   it("treats a refused report read as missing only when the version listing shows no current object", async () => {

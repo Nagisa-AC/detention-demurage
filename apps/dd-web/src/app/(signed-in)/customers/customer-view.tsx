@@ -6,6 +6,9 @@ import type { RecoveredAmount } from "../../../recovered-view";
 import type { ExportView } from "../../../report/export";
 import type { WaitingItem } from "../../../waiting-invoices";
 import { ReadFailureDetail } from "../reads/read-failure";
+import { ClosurePanel } from "../reads/closure-panel";
+import { NOT_AUDITED, REPLACED, RESOLVE_LINK } from "../reads/read-text";
+import type { ClosedFile } from "../../../file-closure";
 import { FindingsTable } from "./findings-table";
 import { ReportFlow } from "./report-flow";
 import { RerunForm } from "./rerun-form";
@@ -28,6 +31,8 @@ export type CustomerViewProps = {
   duplicate: { number: string; settingsVersion: number } | null;
   /** A sample audit prospect. */
   sample?: boolean;
+  /** Files staff closed as replaced or not audited. They no longer wait; each can be undone here. */
+  closedFiles?: readonly ClosedFile[];
   /** The trips table, the upload form and the refused uploads, drawn by the page. */
   trips: ReactNode;
   upload: ReactNode;
@@ -92,6 +97,7 @@ export function CustomerView(props: CustomerViewProps) {
         </Notice>
       )}
       {waiting.length === 0 ? null : <WaitingList items={waiting} />}
+      {props.closedFiles === undefined || props.closedFiles.length === 0 ? null : <ClosedFilesList items={props.closedFiles} />}
       {board === null ? (
         <p className={styles.empty}>No invoices yet.</p>
       ) : (
@@ -137,8 +143,35 @@ function WaitingList({ items }: { items: readonly WaitingItem[] }) {
               )}
               <span className={styles.sub}>{item.sub}</span>
               {item.failure === undefined ? null : <ReadFailureDetail failure={item.failure} />}
+              {item.resolveHref === undefined ? null : (
+                <span className={styles.sub}>
+                  <a href={item.resolveHref}>{RESOLVE_LINK}</a>
+                </span>
+              )}
             </div>
             <StatusPill tone={TONE[item.status]}>{item.status}</StatusPill>
+          </li>
+        ))}
+      </ul>
+    </ListPanel>
+  );
+}
+
+/** Files staff closed. Not waiting: a replaced file is left out of the report, a not-audited one is listed in it. */
+function ClosedFilesList({ items }: { items: readonly ClosedFile[] }) {
+  return (
+    <ListPanel title="Set aside or replaced files" side={`${items.length} closed`} aria-label="Set aside or replaced files" className={styles.spaced}>
+      <p className={styles.panelNote}>These files no longer block reports. Undo returns a file to where it was.</p>
+      <ul className={styles.rows}>
+        {items.map((item) => (
+          <li key={item.documentId} className={styles.row}>
+            <div className={styles.rowMain}>
+              <a className={styles.mono} href={`/reads/${item.documentId}`}>
+                {item.fileName ?? "Name not recorded"}
+              </a>
+              <ClosurePanel closure={item.closure} />
+            </div>
+            <StatusPill tone="neutral">{item.closure.outcome === "replaced" ? REPLACED : NOT_AUDITED}</StatusPill>
           </li>
         ))}
       </ul>

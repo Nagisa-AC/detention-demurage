@@ -193,7 +193,7 @@ async function loadGate(sql: ReviewSql, customerId: string): Promise<Loaded> {
   const settings = await currentConfig(sql, customerId);
   const run = await latestRulesRun(sql, customerId);
   const invoices = await loadInvoices(sql, customerId);
-  const pending = await pendingDocuments(sql, customerId);
+  const pending = await pendingFiles(sql, customerId);
   const gate = gateOf({ firm, settings, run, invoices, pending });
   if (exportRefusal(gate) !== null || firm === null || settings === null || run === null || run.summary === null) {
     return { kind: "blocked", gate };
@@ -206,7 +206,7 @@ function gateOf(input: {
   settings: { version: number } | null;
   run: RulesRun | null;
   invoices: readonly { id: string; state: string }[];
-  pending: number;
+  pending: PendingFiles;
 }): ExportGate {
   const inScope = input.invoices.filter((invoice) => invoice.state !== "replaced");
   const recorded = input.run?.summary !== null && input.run?.summary !== undefined;
@@ -223,7 +223,8 @@ function gateOf(input: {
     // Anything not approved and not set aside blocks, including an unknown state.
     unapproved: inScope.filter((invoice) => invoice.state !== "approved" && invoice.state !== "set_aside").length,
     setAside: inScope.filter((invoice) => invoice.state === "set_aside").length,
-    pendingDocuments: input.pending,
+    pendingFiles: { reading: input.pending.reading, manual: input.pending.manual, failed: input.pending.failed },
+    notAuditedFiles: input.pending.notAudited,
   };
 }
 
@@ -328,15 +329,30 @@ async function loadInvoices(sql: ReviewSql, customerId: string): Promise<{ id: s
   return headers.rows.map((header) => ({ id: header.id, state: header.state ?? "blocks" }));
 }
 
-async function pendingDocuments(sql: ReviewSql, customerId: string): Promise<number> {
-  const result = await sql.query<{ n: number }>(
-    `SELECT count(*)::int AS n
+type PendingFiles = { reading: number; manual: number; failed: number; notAudited: number };
+
+/**
+ * Stored files with no invoice, by where their read stands (file_read_state, the database's twin of readStatus).
+ * A file staff closed is not pending: replaced is left out of the report, not audited is listed in it.
+ */
+async function pendingFiles(sql: ReviewSql, customerId: string): Promise<PendingFiles> {
+  const result = await sql.query<{ state: string; n: number }>(
+    `SELECT CASE WHEN fc.outcome IS NOT NULL THEN fc.outcome ELSE file_read_state(d.id) END AS state, count(*)::int AS n
      FROM "Document" d
+     LEFT JOIN "FileClosure" fc ON fc.document_id = d.id AND fc.undone_at IS NULL
      WHERE d.customer_id = $1::uuid
-       AND NOT EXISTS (SELECT 1 FROM "Invoice" i WHERE i.document_id = d.id)`,
+       AND NOT EXISTS (SELECT 1 FROM "Invoice" i WHERE i.document_id = d.id)
+     GROUP BY 1`,
     [customerId],
   );
-  return result.rows[0]?.n ?? 0;
+  const counts: PendingFiles = { reading: 0, manual: 0, failed: 0, notAudited: 0 };
+  for (const row of result.rows) {
+    if (row.state === "manual") counts.manual += row.n;
+    else if (row.state === "failed") counts.failed += row.n;
+    else if (row.state === "not_audited") counts.notAudited += row.n;
+    else if (row.state !== "replaced") counts.reading += row.n;
+  }
+  return counts;
 }
 
 /** Whether a rules run stored each check's outcome per invoice, for both counts. */

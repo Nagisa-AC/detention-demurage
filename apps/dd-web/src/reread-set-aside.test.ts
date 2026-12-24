@@ -13,7 +13,9 @@ import { runReport } from "../../dd-worker/src/report/run";
 import { pagesFromFixture, textOf } from "../../dd-worker/src/synthetic-pages";
 import { appDatabaseUrl, testDatabaseUrl } from "./db/guard";
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./db/test-role";
+import { closeFile, undoFileClosure, type CloseInput } from "./file-closure";
 import { enqueueReport, readExportView } from "./report/export";
+import { FILE_FAILED, FILE_MANUAL, FILE_READING } from "./report/gate";
 import { acknowledgePage, runReviewCommand } from "./review-actions";
 import { readQueue, recordBillingParty, type ReviewSql } from "./review-data";
 import { runCustomerChecks } from "./rules-run";
@@ -709,6 +711,211 @@ describe("re-read and set aside", () => {
       ).rejects.toThrow(/permission denied/);
     });
   });
+
+  describe("closed files and the report", () => {
+    it("takes a split replacement: the original stops blocking, each new file blocks until resolved, and one that fails is listed", async () => {
+      const world = await customer("split");
+      const approved = await complete(world, await document(world));
+      await approve(world, approved);
+      await runCustomerChecks(sqlOf(app), world.customerId);
+      const original = await named(world, "SL-100.pdf");
+      await failedRun(world, original);
+      expect((await readExportView(sqlOf(app), world.customerId)).reason).toBe(FILE_FAILED);
+      // Staff split the original into two new uploads, still being read.
+      const partOne = await named(world, "SL-100-part-1.pdf");
+      const partTwo = await named(world, "SL-100-part-2.pdf");
+      await readingRun(world, partOne);
+      await readingRun(world, partTwo);
+      expect(await close(replaced(world, original, [partOne, partTwo]))).toMatchObject({ ok: true });
+      expect(await readExportView(sqlOf(app), world.customerId)).toMatchObject({ phase: "blocked", reason: FILE_READING });
+      // The customer page's waiting list agrees: the parts wait, the original does not.
+      const waiting = (await readWaitingInvoices(sqlOf(app), world.customerId, (iso) => iso)).map((item) => item.key);
+      expect(waiting).toEqual(expect.arrayContaining([`document-${partOne}`, `document-${partTwo}`]));
+      expect(waiting).not.toContain(`document-${original}`);
+      // Part one reads and is approved; part two fails on every try.
+      await finishReading(partOne, await complete(world, partOne, "arithmetic"));
+      await approve(world, (await owner.query<{ id: string }>(`SELECT id FROM "Invoice" WHERE document_id = $1`, [partOne])).rows[0]?.id ?? "");
+      await failReading(partTwo);
+      await runCustomerChecks(sqlOf(app), world.customerId);
+      expect((await readExportView(sqlOf(app), world.customerId)).reason).toBe(FILE_FAILED);
+      // A scan among them says so, ahead of a file still being read.
+      const scan = await named(world, "scan.pdf");
+      await manualRun(world, scan);
+      expect((await readExportView(sqlOf(app), world.customerId)).reason).toBe(FILE_FAILED);
+      expect(await close(notAudited(world, partTwo, "Page 2 of the split is blank.", "Staff: the customer's scanner skipped it."))).toMatchObject({ ok: true });
+      expect((await readExportView(sqlOf(app), world.customerId)).reason).toBe(FILE_MANUAL);
+      expect(await close(notAudited(world, scan, "Too faint to read."))).toMatchObject({ ok: true });
+      expect(await readExportView(sqlOf(app), world.customerId)).toMatchObject({ phase: "ready", reason: null });
+
+      const puts = await exportReport(world);
+      expect(puts.failed).toBeNull();
+      const issued = await owner.query<{ not_audited: Record<string, unknown>[] }>(`SELECT not_audited FROM "ReportExport" WHERE customer_id = $1`, [world.customerId]);
+      expect(issued.rows[0]?.not_audited).toEqual([
+        { document_id: partTwo, closure_id: expect.any(String), file_name: "SL-100-part-2.pdf", reason: "Page 2 of the split is blank." },
+        { document_id: scan, closure_id: expect.any(String), file_name: "scan.pdf", reason: "Too faint to read." },
+      ]);
+      // The CSV names each file (by name, as the report sorts them) and records the customer's reason; the replaced
+      // original and the staff note are nowhere.
+      const rows = parseCsv(puts.csv);
+      const listed = rows.filter((row) => row[3] === "Not audited");
+      expect(listed.map((row) => [row[0], row.at(-1)])).toEqual([
+        ["File: scan.pdf", "Reason recorded: Too faint to read."],
+        ["File: SL-100-part-2.pdf", "Reason recorded: Page 2 of the split is blank."],
+      ]);
+      expect(listed.every((row) => row.slice(1, 3).concat(row.slice(4, 9)).every((cell) => cell === ""))).toBe(true);
+      expect(puts.csv).not.toMatch(/SL-100\.pdf|scanner skipped/);
+      expect(JSON.stringify(issued.rows)).not.toContain("scanner skipped");
+      // Only the approved invoices' PDFs were downloaded.
+      expect(puts.downloads).toBe(2);
+    });
+
+    it("refuses a queued report when a file is undone or closed while it is built, and a report queued before closures existed", async () => {
+      const world = await customer("file-consistency");
+      const approved = await complete(world, await document(world));
+      await approve(world, approved);
+      const file = await named(world, "SL-200.pdf");
+      await failedRun(world, file);
+      expect(await close(notAudited(world, file, "First reason"))).toMatchObject({ ok: true });
+      await runCustomerChecks(sqlOf(app), world.customerId);
+
+      // Undone after queueing: refused, and the gate blocks again until the file is resolved.
+      const undone = await exportReport(world, async () => {
+        expect(await undoClosure(world, file)).toEqual({ ok: true });
+      }, "queued");
+      expect(undone.failed).toBe(CHANGED);
+      expect((await readExportView(sqlOf(app), world.customerId)).reason).toBe(FILE_FAILED);
+      expect(await enqueueReport(sqlOf(app), { customerId: world.customerId, actor: "Ada" })).toEqual({ ok: false, reason: FILE_FAILED });
+      // Undone and closed again while the report is being prepared: a new decision, refused.
+      expect(await close(notAudited(world, file, "Second reason"))).toMatchObject({ ok: true });
+      const during = await exportReport(world, async () => {
+        expect(await undoClosure(world, file)).toEqual({ ok: true });
+        expect(await close(notAudited(world, file, "Third reason"))).toMatchObject({ ok: true });
+      }, "preparing");
+      expect(during.failed).toBe(CHANGED);
+      // A file closed after queueing (a new upload that failed, then closed): refused too, since a closure is part of the scope.
+      const closedLate = await exportReport(world, async () => {
+        const late = await named(world, "SL-201.pdf");
+        await failedRun(world, late);
+        expect(await close(notAudited(world, late, "Late reason"))).toMatchObject({ ok: true });
+      }, "queued");
+      expect(closedLate.failed).toBe(CHANGED);
+      // A report queued before this migration carries a scope with no closures: refused once; Export again works.
+      const stale = await exportReport(world, async () => {
+        await owner.query(
+          `UPDATE "ProcessingRun" SET page_records = jsonb_set(page_records, '{scope}', (page_records->'scope') - 'closed')
+           WHERE customer_id = $1 AND kind = 'report' AND finished_at IS NULL`,
+          [world.customerId],
+        );
+      }, "queued");
+      expect(stale.failed).toBe(CHANGED);
+      const fresh = await exportReport(world);
+      expect(fresh.failed).toBeNull();
+      expect((await owner.query<{ reasons: string[] }>(`SELECT array_agg(item->>'reason' ORDER BY item->>'reason') AS reasons FROM "ReportExport" e, jsonb_array_elements(e.not_audited) item WHERE e.customer_id = $1`, [world.customerId])).rows[0]?.reasons).toEqual(["Late reason", "Third reason"]);
+    });
+
+    it("still blocks when every file is closed and no invoice is approved", async () => {
+      const world = await customer("all-closed");
+      const file = await named(world, "only.pdf");
+      await failedRun(world, file);
+      expect(await close(notAudited(world, file, "Unreadable"))).toMatchObject({ ok: true });
+      await runCustomerChecks(sqlOf(app), world.customerId);
+      const view = await readExportView(sqlOf(app), world.customerId);
+      expect(view.phase).toBe("blocked");
+      expect(view.reason).not.toBeNull();
+      expect(view.reason).not.toBe(FILE_FAILED);
+      expect(await enqueueReport(sqlOf(app), { customerId: world.customerId, actor: "Ada" })).toMatchObject({ ok: false });
+    });
+
+    it("lists a file uploaded twice once, under its first name, and an undo after issuance changes nothing issued", async () => {
+      const world = await customer("duplicate");
+      const approved = await complete(world, await document(world));
+      await approve(world, approved);
+      // The same bytes uploaded twice are one stored document with two upload records.
+      const file = await named(world, "SL-300.pdf");
+      await owner.query(`INSERT INTO "AuditEvent" (customer_id, actor, action, payload) VALUES ($1, 'Ada', 'upload_received', $2::jsonb)`, [
+        world.customerId,
+        JSON.stringify({ document_id: file, sha256: "dup", file_name: "SL-300 (1).pdf" }),
+      ]);
+      await failedRun(world, file);
+      expect(await close(notAudited(world, file, "Blank pages"))).toMatchObject({ ok: true });
+      await runCustomerChecks(sqlOf(app), world.customerId);
+      const puts = await exportReport(world);
+      expect(puts.failed).toBeNull();
+      const listed = parseCsv(puts.csv).filter((row) => row[3] === "Not audited");
+      expect(listed.map((row) => row[0])).toEqual(["File: SL-300.pdf"]);
+      const issuedRow = async () =>
+        (await owner.query(`SELECT not_audited, csv_sha256, pdf_sha256 FROM "ReportExport" WHERE customer_id = $1`, [world.customerId])).rows;
+      const issued = await issuedRow();
+      expect(issued).toHaveLength(1);
+      expect(issued[0]?.not_audited).toEqual([{ document_id: file, closure_id: expect.any(String), file_name: "SL-300.pdf", reason: "Blank pages" }]);
+
+      // Undo after the report was issued: the issued record stays, and new reports are blocked until the file is resolved.
+      expect(await undoClosure(world, file)).toEqual({ ok: true });
+      expect(await issuedRow()).toEqual(issued);
+      expect((await readExportView(sqlOf(app), world.customerId)).reason).toBe(FILE_FAILED);
+      expect(await close(notAudited(world, file, "Blank pages, confirmed"))).toMatchObject({ ok: true });
+      expect(await readExportView(sqlOf(app), world.customerId)).toMatchObject({ phase: "ready", reason: null });
+      expect(await issuedRow()).toEqual(issued);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+
+  /** A stored file with the name staff uploaded it under. */
+  async function named(world: World, fileName: string): Promise<string> {
+    const id = await document(world);
+    await owner.query(`INSERT INTO "AuditEvent" (customer_id, actor, action, payload) VALUES ($1, 'Ada', 'upload_received', $2::jsonb)`, [
+      world.customerId,
+      JSON.stringify({ document_id: id, sha256: "x", file_name: fileName }),
+    ]);
+    return id;
+  }
+
+  /** A read that failed on all three tries, as finishRun leaves it. */
+  async function failedRun(world: World, documentId: string): Promise<void> {
+    await owner.query(
+      `INSERT INTO "ProcessingRun" (customer_id, document_id, kind, finished_at, attempts, page_records)
+       VALUES ($1, $2, 'extract', now(), 3, '[{"page":1,"status":"failed","reason":"download Error 503","ungrounded":[]}]')`,
+      [world.customerId, documentId],
+    );
+  }
+
+  /** A scan the worker finished without an invoice: a page with no text layer. */
+  async function manualRun(world: World, documentId: string): Promise<void> {
+    await owner.query(
+      `INSERT INTO "ProcessingRun" (customer_id, document_id, kind, finished_at, attempts, page_records)
+       VALUES ($1, $2, 'extract', now(), 1, '[{"page":1,"status":"no_text_layer","reason":"The page has no text layer.","ungrounded":[]}]')`,
+      [world.customerId, documentId],
+    );
+  }
+
+  /** A read the worker has not finished. */
+  async function readingRun(world: World, documentId: string): Promise<void> {
+    await owner.query(`INSERT INTO "ProcessingRun" (customer_id, document_id, kind, attempts) VALUES ($1, $2, 'extract', 1)`, [world.customerId, documentId]);
+  }
+
+  async function finishReading(documentId: string, invoiceId: string): Promise<void> {
+    await owner.query(`UPDATE "ProcessingRun" SET finished_at = now(), invoice_id = $2, page_records = '[{"page":1,"status":"ok"}]' WHERE document_id = $1 AND finished_at IS NULL`, [documentId, invoiceId]);
+  }
+
+  async function failReading(documentId: string): Promise<void> {
+    await owner.query(
+      `UPDATE "ProcessingRun" SET finished_at = now(), attempts = 3, page_records = '[{"page":1,"status":"failed","reason":"download Error 503","ungrounded":[]}]' WHERE document_id = $1 AND finished_at IS NULL`,
+      [documentId],
+    );
+  }
+
+  const notAudited = (world: World, documentId: string, reason: string, staffNote = ""): CloseInput => ({
+    customerId: world.customerId, documentId, outcome: "not_audited", reason, staffNote, replacements: [], coversAll: false, reviewer: ADA,
+  });
+  const replaced = (world: World, documentId: string, replacements: string[]): CloseInput => ({
+    customerId: world.customerId, documentId, outcome: "replaced", reason: "", staffNote: "", replacements, coversAll: true, reviewer: ADA,
+  });
+  const close = (input: CloseInput) => closeFile(sqlOf(app), input);
+  async function undoClosure(world: World, documentId: string) {
+    const live = await owner.query<{ id: string }>(`SELECT id FROM "FileClosure" WHERE document_id = $1 AND undone_at IS NULL`, [documentId]);
+    return undoFileClosure(sqlOf(app), { customerId: world.customerId, documentId, closureId: required(live.rows[0]?.id), reviewer: ADA });
+  }
 
   // ---------------------------------------------------------------------------
 

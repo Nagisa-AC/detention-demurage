@@ -4,7 +4,9 @@ import { useMemo, useState, type ReactNode } from "react";
 import { ButtonLink, PageTitle, SearchInput, StatusPill, Table, Tabs, type Column } from "ui";
 import { initials } from "../../../initials";
 import { customerAverage, formatAverageMinutes } from "../../../review-clock";
-import type { ReadFailure } from "../../../read-status";
+import type { FileClosureView, ReadFailure } from "../../../read-status";
+import { ClosurePanel } from "../reads/closure-panel";
+import { NOT_AUDITED, REPLACED, RESOLVE_LINK } from "../reads/read-text";
 import { COULD_NOT_BE_READ } from "../reads/read-text";
 import { ReadFailureDetail } from "../reads/read-failure";
 import styles from "./review.module.css";
@@ -51,7 +53,7 @@ export type ApprovedRow = {
 };
 
 /** A replaced original or a set-aside invoice. Kept for history, not waiting for approval. */
-export type AsideRow = {
+export type AsideInvoiceRow = {
   id: string;
   customer: string;
   invoiceNumber: string;
@@ -61,6 +63,18 @@ export type AsideRow = {
   kind: "replaced" | "set_aside";
   reason: string | null;
 };
+
+/** A file staff closed as replaced or not audited. Listed with the invoices above, with Undo. */
+export type AsideFileRow = {
+  id: string;
+  customer: string;
+  fileName: string;
+  received: string;
+  kind: "file";
+  closure: FileClosureView;
+};
+
+export type AsideRow = AsideInvoiceRow | AsideFileRow;
 
 type Tab = "waiting" | "manual" | "failed" | "approved" | "aside";
 
@@ -94,7 +108,9 @@ export function QueueView({
   const manualShown = manual.filter((row) => matches(needle, customer, row.customer, "no text layer", ""));
   const failedShown = failed.filter((row) => matches(needle, customer, row.customer, row.fileName, ""));
   const approvedShown = approved.filter((row) => matches(needle, customer, row.customer, row.invoiceNumber, row.billingParty));
-  const asideShown = aside.filter((row) => matches(needle, customer, row.customer, row.invoiceNumber, row.billingParty));
+  const asideShown = aside.filter((row) =>
+    row.kind === "file" ? matches(needle, customer, row.customer, row.fileName, "") : matches(needle, customer, row.customer, row.invoiceNumber, row.billingParty),
+  );
   // Over the invoices approved today for the chosen customer (or all), each counted once with all its visits.
   const average = customerAverage(approved, customer);
   const visible = { waiting: waitingShown, manual: manualShown, failed: failedShown, approved: approvedShown, aside: asideShown }[tab].length;
@@ -242,22 +258,31 @@ function AsideTable({ rows }: { rows: AsideRow[] }) {
   const columns: Column<AsideRow>[] = [
     {
       key: "invoice",
-      header: "Invoice",
-      cell: (row) => (
-        <InvoiceCell
-          href={`/review/${row.id}`}
-          badge={initials(row.billingParty)}
-          number={row.invoiceNumber}
-          tag={row.kind === "replaced" ? "Replaced" : "Set aside"}
-          lines={[
-            row.kind === "replaced" ? "Replaced by a new read. Kept for history." : "Not audited. Not approved.",
-            row.reason === null ? null : `Reason: ${row.reason}`,
-          ]}
-        />
-      ),
+      header: "Invoice or file",
+      cell: (row) =>
+        row.kind === "file" ? (
+          <>
+            <span className={styles.invNumber}>
+              <span className={styles.mono}>{row.fileName}</span>
+              <StatusPill tone="neutral">{row.closure.outcome === "replaced" ? REPLACED : NOT_AUDITED}</StatusPill>
+            </span>
+            <ClosurePanel closure={row.closure} />
+          </>
+        ) : (
+          <InvoiceCell
+            href={`/review/${row.id}`}
+            badge={initials(row.billingParty)}
+            number={row.invoiceNumber}
+            tag={row.kind === "replaced" ? "Replaced" : "Set aside"}
+            lines={[
+              row.kind === "replaced" ? "Replaced by a new read. Kept for history." : "Not audited. Not approved.",
+              row.reason === null ? null : `Reason: ${row.reason}`,
+            ]}
+          />
+        ),
     },
     { key: "customer", header: "Customer", cell: (row) => row.customer },
-    { key: "pages", header: "Pages", kind: "numeric", cell: (row) => row.pageCount },
+    { key: "pages", header: "Pages", kind: "numeric", cell: (row) => (row.kind === "file" ? dash : row.pageCount) },
     { key: "received", header: "Received", cell: (row) => row.received },
   ];
   return <Table stack="beside" label="Set aside or replaced" columns={columns} rows={rows} rowKey={(row) => row.id} empty="No invoices are set aside or replaced." />;
@@ -287,12 +312,18 @@ function ManualTable({ rows }: { rows: ManualRow[] }) {
       key: "open",
       header: "",
       kind: "numeric",
-      cell: (row) =>
-        row.href === undefined ? null : (
-          <ButtonLink variant="secondary" href={row.href} aria-label={`Enter the scanned file for ${row.customer}`}>
-            Enter
-          </ButtonLink>
-        ),
+      cell: (row) => (
+        <span className={styles.rowActions}>
+          {row.href === undefined ? null : (
+            <ButtonLink variant="secondary" href={row.href} aria-label={`Enter the scanned file for ${row.customer}`}>
+              Enter
+            </ButtonLink>
+          )}
+          <a href={`/reads/${row.id}`} aria-label={`Replace or close the scanned file for ${row.customer}`}>
+            {RESOLVE_LINK}
+          </a>
+        </span>
+      ),
     },
   ];
   return <Table stack="beside" label="Needs manual entry" columns={columns} rows={rows} rowKey={(row) => row.id} empty="Nothing needs manual entry." />;
