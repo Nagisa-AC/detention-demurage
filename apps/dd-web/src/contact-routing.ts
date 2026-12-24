@@ -140,6 +140,56 @@ export function recipientState(contact: unknown): RecipientState {
   return { kind: "missing", why: CONTACT_NOTES.no_contact ?? "No dispute contact is on file for this carrier.", candidates };
 }
 
+export type RecipientOption = { kind: "invoice_address" | "directory"; contactId: string | null; email: string };
+
+export type RecipientOptions = {
+  /** The draft's own recipient, when a bounce blocks it. */
+  blockedRecipient: string | null;
+  /** none: nothing to choose. invoice_addresses: one the invoice gives. directory: a contact on file. */
+  mode: "none" | "invoice_addresses" | "directory";
+  /** The directory is offered only because every address the invoice gives is blocked by a bounce. */
+  afterBounce: boolean;
+  options: RecipientOption[];
+};
+
+/**
+ * What staff may choose as a stored contact's recipient while the given addresses (lower case) are blocked by a
+ * bounce. The twin of dispute_recipient_options() in SQL, which decides; a test runs both on the same contacts.
+ *
+ * The invoice's own addresses outrank the directory. A contact on file is offered when the invoice gives no address
+ * and a person must choose, or while every address the invoice gives is blocked. It must be an email contact that is
+ * not blocked itself and fits the invoice's charge type.
+ */
+export function recipientOptions(contact: unknown, blocked: readonly string[]): RecipientOptions {
+  const { kind } = recipientState(contact);
+  const isBlocked = (email: string) => blocked.includes(email);
+  const raw = field(contact, "invoice_emails");
+  const given = [...new Set(Array.isArray(raw) ? raw.filter((item): item is string => typeof item === "string").map((item) => item.toLowerCase()) : [])].sort();
+  const open = given.filter((email) => !isBlocked(email));
+  const recipient = kind === "set" && text(contact, "channel") === "email" ? (text(contact, "recipient_email")?.toLowerCase() ?? null) : null;
+  const blockedRecipient = recipient !== null && isBlocked(recipient) ? recipient : null;
+  if (kind !== "confirm" && !(blockedRecipient !== null && given.includes(blockedRecipient))) return { blockedRecipient, mode: "none", afterBounce: false, options: [] };
+  if (open.length > 0) {
+    return { blockedRecipient, mode: "invoice_addresses", afterBounce: false, options: open.map((email) => ({ kind: "invoice_address", contactId: null, email })) };
+  }
+  const routing = routingOf(contact);
+  const single = routing !== null && routing.chargeTypesKnown && routing.chargeTypes.length === 1 ? routing.chargeTypes[0] : undefined;
+  const items = field(contact, "candidates");
+  const options = (Array.isArray(items) ? items : []).flatMap((item): RecipientOption[] => {
+    const contactId = text(item, "id");
+    const email = text(item, "email")?.toLowerCase() ?? null;
+    const { channel, chargeType } = routingCandidate(item);
+    if (channel !== "email" || contactId === null || email === null || isBlocked(email)) return [];
+    return chargeType === "both" || chargeType === single ? [{ kind: "directory", contactId, email }] : [];
+  });
+  options.sort((a, b) => compare(a.email, b.email) || compare(a.contactId ?? "", b.contactId ?? ""));
+  return { blockedRecipient, mode: "directory", afterBounce: given.length > 0, options };
+}
+
+function compare(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 function field(value: unknown, key: string): unknown {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
   return (value as Record<string, unknown>)[key];

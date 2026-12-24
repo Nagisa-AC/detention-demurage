@@ -2,7 +2,7 @@ import { GetObjectCommand, type S3Client } from "@aws-sdk/client-s3";
 import { SendEmailCommand, SESv2Client } from "@aws-sdk/client-sesv2";
 import { describe, expect, it } from "vitest";
 import { cutoffBasis, formatDeadlineDay, mustBeSentBy, sendByText } from "./dispute-deadline";
-import { approvalRequestedNotice, carrierSendOutcome, carrierSesConfig, portalOrigin, sesCarrierMailer, sesDisputeMailer } from "./dispute-mail";
+import { approvalRequestedNotice, carrierSendOutcome, carrierSesConfig, disputeAddress, portalOrigin, sesCarrierMailer, sesDisputeMailer } from "./dispute-mail";
 import { s3DisputeStore } from "./dispute-store";
 import { isAddress } from "./sample-mail";
 import { isMaterialSha, isPackageId, parsePackageDetail, parsePackageList } from "./disputes";
@@ -62,6 +62,20 @@ describe("dispute package parsing", () => {
     expect(after?.withdrawal).toEqual({ email: "a@harbor.test", byStaff: false, at: "2026-12-19T12:00:00Z", afterSendStarted: true });
     const before = parsePackageDetail({ ...DETAIL, withdrawal: { email: "a@harbor.test", by_staff: false, at: "2026-12-19T12:00:00Z" } });
     expect(before?.withdrawal?.afterSendStarted).toBe(false);
+  });
+
+  it("reads what the sends came to, and treats anything unknown as uncertain (D3a-4a)", () => {
+    for (const state of ["none", "sending", "uncertain", "sent"]) expect(parsePackageDetail({ ...DETAIL, send_state: state })?.sendState).toBe(state);
+    for (const state of ["none", "sending", "uncertain", "sent"]) expect(parsePackageDetail({ ...DETAIL, other_send_state: state })?.otherSendState).toBe(state);
+    expect(parsePackageDetail(DETAIL)?.sendState).toBe("uncertain");
+    expect(parsePackageDetail(DETAIL)?.otherSendState).toBe("uncertain");
+    expect(parsePackageDetail({ ...DETAIL, send_state: "delivered" })?.sendState).toBe("uncertain");
+  });
+
+  it("gives customers the configured dispute address only", () => {
+    expect(disputeAddress({ DISPUTE_FROM: "audits@example.test" })).toBe("audits@example.test");
+    expect(disputeAddress({})).toBeNull();
+    expect(disputeAddress({ DISPUTE_FROM: "not an address" })).toBeNull();
   });
 
   it("lists packages only for an approver", () => {
@@ -220,6 +234,21 @@ describe("carrier email through SES (D3a-3)", () => {
     await expect(empty?.(EMAIL)).rejects.toThrow("SES returned no message id.");
   });
 
+  it("sends customer notices through the same client as carrier email when none is given, so without SDK retries", async () => {
+    const configs: unknown[] = [];
+    const send = SESv2Client.prototype.send;
+    SESv2Client.prototype.send = async function (this: SESv2Client) {
+      configs.push(await this.config.maxAttempts());
+      return { MessageId: "ses-1" };
+    } as never;
+    try {
+      await sesDisputeMailer({ DISPUTE_FROM: "audits@tidemarkaudit.com" })?.(approvalRequestedNotice("https://portal.tidemark.test", ID, "grace@harbor.test"));
+    } finally {
+      SESv2Client.prototype.send = send;
+    }
+    expect(configs).toEqual([1]);
+  });
+
   it("turns SDK retries off, so a failed call reaches SES once", async () => {
     expect(carrierSesConfig()).toMatchObject({ maxAttempts: 1, region: "us-east-2" });
     let calls = 0;
@@ -234,13 +263,20 @@ describe("carrier email through SES (D3a-3)", () => {
         },
       },
     });
-    const mailer = sesCarrierMailer({ DISPUTE_FROM: "audits@tidemarkaudit.com" }, client);
-    const error = await mailer?.(EMAIL).then(
+    const env = { DISPUTE_FROM: "audits@tidemarkaudit.com" };
+    const error = await sesCarrierMailer(env, client)?.(EMAIL).then(
       () => null,
       (caught: unknown) => caught,
     );
     expect(calls).toBe(1);
     expect(carrierSendOutcome(error).outcome).toBe("unknown");
+    // A customer notice too: one call, and the lost connection is not a refusal.
+    const lost = await sesDisputeMailer(env, client)?.(approvalRequestedNotice("https://portal.tidemark.test", ID, "grace@harbor.test")).then(
+      () => null,
+      (caught: unknown) => caught,
+    );
+    expect(calls).toBe(2);
+    expect(carrierSendOutcome(lost).outcome).toBe("unknown");
   });
 
   it("calls an SES refusal rejected, and a timeout, network failure, 5xx, throttling or anything else unknown", () => {

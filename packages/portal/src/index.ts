@@ -34,5 +34,7 @@ export type {
   DisputePackageState,
   DisputePackageStateName,
   DisputePackageSummary,
+  DisputeSendState,
+  DisputeUpdate,
   PortalDisputes,
 } from "./disputes";

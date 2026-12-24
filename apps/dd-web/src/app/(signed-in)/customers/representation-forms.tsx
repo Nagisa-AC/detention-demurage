@@ -1,6 +1,5 @@
 "use client";
 
-import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { Button, Field, Notice } from "ui";
 import type { RepresentationField } from "../../../dispute-representation";
@@ -15,6 +14,22 @@ import {
   type RepresentationFormState,
 } from "./representation-actions";
 import styles from "./dispute-contacts.module.css";
+import { useFileUpload, type UploadKind } from "./use-file-upload";
+
+const AUTHORIZATION: UploadKind = {
+  purpose: "authorization",
+  types: ["application/pdf"],
+  confirmPath: "/api/representation-files/confirm",
+  choose: "Choose a PDF.",
+  done: "Authorization recorded.",
+};
+const CONFIRMATION: UploadKind = {
+  purpose: "carrier_evidence",
+  types: ["application/pdf", "image/png", "image/jpeg"],
+  confirmPath: "/api/representation-files/confirm",
+  choose: "Choose a PDF, PNG, or JPEG.",
+  done: "Confirmation stored.",
+};
 
 const initial: RepresentationFormState = { message: "" };
 const DONE = new Set([
@@ -239,9 +254,6 @@ export function RepresentationForm({
   );
 }
 
-const EXPIRES = "This upload was not accepted. The incoming object expires within a day.";
-const MAX_BYTES = 20 * 1024 * 1024;
-
 /** Uploads the signed authorization PDF and records it, signed under the current legal name. */
 export function AuthorizationUploadForm({
   customerId,
@@ -254,13 +266,13 @@ export function AuthorizationUploadForm({
   replaces: string | null;
   carriers: readonly { partyId: string; label: string }[];
 }) {
-  const upload = useUpload();
+  const upload = useFileUpload();
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
     const data = new FormData(form);
     const covers = data.getAll("covers").filter((item): item is string => typeof item === "string");
-    await upload.run(form, "authorization", ["application/pdf"], {
+    await upload.run(form, AUTHORIZATION, {
       customerId,
       replaces,
       legalNameId,
@@ -306,12 +318,12 @@ const SCOPES = [
 
 /** Uploads a carrier's confirmation that it accepts Tidemark as representative. */
 export function EvidenceUploadForm({ customerId }: { customerId: string }) {
-  const upload = useUpload();
+  const upload = useFileUpload();
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
     const data = new FormData(form);
-    await upload.run(form, "carrier_evidence", ["application/pdf", "image/png", "image/jpeg"], {
+    await upload.run(form, CONFIRMATION, {
       customerId,
       scope: field(data, "scope"),
       carrierLabel: field(data, "carrierLabel"),
@@ -337,88 +349,7 @@ export function EvidenceUploadForm({ customerId }: { customerId: string }) {
   );
 }
 
-function useUpload() {
-  const router = useRouter();
-  const [message, setMessage] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [done, setDone] = useState(false);
-  async function run(form: HTMLFormElement, purpose: "authorization" | "carrier_evidence", types: readonly string[], fields: Record<string, unknown>) {
-    if (busy) return;
-    setDone(false);
-    const input = form.elements.namedItem("file");
-    const file = input instanceof HTMLInputElement ? input.files?.[0] : undefined;
-    if (file === undefined || !types.includes(file.type)) {
-      setMessage(purpose === "authorization" ? "Choose a PDF." : "Choose a PDF, PNG, or JPEG.");
-      return;
-    }
-    if (file.size < 1 || file.size > MAX_BYTES) {
-      setMessage(file.size > MAX_BYTES ? "This file is over 20 MB. No upload was started." : "Choose a file.");
-      return;
-    }
-    setBusy(true);
-    setMessage("Checking the file.");
-    try {
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-      const sha256 = [...digest].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-      const issued = await postJson("/api/representation-files", {
-        purpose,
-        customerId: fields.customerId,
-        sha256,
-        byteSize: bytes.byteLength,
-        contentType: file.type,
-      });
-      if (!issued.ok) return setMessage(issued.message);
-      if (typeof issued.value.url !== "string" || typeof issued.value.uploadId !== "string") return setMessage("Upload is not configured.");
-      const put = await fetch(issued.value.url, {
-        method: "PUT",
-        headers: { "content-type": file.type, "x-amz-checksum-sha256": hexToBase64(sha256) },
-        body: bytes,
-      });
-      if (!put.ok) return setMessage(EXPIRES);
-      const confirmed = await postJson("/api/representation-files/confirm", {
-        ...fields,
-        purpose,
-        uploadId: issued.value.uploadId,
-        sha256,
-        byteSize: bytes.byteLength,
-        contentType: file.type,
-      });
-      if (!confirmed.ok) return setMessage(confirmed.message);
-      setDone(true);
-      setMessage(purpose === "authorization" ? "Authorization recorded." : "Confirmation stored.");
-      form.reset();
-      router.refresh();
-    } catch {
-      setMessage(EXPIRES);
-    } finally {
-      setBusy(false);
-    }
-  }
-  return { message, busy, done, run };
-}
-
 function field(data: FormData, name: string): string {
   const value = data.get(name);
   return typeof value === "string" ? value : "";
-}
-
-async function postJson(path: string, body: unknown): Promise<{ ok: true; value: Record<string, unknown> } | { ok: false; message: string }> {
-  const response = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-  let value: Record<string, unknown> = {};
-  try {
-    value = (await response.json()) as Record<string, unknown>;
-  } catch {
-    // No body: the status says enough.
-  }
-  if (!response.ok) return { ok: false, message: typeof value.error === "string" ? value.error : "This was not accepted. Sign in again if it keeps happening." };
-  return { ok: true, value };
-}
-
-function hexToBase64(hex: string): string {
-  const bytes = new Uint8Array(hex.length / 2);
-  for (let i = 0; i < bytes.length; i += 1) bytes[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary);
 }

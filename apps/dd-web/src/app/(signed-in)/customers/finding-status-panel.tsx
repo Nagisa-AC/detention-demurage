@@ -1,4 +1,5 @@
 import { newYorkDate, realizedNet, reversalRoom } from "dd-core";
+import { formatDeadlineDay } from "portal/dispute-deadline";
 import { CHANNEL_NAMES } from "../../../delivery-input";
 import type { DeliveryView, LedgerEntryView, ReplyView, SentView } from "../../../finding-status";
 import type { FindingDetail } from "../../../findings-data";
@@ -46,6 +47,7 @@ export function StatusPanel({ customerId, finding }: { customerId: string; findi
     id: send.id,
     label: `${amount(send.amount, send.currency)}, sent ${formatSavedAt(send.at)} by ${send.byName}`,
   }));
+  const replies = view.replies.map((reply) => ({ id: reply.id, label: `${formatDeadlineDay(reply.receivedOn)}, ${reply.from}: ${reply.subject}` }));
   const today = newYorkDate();
   const recipient = finding.disputeContact ?? "";
   return (
@@ -82,7 +84,7 @@ export function StatusPanel({ customerId, finding }: { customerId: string; findi
       {sendHere ? (
         <p className="why-body">To send, prepare the invoice's dispute email for the customer's approval. It is sent from the Dispute email page.</p>
       ) : null}
-      {status === "disputed" && sends.length > 0 ? <RecordReplyForm {...ids} sends={sends} /> : null}
+      {status === "disputed" && sends.length > 0 ? <RecordReplyForm {...ids} sends={sends} replies={replies} /> : null}
       {view.state === "changed" && view.latestRunId !== null && ["approved", "disputed", "rejected"].includes(status) ? (
         <ReauthorizeForm customerId={customerId} findingStatusId={findingStatusId} runId={view.latestRunId} />
       ) : null}

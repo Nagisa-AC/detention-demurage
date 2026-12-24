@@ -62,13 +62,13 @@ export function DecisionForms({ packageId, sha, carrier }: { packageId: string; 
   );
 }
 
-/** Withdraw an approval. Before sending, nothing goes to the carrier; after, Tidemark tells the carrier by hand. */
-export function WithdrawForm({ packageId, sha }: { packageId: string; sha: string }) {
+/** Withdraw an approval. effect says what that does now. After a send, Tidemark tells the carrier by hand. */
+export function WithdrawForm({ packageId, sha, effect }: { packageId: string; sha: string; effect: string }) {
   const [state, withdraw, pending] = useActionState(withdrawDispute, initial);
   return (
     <form action={withdraw} className="box box-body stack dispute-box">
       <Hidden packageId={packageId} sha={sha} />
-      <p className="lede">Withdrawing stops Tidemark from sending this email.</p>
+      <p className="lede">{effect}</p>
       <div>
         <Button type="submit" variant="secondary" disabled={pending}>
           Withdraw approval

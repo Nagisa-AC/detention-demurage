@@ -49,7 +49,7 @@ const ROLES: Readonly<Record<string, string>> = {
 };
 
 /** The status line of the preview. One rule with the Dispute drafts list (draftRow), plus the two states the list leaves out. */
-export function previewStatus(preview: Pick<DraftPreview, "state" | "version">): PreviewStatus {
+export function previewStatus(preview: Pick<DraftPreview, "state" | "version" | "recipientOptions">): PreviewStatus {
   const state = preview.state;
   const stored = preview.version !== null;
   if (state === null) {
@@ -61,6 +61,14 @@ export function previewStatus(preview: Pick<DraftPreview, "state" | "version">):
     // The email text is current, but the draft can't go anywhere yet. Never shown as simply ready.
     const label = state.recipient.kind === "confirm" ? "Email ready · recipient to confirm" : "Email ready · recipient missing";
     return { tone: "warn", label, note: `The email matches the invoice and its findings as they are now. ${state.recipient.why}`, current: true };
+  }
+  if (state.state === "available" && preview.recipientOptions !== null && preview.recipientOptions.blockedRecipient !== null) {
+    return {
+      tone: "warn",
+      label: "Email ready · address bounced",
+      note: `The email matches the invoice and its findings as they are now. An email to ${preview.recipientOptions.blockedRecipient} bounced, so nothing can be sent there. See Customer approval below.`,
+      current: true,
+    };
   }
   if (state.state === "available") {
     return { tone: "good", label: "Draft ready", note: "The draft matches the invoice, its findings and the contact as they are now.", current: true };
