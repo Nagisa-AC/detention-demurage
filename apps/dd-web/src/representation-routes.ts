@@ -11,7 +11,7 @@ export function refusal(error: unknown): Response | null {
 }
 
 export function purposeOf(value: unknown): RepresentationFilePurpose | null {
-  return value === "authorization" || value === "carrier_evidence" ? value : null;
+  return value === "authorization" || value === "carrier_evidence" || value === "correspondence" ? value : null;
 }
 
 export function sqlOf(client: Client): ReviewSql {

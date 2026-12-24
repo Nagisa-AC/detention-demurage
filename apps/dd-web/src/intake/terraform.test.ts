@@ -228,10 +228,13 @@ describe("terraform plan", () => {
       "s3:GetObject",
       "s3:GetObject",
       "s3:GetObject",
+      "s3:GetObject",
       "s3:GetObjectVersion",
       "s3:GetObjectVersion",
       "s3:GetObjectVersion",
       "s3:GetObjectVersion",
+      "s3:GetObjectVersion",
+      "s3:PutObject",
       "s3:PutObject",
       "s3:PutObject",
       "s3:PutObject",
@@ -241,6 +244,7 @@ describe("terraform plan", () => {
     ]);
     expect(actions(web, "s3:GetObject").sort()).toEqual([
       "arn:aws:s3:::dd-recovery-plan-test/authorizations/*",
+      "arn:aws:s3:::dd-recovery-plan-test/disputes/correspondence/*",
       "arn:aws:s3:::dd-recovery-plan-test/disputes/packages/*",
       "arn:aws:s3:::dd-recovery-plan-test/disputes/representation/*",
       "arn:aws:s3:::dd-recovery-plan-test/disputes/sent/*",
@@ -252,6 +256,7 @@ describe("terraform plan", () => {
     ]);
     expect(actions(web, "s3:PutObject").sort()).toEqual([
       "arn:aws:s3:::dd-recovery-plan-test/authorizations/*",
+      "arn:aws:s3:::dd-recovery-plan-test/disputes/correspondence/*",
       "arn:aws:s3:::dd-recovery-plan-test/disputes/packages/*",
       "arn:aws:s3:::dd-recovery-plan-test/disputes/representation/*",
       "arn:aws:s3:::dd-recovery-plan-test/disputes/sent/*",
@@ -259,17 +264,19 @@ describe("terraform plan", () => {
       "arn:aws:s3:::dd-recovery-plan-test/evidence/*",
       "arn:aws:s3:::dd-recovery-plan-test/incoming/*",
     ]);
-    // D3a-1, D3a-2 and D3a-3: authorization, representation, package copies and sent MIME are read back by the version id their rows pin.
+    // D3a-1 to D3a-4a: authorization, representation, package copies, sent MIME and carrier emails are read back by the version id their rows pin.
     expect(actions(web, "s3:GetObjectVersion").sort()).toEqual([
       "arn:aws:s3:::dd-recovery-plan-test/authorizations/*",
+      "arn:aws:s3:::dd-recovery-plan-test/disputes/correspondence/*",
       "arn:aws:s3:::dd-recovery-plan-test/disputes/packages/*",
       "arn:aws:s3:::dd-recovery-plan-test/disputes/representation/*",
       "arn:aws:s3:::dd-recovery-plan-test/disputes/sent/*",
       "arn:aws:s3:::dd-recovery-plan-test/samples/converting/*",
       "arn:aws:s3:::dd-recovery-plan-test/samples/kept/*",
     ]);
-    // Nothing under disputes/ but the representation, package and sent prefixes; no delete anywhere under disputes/.
+    // Nothing under disputes/ but the correspondence, representation, package and sent prefixes; no delete anywhere under disputes/.
     expect(web.flatMap((statement) => statement.resources).filter((arn) => arn.includes("/disputes/")).sort()).toEqual([
+      "arn:aws:s3:::dd-recovery-plan-test/disputes/correspondence/*",
       "arn:aws:s3:::dd-recovery-plan-test/disputes/packages/*",
       "arn:aws:s3:::dd-recovery-plan-test/disputes/representation/*",
       "arn:aws:s3:::dd-recovery-plan-test/disputes/sent/*",

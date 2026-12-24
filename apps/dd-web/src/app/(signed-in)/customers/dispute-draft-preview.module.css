@@ -33,3 +33,22 @@
   .subject, .email, .text, .rows > li { padding-left: 16px; padding-right: 16px; }
   .pad { padding-left: 16px; padding-right: 16px; }
 }
+
+/* What came back from the carrier, and the dispute's follow-up (D3a-4a). */
+.came { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--tm-line-2); }
+.cameTitle { margin: 0 0 4px; font-weight: 600; color: var(--tm-ink); }
+.cameNote { margin: 0; color: var(--tm-mute); }
+.cameHead { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0; }
+.cameRow { padding: 10px 0; }
+.cameRow + .cameRow { border-top: 1px solid var(--tm-line-2); }
+.cameRow > form { margin-top: 8px; }
+.more { margin-top: 4px; }
+.more > summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; color: var(--tm-ink); font-size: 13.5px; font-weight: 600; }
+.more > summary::-webkit-details-marker { display: none; }
+.more > summary::before { content: ""; flex: none; width: 7px; height: 7px; margin: 0 11px 0 4px; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(-45deg); }
+.more[open] > summary::before { transform: rotate(45deg); }
+.more > summary:focus-visible { outline: 2px solid var(--tm-focus); outline-offset: 2px; }
+.more[open] { padding-bottom: 12px; }
+.follow { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 8px 0; font-size: 13.5px; line-height: 1.55; }
+.follow p { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.follow span { color: var(--tm-mute); }

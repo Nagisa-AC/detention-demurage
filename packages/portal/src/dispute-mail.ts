@@ -1,4 +1,5 @@
 import { SESv2Client, SendEmailCommand } from "@aws-sdk/client-sesv2";
+import { formatDeadlineDay } from "./dispute-deadline";
 import { SENDER_NAME, isAddress, mailbox } from "./sample-mail";
 
 const REGION = "us-east-2";
@@ -10,16 +11,18 @@ const REGION = "us-east-2";
  */
 export type DisputeNotice = { to: string; subject: string; text: string };
 
-/** Sends one notice and returns SES's message id. Throws when SES refuses. */
+/** Sends one notice and returns SES's message id. Throws whatever SES or the network threw: carrierSendOutcome says what it means. */
 export type DisputeMailer = (notice: DisputeNotice) => Promise<string>;
 
 /**
  * Null when no sender or portal address is configured. The From header is `Tidemark <address>`, as for sample
  * audit email. DISPUTE_FROM stays the bare address: SES reads the address part for the IAM ses:FromAddress condition.
+ * One SES call per notice, as for carrier email: the client never retries, because a retry after an answer that was
+ * lost would be a second copy the caller could not know about.
  */
 export function sesDisputeMailer(
   env: Record<string, string | undefined>,
-  client: Pick<SESv2Client, "send"> = new SESv2Client({ region: REGION }),
+  client: Pick<SESv2Client, "send"> = carrierSesClient(),
 ): DisputeMailer | null {
   const from = env.DISPUTE_FROM;
   if (!isAddress(from)) return null;
@@ -38,9 +41,14 @@ export function sesDisputeMailer(
       }),
     );
     const id = out.MessageId;
-    if (typeof id !== "string" || id === "" || id.length > 500) throw new Error("SES returned no message id.");
+    if (typeof id !== "string" || id === "" || id.length > 500) throw new MissingMessageId();
     return id;
   };
+}
+
+/** The address customers write to about a dispute: DISPUTE_FROM, the audits mailbox. Null when it is not set. */
+export function disputeAddress(env: Record<string, string | undefined>): string | null {
+  return isAddress(env.DISPUTE_FROM) ? env.DISPUTE_FROM : null;
 }
 
 /** The portal's own origin, https only, no path. Null when unset or not a plain https origin. */
@@ -77,8 +85,27 @@ export function approvalRequestedNotice(origin: string, packageId: string, to: s
 }
 
 /**
- * Carrier dispute emails (D3a-3, docs/d3-dispute-sending.md 3.7). One SES call per attempt: the client never
- * retries (maxAttempts 1) and gives up after about 10 seconds, so an attempt is never sent twice by the SDK.
+ * An update about a sent dispute (D3a-4a): the carrier answered, or the customer has something to do, with the day
+ * it is due. Like every notice it carries a portal link and nothing about the dispute; the page shows the update.
+ */
+export function disputeUpdateNotice(origin: string, packageId: string, to: string, kind: "carrier_response" | "action_required", dueOn: string | null = null): DisputeNotice {
+  const action = kind === "action_required";
+  return {
+    to,
+    subject: action ? "A dispute needs something from you" : "An update on your dispute",
+    text: [
+      action ? "Tidemark needs something from you for a dispute with a carrier." : "There is an update on a dispute Tidemark sent for you.",
+      ...(action && dueOn !== null ? ["", `Please do this by ${formatDeadlineDay(dueOn)}.`] : []),
+      "",
+      action ? "Sign in to see the update and what is needed:" : "Sign in to read it:",
+      `${origin}/disputes/${packageId}`,
+    ].join("\n"),
+  };
+}
+
+/**
+ * For carrier dispute emails (D3a-3, docs/d3-dispute-sending.md 3.7) and customer notices. One SES call per attempt:
+ * the client never retries (maxAttempts 1) and gives up after about 10 seconds, so an email is never sent twice by the SDK.
  */
 export function carrierSesConfig(): { region: string; maxAttempts: number; requestHandler: { requestTimeout: number; connectionTimeout: number } } {
   return { region: REGION, maxAttempts: 1, requestHandler: { requestTimeout: 10_000, connectionTimeout: 5_000 } };

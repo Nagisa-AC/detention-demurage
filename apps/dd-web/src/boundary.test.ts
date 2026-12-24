@@ -51,6 +51,7 @@ describe("dd-web boundary", () => {
       "(signed-in)/customers/[customerId]/trips/[tripId]/page.tsx",
       "(signed-in)/customers/page.tsx",
       "(signed-in)/design/page.tsx",
+      "(signed-in)/disputes/page.tsx",
       "(signed-in)/firm/page.tsx",
       "(signed-in)/page.tsx",
       "(signed-in)/reads/[documentId]/page.tsx",
@@ -68,6 +69,8 @@ describe("dd-web boundary", () => {
 
     const routes = files.filter((file) => file.endsWith("route.ts"));
     expect(routes.map(rel).sort()).toEqual([
+      "api/dispute-correspondence/[customerId]/[id]/route.ts",
+      "api/dispute-correspondence/confirm/route.ts",
       "api/evidence/[customerId]/[evidenceId]/route.ts",
       "api/evidence/confirm/route.ts",
       "api/evidence/route.ts",

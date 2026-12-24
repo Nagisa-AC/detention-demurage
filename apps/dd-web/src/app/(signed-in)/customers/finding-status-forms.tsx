@@ -283,10 +283,12 @@ export function ApproveFindingForm({
 export type SendChoice = { id: string; label: string };
 
 /** The reply names the send it answers. The newest send is listed first. */
-export function RecordReplyForm({ sends, ...ids }: StatusIds & { sends: readonly SendChoice[] }) {
+export function RecordReplyForm({ sends, replies = [], ...ids }: StatusIds & { sends: readonly SendChoice[]; replies?: readonly SendChoice[] }) {
   const [state, form, pending] = useKeptForm(recordReplyAction, initial, saved);
+  // The recorded reply becomes the reference, so there is nothing to type while one is chosen.
+  const [chosen, setChosen] = useState("");
   return (
-    <form className="firm-form" {...form}>
+    <form className="firm-form" {...form} onReset={() => setChosen("")}>
       <Ids {...ids} />
       <div className="fld">
         <label htmlFor="reply-send">Reply to</label>
@@ -312,10 +314,26 @@ export function RecordReplyForm({ sends, ...ids }: StatusIds & { sends: readonly
         <input id="reply-amount" name="agreedAmount" inputMode="decimal" placeholder="125.00" />
         <p className="help">Only for an acceptance. It cannot be more than the amount that send claimed.</p>
       </div>
-      <div className="fld">
-        <label htmlFor="reply-ref">Reply reference</label>
-        <input id="reply-ref" name="replyRef" maxLength={2000} required />
-      </div>
+      {replies.length === 0 ? null : (
+        <div className="fld">
+          <label htmlFor="reply-email">Recorded reply</label>
+          <select id="reply-email" name="correspondenceId" defaultValue="" onChange={(event) => setChosen(event.currentTarget.value)}>
+            <option value="">None, type a reference</option>
+            {replies.map((reply) => (
+              <option key={reply.id} value={reply.id}>
+                {reply.label}
+              </option>
+            ))}
+          </select>
+          <p className="help">The carrier email recorded on the dispute. It becomes the reference.</p>
+        </div>
+      )}
+      {chosen !== "" ? null : (
+        <div className="fld">
+          <label htmlFor="reply-ref">Reply reference</label>
+          <input id="reply-ref" name="replyRef" maxLength={2000} required />
+        </div>
+      )}
       <button type="submit" className="btn primary" disabled={pending}>
         Record reply
       </button>

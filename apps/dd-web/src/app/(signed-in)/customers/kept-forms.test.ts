@@ -256,6 +256,24 @@ describe("finding status forms keep what staff typed after a refusal", () => {
     expect(calls.sent[0]?.get("correctsId")).toBe(RUN);
   });
 
+  it("a chosen recorded reply takes the place of the typed reference, and the field comes back without it", async () => {
+    const view = render(createElement(RecordReplyForm, { ...ids, sends: [{ id: SEND, label: "350.00 USD" }], replies: [{ id: RUN, label: "RE: dispute, May 9" }] }));
+    fill(view, { findingSubmissionId: SEND, outcome: "rejected", replyRef: "Typed first" });
+    fill(view, { correspondenceId: RUN });
+    expect(view.querySelector('[name="replyRef"]')).toBeNull();
+    await submit(view);
+    expect(calls.sent[0]?.get("correspondenceId")).toBe(RUN);
+    expect(calls.sent[0]?.get("replyRef")).toBeNull();
+    fill(view, { correspondenceId: "" });
+    expect((field(view, "replyRef") as HTMLInputElement).required).toBe(true);
+    // A success clears the choice, so the field is back for the next reply.
+    fill(view, { correspondenceId: RUN });
+    calls.reply = { message: "" };
+    await submit(view);
+    expect(field(view, "correspondenceId").value).toBe("");
+    expect(field(view, "replyRef").value).toBe("");
+  });
+
   it("clears the reply form only after a success", async () => {
     calls.reply = { message: "" };
     const view = render(createElement(RecordReplyForm, { ...ids, sends: [{ id: SEND, label: "350.00 USD" }] }));

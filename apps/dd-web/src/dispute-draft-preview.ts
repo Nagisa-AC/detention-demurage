@@ -1,4 +1,4 @@
-import { routingCandidate, routingOf, type ContactRouting, type RoutingCandidate } from "./contact-routing";
+import { recipientOptions, routingCandidate, routingOf, type ContactRouting, type RecipientOptions, type RoutingCandidate } from "./contact-routing";
 import { draftStates, DRAFT_WRITER, type DraftState, type DraftWriter } from "./dispute-drafts";
 import { readPrepareProblems, readStaffPackages, type PrepareProblems, type StaffPackages } from "./dispute-packages";
 import type { ReviewSql } from "./review-data";
@@ -121,6 +121,8 @@ export type DraftPreview = {
   excluded: PreviewExcluded[];
   /** Customer approval packages for this invoice and the current recipient choice (D3a-2), read in the same snapshot. */
   packages: StaffPackages;
+  /** Who may be chosen as the latest version's recipient now, bounces included. Null without a version. */
+  recipientOptions: RecipientOptions | null;
   /** What stops a package from being prepared, shown before staff press Prepare. */
   prepareProblems: PrepareProblems;
 };
@@ -220,6 +222,7 @@ async function readSnapshot(sql: ReviewSql, customerId: string, invoiceId: strin
       return findingId === null || reason === null ? [] : [{ findingId, reason }];
     }),
     packages,
+    recipientOptions: latest === undefined ? null : recipientOptions(latest.contact, packages.blockedAddresses),
     prepareProblems,
   };
 }

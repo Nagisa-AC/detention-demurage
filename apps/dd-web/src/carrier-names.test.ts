@@ -340,6 +340,7 @@ describe("carrier names on staff screens", () => {
         latestRunId: null,
         sentIsCurrent: true,
         sends: [],
+        replies: [],
         reply: { outcome: "accepted", ref: "Reply 9", agreedAmount: "750.00", agreedCurrency: "USD", sendId: null, byName: "Ada", at: "2026-12-05T14:30:00Z" },
         ledger,
       });

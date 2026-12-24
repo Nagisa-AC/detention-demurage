@@ -136,6 +136,101 @@ the D3a-4 tests. In short:
 5. **Fees have no cutoff after termination.** Recoveries from disputes submitted during the engagement carry
    the fee whenever they arrive, including after the authorization or the engagement ends (4.2, section 9).
 
+## 0b. D3a-4 as built: the two-PR split and the owner's decisions of 2026-12-21
+
+D3a-4 ships as two PRs. **D3a-4a** (this section): correspondence, bounces, follow-ups, customer updates and
+their notices, and the staff Disputes page. **D3a-4b**: recovery resolution and open-part decisions (rule 4 of
+0a). The owner's decisions and corrections, as built in 4a:
+
+- **Bounced disputes are not resent.** A dispute whose send bounced cannot be sent again in D3a (the never-sent
+  rule and the one-resend rule stand). An unresolved bounce surfaces by itself in Follow-ups due on the Disputes
+  page, with the dispute's deadline, until staff record how the dispute was handled. No flow suggests a resend.
+- **A bounce is two facts**, each recorded once: *address verified* (staff checked the address receives mail)
+  lifts the block on the address for new packages and the send gate; *dispute handled* takes the bounce off
+  Follow-ups due. A later reply from the carrier never lifts the block. An address is verified only on its latest
+  bounce for that customer: the page offers it there only, and the database refuses an older one ("a newer
+  bounce was recorded, reload").
+- **An invoice whose printed address bounced is not a dead end.** Only while every address the invoice gives is
+  blocked by a bounce for this customer, staff may choose a current, verified email contact on file for that
+  carrier, with a reason. The contact must fit the invoice's charges and must not be blocked itself. While
+  another printed address works, only the invoice's own addresses are offered. The rule is one function in SQL
+  (`dispute_recipient_options`) with a TypeScript twin (`recipientOptions`) that takes the blocked addresses; the
+  selection, the preparation, the insert guard and the send gate all enforce it. The chosen recipient is part of
+  the material the customer approves. A choice made because of a bounce is used only while the block stands: if
+  the printed address is verified first, the next package goes there again. A prepared package keeps its
+  recipient. Choosing another recipient ends an open package whose address bounced, so the customer approves
+  again. Preparing again does the same: when the chosen contact bounces after the printed address was verified, no
+  choice is needed, so staff prepare to the printed address, which ends the blocked package (`recipient_changed`),
+  approved or not, and asks for a fresh approval. An open package whose address works still blocks a new one. The
+  dispute that bounced is still never sent again.
+- **A withdrawal is about the whole dispute once any send of it started.** `after_send_started` was decided from the
+  withdrawn package's own sends, so withdrawing an approved, unsent resend did not stop a later one. It now looks at
+  every send of the communication that SES did not refuse (`dispute_any_send_started`), for the portal and for staff.
+  `dispute_withdrawn(communication)` is the one check: the send gate, the resend acknowledgment, the resend
+  preparation and the insert of any package refuse after it, and the withdrawal ends the dispute's other open packages
+  (`dispute_withdrawn`). It also reads withdrawals recorded before this rule by comparing times. Confirming an
+  uncertain send from audits@ stays possible. The portal says what this package's own email came to (`send_state`)
+  and, apart from it, what the dispute's other emails came to (`other_send_state`), so a package that was never sent
+  never says it was.
+- **`/disputes` is a staff page** with four lists over every customer: Follow-ups due (open follow-ups due by
+  today, and unhandled bounces), Uncertain sends (every attempt whose effective state is uncertain, a stale
+  `sending` included), Notices not sent (approval notices that failed, and every person a
+  customer update is for who was not told, until a try succeeds or staff resolve it), and Authorizations ending soon (within 30 days, or ended while
+  the customer has open disputes).
+  The headline counts the first three lists and names the authorization reminders separately.
+- **Who an update is for is recorded with it.** `DisputeNoticeRecipient` rows are written in the transaction that
+  records the update, one per active approver, so an interruption loses nobody. Each email is claimed first
+  (`DisputeNoticeClaim`): the claim checks, under the customer's lock, that the person is still an active
+  approver and that no send succeeded, was resolved, or is running. The result is saved against the claim. A
+  claim with no result can be retried after 5 minutes; in that rare case the person may get the notice twice. SES is
+  called once per notice, with no SDK retries. Only a definite refusal is recorded as failed. A timeout, a lost
+  connection, a 5xx, throttling or an answer without a message id leaves the claim without a result, by the same rule
+  as a carrier email (3.7), so it shows as being sent for 5 minutes and then warns that a retry may be a second copy. A
+  retry names one person and emails nobody else. Someone who stopped being an approver is not emailed and stays
+  listed until staff resolve it.
+- **Notices after the authorization ends.** With no active approver, one recipient row for nobody is recorded;
+  staff tell the customer another way and resolve it by hand. Inactive approvers are never notified. While
+  nobody an update was for could be told, staff may add an approver who is active now, on purpose.
+- **Approval notices are claimed too** (`DisputeApprovalNoticeClaim`), first tries and retries.
+  `claim_dispute_approval_notice` checks right before the email, under the customer's lock, that the package still
+  waits for approval, that the person is an active approver, and that no try succeeded, was resolved by hand or is
+  running. A page opened earlier, or two retries at once, cannot send a second email. An approval notice whose try has
+  no result can be retried after 5 minutes or resolved by hand.
+- **One saved email is one record per dispute.** A partial unique index on the dispute and the file's SHA-256
+  holds it. The same details again return the record on file and send nothing. Different details are refused with
+  the record on file, unless staff confirm a second record, which names the first (`duplicate_of`). The same
+  email may be recorded on several disputes. When the confirmation's answer is lost the form says the result is
+  unknown.
+- **Customer updates lead somewhere.** The existing portal package page shows each update written for the
+  customer: the update, the requested action, how to send it (by email to the configured audits address, quoting
+  the reference) and its due date. Internal notes, the sender, the subject and the
+  saved email stay with staff. Correspondence history and customer uploads in the portal are D3b.
+- **One dispute.** Correspondence, attempt and submission must belong to the same communication (composite
+  keys and a guard trigger), not merely the same customer.
+- **Evidence** is the saved email (`.eml`) under `disputes/correspondence/<customer>/<sha256>.eml`, pinned by
+  version id. The row's `evidence_type` and the key's extension leave room for PDF and image evidence (carrier
+  portal replies, D3b).
+- **Follow-ups are dispute-level** in 4a (one open follow-up per dispute). Finding-level follow-ups, where they
+  are needed, come with 4b's awaiting-recovery list.
+- **Recording after the authorization ends** is tested for expiry and for revocation with a customer converted
+  from a sample audit: replies, customer updates, the accepted reply on the finding, money, and follow-ups are
+  recorded; a new send, and the resend of a separate otherwise eligible uncertain send, are refused; a delivery
+  record on the finding is refused (D3a-3's gate).
+- Every new customer-owned table is in `sample_purge_empty_tables()`. `record_dispute_notice` keeps
+  its signature for the old app until the merge; the new app records approval notices against their claim.
+
+**4b requirement, found in review:** when a finding's claim changed after its email was sent, `acceptance_cap()`
+refuses the carrier's accepted reply and says to send the finding again, which a sent dispute cannot do. 4b
+must let staff record that reply. The financial safeguards stay: the agreed amount never exceeds what that send
+was authorized for, or the lower amount authorized since; the currency stays the send's; and overlapping charges
+are not counted twice. 4a changes nothing here.
+
+4b (not started) follows the owner's two corrections: Awaiting recovery lists findings with an unpaid agreed
+amount or an undecided open portion, and a recovery resolution never hides a later increase of the agreed
+amount; more than one open-part decision per finding is allowed while part stays undecided, previous and new
+agreed amounts are kept, the original reply stays as recorded, and a remaining balance is never closed silently
+(tests: accept part, accept more, reject the rest).
+
 ---
 
 ## 1. What the repository says today
@@ -481,7 +576,8 @@ Unchanged from revision 2. `dispute_recipient_state(contact jsonb)` is the SQL t
 `set` uses the resolved recipient; `confirm` needs a `DisputeRecipientSelection` (one of the draft's stored
 candidates, current, charge type fits, invoice's own addresses outrank the directory, typed reason never
 overrides a mismatch); `missing` blocks until a contact is verified and added. A `set` recipient on
-`carrier_portal` is refused in D3a. Retiring or replacing the contact lapses the selection's packages (3.3).
+`carrier_portal` is refused in D3a. After every address the invoice gives has bounced, a contact on file may be
+chosen for a `set` recipient too (0b). Retiring or replacing the contact lapses the selection's packages (3.3).
 
 ### 3.5 Customer portal (D3a-2)
 
@@ -680,7 +776,8 @@ save from audits@ and upload, under `disputes/correspondence/`), `substantive` (
 needs the customer's attention), recorded by staff. **`DisputeNextAction`**: `follow_up_on`, `action`.
 
 - A `bounce` marks the attempt's recipient as bounced; the common checks then refuse further email to that
-  address until staff fix the contact (which lapses packages) and the customer approves again.
+  address until staff fix the contact (which lapses packages) and the customer approves again. For an address
+  printed on the invoice there is no contact to fix; section 0b says what staff choose instead.
 - Acceptances and rejections still go through `record_finding_reply` per finding, with the correspondence id
   as `reply_ref`.
 - Recording works after withdrawal and during a hold. The staff home page lists overdue follow-ups.
@@ -751,6 +848,11 @@ link and no dispute content: approval requested (D3a-2, when a package is prepar
 (D3c). Each notice is a row in **`DisputeCustomerNotice`** (`kind`, the row it is about, `state` `sent` or
 `failed`, SES message id) written by `record_dispute_notice`; failures show on the staff home page with a
 Send again button. A customer notice may be retried, unlike a carrier email.
+
+**Not built: "dispute submitted".** It was planned for D3a-3 and was missed. Checked on 2026-12-24:
+`DisputeCustomerNotice.kind` allows only `approval_requested`, `carrier_response` and `action_required`, and
+nothing tells the customer that their approved email went out; they see it only when they open the portal. It
+is a separate change to close before launch (section 10), not part of D3a-4.
 
 ---
 
@@ -1047,6 +1149,9 @@ Code and database (owner applies and merges):
 - [ ] D3a-1 to D3a-4 merged after both reviews; Terraform and migrations applied in order; `pnpm disputes
       reconcile` run after D3a-1
 - [ ] dd-web and dd-portal policies match section 6
+- [ ] The "dispute submitted" customer notice is built (3.12: missing today)
+- [ ] `DISPUTE_FROM` is set on the portal's Vercel project too, the same address as on dd-web, so a requested
+      action says where to send it
 
 AWS and mail (by hand):
 

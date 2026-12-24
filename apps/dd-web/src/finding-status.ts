@@ -299,6 +299,9 @@ export async function readFindingMismatches(
 
 export type AuthorizationState = "none" | "current" | "changed" | "not_found" | "waiting";
 
+/** A carrier email recorded on the dispute's page. */
+export type RecordedReply = { id: string; receivedOn: string; from: string; subject: string };
+
 export type AuthorizationView = {
   state: AuthorizationState;
   status: string;
@@ -314,6 +317,8 @@ export type AuthorizationView = {
   sentIsCurrent: boolean;
   /** Every send of this finding, newest first. A reply names one of them. */
   sends: SentView[];
+  /** Carrier replies recorded for this finding's sends (D3a-4a), newest first. A reply on the finding may name one. */
+  replies: RecordedReply[];
   /** The carrier's reply while the finding is accepted, rejected or realized. Null otherwise. */
   reply: ReplyView | null;
   /** Money received on this finding and its reversals, oldest first. Nothing is edited or deleted. */
@@ -439,6 +444,7 @@ export async function readAuthorization(
     latestRunId: row.latest_run,
     sentIsCurrent: row.sent_is_current === true,
     sends: await readSends(sql, customerId, findingStatusId),
+    replies: await readRecordedReplies(sql, customerId, findingStatusId),
     reply: await readReply(sql, customerId, findingStatusId),
     ledger: await readLedger(sql, customerId, findingStatusId),
   };
@@ -567,6 +573,24 @@ async function readReply(sql: Sql, customerId: string, findingStatusId: string):
     byName: row.by_name,
     at: row.at === null ? null : row.at instanceof Date ? row.at.toISOString() : row.at,
   };
+}
+
+async function readRecordedReplies(sql: Sql, customerId: string, findingStatusId: string): Promise<RecordedReply[]> {
+  const found = await sql.query<{ v: { id: string; received_on: string; from: string; subject: string }[] | null }>(
+    `SELECT staff_finding_replies($1::uuid, $2::uuid) AS v`,
+    [customerId, findingStatusId],
+  );
+  return (found.rows[0]?.v ?? []).map((row) => ({ id: row.id, receivedOn: row.received_on, from: row.from, subject: row.subject }));
+}
+
+/** The reply reference for a recorded carrier email. Refused when it answers another send's dispute. */
+export async function recordedReplyRef(sql: Sql, input: { customerId: string; findingSubmissionId: string; correspondenceId: string }): Promise<string> {
+  const found = await dbCall<{ ref: string }>(sql, `SELECT dispute_reply_reference($1::uuid, $2::uuid, $3::uuid) AS ref`, [
+    input.customerId,
+    input.findingSubmissionId,
+    input.correspondenceId,
+  ]);
+  return found.rows[0]?.ref ?? "";
 }
 
 async function readSends(sql: Sql, customerId: string, findingStatusId: string): Promise<SentView[]> {

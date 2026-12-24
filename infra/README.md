@@ -94,6 +94,8 @@ On the portal's Vercel project only (not the staff app's), set these. Mark each 
 - `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (the `dd-portal` key)
 - `PORTAL_REPORT_BUCKET` (the `bucket_name` output). Uploads use the same bucket. It must be set at build time too: the build adds the bucket's origin to the page's `connect-src`.
 
+Optional, and not secret: `DISPUTE_FROM`, the dispute mailbox (the same address as `DISPUTE_FROM` on the staff app and the `dispute_from` variable, with no display name). The portal shows it to customers when an update on a dispute asks them for something. Without it the page tells them to email their Tidemark contact. The portal never sends from it.
+
 Until these are set, the download links answer "not found" and the Reports page still lists reports. Rotate the key every 90 days the same way as `dd-web`.
 
 ### Public sample audit

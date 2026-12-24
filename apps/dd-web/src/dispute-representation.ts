@@ -319,7 +319,11 @@ export async function retireRepresentation(
 // id and SHA-256.
 // ---------------------------------------------------------------------------
 
-export type RepresentationFilePurpose = "authorization" | "carrier_evidence";
+/** correspondence (D3a-4a): a saved carrier email. A PDF or an image can join its types later (D3b). */
+export type RepresentationFilePurpose = "authorization" | "carrier_evidence" | "correspondence";
+export const EMAIL_FILE_TYPE = "message/rfc822";
+/** Enough of a saved email to see its first header. */
+const EMAIL_PREFIX_BYTES = 512;
 
 export type FileHead = { etag: string; contentLength: number; checksumSha256Base64: string | null; versionId: string | null };
 
@@ -335,6 +339,7 @@ export type StoredFile = { key: string; versionId: string; sha256: string; byteS
 export type FileRejectReason = "type" | "size" | "checksum" | "missing" | "source_changed" | "checksum_mismatch" | "no_version";
 
 export function representationFileTypes(purpose: RepresentationFilePurpose): readonly string[] {
+  if (purpose === "correspondence") return [EMAIL_FILE_TYPE];
   return purpose === "authorization" ? ["application/pdf"] : ["application/pdf", "image/png", "image/jpeg"];
 }
 
@@ -342,6 +347,7 @@ export function representationFileTypes(purpose: RepresentationFilePurpose): rea
 export function representationFileKey(purpose: RepresentationFilePurpose, customerId: string, sha256: string, contentType: string): string | null {
   if (!isSha256(sha256) || !representationFileTypes(purpose).includes(contentType)) return null;
   if (purpose === "authorization") return isUuid(customerId) ? `authorizations/${customerId.toLowerCase()}/${sha256}.pdf` : null;
+  if (purpose === "correspondence") return isUuid(customerId) ? `disputes/correspondence/${customerId.toLowerCase()}/${sha256}.eml` : null;
   const ext = evidenceExtension(contentType);
   return ext === null ? null : `disputes/representation/${sha256}.${ext}`;
 }
@@ -396,9 +402,9 @@ export async function storeRepresentationFile(input: {
   const head = await input.objects.head(incoming);
   if (head === null) return { kind: "rejected", reason: "missing" };
   if (head.etag === "" || head.contentLength !== input.byteSize || head.checksumSha256Base64 !== expected) return { kind: "rejected", reason: "checksum" };
-  const prefix = await input.objects.readPrefix(incoming, head.etag, EVIDENCE_PREFIX_BYTES);
+  const prefix = await input.objects.readPrefix(incoming, head.etag, input.purpose === "correspondence" ? Math.min(EMAIL_PREFIX_BYTES, input.byteSize) : EVIDENCE_PREFIX_BYTES);
   if (prefix === null) return { kind: "rejected", reason: "source_changed" };
-  if (!matchesDeclaredType(prefix, input.contentType)) return { kind: "rejected", reason: "type" };
+  if (!(input.purpose === "correspondence" ? looksLikeEmail(prefix) : matchesDeclaredType(prefix, input.contentType))) return { kind: "rejected", reason: "type" };
 
   const copied = await input.objects.copyIfAbsent(incoming, dest, head.etag);
   let versionId: string | null;
@@ -414,6 +420,12 @@ export async function storeRepresentationFile(input: {
   // Without a version id the row could not pin the bytes it names. The bucket is versioned, so this is a fault.
   if (versionId === null || versionId === "" || versionId === "null") return { kind: "rejected", reason: "no_version" };
   return { kind: "stored", file: { key: dest, versionId, sha256: input.sha256, byteSize: input.byteSize, contentType: input.contentType } };
+}
+
+/** A saved email starts with a header line ("Delivered-To: ..."), or the mbox "From " line some clients keep. */
+export function looksLikeEmail(prefix: Uint8Array): boolean {
+  const start = new TextDecoder("latin1").decode(prefix).replace(/^\u00ef\u00bb\u00bf/, "");
+  return /^(From [^\r\n]*\r?\n)?[!-9;-~]{1,100}:[ \t\r\n]/.test(start);
 }
 
 export type AuthorizationFields = {
@@ -508,6 +520,7 @@ export async function recordRepresentationEvidence(
 }
 
 export function fileRejectMessage(reason: FileRejectReason, purpose: RepresentationFilePurpose): string {
+  if (reason === "type" && purpose === "correspondence") return "Only a saved email (.eml) can be uploaded.";
   if (reason === "type") return purpose === "authorization" ? "Only a PDF can be uploaded." : "Only a PDF, PNG, or JPEG can be uploaded.";
   if (reason === "size") return "This file is over 20 MB.";
   if (reason === "no_version") return "The file was stored without a version. Nothing was recorded.";
