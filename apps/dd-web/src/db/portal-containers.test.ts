@@ -16,6 +16,7 @@ import { insertSettingsVersion } from "../settings";
 import { TEST_DELIVERY } from "../test-delivery";
 import { sendByHandForTest } from "../test-send";
 import { appDatabaseUrl, testDatabaseUrl } from "./guard";
+import { testDayAmounts } from "./test-days";
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./test-role";
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -474,12 +475,12 @@ describe("portal containers", () => {
       await owner.query(
         `INSERT INTO "Finding" (
            customer_id, invoice_id, processing_run_id, rule, rule_version, ground, citations, line_ids, expected, actual,
-           disputable_amount, currency, evidence, explain, convention, finding_status_id, time_limit, defense_only, party_kind
+           disputable_amount, currency, evidence, explain, convention, finding_status_id, time_limit, defense_only, party_kind, day_amounts
          )
          SELECT $1, $2, $3, $4, 2, 'billing_error', '["46 CFR 541.7"]'::jsonb, $5::jsonb, 'free', 'billed',
-                $6::numeric, 'USD', '[{"field":"amount","page":1}]'::jsonb, 'Charged during free time', 'day1', s.id, 'open', false, 'ocean_carrier'
+                $6::numeric, 'USD', '[{"field":"amount","page":1}]'::jsonb, 'Charged during free time', 'day1', s.id, 'open', false, 'ocean_carrier', $8::jsonb
          FROM "FindingStatus" s WHERE s.id = $7`,
-        [w.customerId, seed.invoiceId, runId, seed.rule ?? "R3", JSON.stringify(seed.lines ?? ["ln_1"]), seed.amount, seed.statusId],
+        [w.customerId, seed.invoiceId, runId, seed.rule ?? "R3", JSON.stringify(seed.lines ?? ["ln_1"]), seed.amount, seed.statusId, await testDayAmounts(owner, seed.statusId, seed.amount)],
       );
     }
     expect(await recordPublication(sqlOf(app), w.customerId, "Ada")).toBe(true);

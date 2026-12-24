@@ -1,4 +1,4 @@
-import { customerConfigSchema, holdText, isRuleSetId, MONEY_POLICY, ruleSetLabel, type CustomerConfig, type DayAmount } from "dd-core";
+import { customerConfigSchema, dayAmountsFromStore, holdText, isRuleSetId, MONEY_POLICY, ruleSetLabel, type CustomerConfig } from "dd-core";
 import type { ReportFindingSource, ReportOutcome, SourceInvoice } from "./model.js";
 import { ReportJobError } from "./reasons.js";
 import { REPORT_SERIES, type RateBand } from "./wording.js";
@@ -161,6 +161,7 @@ export async function prepareReport(
   const settings = run.settingsVersion === null ? null : await configAt(sql, customerId, run.settingsVersion);
   const invoices = await loadInvoices(sql, customerId);
   const findings = await loadFindings(sql, run.id, invoices);
+  await refuseUnprovenAmounts(sql, customerId, run);
   const notAudited = await loadNotAudited(sql, customerId, request.scope);
   // Only the audited invoices' PDFs. A replaced, set-aside or unapproved invoice is never downloaded.
   const audited = new Set(run.invoice_ids);
@@ -217,6 +218,21 @@ export async function prepareReport(
       coveredAt: (request.queuedAt ?? run.finishedAt).toISOString(),
     },
   };
+}
+
+/**
+ * The database checks the stored days again. An amount it can't prove, on an invoice the run did not hold, means the
+ * run no longer matches its own records: no report is built from it, rather than one with an unproven amount.
+ */
+async function refuseUnprovenAmounts(sql: Sql, customerId: string, run: Summary & { id: string }): Promise<void> {
+  const held = await sql.query<{ invoice_id: string; convention: string }>(
+    `SELECT invoice_id, convention FROM run_amount_holds($1::uuid, $2::uuid)`,
+    [customerId, run.id],
+  );
+  for (const row of held.rows) {
+    const stored = run.invoices[row.convention === "day0" ? "day0" : "day1"].find((item) => item.invoice_id === row.invoice_id);
+    if (stored === undefined || stored.hold.length === 0) throw new ReportJobError("held");
+  }
 }
 
 /** The set-aside decisions named in the queued scope, with their recorded reasons. */
@@ -431,7 +447,7 @@ async function loadFindings(sql: Sql, runId: string, invoices: readonly LoadedIn
       contractVersionId: row.contract_version_id,
       freeTimeBasis: row.free_time_basis === "contract" || row.free_time_basis === "printed" ? row.free_time_basis : null,
       timeLimit: row.time_limit,
-      dayAmounts: dayAmountsOf(row.day_amounts),
+      dayAmounts: dayAmountsFromStore(row.day_amounts),
     };
     const label = ruleSetOf(row.rule_set);
     if (label !== undefined) finding.ruleSet = label;
@@ -651,16 +667,6 @@ function heldReason(value: unknown, currency: string): string {
     if (code === "day_records") return holdText({ code }, currency);
   }
   return "The amount can't be proven from the checks.";
-}
-
-function dayAmountsOf(value: unknown): DayAmount[] | null {
-  if (!Array.isArray(value)) return null;
-  const days: DayAmount[] = [];
-  for (const item of value) {
-    if (!isRecord(item) || typeof item.day !== "string" || typeof item.amount !== "string" || !MONEY.test(item.amount)) return null;
-    days.push({ day: item.day, amount: item.amount });
-  }
-  return days;
 }
 
 function group<T>(rows: readonly T[], key: (row: T) => string): Map<string, T[]> {

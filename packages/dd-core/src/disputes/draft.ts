@@ -341,7 +341,7 @@ function countedInvoiceOf(invoice: DraftInvoice): CountedInvoice | null {
   } else return null;
   return {
     currency: invoice.currency,
-    lines: invoice.lines.map((line) => ({ id: line.lineId, amount: line.amount })),
+    lines: invoice.lines.map((line) => ({ id: line.lineId, charged_from: line.from, charged_to: line.to, rate: line.rate, amount: line.amount })),
     elements: { total_due: total },
   };
 }

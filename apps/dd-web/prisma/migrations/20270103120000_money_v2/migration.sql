@@ -3,14 +3,17 @@
 --
 -- 1. Finding.day_amounts: the days behind an R3 or R5 amount. Null on every older row; never backfilled. It is not
 --    part of finding_claim, so a customer's approval of a finding stands.
--- 2. The database checks those days itself against the stored charge lines (finding_days_add_up).
--- 3. One hold check inside dispute_draft_basis. Storing a draft, preparing a package or a resend, and starting a
+-- 2. The database checks those days itself against the stored charge lines, and each overlapping day against the
+--    earlier invoice that billed it (finding_days_add_up).
+-- 3. One hold check, over every counted finding that is not dropped, inside dispute_draft_basis. Storing a draft, preparing a package or a resend, and starting a
 --    send all go through it, so a held invoice is refused at each step, also when the hold appears after the
 --    customer approved.
 -- 4. dispute_money_check: with an R3 and an R5 finding in one email it works out the amount from the day records
 --    and refuses any other figure, higher or lower.
 -- 5. New work needs a money-v2 run: approve, authorize, publish, export, draft, prepare, send. What was published
 --    or sent under money-v1 keeps showing in the portal.
+-- 6. The portal reads a sent finding from the email's own draft, and an approved finding that is not sent from the
+--    published checks when its claim is the same. So each amount is counted under the policy it was asked for with.
 --
 -- Rollout (owner): stop the worker, apply this migration, merge, deploy the worker, then for each customer run the
 -- checks again and publish, then `pnpm disputes reconcile`. From this migration until a customer has fresh
@@ -36,13 +39,14 @@ ALTER TABLE "DisputeDraftVersion" ADD CONSTRAINT "DisputeDraftVersion_policy_che
 -- ---------------------------------------------------------------------------
 
 -- One row per day a finding records. A malformed entry comes back with nulls, which every caller refuses.
-CREATE FUNCTION finding_day_rows(p_finding uuid) RETURNS TABLE (day text, amount numeric)
+CREATE FUNCTION finding_day_rows(p_finding uuid) RETURNS TABLE (day text, amount numeric, earlier_invoice text)
 LANGUAGE sql
 STABLE
 SET search_path = pg_catalog, public
 AS $$
   SELECT CASE WHEN item->>'day' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' THEN item->>'day' END,
-         CASE WHEN item->>'amount' ~ '^[0-9]{1,10}\.[0-9]{2}$' THEN (item->>'amount')::numeric END
+         CASE WHEN item->>'amount' ~ '^[0-9]{1,10}\.[0-9]{2}$' THEN (item->>'amount')::numeric END,
+         item->>'earlier_invoice_id'
   FROM "Finding" f
   CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(f.day_amounts) = 'array' THEN f.day_amounts ELSE '[]'::jsonb END) AS item
   WHERE f.id = p_finding
@@ -50,7 +54,9 @@ $$;
 
 -- True only when the days prove the finding's amount:
 --   R3  every day its lines bill is there once, and the printed line amounts minus the owed amounts is the amount.
---   R5  each day is there once, inside its line, and the days at the line's stored rate is the amount.
+--   R5  each day is there once, inside its line, and the days at the line's stored rate is the amount. Each day
+--       names an earlier invoice of this customer from the same carrier, with an earlier date and a line that bills
+--       the same container and charge on that day. Contract prices and tiers are not worked out again here.
 -- Anything else, including a missing record, is false.
 CREATE FUNCTION finding_days_add_up(p_finding uuid) RETURNS boolean
 LANGUAGE plpgsql
@@ -70,6 +76,7 @@ DECLARE
   v_day_sum numeric;
   v_rate_wrong integer;
   v_rate_sum numeric;
+  v_not_repeated integer;
 BEGIN
   SELECT * INTO f FROM "Finding" WHERE id = p_finding;
   IF NOT FOUND OR (f.rule IN ('R3', 'R5')) IS NOT TRUE OR jsonb_typeof(f.day_amounts) IS DISTINCT FROM 'array'
@@ -112,7 +119,34 @@ BEGIN
   IF f.rule = 'R3' THEN
     RETURN (v_days = v_billed AND v_line_sum - v_day_sum = f.disputable_amount) IS TRUE;
   END IF;
-  RETURN (v_rate_wrong = 0 AND v_rate_sum = f.disputable_amount) IS TRUE;
+  IF (v_rate_wrong = 0 AND v_rate_sum = f.disputable_amount) IS NOT TRUE THEN
+    RETURN false;
+  END IF;
+
+  WITH own AS (
+    SELECT l.container, l.charge, i.currency, current_approval(i.customer_id, i.id)->>'party_id' AS party,
+           (SELECT e.value FROM "ElementValue" e
+            WHERE e.customer_id = i.customer_id AND e.invoice_id = i.id AND e.element_key = 'invoice_date' AND e.state = 'present') AS dated
+    FROM "Invoice" i
+    JOIN "ChargeLine" l ON l.customer_id = i.customer_id AND l.invoice_id = i.id AND l.retired = false
+    WHERE i.id = f.invoice_id AND i.customer_id = f.customer_id AND l.line_id = f.line_ids->>0
+  )
+  SELECT count(*) INTO v_not_repeated
+  FROM finding_day_rows(p_finding) r
+  WHERE NOT EXISTS (
+    SELECT 1
+    FROM own
+    JOIN "Invoice" i ON i.customer_id = f.customer_id AND i.id::text = r.earlier_invoice AND i.id <> f.invoice_id
+                    AND i.currency = own.currency
+    JOIN "ElementValue" e ON e.customer_id = i.customer_id AND e.invoice_id = i.id AND e.element_key = 'invoice_date' AND e.state = 'present'
+    JOIN "ChargeLine" l ON l.customer_id = i.customer_id AND l.invoice_id = i.id AND l.retired = false AND l.amount > 0
+                       AND l.container = own.container AND l.charge = own.charge
+    WHERE current_approval(i.customer_id, i.id)->>'party_id' = own.party
+      -- Dates are stored as YYYY-MM-DD, so they compare as text. Anything else is refused.
+      AND e.value ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' AND own.dated ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' AND e.value < own.dated
+      AND r.day BETWEEN to_char(l.charged_from, 'YYYY-MM-DD') AND to_char(l.charged_to, 'YYYY-MM-DD')
+  );
+  RETURN v_not_repeated = 0;
 END;
 $$;
 
@@ -120,13 +154,30 @@ $$;
 -- 3. Holds.
 -- ---------------------------------------------------------------------------
 
--- Why no amount is established for these findings of one invoice, as a list of reasons; an empty list means none.
--- p_item is the invoice's entry in the run. The findings are the ones an email would include, so a finding staff
--- rejected holds nothing:
---   overlap_amount, overlap_same_date  found by the checks and stored in the run. They hold whichever findings are
---                                      included: only one initial dispute can be sent for an invoice.
---   short_total                        the printed total is below the printed lines (credits included), with an R3,
---                                      R4 or R5 finding. R1 and R2 on their own are not held.
+-- The findings a hold is judged on: every finding of the run that counts and is not dropped, validated or not.
+-- The staff page, drafts, packages, sends and the portal all use this one list.
+CREATE FUNCTION run_counted_findings(p_customer uuid, p_run uuid, p_convention text, p_invoice uuid) RETURNS uuid[]
+LANGUAGE sql
+STABLE
+SET search_path = pg_catalog, public
+AS $$
+  SELECT ARRAY(
+    SELECT f.id FROM "Finding" f
+    LEFT JOIN "FindingStatus" s ON s.id = f.finding_status_id AND s.customer_id = f.customer_id
+    WHERE f.customer_id = p_customer AND f.invoice_id = p_invoice AND f.processing_run_id = p_run
+      AND f.convention = p_convention
+      AND f.time_limit IN ('open', 'contract')
+      AND s.status IS DISTINCT FROM 'dropped'
+    ORDER BY f.id
+  )
+$$;
+
+-- Why no amount is established for one invoice, as a list of reasons; an empty list means none.
+-- p_item is the invoice's entry in the run, and p_findings comes from run_counted_findings:
+--   overlap_amount, overlap_same_date  found by the checks and stored in the run. They hold whichever findings there
+--                                      are: only one initial dispute can be sent for an invoice.
+--   short_total                        the printed total is below the printed lines, with an R3, R4 or R5 finding.
+--                                      R1 and R2 on their own are not held.
 --   day_records                        an R3 or R5 finding whose days do not add up, or a run with no hold record.
 CREATE FUNCTION dispute_amount_hold(p_customer uuid, p_invoice uuid, p_item jsonb, p_findings uuid[]) RETURNS jsonb
 LANGUAGE plpgsql
@@ -144,7 +195,7 @@ BEGIN
        jsonb_typeof(v_stored->'reasons') IS DISTINCT FROM 'array' OR v_stored->'reasons' = '[]'::jsonb)) THEN
     RETURN jsonb_build_array(jsonb_build_object('code', 'day_records'));
   END IF;
-  -- short_total and day_records are judged again below on the included findings. Any other stored reason stands,
+  -- short_total and day_records are judged again below on the findings passed in. Any other stored reason stands,
   -- one this function does not know included.
   IF jsonb_typeof(v_stored) = 'object' THEN
     SELECT COALESCE(jsonb_agg(r), '[]'::jsonb) INTO v_reasons
@@ -175,8 +226,7 @@ BEGIN
 END;
 $$;
 
--- The held invoices of one money-v2 run, for the staff page: the reasons and the dispute deadline. A finding staff
--- dropped no longer holds its invoice.
+-- The held invoices of one money-v2 run, for the staff page and reports: the reasons and the dispute deadline.
 CREATE FUNCTION run_amount_holds(p_customer uuid, p_run uuid)
 RETURNS TABLE (invoice_id uuid, convention text, reasons jsonb, deadline jsonb)
 LANGUAGE sql
@@ -187,15 +237,7 @@ AS $$
   SELECT held.invoice_id, held.convention, held.reasons, dispute_deadline(p_customer, held.invoice_id)
   FROM (
     SELECT i.id AS invoice_id, c.convention,
-           dispute_amount_hold(p_customer, i.id, item, ARRAY(
-             SELECT f.id FROM "Finding" f
-             LEFT JOIN "FindingStatus" s ON s.id = f.finding_status_id AND s.customer_id = f.customer_id
-             WHERE f.customer_id = p_customer AND f.invoice_id = i.id AND f.processing_run_id = r.id
-               AND f.convention = c.convention
-               AND f.time_limit IN ('open', 'contract')
-               AND s.status IS DISTINCT FROM 'dropped'
-             ORDER BY f.id
-           )) AS reasons
+           dispute_amount_hold(p_customer, i.id, item, run_counted_findings(p_customer, r.id, c.convention, i.id)) AS reasons
     FROM "ProcessingRun" r
     CROSS JOIN (VALUES ('day0'), ('day1')) AS c(convention)
     CROSS JOIN LATERAL jsonb_array_elements(
@@ -342,9 +384,9 @@ BEGIN
   END IF;
 
   -- An amount that can't be proven: no draft, no package, no send. The reasons and the deadline go with the refusal.
-  v_holds := dispute_amount_hold(p_customer, p_invoice, v_item, ARRAY(
-    SELECT (x->>'finding_id')::uuid FROM jsonb_array_elements(v_findings) x
-  ));
+  -- Judged on every counted finding that is not dropped, also one this email would leave out. The amount itself is
+  -- worked out from the included findings only.
+  v_holds := dispute_amount_hold(p_customer, p_invoice, v_item, run_counted_findings(p_customer, v_run.id, v_convention, p_invoice));
   IF (v_holds = '[]'::jsonb) IS NOT TRUE THEN
     RETURN jsonb_build_object('eligible', false, 'reason', 'amount_held', 'holds', v_holds,
                               'deadline', dispute_deadline(p_customer, p_invoice), 'excluded', v_excluded);
@@ -377,8 +419,8 @@ BEGIN
       'convention', v_convention,
       'money_policy', v_run.page_records->>'money_policy',
       'settings_version', v_run.page_records->>'settings_version',
-      -- A run that was held only because of findings no longer included counted 0.00. Its ceiling is what the
-      -- findings that are left can come to.
+      -- A run that was held only because of findings dropped since counted 0.00. Its ceiling is what the findings
+      -- that are left can come to.
       'disputable', COALESCE(v_item->'hold'->>'ceiling', v_item->>'disputable')
     ),
     'findings', v_findings,
@@ -589,7 +631,8 @@ BEGIN
     --                              and never allowed when the printed total is valid.
     --   calculated_amount_zero     counted() came to 0.00: findings of 0.00, or lines with no valid printed
     --                              amount. Needs the run's own figure for the invoice.
-    --   calculated_amount_unknown  the amount could not be calculated, for example no run figure.
+    --   calculated_amount_unknown  the amount could not be calculated, for example no run figure. Refused when the
+    --                              days of an R3 and an R5 finding do give an amount.
     IF NOT v_mixed AND NOT v_manual AND v_counted THEN
       IF (v_printed IS NULL) IS DISTINCT FROM (v_reason = 'printed_total_not_valid') THEN
         RAISE EXCEPTION 'That reason does not match the printed total.';
@@ -599,6 +642,9 @@ BEGIN
       END IF;
       IF v_both AND v_reason = 'calculated_amount_zero' AND v_exact IS DISTINCT FROM 0 THEN
         RAISE EXCEPTION 'The days in these findings do not add up to zero.';
+      END IF;
+      IF v_both AND v_reason = 'calculated_amount_unknown' AND v_run_figure IS NOT NULL AND v_exact > 0 THEN
+        RAISE EXCEPTION 'The days in these findings add up to an amount, so it is not unknown.';
       END IF;
     END IF;
   ELSE
@@ -794,8 +840,236 @@ BEGIN
 END
 $fn$;
 
--- The Overview's inputs gain the run's money policy, the day records and whether an unclear overlap holds the
--- invoice, so the portal counts each finding under the policy it was found with.
+-- The finding a sent email was written from: the one in the draft version of the package that went out, never the
+-- one a customer authorized under earlier checks. Null for a dispute sent before the app wrote the emails.
+CREATE FUNCTION sent_draft_finding(p_customer uuid, p_status uuid, p_submission uuid) RETURNS uuid
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $fn$
+  SELECT d.finding_id
+  FROM "DisputeSendAttempt" a
+  JOIN "DisputePackage" p ON p.id = a.package_id AND p.customer_id = a.customer_id
+  JOIN "DisputeDraftFinding" d ON d.version_id = p.draft_version_id AND d.customer_id = a.customer_id AND d.finding_status_id = p_status
+  WHERE a.customer_id = p_customer AND a.submission_id = p_submission AND a.state <> 'failed'
+  ORDER BY a.state = 'submitted' DESC, a.started_at DESC, a.id DESC
+  LIMIT 1
+$fn$;
+REVOKE ALL ON FUNCTION sent_draft_finding(uuid, uuid, uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION sent_draft_finding(uuid, uuid, uuid) TO dd_portal_reader;
+
+-- Whether one invoice of a run is held, for the portal: the same check as staff and disputes, without the reasons.
+CREATE FUNCTION run_invoice_held(p_customer uuid, p_run uuid, p_convention text, p_invoice uuid) RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $fn$
+  SELECT (dispute_amount_hold(p_customer, p_invoice, portal_run_item(r.page_records, p_convention, p_invoice),
+                              run_counted_findings(p_customer, r.id, p_convention, p_invoice)) = '[]'::jsonb) IS NOT TRUE
+  FROM "ProcessingRun" r
+  WHERE r.id = p_run AND r.customer_id = p_customer
+$fn$;
+REVOKE ALL ON FUNCTION run_invoice_held(uuid, uuid, text, uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION run_invoice_held(uuid, uuid, text, uuid) TO dd_portal_reader;
+
+-- Two changes: a sent finding is the one in the email's own draft, and an approved one that is not sent is the
+-- matching finding of the published checks. Containers, the Overview and the invoice page all read this.
+CREATE OR REPLACE FUNCTION portal_finding_view(p_customer uuid)
+RETURNS TABLE (
+  invoice_id uuid,
+  finding_status_id uuid,
+  label text,
+  step integer,
+  finding_id uuid,
+  amount numeric,
+  amount_note text,
+  currency text,
+  recovered jsonb
+)
+LANGUAGE plpgsql
+STABLE
+SET search_path = pg_catalog, public
+AS $fn$
+#variable_conflict use_column
+DECLARE
+  v_status record;
+  v_send record;
+  v_auth record;
+  v_run record;
+  v_convention text;
+  v_found uuid;
+  v_net numeric;
+  v_any boolean;
+BEGIN
+  SELECT p.id, p.page_records INTO v_run FROM portal_published_run(p_customer) p;
+  IF v_run.id IS NOT NULL THEN
+    v_convention := portal_chosen_convention(v_run.page_records);
+  END IF;
+
+  FOR v_status IN
+    SELECT s.id, s.invoice_id, s.status, s.approved_convention, s.reply_submission_id, s.agreed_amount, s.agreed_currency
+    FROM "FindingStatus" s
+    WHERE s.customer_id = p_customer AND s.status <> 'identified'
+      AND invoice_replaced(s.invoice_id) IS FALSE
+      AND invoice_set_aside_id(s.invoice_id) IS NULL
+    ORDER BY s.invoice_id, s.id
+  LOOP
+    invoice_id := v_status.invoice_id;
+    finding_status_id := v_status.id;
+    label := NULL;
+    step := NULL;
+    finding_id := NULL;
+    amount := NULL;
+    amount_note := NULL;
+    currency := NULL;
+
+    -- The latest send of this finding status, and the authorization it carried.
+    SELECT fs.id, fs.authorization_id, fs.submission_id INTO v_send
+    FROM "FindingSubmission" fs
+    WHERE fs.customer_id = p_customer AND fs.finding_status_id = v_status.id
+    ORDER BY fs.sent_at DESC, fs.id DESC
+    LIMIT 1;
+
+    IF v_status.status IN ('accepted', 'rejected', 'realized') THEN
+      -- The send the carrier's reply answers.
+      SELECT a.authorized_finding_id, a.authorized_amount, a.authorized_currency, fs.submission_id INTO v_auth
+      FROM "FindingSubmission" fs
+      JOIN "FindingAuthorization" a
+        ON a.id = fs.authorization_id AND a.customer_id = fs.customer_id AND a.finding_status_id = fs.finding_status_id
+      WHERE fs.id = v_status.reply_submission_id
+        AND fs.customer_id = p_customer
+        AND fs.finding_status_id = v_status.id;
+      IF v_auth.authorized_finding_id IS NOT NULL THEN
+        finding_id := COALESCE(sent_draft_finding(p_customer, v_status.id, v_auth.submission_id), v_auth.authorized_finding_id);
+        IF v_status.status = 'rejected' THEN
+          label := 'Carrier declined';
+          step := 4;
+          currency := v_auth.authorized_currency;
+        ELSE
+          label := 'Accepted';
+          step := 5;
+          amount := v_status.agreed_amount;
+          currency := COALESCE(v_status.agreed_currency, v_auth.authorized_currency);
+          IF amount IS NULL THEN
+            amount_note := 'to_be_confirmed';
+          END IF;
+        END IF;
+      END IF;
+    ELSIF v_status.status IN ('disputed', 'dropped') AND v_send.id IS NOT NULL THEN
+      -- The exact authorization that was sent, never a newer unsent one.
+      SELECT a.authorized_finding_id, a.authorized_amount, a.authorized_currency INTO v_auth
+      FROM "FindingAuthorization" a
+      WHERE a.id = v_send.authorization_id AND a.customer_id = p_customer AND a.finding_status_id = v_status.id;
+      IF v_auth.authorized_finding_id IS NOT NULL THEN
+        finding_id := COALESCE(sent_draft_finding(p_customer, v_status.id, v_send.submission_id), v_auth.authorized_finding_id);
+        currency := v_auth.authorized_currency;
+        IF v_status.status = 'disputed' THEN
+          label := 'Under dispute';
+          step := 3;
+          amount := v_auth.authorized_amount;
+          IF amount IS NULL THEN
+            amount_note := 'to_be_confirmed';
+          END IF;
+        ELSE
+          label := 'Closed';
+          step := 0;
+        END IF;
+      END IF;
+    ELSIF v_status.status = 'approved' THEN
+      -- The current authorization, only when its own run is published and kept the finding.
+      SELECT a.authorized_finding_id, a.authorized_amount, a.authorized_currency, a.authorized_run_id, a.authorized_convention
+      INTO v_auth
+      FROM "FindingAuthorization" a
+      WHERE a.customer_id = p_customer AND a.finding_status_id = v_status.id
+      ORDER BY a.created_at DESC, a.id DESC
+      LIMIT 1;
+      IF v_auth.authorized_finding_id IS NOT NULL
+         AND EXISTS (
+           SELECT 1 FROM "Finding" f
+           WHERE f.id = v_auth.authorized_finding_id
+             AND f.customer_id = p_customer
+             AND f.finding_status_id = v_status.id
+             AND f.processing_run_id = v_auth.authorized_run_id
+             AND f.convention = v_auth.authorized_convention
+         )
+         AND portal_finding_counts(p_customer, v_auth.authorized_finding_id) THEN
+        -- The same finding in the published checks when its claim is the same: that is what an email would be
+        -- written from, with that run's money policy and day records.
+        finding_id := COALESCE((
+          SELECT f.id FROM "Finding" f
+          WHERE f.customer_id = p_customer AND f.processing_run_id = v_run.id AND f.finding_status_id = v_status.id
+            AND v_convention = v_auth.authorized_convention AND f.convention = v_convention
+            AND finding_claim(f.id) = finding_claim(v_auth.authorized_finding_id)
+            AND portal_finding_counts(p_customer, f.id)
+          ORDER BY f.id
+          LIMIT 1
+        ), v_auth.authorized_finding_id);
+        label := 'Approved';
+        step := 2;
+        currency := v_auth.authorized_currency;
+        IF (authorization_state(p_customer, v_status.id, v_status.approved_convention) = 'current') IS NOT TRUE THEN
+          amount_note := 'being_reviewed';
+        ELSIF v_auth.authorized_amount IS NULL THEN
+          amount_note := 'to_be_confirmed';
+        ELSE
+          amount := v_auth.authorized_amount;
+        END IF;
+      END IF;
+    END IF;
+
+    -- Validated, and an approval that cannot be shown yet: the eligible published run's own finding.
+    -- portal_invoice_checked requires the run to be fresh, so stale checks show no unsent Validated amount.
+    IF label IS NULL AND v_status.status IN ('validated', 'approved') AND v_run.id IS NOT NULL
+       AND portal_invoice_checked(p_customer, v_status.invoice_id) THEN
+      SELECT f.id INTO v_found
+      FROM "Finding" f
+      WHERE f.customer_id = p_customer
+        AND f.processing_run_id = v_run.id
+        AND f.finding_status_id = v_status.id
+        AND f.convention = v_convention
+        AND portal_finding_counts(p_customer, f.id)
+      ORDER BY f.id
+      LIMIT 1;
+      IF v_found IS NOT NULL THEN
+        SELECT f.id, f.disputable_amount, f.currency INTO finding_id, amount, currency
+        FROM "Finding" f WHERE f.id = v_found;
+        label := 'Validated';
+        step := 1;
+      END IF;
+    END IF;
+
+    IF label IS NULL THEN
+      CONTINUE;
+    END IF;
+
+    SELECT COALESCE(jsonb_agg(jsonb_build_object('currency', r.currency, 'amount', money_text(r.amount)) ORDER BY r.currency), '[]'::jsonb),
+           bool_or(r.amount > 0)
+      INTO recovered, v_any
+    FROM portal_status_recovered(p_customer, v_status.id) r;
+
+    -- Money came back. Full only when the agreed amount is known and the net in its currency reaches it.
+    IF v_any IS TRUE AND label <> 'Closed' THEN
+      SELECT r.amount INTO v_net
+      FROM portal_status_recovered(p_customer, v_status.id) r
+      WHERE r.currency = v_status.agreed_currency;
+      IF v_status.agreed_amount IS NOT NULL AND v_net IS NOT NULL AND (v_net >= v_status.agreed_amount) IS TRUE THEN
+        label := 'Recovered';
+        step := 7;
+      ELSE
+        label := 'Partially recovered';
+        step := 6;
+      END IF;
+    END IF;
+
+    RETURN NEXT;
+  END LOOP;
+END
+$fn$;
+
+-- The Overview's inputs gain the run's money policy, the day records, the lines' days and rates, and whether an
+-- unsent invoice is held, so the portal counts each finding under the policy it was found with.
 CREATE OR REPLACE FUNCTION portal_overview(p_sub text)
 RETURNS TABLE (
   invoice_id uuid,
@@ -840,6 +1114,14 @@ BEGIN
     FROM portal_finding_view(v_customer) v
     WHERE v.label IN ('Validated', 'Approved', 'Under dispute', 'Accepted', 'Partially recovered')
   ),
+  held AS (
+    SELECT x.invoice_id, x.run_id, x.convention, run_invoice_held(v_customer, x.run_id, x.convention, x.invoice_id) AS held
+    FROM (
+      SELECT DISTINCT s.invoice_id, f.processing_run_id AS run_id, f.convention
+      FROM staged s JOIN "Finding" f ON f.id = s.finding_id AND f.customer_id = v_customer
+      WHERE s.bucket = 'validated'
+    ) x
+  ),
   shaped AS (
     SELECT s.invoice_id,
            jsonb_build_object(
@@ -873,11 +1155,9 @@ BEGIN
              'amount', money_text(s.amount),
              'money_policy', r.page_records->>'money_policy',
              'day_amounts', f.day_amounts,
-             -- A money-v2 run says for every invoice whether it is held. No record is treated as held.
-             'unclear_overlap', (r.page_records->>'money_policy' = 'money-v1') IS NOT TRUE AND (
-               jsonb_typeof(portal_run_item(r.page_records, f.convention, s.invoice_id)->'hold') IS NULL
-               OR portal_run_item(r.page_records, f.convention, s.invoice_id)->'hold' @? '$.reasons[*] ? (@.code != "short_total")'
-             ),
+             -- The same hold staff and the dispute email see. A sent email keeps the amount it asked for.
+             'held', s.bucket = 'validated' AND (r.page_records->>'money_policy' = 'money-v1') IS NOT TRUE
+               AND held.held IS NOT FALSE,
              'currency', s.currency,
              'recovered', s.recovered
            ) AS item
@@ -885,6 +1165,7 @@ BEGIN
     JOIN "Finding" f ON f.id = s.finding_id AND f.customer_id = v_customer AND f.invoice_id = s.invoice_id
     JOIN "ProcessingRun" r ON r.id = f.processing_run_id AND r.customer_id = v_customer
     LEFT JOIN published ON true
+    LEFT JOIN held ON held.invoice_id = s.invoice_id AND held.run_id = f.processing_run_id AND held.convention = f.convention
   ),
   grouped AS (
     SELECT sh.invoice_id, jsonb_agg(sh.item ORDER BY sh.item->>'bucket', sh.item->>'finding_status_id') AS items
@@ -912,7 +1193,10 @@ BEGIN
            WHERE e.customer_id = v_customer AND e.invoice_id = i.id AND e.element_key = 'total_due'
          ) END,
          CASE WHEN inputs.ok THEN (
-           SELECT COALESCE(jsonb_agg(jsonb_build_object('id', l.line_id, 'amount', money_text(l.amount)) ORDER BY l.line_id), '[]'::jsonb)
+           SELECT COALESCE(jsonb_agg(jsonb_build_object(
+             'id', l.line_id, 'charged_from', to_char(l.charged_from, 'YYYY-MM-DD'), 'charged_to', to_char(l.charged_to, 'YYYY-MM-DD'),
+             'rate', money_text(l.rate), 'amount', money_text(l.amount)
+           ) ORDER BY l.line_id), '[]'::jsonb)
            FROM "ChargeLine" l
            WHERE l.customer_id = v_customer AND l.invoice_id = i.id AND l.retired = false
          ) END,
@@ -945,6 +1229,7 @@ $fn$;
 
 REVOKE ALL ON FUNCTION finding_day_rows(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION finding_days_add_up(uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION run_counted_findings(uuid, uuid, text, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION dispute_amount_hold(uuid, uuid, jsonb, uuid[]) FROM PUBLIC;
 REVOKE ALL ON FUNCTION dispute_counted_amount(uuid, uuid, numeric, uuid[]) FROM PUBLIC;
 REVOKE ALL ON FUNCTION run_amount_holds(uuid, uuid) FROM PUBLIC;

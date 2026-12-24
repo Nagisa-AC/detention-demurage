@@ -116,7 +116,7 @@ export type InvoiceHold = {
   reasons: HoldReason[];
   /**
    * The most the findings could come to if nothing held the invoice. Never shown and never requested: it only
-   * bounds a draft once the reason is gone, for example when staff rejected the findings behind a short total.
+   * bounds a draft once the reason is gone, for example when staff corrected the total that was too short.
    */
   ceiling: string;
 };

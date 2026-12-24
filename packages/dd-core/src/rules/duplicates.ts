@@ -163,7 +163,8 @@ type EarlierNote = {
 type Overlap = {
   later: ReadyInvoice;
   line: ReadyLine;
-  days: Set<string>;
+  /** Each overlapping day, with every earlier invoice that billed it. */
+  days: Map<string, EarlierNote[]>;
   earlier: EarlierNote[];
 };
 
@@ -272,7 +273,6 @@ function compare(
         continue;
       }
       const overlap = bucket(overlaps, later, line);
-      for (const day of days) overlap.days.add(day);
       const range = `${other.from} through ${other.to}`;
       let note = overlap.earlier.find((item) => item.number === earlier.number);
       if (note === undefined) {
@@ -280,13 +280,18 @@ function compare(
         overlap.earlier.push(note);
       }
       if (!note.ranges.includes(range)) note.ranges.push(range);
+      for (const day of days) {
+        const billed = overlap.days.get(day) ?? [];
+        if (!billed.includes(note)) billed.push(note);
+        overlap.days.set(day, billed);
+      }
     }
   }
 }
 
 function toFinding(overlap: Overlap): Finding | null | undefined {
   const notes = [...overlap.earlier].sort(byEarlier);
-  const days = [...overlap.days].sort();
+  const days = [...overlap.days.keys()].sort();
   if (days.length === 0 || notes.length === 0) return undefined;
   const priced = times(overlap.line.rate, days.length);
   if (!priced.greaterThan(new Decimal("0"))) return undefined;
@@ -314,7 +319,10 @@ function toFinding(overlap: Overlap): Finding | null | undefined {
       { page: overlap.line.ratePage, field: "rate" },
     ],
     explain: `${sentences.join(" ")} Overlap on ${overlap.later.number} is ${phrase}, at ${rateText} ${overlap.later.currency} per day.`,
-    day_amounts: days.map((day) => ({ day, amount: rateText })),
+    day_amounts: days.map((day) => {
+      const first = [...(overlap.days.get(day) ?? [])].sort(byEarlier)[0];
+      return { day, amount: rateText, ...(first === undefined ? {} : { earlier_invoice_id: first.number }) };
+    }),
   });
 }
 
@@ -352,7 +360,7 @@ function bucket(overlaps: Map<string, Overlap>, later: ReadyInvoice, line: Ready
   const key = `${later.number}\u0000${line.id}`;
   const existing = overlaps.get(key);
   if (existing !== undefined) return existing;
-  const created: Overlap = { later, line, days: new Set(), earlier: [] };
+  const created: Overlap = { later, line, days: new Map(), earlier: [] };
   overlaps.set(key, created);
   return created;
 }

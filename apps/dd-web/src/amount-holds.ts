@@ -1,4 +1,4 @@
-import { holdText, type CountedParts, type DayAmount, type HoldReason } from "dd-core";
+import { holdText, type CountedParts, type HoldReason } from "dd-core";
 import { formatAmount, minusAmount, sumAmounts } from "./review-format";
 import type { ReviewSql } from "./review-data";
 
@@ -75,19 +75,6 @@ function heldDeadline(deadline: Deadline): string {
     return `The invoice's pages disagree on the dispute deadline${deadline.values.length === 0 ? "" : `: ${deadline.values.join("; ")}`}.`;
   }
   return "No dispute deadline is known.";
-}
-
-/** Finding.day_amounts as stored. Null when it is missing or not in its own shape, which counts as no record. */
-export function dayAmountsOf(value: unknown): DayAmount[] | null {
-  if (!Array.isArray(value)) return null;
-  const days: DayAmount[] = [];
-  for (const item of value) {
-    const day = field(item, "day");
-    const amount = field(item, "amount");
-    if (typeof day !== "string" || typeof amount !== "string" || !/^\d+\.\d{2}$/.test(amount)) return null;
-    days.push({ day, amount });
-  }
-  return days;
 }
 
 /** "500.00 free time + 300.00 already billed on invoice EXL-A". Null when there is nothing to put together. */

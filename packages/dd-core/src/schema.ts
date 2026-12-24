@@ -143,9 +143,20 @@ const evidenceFieldSchema = z.union([
   z.enum(["id", "container", "charge", "charged_from", "charged_to", "days", "rate", "amount"]),
 ]);
 
-const dayAmountSchema = z.strictObject({ day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), amount: money });
+const dayAmountSchema = z.strictObject({
+  day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  amount: money,
+  /** R5 only: an earlier invoice that already billed this day. The database checks that it did. */
+  earlier_invoice_id: z.string().min(1).exactOptional(),
+});
 
 export type DayAmount = z.infer<typeof dayAmountSchema>;
+
+/** Finding.day_amounts as stored. Null when it is missing or not in its own shape, which counts as no record. */
+export function dayAmountsFromStore(value: unknown): DayAmount[] | null {
+  const parsed = z.array(dayAmountSchema).safeParse(value);
+  return parsed.success ? parsed.data : null;
+}
 
 export const findingSchema = z.strictObject({
   rule: z.enum(["R1", "R2", "R3", "R4", "R5", "manual"]),
@@ -178,7 +189,7 @@ export const findingSchema = z.strictObject({
   convention: z.enum(["day0", "day1"]).exactOptional(),
   /**
    * R3: every billed day with the amount still owed for it (0.00 inside free time).
-   * R5: every overlapping day with the rate billed for it. Absent on the other rules and on older findings.
+   * R5: every overlapping day with the rate billed for it and the earlier invoice that billed it. Absent on the other rules and on older findings.
    */
   day_amounts: z.array(dayAmountSchema).exactOptional(),
 });

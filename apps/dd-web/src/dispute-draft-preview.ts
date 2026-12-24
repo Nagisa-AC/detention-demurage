@@ -1,5 +1,5 @@
-import type { CountedParts } from "dd-core";
-import { calculationText, dayAmountsOf, deadlineOf, type Deadline } from "./amount-holds";
+import { dayAmountsFromStore, type CountedParts } from "dd-core";
+import { calculationText, deadlineOf, type Deadline } from "./amount-holds";
 import { recipientOptions, routingCandidate, routingOf, type ContactRouting, type RecipientOptions, type RoutingCandidate } from "./contact-routing";
 import { draftStates, DRAFT_WRITER, type DraftState, type DraftWriter } from "./dispute-drafts";
 import { readPrepareProblems, readStaffPackages, type PrepareProblems, type StaffPackages } from "./dispute-packages";
@@ -371,7 +371,7 @@ function calculationOf(row: VersionRow, earlier: readonly string[]): Pick<Previe
   if (row.requested_amount === null || added === null) return { calculation: null, differsFrom: null };
   const parts: CountedParts = {
     free_time: text(stored, "free_time"),
-    overlap_days: dayAmountsOf(field(stored, "overlap_days")) ?? [],
+    overlap_days: dayAmountsFromStore(field(stored, "overlap_days")) ?? [],
     line_findings: text(stored, "line_findings") ?? "0.00",
     used_line_findings: field(stored, "used_line_findings") === true,
     total_mismatch: text(stored, "total_mismatch") ?? "0.00",

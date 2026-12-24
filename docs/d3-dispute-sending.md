@@ -225,6 +225,16 @@ must let staff record that reply. The financial safeguards stay: the agreed amou
 was authorized for, or the lower amount authorized since; the currency stays the send's; and overlapping charges
 are not counted twice. 4a changes nothing here.
 
+**4b requirement, from money-v2 (both directions):** the requested amount of an email can be less or more than its
+findings added up, because each wrongly charged day counts once. So a recovery is limited by the email's requested
+amount, not only by each finding's own amount:
+
+- Findings of 500.00 and 500.00 in an email that asked for 800.00 must not let 1,000.00 be agreed or recorded.
+- Findings that add up to 1,300.00 in an email that asked for 1,400.00 must not stop the full 1,400.00 from being
+  recorded.
+
+Today the caps are per finding (`acceptance_cap()`, `agreed_amount`), so neither limit exists yet.
+
 4b (not started) follows the owner's two corrections: Awaiting recovery lists findings with an unpaid agreed
 amount or an undecided open portion, and a recovery resolution never hides a later increase of the agreed
 amount; more than one open-part decision per finding is allowed while part stays undecided, previous and new

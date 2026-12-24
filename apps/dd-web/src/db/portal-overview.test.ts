@@ -17,6 +17,7 @@ import { insertSettingsVersion } from "../settings";
 import { TEST_DELIVERY } from "../test-delivery";
 import { sendByHandForTest } from "../test-send";
 import { appDatabaseUrl, testDatabaseUrl } from "./guard";
+import { earlierInvoice, testDayAmounts } from "./test-days";
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./test-role";
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -112,17 +113,17 @@ describe("portal overview totals", () => {
   });
 
   it("never lets an unvalidated finding contribute", async () => {
-    const w = await world("unvalidated");
+    const w = await world("unvalidated", [{}, {}]);
     const shown = await status(w, inv(w, 0), "ln_1");
     const hidden = await status(w, inv(w, 0), "ln_2", "R5");
     await validate(w, shown);
     await run(w, [
       { invoiceId: inv(w, 0), statusId: shown, amount: "100.00" },
-      { invoiceId: inv(w, 0), statusId: hidden, amount: "450.00", rule: "R5", lines: ["ln_2"] },
+      { invoiceId: inv(w, 0), statusId: hidden, amount: "250.00", rule: "R5", lines: ["ln_2"] },
     ]);
     const overview = await overviewOf(w);
     expect(overview.validated).toEqual([stage("USD", "100.00", 1)]);
-    expect(JSON.stringify(overview)).not.toContain("550.00");
+    expect(JSON.stringify(overview)).not.toContain("350.00");
   });
 
   it("hides unsent Validated amounts once checks are stale, and keeps sent and recovered", async () => {
@@ -502,6 +503,7 @@ describe("portal overview totals", () => {
     const r3 = await linkFinding(sqlOf(app), { customerId: w.customerId, invoiceId: inv(w, 0), rule: "R3", ground: "billing_error", lineIds: ["ln_1", "ln_2"], evidence: [] });
     const r5 = await status(w, inv(w, 0), "ln_2", "R5");
     for (const id of [r3, r5]) await validate(w, id);
+    const earlier = await earlierInvoice(owner, r5);
     const runId = await run(
       w,
       [
@@ -512,7 +514,7 @@ describe("portal overview totals", () => {
           lines: ["ln_1", "ln_2"],
           days: [...[13, 14, 15, 16].map((n) => day(n, "0.00")), ...[17, 18, 19, 20].map((n) => day(n, "125.00"))],
         },
-        { invoiceId: inv(w, 0), statusId: r5, amount: "250.00", rule: "R5", lines: ["ln_2"], days: [day(19, "125.00"), day(20, "125.00")] },
+        { invoiceId: inv(w, 0), statusId: r5, amount: "250.00", rule: "R5", lines: ["ln_2"], days: [19, 20].map((n) => ({ ...day(n, "125.00"), earlier_invoice_id: earlier })) },
       ],
       options,
     );
@@ -520,7 +522,7 @@ describe("portal overview totals", () => {
   }
 
   it("counts the overlapping days beside free time, and keeps a dispute sent under money-v1 at the amount its email asked for", async () => {
-    const w = await world("both-days");
+    const w = await world("both-days", [{}, {}]);
     const { ids, runId } = await bothFindings(w);
     expect((await overviewOf(w)).validated).toEqual([stage("USD", "750.00", 1)]);
     for (const id of ids) {
@@ -543,11 +545,11 @@ describe("portal overview totals", () => {
 
   it("shows a held amount as pending, never as 0.00 counted", async () => {
     const pending = [{ currency: "USD", amount: "0.00", invoices: 0, changed: 0, pending: 1 }];
-    const unclear = await world("held-overlap");
+    const unclear = await world("held-overlap", [{}, {}]);
     await bothFindings(unclear, { hold: { reasons: [{ code: "overlap_same_date", invoices: ["SL-9"] }], ceiling: "750.00" } });
     expect((await overviewOf(unclear)).validated).toEqual(pending);
 
-    const missing = await world("held-days");
+    const missing = await world("held-days", [{}, {}]);
     const { runId } = await bothFindings(missing);
     await owner.query("BEGIN");
     await owner.query("SET LOCAL session_replication_role = replica");
@@ -555,7 +557,7 @@ describe("portal overview totals", () => {
     await owner.query("COMMIT");
     expect((await overviewOf(missing)).validated).toEqual(pending);
 
-    const short = await world("held-total");
+    const short = await world("held-total", [{}, {}]);
     await bothFindings(short);
     await owner.query("BEGIN");
     await owner.query("SET LOCAL session_replication_role = replica");
@@ -828,7 +830,7 @@ describe("portal overview totals", () => {
           `Charged during free time ${seed.amount}`,
           seed.convention ?? "day1",
           seed.statusId,
-          seed.days === undefined ? null : JSON.stringify(seed.days),
+          seed.days === undefined ? await testDayAmounts(owner, seed.statusId, seed.amount) : JSON.stringify(seed.days),
         ],
       );
     }

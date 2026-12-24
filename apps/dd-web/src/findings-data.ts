@@ -3,6 +3,7 @@ import {
   MONEY_POLICY,
   countedParts,
   customerConfigSchema,
+  dayAmountsFromStore,
   dayCount,
   partyName,
   ELEMENTS,
@@ -15,10 +16,11 @@ import {
 } from "dd-core";
 import { readAuthorization, type AuthorizationView } from "./finding-status";
 import { recoveredState, type RecoveredState } from "./recovered-state";
-import { calculationText, dayAmountsOf, loadRunHolds, type HeldAmount } from "./amount-holds";
+import { calculationText, loadRunHolds, type HeldAmount } from "./amount-holds";
 import { initials } from "./initials";
 import { loadLiveLinks } from "./reissue";
 import { loadLiveUnpaid } from "./unpaid";
+import { minusAmount } from "./review-format";
 import { withReviewDb, type ReviewSql } from "./review-data";
 import { readDecisions } from "./review-view";
 import {
@@ -195,8 +197,8 @@ export async function readFindingsBoard(customerId: string): Promise<FindingsBoa
     return {
       ranAt: run?.ranAt ?? "",
       settingsVersion: run?.settingsVersion ?? null,
-      day0Total: run?.day0Total ?? null,
-      day1Total: run?.day1Total ?? null,
+      day0Total: provenTotal(run, "day0", holds),
+      day1Total: provenTotal(run, "day1", holds),
       day0Defense: run?.day0Defense ?? null,
       day1Defense: run?.day1Defense ?? null,
       approved: approved.length,
@@ -722,7 +724,8 @@ function sliceOf(
   return {
     checks: findings.length === 0 ? [] : checkCells(findings),
     amounts: findings.map((finding) => finding.amount),
-    disputable: stored?.disputable ?? null,
+    // The database's hold wins over an amount the run stored.
+    disputable: stored === null ? null : held === null ? stored.disputable : "0.00",
     recorded: stored !== null,
     doNotPursue: stored?.doNotPursue ?? false,
     supersededBy: stored?.supersededBy ?? "",
@@ -738,6 +741,19 @@ function sliceOf(
     held,
     calculation: held === null && stored !== null ? overlapCalculation(findings, stored.disputable) : null,
   };
+}
+
+/** The run's total without any invoice the database holds. The checks already count those as 0.00. */
+function provenTotal(run: RunFacts | null, convention: "day0" | "day1", holds: ReadonlyMap<string, HeldAmount>): MoneyTotal | null {
+  const total = run === null ? null : convention === "day0" ? run.day0Total : run.day1Total;
+  const stored = run === null ? null : convention === "day0" ? run.day0Invoices : run.day1Invoices;
+  if (total === null || stored === null) return total;
+  let amount: string | null = total.amount;
+  for (const [invoiceId, item] of stored) {
+    if (!holds.has(`${invoiceId} ${convention}`) || item.doNotPursue || item.supersededBy !== "" || item.disputable === "0.00") continue;
+    amount = amount === null ? null : (minusAmount(amount, item.disputable)?.replaceAll(",", "") ?? null);
+  }
+  return amount === null ? null : { ...total, amount };
 }
 
 /** With a free-time and an overlap finding on one invoice, how the stored amount is made up of both. */
@@ -846,7 +862,7 @@ function toFinding(row: {
     unknownReason: row.unknown_reason ?? null,
     partyKind: row.party_kind ?? null,
     findingStatusId: row.finding_status_id ?? null,
-    dayAmounts: dayAmountsOf(row.day_amounts),
+    dayAmounts: dayAmountsFromStore(row.day_amounts),
   };
 }
 

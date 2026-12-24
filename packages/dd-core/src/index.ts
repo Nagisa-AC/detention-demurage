@@ -137,7 +137,7 @@ export { duplicates } from "./rules/duplicates.js";
 export type { DuplicateInvoice, DuplicateLine, DuplicateResult, ReissueLink } from "./rules/duplicates.js";
 
 export { capStoredFinding, classifyPrintedTotal, counted, countedParts, countedV1, holdText, present, runRules } from "./rules/runRules.js";
-export type { Counted, CountedFinding, CountedInvoice, CountedParts, HoldReason } from "./rules/counted.js";
+export type { Counted, CountedFinding, CountedInvoice, CountedLine, CountedParts, HoldReason } from "./rules/counted.js";
 export type {
   InvoiceHold,
   ReportElement,
@@ -182,6 +182,7 @@ export { StitchError, stitch } from "./stitch.js";
 
 export {
   chargeLineSchema,
+  dayAmountsFromStore,
   elementConflictSchema,
   elementKeySchema,
   elementRecordSchema,

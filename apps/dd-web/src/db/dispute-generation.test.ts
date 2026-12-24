@@ -15,12 +15,13 @@ import { reconcileDisputeDrafts } from "../dispute-drafts-command";
 import { addDisputeContact } from "../dispute-contacts";
 import { recordLegalName } from "../dispute-representation";
 import { transitionFinding } from "../finding-status";
-import { readFindingsBoard, type ConventionSlice } from "../findings-data";
+import { readFindingsBoard, type ConventionSlice, type FindingsBoard } from "../findings-data";
 import { recordPublication } from "../publish";
 import { recordApproval, recordBillingParty, type ReviewSql } from "../review-data";
 import { runCustomerChecks } from "../rules-run";
 import { insertSettingsVersion } from "../settings";
 import { checkDigit } from "../../../../fixtures/synthetic/iso6346.mjs";
+import { prepareReport } from "../../../dd-worker/src/report/load";
 import { appDatabaseUrl, testDatabaseUrl } from "./guard";
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./test-role";
 
@@ -296,6 +297,14 @@ Thank you,`);
         const done = await generateDisputeDrafts(tampered, { customerId: w.customerId, invoiceIds: [inv(w, 1)], trigger: "publish", actor: "system" });
         expect(done.results[0], other).toMatchObject({ outcome: "failed", reason: "store_refused" });
       }
+      // Leaving the amount out is refused too: the days give one.
+      for (const reason of ["calculated_amount_unknown", "calculated_amount_zero"]) {
+        const emptied = intercept(app, async (values) => {
+          values[3] = JSON.stringify({ ...(JSON.parse(String(values[3])) as object), requested_amount: null, amount_state: "not_established", amount_reason: reason });
+        });
+        const done = await generateDisputeDrafts(emptied, { customerId: w.customerId, invoiceIds: [inv(w, 1)], trigger: "publish", actor: "system" });
+        expect(done.results[0], reason).toMatchObject({ outcome: "failed", reason: "store_refused" });
+      }
       expect(await latest(inv(w, 1))).toBeNull();
       expect((await generate(w, "staff_retry", [inv(w, 1)]))[0]?.outcome).toBe("created");
       const version = required(await latest(inv(w, 1)));
@@ -310,14 +319,14 @@ Thank you,`);
       expect(await portalValidated(w)).toEqual([{ currency: "USD", amount: "700.00", invoices: 1, changed: 0, pending: 0 }]);
     });
 
-    it("counts only the findings in the email: with the overlap rejected only free time is asked for, and the reverse", async () => {
-      const w = await world("rejected-overlap", [LATE_DAYS, BOTH]);
+    it("counts only the findings in the email: with the overlap dropped only free time is asked for, and the reverse", async () => {
+      const w = await world("dropped-overlap", [LATE_DAYS, BOTH]);
       const found = (await check(w)).filter((f) => f.invoice_id === inv(w, 1));
       await drop(w, required(found.find((f) => f.rule === "R5")).status_id);
       expect((await generate(w, "finding_status", [inv(w, 1)]))[0]?.outcome).toBe("created");
       expect(required(await latest(inv(w, 1)))).toMatchObject({ requested_amount: "400.00" });
 
-      const v = await world("rejected-free-time", [LATE_DAYS, BOTH]);
+      const v = await world("dropped-free-time", [LATE_DAYS, BOTH]);
       const other = (await check(v)).filter((f) => f.invoice_id === inv(v, 1));
       await drop(v, required(other.find((f) => f.rule === "R3")).status_id);
       expect((await generate(v, "finding_status", [inv(v, 1)]))[0]?.outcome).toBe("created");
@@ -325,6 +334,148 @@ Thank you,`);
     });
 
     const PAID_UP = "2026-02-01";
+
+    it("asks for one finding alone while the other is not validated, which is the only way staff leave one out today", async () => {
+      for (const [rule, amount] of [["R3", "400.00"], ["R5", "250.00"]] as const) {
+        const w = await world(`only-${rule}`, [LATE_DAYS, BOTH]);
+        const found = (await check(w, { validate: false })).filter((f) => f.invoice_id === inv(w, 1));
+        await validate(w, required(found.find((f) => f.rule === rule)).status_id);
+        expect((await generate(w, "finding_status", [inv(w, 1)]))[0]?.outcome, rule).toBe("created");
+        expect(required(await latest(inv(w, 1))), rule).toMatchObject({ requested_amount: amount, original_total: amount });
+        expect((await findings(w)).filter((f) => f.invoice_id === inv(w, 1)).map((f) => `${f.rule} ${f.status}`).sort(), rule).toEqual(
+          rule === "R3" ? ["R3 validated", "R5 identified"] : ["R3 identified", "R5 validated"],
+        );
+        expect(await portalValidated(w), rule).toEqual([{ currency: "USD", amount, invoices: 1, changed: 0, pending: 0 }]);
+      }
+    });
+
+    it("holds an invoice for a finding nobody has validated, on the staff page and for the email alike", async () => {
+      const w = await world("short-identified", [{ ...BOTH, total: "900.00", absent: ["cert_no_contribution"] }]);
+      const found = await check(w, { validate: false });
+      expect(found.map((f) => f.rule)).toEqual(["R1", "R3"]);
+      await validate(w, required(found.find((f) => f.rule === "R1")).status_id);
+      expect((await boardSlice(w, inv(w, 0))).held?.reasons).toHaveLength(1);
+      expect(await basisOf(w, inv(w, 0))).toMatchObject({ reason: "amount_held", holds: [{ code: "short_total" }] });
+      expect((await generate(w))[0]).toMatchObject({ outcome: "not_eligible", reason: "amount_held" });
+      expect(await portalValidated(w)).toEqual([{ currency: "USD", amount: "0.00", invoices: 0, changed: 0, pending: 1 }]);
+    });
+
+    /** Changes the stored day records of one finding, past every check, and says what each reader makes of it. */
+    async function withDays(w: World, target: string, findingId: string, days: unknown): Promise<{ basis: string; held: boolean; total: string | undefined; portal: string; report: string }> {
+      const before = await owner.query<{ days: unknown }>(`SELECT day_amounts AS days FROM "Finding" WHERE id = $1`, [findingId]);
+      const set = async (value: unknown) =>
+        asReplica(async () => {
+          await owner.query(`UPDATE "Finding" SET day_amounts = $2::jsonb WHERE id = $1`, [findingId, value === null ? null : JSON.stringify(value)]);
+        });
+      await set(days);
+      try {
+        return await readers(w, target);
+      } finally {
+        await set(before.rows[0]?.days ?? null);
+      }
+    }
+
+    async function readers(w: World, target: string) {
+      const basis = await basisOf(w, target);
+      const held = (await boardSlice(w, target)).held;
+      const total = (await board(w)).day1Total?.amount;
+      const [portal] = await portalValidated(w);
+      const run = await owner.query<{ id: string }>(`SELECT id FROM "ProcessingRun" WHERE customer_id = $1 AND kind = 'rules' ORDER BY finished_at DESC, id DESC LIMIT 1`, [w.customerId]);
+      const firm = await owner.query<{ version: number }>(`SELECT max(version) AS version FROM "FirmProfileVersion"`);
+      const report = await prepareReport(sqlOf(app), w.customerId, { rulesRunId: required(run.rows[0]).id, firmVersion: required(firm.rows[0]).version, actor: "Ada" }, async () => new Uint8Array()).then(
+        () => "built",
+        (error: unknown) => (error instanceof Error ? error.message : "failed"),
+      );
+      return {
+        basis: basis.eligible === true ? "ok" : (basis.holds as { code: string }[] | undefined ?? []).map((item) => item.code).join(),
+        held: held !== null && held !== undefined,
+        total,
+        portal: portal === undefined ? "none" : portal.pending > 0 ? "pending" : portal.amount,
+        report,
+      };
+    }
+
+    const UNPROVEN = { basis: "day_records", held: true, total: "0.00", portal: "pending", report: "The days behind an amount do not add up. Run checks again." };
+
+    for (const rule of ["R3", "R5"] as const) {
+      it(`agrees everywhere that day records which prove nothing hold the invoice: ${rule} alone`, async () => {
+        const amount = rule === "R3" ? "400.00" : "250.00";
+        const w = await world(`days-${rule}`, rule === "R3" ? [BOTH] : [LATE_DAYS, { ...BOTH, availability: PAID_UP }]);
+        const target = required(w.invoices.at(-1));
+        const [finding, ...others] = (await check(w)).filter((f) => f.invoice_id === target);
+        expect([finding?.rule, finding?.amount, others]).toEqual([rule, amount, []]);
+        const id = required(finding).id;
+        const stored = await owner.query<{ days: { day: string; amount: string; earlier_invoice_id?: string }[] }>(`SELECT day_amounts AS days FROM "Finding" WHERE id = $1`, [id]);
+        const days = required(stored.rows[0]).days;
+        const last = required(days.at(-1));
+        expect(await withDays(w, target, id, days)).toEqual({ basis: "ok", held: false, total: amount, portal: amount, report: "built" });
+        for (const [name, broken] of [
+          ["missing", null],
+          ["a day twice", [...days, last]],
+          ["a day twice in place of another", [...days.slice(0, -1), required(days.at(-2))]],
+          ["a wrong amount", [...days.slice(0, -1), { ...last, amount: "1.00" }]],
+          ["a day outside the lines", [...days.slice(0, -1), { ...last, day: "2026-02-21" }]],
+        ] as const) {
+          expect(await withDays(w, target, id, broken), `${rule} ${name}`).toEqual(UNPROVEN);
+        }
+      }, 60_000);
+    }
+
+    it("checks each overlapping day against the earlier invoice itself: customer, carrier, date, container, charge and day", async () => {
+      const w = await world("earlier-checked", [
+        LATE_DAYS,
+        { ...BOTH, availability: PAID_UP },
+        elsewhere({ ...LATE_DAYS, number: "EXL-BOX" }),
+        { ...LATE_DAYS, number: "EXL-DAYS", lines: [{ ...required(LATE_DAYS.lines[0]), from: "2026-02-21", to: "2026-02-22" }] },
+        { ...LATE_DAYS, number: "EXL-FREE", lines: [{ ...required(LATE_DAYS.lines[0]), charge: "detention" }] },
+        elsewhere({ ...LATE_DAYS, number: "EXL-NEXT", date: "2026-02-26" }, "SLLU0000011"),
+      ]);
+      const other = await world("earlier-elsewhere", [LATE_DAYS]);
+      const target = inv(w, 1);
+      const finding = required((await check(w)).find((f) => f.invoice_id === target));
+      expect([finding.rule, finding.amount]).toEqual(["R5", "250.00"]);
+      const naming = (id: string | undefined) => ["2026-02-19", "2026-02-20"].map((day) => ({ day, amount: "125.00", ...(id === undefined ? {} : { earlier_invoice_id: id }) }));
+      const good = { basis: "ok", held: false, total: "250.00", portal: "250.00", report: "built" };
+      expect(await withDays(w, target, finding.id, naming(inv(w, 0)))).toEqual(good);
+      for (const [name, id] of [
+        ["none named", undefined],
+        ["not an invoice", "EXL-C"],
+        ["unknown", randomUUID()],
+        ["itself", target],
+        ["another customer's", inv(other, 0)],
+        ["another container", inv(w, 2)],
+        ["other days", inv(w, 3)],
+        ["another charge", inv(w, 4)],
+        ["a later invoice", inv(w, 5)],
+      ] as const) {
+        expect(await withDays(w, target, finding.id, naming(id)), name).toEqual(UNPROVEN);
+      }
+      // One wrong day is enough.
+      expect(await withDays(w, target, finding.id, [required(naming(inv(w, 0))[0]), required(naming(inv(w, 3))[1])])).toEqual(UNPROVEN);
+
+      // The right invoice, changed underneath: another carrier, the same date, or a line that was waived.
+      const changes: [string, string, string][] = [
+        [
+          "another carrier",
+          `UPDATE "AuditEvent" SET payload = jsonb_set(payload, '{party_id}', '"other_line"') WHERE id = (SELECT approved_event_id FROM "Invoice" WHERE id = $1)`,
+          `UPDATE "AuditEvent" SET payload = jsonb_set(payload, '{party_id}', '"sample_line"') WHERE id = (SELECT approved_event_id FROM "Invoice" WHERE id = $1)`,
+        ],
+        [
+          "the same date",
+          `UPDATE "ElementValue" SET value = '2026-02-25' WHERE invoice_id = $1 AND element_key = 'invoice_date'`,
+          `UPDATE "ElementValue" SET value = '2026-02-22' WHERE invoice_id = $1 AND element_key = 'invoice_date'`,
+        ],
+        ["a waived line", `UPDATE "ChargeLine" SET amount = 0 WHERE invoice_id = $1`, `UPDATE "ChargeLine" SET amount = 250 WHERE invoice_id = $1`],
+      ];
+      for (const [name, change, undo] of changes) {
+        await asReplica(async () => void (await owner.query(change, [inv(w, 0)])));
+        expect(await basisOf(w, target), name).toMatchObject({ reason: "amount_held", holds: [{ code: "day_records" }] });
+        expect((await boardSlice(w, target)).held, name).not.toBeNull();
+        await asReplica(async () => void (await owner.query(undo, [inv(w, 0)])));
+      }
+      expect(await basisOf(w, target)).toMatchObject({ eligible: true });
+    }, 90_000);
+
     const SHORT: { name: string; rules: string[]; specs: Spec[]; lines: string }[] = [
       { name: "free time alone", rules: ["R3"], specs: [{ ...BOTH, total: "999.99" }], lines: "1000.00" },
       { name: "arithmetic alone", rules: ["R4"], specs: [{ ...ARITHMETIC, total: "1099.99" }], lines: "1100.00" },
@@ -376,7 +527,7 @@ Thank you,`);
       expect(required(await latest(inv(above, 0)))).toMatchObject({ requested_amount: "500.00" });
     });
 
-    it("ends the short-total hold when staff reject every finding it is about and missing information is left", async () => {
+    it("ends the short-total hold once every finding it is about is dropped and missing information is left", async () => {
       const w = await world("short-dropped", [{ ...BOTH, total: "900.00", absent: ["cert_no_contribution"] }]);
       const found = await check(w);
       expect(found.map((f) => f.rule)).toEqual(["R1", "R3"]);
@@ -410,16 +561,16 @@ Thank you,`);
     });
 
     it("lists the affected invoices with the rollout's read-only query, before and after the new checks", async () => {
-      const w = await world("query", [LATE_DAYS, BOTH, elsewhere({ ...BOTH, number: "EXL-S", total: "999.99" }), elsewhere({ ...ARITHMETIC, number: "EXL-OK" }, "SLLU0000011")]);
+      // The overlap on EXL-P: only the earlier invoice's line is wrong (2 days at 125.00 shown as 260.00).
+      const priced = elsewhere({ ...LATE_DAYS, number: "EXL-O", total: "260.00", lines: [{ ...required(LATE_DAYS.lines[0]), amount: "260.00" }] }, "SLLU0000011");
+      const w = await world("query", [
+        LATE_DAYS, BOTH, elsewhere({ ...BOTH, number: "EXL-S", total: "999.99" }), priced,
+        elsewhere({ ...BOTH, number: "EXL-P", availability: "2026-02-01" }, "SLLU0000011"),
+      ]);
       await check(w);
-      const query = fs.readFileSync(path.join(webRoot, "../../docs/queries/overlap-money-v2.sql"), "utf8");
-      const affected = async () => {
-        const results = (await owner.query(query)) as unknown as { rows: Record<string, unknown>[] }[];
-        const listed = results.find((result) => result.rows.some((row) => "missing_exact" in row));
-        return (listed?.rows ?? []).filter((row) => w.invoices.includes(String(row.invoice_id)));
-      };
-      expect(await affected()).toMatchObject([
-        { invoice: "EXL-D", checks: "money-v2", dispute: "not emailed", why: "free time and overlap", checks_amount: "700.00", missing_at_most: null, missing_exact: null },
+      expect(await listed(w)).toMatchObject([
+        { invoice: "EXL-D", checks: "money-v2", email: "none", why: "free time and overlap", checks_amount: "700.00", missing_at_most: null, missing_exact: null, compared: null },
+        { invoice: "EXL-P", why: "overlap amount, held by the new checks" },
         { invoice: "EXL-S", why: "short total, held by the new checks", checks_amount: "0.00" },
       ]);
       // As it reads before the rollout: the same checks stamped money-v1, with no word on holds.
@@ -431,11 +582,39 @@ Thank you,`);
           [w.customerId],
         );
       });
-      expect(await affected()).toMatchObject([
+      expect(await listed(w)).toMatchObject([
         { invoice: "EXL-D", checks: "money-v1", why: "free time and overlap", missing_at_most: "300.00", missing_exact: null },
+        { invoice: "EXL-P", why: "overlap amount" },
         { invoice: "EXL-S", why: "short total" },
       ]);
     });
+
+    it("counts the two missing-citation cases apart in the read-only query", async () => {
+      // EXL-C cites no rule: it gets no checks, and EXL-D's overlap with it is never seen.
+      const w = await world("citations", [{ ...LATE_DAYS, absent: ["applicable_rule"] }, BOTH]);
+      const found = await check(w);
+      expect(found.filter((f) => f.invoice_id === inv(w, 1)).map((f) => f.rule)).toEqual(["R3"]);
+      expect(await counts(w)).toMatchObject({ approved_invoices: "2", earlier_left_out: "1", checks_skipped: "1" });
+      // The later invoice without a citation: its own checks are skipped, and nothing is left out of another's.
+      const v = await world("citations-later", [LATE_DAYS, { ...BOTH, absent: ["applicable_rule"] }]);
+      expect((await check(v)).filter((f) => f.invoice_id === inv(v, 1)).map((f) => f.rule)).toEqual(["R1"]);
+      expect(await counts(v)).toMatchObject({ approved_invoices: "2", earlier_left_out: "0", checks_skipped: "1" });
+    });
+
+    async function affected(): Promise<Record<string, unknown>[]> {
+      const query = fs.readFileSync(path.join(webRoot, "../../docs/queries/overlap-money-v2.sql"), "utf8");
+      return ((await owner.query(query)) as unknown as { rows: Record<string, unknown>[] }[]).flatMap((result) => result.rows);
+    }
+
+    async function listed(w: World) {
+      return (await affected()).filter((row) => "missing_exact" in row && w.invoices.includes(String(row.invoice_id)));
+    }
+
+    /** Query 2 has one row per customer, and every world is called the same, so this one gets a name of its own. */
+    async function counts(w: World) {
+      await owner.query(`UPDATE "Customer" SET display_name = $2 WHERE id = $1`, [w.customerId, w.configId]);
+      return (await affected()).find((row) => "checks_skipped" in row && row.customer === w.configId);
+    }
 
     it("works out the same amount in the database as the checks did, over many mixed invoices", async () => {
       const specs: Spec[] = [];
@@ -1104,11 +1283,13 @@ Thank you,`);
 
   /** The staff findings page's own figures for one invoice, counting the availability date as day 1. */
   async function boardSlice(w: World, invoiceId: string): Promise<ConventionSlice> {
+    return required((await board(w)).rows.find((item) => item.invoiceId === invoiceId)).day1;
+  }
+
+  async function board(w: World): Promise<FindingsBoard> {
     process.env.DATABASE_URL = appDatabaseUrl(ownerUrl);
     try {
-      const board = required(await readFindingsBoard(w.customerId));
-      const row = required(board.rows.find((item) => item.invoiceId === invoiceId));
-      return row.day1;
+      return required(await readFindingsBoard(w.customerId));
     } finally {
       delete process.env.DATABASE_URL;
     }
@@ -1117,7 +1298,8 @@ Thank you,`);
   /** The customer's Overview, Validated. */
   async function portalValidated(w: World) {
     const sub = `sub-${w.configId}`;
-    await owner.query(`INSERT INTO "PortalUser" (customer_id, cognito_sub, email) VALUES ($1, $2, $3)`, [w.customerId, sub, `${sub}@example.com`]);
+    await owner.query(`INSERT INTO "PortalUser" (customer_id, cognito_sub, email) SELECT $1, $2, $3
+       WHERE NOT EXISTS (SELECT 1 FROM "PortalUser" WHERE cognito_sub = $2)`, [w.customerId, sub, `${sub}@example.com`]);
     process.env.PORTAL_DATABASE_URL = ownerUrl;
     try {
       const account = await resolvePortalCustomer("token", { verify: async () => ({ sub, email: null }), lookup: async () => w.customerId });

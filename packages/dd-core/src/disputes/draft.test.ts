@@ -482,7 +482,7 @@ describe("dispute email money", () => {
   const r5 = { ...found("R5", 1, ["ln_1"], "450.00", "", "", ["rate"]), dayAmounts: exampleAOverlap };
 
   it("is exactly counted(): each day once, whole-invoice findings never added on top", () => {
-    const lines = invoice.lines.map((line) => ({ id: line.lineId, amount: line.amount }));
+    const lines = invoice.lines.map((line) => ({ id: line.lineId, charged_from: line.from, charged_to: line.to, rate: line.rate, amount: line.amount }));
     const element: ElementValue = { state: "present", text: "2,675.00", value: "2675.00", page: 1 };
     const asCounted = (list: DraftFinding[]) =>
       counted({ currency: "USD", lines, elements: { total_due: element } }, list.map((f) => ({ rule: f.rule as Finding["rule"], line_ids: f.lineIds, disputable_amount: f.amount, evidence: f.evidence, day_amounts: f.dayAmounts ?? null }))).amount.toFixed(2);
@@ -529,7 +529,8 @@ describe("dispute email money", () => {
     // The run recorded no figure for the invoice: unknown, not zero.
     expect(disputeAmounts({ invoice, findings: [r3], runFigure: null })).toMatchObject({ ...none, original_total: null, original_total_state: "not_calculable", amount_reason: "calculated_amount_unknown" });
     // counted() comes to 0.00: findings of 0.00, or a line with no valid printed amount.
-    expect(disputeAmounts({ invoice, findings: [{ ...r3, amount: "0.00" }], runFigure: "0.00" })).toMatchObject({ ...none, original_total: "0.00", original_total_state: "complete", amount_reason: "calculated_amount_zero" });
+    const allOwed = exampleADays.map((item) => ({ ...item, amount: "150.00" }));
+    expect(disputeAmounts({ invoice, findings: [{ ...r3, amount: "0.00", dayAmounts: allOwed }], runFigure: "0.00" })).toMatchObject({ ...none, original_total: "0.00", original_total_state: "complete", amount_reason: "calculated_amount_zero" });
     const gone = disputeAmounts({ invoice: { ...invoice, lines: invoice.lines.filter((line) => line.lineId !== "ln_2") }, findings: [r4], runFigure: "125.00" });
     expect(gone).toMatchObject({ ...none, original_total: "0.00", amount_reason: "calculated_amount_zero" });
   });
@@ -654,7 +655,7 @@ function exampleA(): Spec {
 
 /** Example A's days: seven free (March 3-9), then five owed at 150.00. The overlap is March 10-12. */
 const exampleADays = Array.from({ length: 12 }, (_, index) => ({ day: `2026-03-${String(index + 3).padStart(2, "0")}`, amount: index < 7 ? "0.00" : "150.00" }));
-const exampleAOverlap = ["2026-03-10", "2026-03-11", "2026-03-12"].map((day) => ({ day, amount: "150.00" }));
+const exampleAOverlap = ["2026-03-10", "2026-03-11", "2026-03-12"].map((day) => ({ day, amount: "150.00", earlier_invoice_id: "invoice-EXL-240402" }));
 
 function exampleAInput(): DisputeDraftInput {
   const earlier = draftInvoice({

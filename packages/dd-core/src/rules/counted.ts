@@ -1,4 +1,5 @@
 import { Decimal } from "decimal.js";
+import { addDays, dayCount, isUnreadable, parseDate } from "../normalize/dates.js";
 import { parseMoney } from "../normalize/money.js";
 import { forRules } from "../presence.js";
 import { isConfirmedAbsent, type ConfirmedAbsent } from "../review.js";
@@ -9,9 +10,11 @@ import type { DayAmount, ElementValue, Finding } from "../schema.js";
  * types as they are, so the rules run passes its own values. A reader outside the rules run (the portal)
  * passes stored values of the same shape and never has to invent the fields counted() does not read.
  */
+export type CountedLine = { id: string; charged_from: string; charged_to: string; rate: string; amount: string };
+
 export type CountedInvoice = {
   currency: string;
-  lines: readonly { id: string; amount: string }[];
+  lines: readonly CountedLine[];
   elements: { total_due: ElementValue | ConfirmedAbsent };
 };
 
@@ -66,10 +69,15 @@ const zero = new Decimal(0);
  * Without R3, R4's excess and R5's days are different dollars and each line is capped at its printed amount.
  * R1 and R2 claim the whole printed total, so they do not add on top of the line count.
  *
+ * Every R3 and R5 finding must be proven by its own day records (daysAddUp), on its own or together.
  * Only the findings passed in count. An amount that can't be proven is held: 0.00 with the reason, never a guess.
  * A valid printed total caps the result. Any other total, including a confirmed absence, contributes nothing.
  */
 export function counted(invoice: CountedInvoice, findings: readonly CountedFinding[]): Counted {
+  return count(invoice, findings, true);
+}
+
+function count(invoice: CountedInvoice, findings: readonly CountedFinding[], prove: boolean): Counted {
   const r3 = findings.filter((finding) => finding.rule === "R3");
   const r4Line = findings.filter((finding) => finding.rule === "R4" && !isTotal(finding));
   const r4Total = findings.filter((finding) => finding.rule === "R4" && isTotal(finding));
@@ -85,12 +93,13 @@ export function counted(invoice: CountedInvoice, findings: readonly CountedFindi
   const held = (hold: HoldReason): Counted => ({ amount: zero, hold, parts });
 
   const total = classifyPrintedTotal(invoice);
-  if (total.kind !== "valid") return { amount: zero, hold: null, parts };
-  if (r3.length + r4Line.length + r4Total.length + r5.length > 0) {
-    const lineSum = signedSum(invoice);
+  if (total.kind === "valid" && r3.length + r4Line.length + r4Total.length + r5.length > 0) {
+    const lineSum = lineSumOf(invoice);
     // The customer already owes less than the lines say. Which days the difference covers is not known.
     if (total.amount.lessThan(lineSum)) return held({ code: "short_total", total: total.amount.toFixed(2), lines: lineSum.toFixed(2) });
   }
+  if (prove && [...r3, ...r5].some((finding) => !daysAddUp(invoice, finding))) return held({ code: "day_records" });
+  if (total.kind !== "valid") return { amount: zero, hold: null, parts };
 
   let lines = zero;
   for (const finding of r3) {
@@ -136,7 +145,45 @@ export function counted(invoice: CountedInvoice, findings: readonly CountedFindi
  */
 export function countedParts(findings: readonly CountedFinding[]): CountedParts {
   const total: ElementValue = { state: "present", text: "0.00", value: "0.00", page: 1 };
-  return counted({ currency: "USD", lines: [], elements: { total_due: total } }, findings).parts;
+  return count({ currency: "USD", lines: [], elements: { total_due: total } }, findings, false).parts;
+}
+
+/**
+ * True only when the day records prove the finding's amount against the printed lines:
+ *   R3  every day its lines bill is there once, and the line amounts less the owed amounts is the amount.
+ *   R5  each day is there once, inside its one line, at the line's rate, naming the earlier invoice, and they add up.
+ * finding_days_add_up in the database is the same check, and also looks at the earlier invoice itself.
+ */
+function daysAddUp(invoice: CountedInvoice, finding: CountedFinding): boolean {
+  const recorded = new Map((finding.day_amounts ?? []).map((item) => [item.day, item]));
+  if (recorded.size === 0 || recorded.size !== finding.day_amounts?.length) return false;
+  const ids = [...new Set(finding.line_ids)];
+  if (ids.length === 0 || (finding.rule === "R5" && ids.length !== 1)) return false;
+  const billed = new Map<string, Decimal>();
+  for (const id of ids) {
+    const line = invoice.lines.find((item) => item.id === id);
+    if (line === undefined) return false;
+    const from = parseDate(line.charged_from);
+    const to = parseDate(line.charged_to);
+    const rate = parseMoney(line.rate);
+    if (isUnreadable(from) || isUnreadable(to) || from > to || "status" in rate) return false;
+    if (rate.currency !== null && rate.currency !== invoice.currency) return false;
+    for (let index = 0; index < dayCount(from, to, "day1"); index += 1) {
+      const day = addDays(from, index);
+      if (billed.has(day)) return false;
+      billed.set(day, rate.amount);
+    }
+  }
+  let sum = zero;
+  for (const { day, amount, earlier_invoice_id } of recorded.values()) {
+    const rate = billed.get(day);
+    if (rate === undefined || !/^\d+\.\d{2}$/.test(amount)) return false;
+    if (finding.rule === "R5" && (earlier_invoice_id === undefined || !rate.equals(amount))) return false;
+    sum = sum.plus(amount);
+  }
+  if (finding.rule === "R5") return sum.equals(finding.disputable_amount);
+  const printed = nonnegativeSum(invoice, ids);
+  return printed !== null && recorded.size === billed.size && printed.minus(sum).equals(finding.disputable_amount);
 }
 
 /** What R3 still left as owed for each day the R5 findings cover, each day once. Null when a day's record is missing. */
@@ -156,8 +203,8 @@ function leftAsOwed(r3: CountedFinding, r5: readonly CountedFinding[]): DayAmoun
   return [...left.entries()].sort(([one], [other]) => (one < other ? -1 : 1)).map(([day, amount]) => ({ day, amount }));
 }
 
-/** The printed lines added up, credits included. A line that can't be read is left out: it has no finding either. */
-function signedSum(invoice: CountedInvoice): Decimal {
+/** The printed lines added up. A line that can't be read is left out: it has no finding either. */
+function lineSumOf(invoice: CountedInvoice): Decimal {
   let sum = zero;
   for (const line of invoice.lines) {
     const parsed = parseMoney(line.amount);

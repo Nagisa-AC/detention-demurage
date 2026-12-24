@@ -101,7 +101,7 @@ describe("money-v2: each wrongly charged day once", () => {
     expect(rowOf(report)?.disputable).toBe("600.00");
   });
 
-  it("counts only the findings passed in: a rejected R5 or R3 adds nothing", () => {
+  it("counts only the findings passed in: one left out of the email adds nothing", () => {
     const invoice = target(STANDARD);
     const own = findingsOf(check(invoice, [[["2026-02-19", "2026-02-20", "250.00"]]], "day1"));
     expect(counted(invoice, own).amount.toFixed(2)).toBe("1000.00");
@@ -119,6 +119,50 @@ describe("money-v2: each wrongly charged day once", () => {
       used_line_findings: false,
       total_mismatch: "0.00",
     });
+  });
+});
+
+describe("money-v2: the price of every day", () => {
+  const days = Array.from({ length: 8 }, (_, index) => `2026-02-${13 + index}`);
+  const owedOf = (report: RunReport) => findingsOf(report).find((item) => item.rule === "R3")?.day_amounts;
+  const priced = (prices: readonly string[]) => days.map((day, index) => ({ day, amount: prices[index] }));
+
+  it("records what the contract charges for each day, in both counts", () => {
+    // Day 1: free through February 14, 150.00 through February 18, then 250.00. Day 0 is one day later.
+    expect(owedOf(check(target(STANDARD), [], "day1"))).toEqual(priced(["0.00", "0.00", "150.00", "150.00", "150.00", "150.00", "250.00", "250.00"]));
+    expect(owedOf(check(target(STANDARD), [], "day0"))).toEqual(priced(["0.00", "0.00", "0.00", "150.00", "150.00", "150.00", "150.00", "250.00"]));
+  });
+
+  it("records what the tiers printed on the invoice charge for each day, in both counts", () => {
+    for (const convention of ["day1", "day0"] as const) {
+      expect(owedOf(check(target(STANDARD), [], convention, noContract)), convention).toEqual(
+        priced(["0.00", "0.00", "150.00", "150.00", "150.00", "150.00", "250.00", "250.00"]),
+      );
+    }
+  });
+
+  it("asks for a different amount when the right totals sit on the wrong days, so the days above matter", () => {
+    const invoice = target(STANDARD);
+    const own = findingsOf(check(invoice, [[["2026-02-19", "2026-02-20", "250.00"]]], "day1"));
+    const other: Record<string, string> = { "2026-02-17": "250.00", "2026-02-18": "250.00", "2026-02-19": "150.00", "2026-02-20": "150.00" };
+    const swapped = own.map((item) =>
+      item.rule === "R3" ? { ...item, day_amounts: (item.day_amounts ?? []).map((entry) => ({ ...entry, amount: other[entry.day] ?? entry.amount })) } : item,
+    );
+    expect(swapped.map((item) => item.disputable_amount)).toEqual(own.map((item) => item.disputable_amount));
+    expect(counted(invoice, own)).toMatchObject({ hold: null });
+    expect(counted(invoice, own).amount.toFixed(2)).toBe("1000.00");
+    // The days still add up to the finding's 500.00, so only the price of each day can tell them apart.
+    expect(counted(invoice, swapped)).toMatchObject({ hold: null });
+    expect(counted(invoice, swapped).amount.toFixed(2)).toBe("800.00");
+  });
+
+  it("names, for each overlapping day, an earlier invoice that billed it", () => {
+    const report = check(target(STANDARD), [[["2026-02-17", "2026-02-18", "250.00"]], [["2026-02-18", "2026-02-19", "250.00"]]], "day1");
+    expect(findingsOf(report).find((item) => item.rule === "R5")?.day_amounts).toEqual([
+      { day: "2026-02-17", amount: "250.00", earlier_invoice_id: "EARLIER-1" },
+      { day: "2026-02-18", amount: "250.00", earlier_invoice_id: "EARLIER-1" },
+      { day: "2026-02-19", amount: "250.00", earlier_invoice_id: "EARLIER-2" },
+    ]);
   });
 });
 
@@ -177,7 +221,7 @@ describe("money-v2: held when the amount can't be proven", () => {
     expect(rowOf(report)).toMatchObject({ disputable: "0.00", hold: { reasons: [{ code: "short_total" }], ceiling: "1100.00" } });
   });
 
-  it("a total equal to or above the lines is not held, and a credit line counts in the sum", () => {
+  it("a total equal to or above the lines is not held, and a line below zero would lower the sum (none can be stored today)", () => {
     expect(rowOf(check(target(STANDARD, "1600.00"), [], "day1"))).toMatchObject({ disputable: "500.00", hold: null });
     expect(rowOf(check(target(STANDARD, "1700.00"), [], "day1"))).toMatchObject({ disputable: "600.00", hold: null });
     const credited = { ...target(STANDARD, "1500.00") };
@@ -195,6 +239,34 @@ describe("money-v2: held when the amount can't be proven", () => {
       expect(counted(invoice, findings).hold).toEqual({ code: "day_records" });
       expect(counted(invoice, findings).amount.toFixed(2)).toBe("0.00");
     }
+  });
+
+  it("R3 alone, R5 alone or both with day records that do not prove the amount are held; money-v1 is as it was", () => {
+    const invoice = target(STANDARD);
+    const own = findingsOf(check(invoice, [[["2026-02-19", "2026-02-20", "250.00"]]], "day1"));
+    type Days = NonNullable<Finding["day_amounts"]>;
+    const broken: { name: string; change: (days: Days) => Days | null }[] = [
+      { name: "missing", change: () => null },
+      { name: "empty", change: () => [] },
+      { name: "a day left out", change: (days) => days.slice(0, -1) },
+      { name: "a day twice", change: (days) => [...days, days[days.length - 1]!] },
+      { name: "a day twice in place of another", change: (days) => [...days.slice(0, -1), days[days.length - 2]!] },
+      { name: "a wrong amount", change: (days) => days.map((item, index) => (index === days.length - 1 ? { ...item, amount: "249.99" } : item)) },
+      { name: "a day outside the lines", change: (days) => days.map((item, index) => (index === days.length - 1 ? { ...item, day: "2026-02-21" } : item)) },
+    ];
+    for (const rule of ["R3", "R5"] as const) {
+      for (const { name, change } of broken) {
+        const findings = own.map((item) => (item.rule === rule ? { ...item, day_amounts: change(item.day_amounts ?? []) } : item));
+        const alone = findings.filter((item) => item.rule === rule);
+        for (const list of [alone, findings]) {
+          expect(counted(invoice, list).hold, `${rule} ${name}`).toEqual({ code: "day_records" });
+          expect(counted(invoice, list).amount.toFixed(2), `${rule} ${name}`).toBe("0.00");
+          expect(countedV1(invoice, list).toFixed(2), `${rule} ${name}`).toBe("500.00");
+        }
+      }
+    }
+    const unnamed = own.filter((item) => item.rule === "R5").map((item) => ({ ...item, day_amounts: (item.day_amounts ?? []).map(({ day, amount }) => ({ day, amount })) }));
+    expect(counted(invoice, unnamed).hold).toEqual({ code: "day_records" });
   });
 
   it("explains each reason in one sentence, with the other invoice's number", () => {
@@ -236,6 +308,7 @@ describe("money-v2 against a separate day-by-day calculation", () => {
         const own = findingsOf(report);
         if (row === undefined || row.hold !== null) throw new Error("This invoice is never held.");
         const byLine = own.filter((item) => item.rule !== "R4");
+        for (const item of own.find((one) => one.rule === "R3")?.day_amounts ?? []) expect(item.amount, item.day).toBe(contractPrice(item.day, convention));
         const amount = counted(invoice, drawn.order ? [...own].reverse() : own).amount;
         expect(amount.toFixed(2)).toBe(row.disputable);
         expect(amount.lessThanOrEqualTo(new Decimal(invoiceTotal(invoice)))).toBe(true);

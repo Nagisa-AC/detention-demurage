@@ -1,6 +1,7 @@
 import { recipientState, type RoutingCandidate } from "./contact-routing";
 import {
   buildDisputeDraft,
+  dayAmountsFromStore,
   DISPUTE_TEMPLATE_VERSION,
   DISPUTE_TEMPLATE_VERSIONS,
   type DisputeDraftInput,
@@ -10,7 +11,7 @@ import {
   type DraftInvoice,
   type DraftLine,
 } from "dd-core";
-import { dayAmountsOf, heldAmount, type HeldAmount } from "./amount-holds";
+import { heldAmount, type HeldAmount } from "./amount-holds";
 import type { ReviewSql } from "./review-data";
 
 /**
@@ -421,7 +422,7 @@ async function readSnapshot(sql: ReviewSql, customerId: string, invoiceId: strin
       convention: row.convention,
       contractVersionId: row.contract_version_id,
       freeTimeBasis: row.free_time_basis,
-      dayAmounts: dayAmountsOf(row.day_amounts),
+      dayAmounts: dayAmountsFromStore(row.day_amounts),
     });
   }
 

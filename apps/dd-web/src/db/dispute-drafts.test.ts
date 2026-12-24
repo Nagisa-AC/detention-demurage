@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ELEMENT_KEYS, fillDisputeTemplate, parseMoney, placeholderAddressesIn } from "dd-core";
 import { Client } from "pg";
-import { resolvePortalCustomer, withPortalDisputes, type PortalAccount, type PortalDisputes } from "portal";
+import { loadPortalContainer, loadPortalContainers, loadPortalOverview, resolvePortalCustomer, withPortalDisputes, type PortalAccount, type PortalDisputes } from "portal";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -72,7 +72,7 @@ import {
   type SentObjects,
 } from "../dispute-sending";
 import type { CarrierEmail, CarrierMailer } from "portal/dispute-mail";
-import { testDayAmounts } from "./test-days";
+import { earlierInvoice, testDayAmounts } from "./test-days";
 import { appDatabaseUrl, testDatabaseUrl } from "./guard";
 
 // The staff panel's server actions need Next's request scope; the panel is rendered from what the database reads.
@@ -4042,12 +4042,13 @@ describe("dispute drafts (D1a)", () => {
           const o = await world("held-days-r5");
           const statusId = await status(o, inv(o, 0), "ln_1", "R5");
           await validate(o, statusId);
+          const earlier = await earlierInvoice(owner, statusId);
           const r5 = async (days: unknown, amount = "250.00") => {
             await run(o, [{ invoiceId: inv(o, 0), statusId, amount, rule: "R5", days }]);
             const now = await basis(o, inv(o, 0));
             return now.eligible ? "ok" : (now as { holds?: { code: string }[] }).holds?.map((item) => item.code).join() ?? now.reason;
           };
-          const day = (n: number, amount = "125.00") => ({ day: `2026-02-${n}`, amount });
+          const day = (n: number, amount = "125.00", earlier_invoice_id: string | null = earlier) => ({ day: `2026-02-${n}`, amount, earlier_invoice_id });
           expect(await r5([day(13), day(14)])).toBe("ok");
           expect(await r5(null)).toBe("day_records");
           expect(await r5([day(13)])).toBe("day_records");
@@ -4095,6 +4096,333 @@ describe("dispute drafts (D1a)", () => {
           await storeDraft(r.w, r.legal);
           expect(await pkgState(r.packageId)).toMatchObject({ state: "approved", waiting_for_checks: false });
           expect(await send(r, s)).toMatchObject({ ok: true, state: "submitted" });
+        }, 60_000);
+
+        it("judges the hold on every counted finding that is not dropped: a missing-information email with free time only identified is held", async () => {
+          // The email asks about missing information only. Its printed total is below the lines, which alone holds nothing.
+          const r = await sendReady("held-identified", { approved: false });
+          const invoice = inv(r.w, 0);
+          const r1 = await status(r.w, invoice, "ln_1|ln_2", "R1");
+          await validate(r.w, r1);
+          await setElement(invoice, "total_due", "900.00");
+          const own: Seed = { invoiceId: invoice, statusId: r1, amount: "900.00", rule: "R1" };
+          const first = await run(r.w, [own], { disputable: "900.00" });
+          await drop(r.w, r.statusId);
+          await approve(r.w, r1, first);
+          const write = async () => {
+            const now = await basis(r.w, invoice);
+            const payload = await payloadFor(r.w, invoice, now, { original: "900.00", requested: "900.00" });
+            Object.assign(payload, { facts: { invoice_number: "SL-1", legal_name: r.legal }, requested_amount: null, amount_state: "not_established", amount_reason: "whole_invoice_only" });
+            return { payload, stored: await store(r.w, invoice, now.sha256 ?? "0".repeat(64), payload) };
+          };
+          const { payload, stored } = await write();
+          expect(stored.outcome).toBe("created");
+          const packageId = await prepared({ ...r, versionId: required(stored.version_id) });
+          await approveInPortal(r, packageId);
+          const held = async () => (await app.query<{ invoice_id: string; codes: string[] }>(
+            `SELECT invoice_id, ARRAY(SELECT x->>'code' FROM jsonb_array_elements(reasons) x) AS codes
+             FROM run_amount_holds($1, (SELECT id FROM "ProcessingRun" WHERE customer_id = $1 AND kind = 'rules' ORDER BY finished_at DESC, id DESC LIMIT 1)) WHERE convention = 'day1'`,
+            [r.w.customerId],
+          )).rows;
+          expect(await held()).toEqual([]);
+
+          // New checks also find free time. Nobody has validated it, and the email would leave it out.
+          const r3 = await status(r.w, invoice, "ln_2", "R3");
+          const both: Seed[] = [own, { invoiceId: invoice, statusId: r3, amount: "100.00" }];
+          await run(r.w, both, { disputable: "900.00" });
+          const s = ses();
+          const refused = async (name: string) => {
+            expect(await held(), name).toEqual([{ invoice_id: invoice, codes: ["short_total"] }]);
+            expect(await basis(r.w, invoice), name).toMatchObject({ eligible: false, reason: "amount_held", holds: [{ code: "short_total", total: "900.00", lines: "1000.00" }] });
+            expect((await store(r.w, invoice, "0".repeat(64), payload)).outcome, name).toBe("not_eligible");
+            expect((await prepare({ ...r, versionId: required(stored.version_id) })).ok, name).toBe(false);
+            expect((await send(r, s, { packageId })).ok, name).toBe(false);
+            expect(s.calls, name).toHaveLength(0);
+            expect((await loadPortalOverview(r.account)).validated, name).toEqual([{ currency: "USD", amount: "0.00", invoices: 0, changed: 0, pending: 1 }]);
+          };
+          await refused("identified");
+          await validate(r.w, r3);
+          await refused("validated");
+          // Free time is dropped: the same email can go, and it still asks for no dollars.
+          await drop(r.w, r3);
+          expect(await held()).toEqual([]);
+          expect(await basis(r.w, invoice)).toMatchObject({ eligible: true });
+          await write();
+          expect(await send(r, s, { packageId })).toMatchObject({ ok: true, state: "submitted" });
+        }, 60_000);
+
+        it("ends that hold when the printed total is corrected instead", async () => {
+          const r = await sendReady("held-corrected", { approved: false });
+          const invoice = inv(r.w, 0);
+          await setElement(invoice, "total_due", "900.00");
+          await run(r.w, [{ invoiceId: invoice, statusId: r.statusId, amount: "100.00" }]);
+          expect(await basis(r.w, invoice)).toMatchObject({ reason: "amount_held", holds: [{ code: "short_total" }] });
+          await setElement(invoice, "total_due", "1000.00");
+          await run(r.w, [{ invoiceId: invoice, statusId: r.statusId, amount: "100.00" }]);
+          expect(await basis(r.w, invoice)).toMatchObject({ eligible: true });
+        }, 60_000);
+
+        it("takes a manual finding or another currency as the reason for no amount, never 'unknown' when the days give one", async () => {
+          const b = await both("reason-unknown");
+          const empty = async (amount_reason: string, more: Record<string, unknown> = {}) => {
+            const now = await basis(b.r.w, b.invoice);
+            const payload = await payloadFor(b.r.w, b.invoice, now, { original: "1000.00", requested: "1000.00" });
+            return store(b.r.w, b.invoice, required(now.sha256), { ...payload, requested_amount: null, amount_state: "not_established", amount_reason, ...more });
+          };
+          await expect(empty("calculated_amount_unknown")).rejects.toThrow("The days in these findings add up to an amount, so it is not unknown.");
+          await expect(empty("calculated_amount_zero")).rejects.toThrow("The days in these findings do not add up to zero.");
+          const manual = await status(b.r.w, b.invoice, "ln_1", "manual");
+          await validate(b.r.w, manual);
+          const beside: Seed = { invoiceId: b.invoice, statusId: manual, amount: "10.00", rule: "manual" };
+          await run(b.r.w, [...b.seeds, beside]);
+          expect((await empty("manual_finding_not_combined", { original_total_state: "excludes_manual" })).outcome).toBe("created");
+          await run(b.r.w, b.seeds.map((seed) => (seed.rule === "R5" ? { ...seed, currency: "EUR" } : seed)));
+          expect((await empty("currency_mismatch", { original_total: null, original_total_state: "not_calculable" })).outcome).toBe("created");
+          // Without a figure from the checks the amount is unknown, and saying so is still accepted.
+          await run(b.r.w, b.seeds, { disputable: "" });
+          expect((await empty("calculated_amount_unknown", { original_total: null, original_total_state: "not_calculable" })).outcome).toBe("created");
+        }, 60_000);
+
+        // -----------------------------------------------------------------
+        // The portal shows what the email asks for. Free time (500.00: February 13 to 16) and an overlap (500.00:
+        // February 17 to 20) are 1,000.00 under money-v2. money-v1 kept only the larger one: 500.00.
+        // -----------------------------------------------------------------
+        type Both = { r: SendReady; invoice: string; r3: string; r5: string; seeds: Seed[]; first: string };
+
+        async function both(name: string): Promise<Both> {
+          const r = await sendReady(name, { approved: false });
+          const invoice = inv(r.w, 0);
+          const r3 = await status(r.w, invoice, "ln_1|ln_2");
+          const r5 = await status(r.w, invoice, "ln_2", "R5");
+          for (const id of [r3, r5]) await validate(r.w, id);
+          const seeds: Seed[] = [
+            { invoiceId: invoice, statusId: r3, amount: "500.00" },
+            { invoiceId: invoice, statusId: r5, amount: "500.00", rule: "R5" },
+          ];
+          const first = await run(r.w, seeds, { disputable: "1000.00" });
+          await drop(r.w, r.statusId);
+          return { r, invoice, r3, r5, seeds, first };
+        }
+
+        /** A run as it was stored before this change: money-v1, no day records, no word on holds. */
+        async function asV1Run(runId: string): Promise<void> {
+          await asReplica(async () => {
+            await owner.query(`UPDATE "Finding" SET day_amounts = NULL WHERE processing_run_id = $1`, [runId]);
+            await owner.query(
+              `UPDATE "ProcessingRun" SET page_records = jsonb_set(jsonb_set(page_records, '{money_policy}', '"money-v1"'),
+                 '{invoices,day1}', (SELECT jsonb_agg(item - 'hold') FROM jsonb_array_elements(page_records->'invoices'->'day1') item)) WHERE id = $1`,
+              [runId],
+            );
+          });
+        }
+
+        async function shown(b: Both) {
+          const pick = (totals: readonly { amount: string; invoices: number; pending: number; changed: number }[]) =>
+            totals.map((item) => `${item.amount} on ${item.invoices}, ${item.pending} pending, ${item.changed} changed`).join("; ");
+          const overview = await loadPortalOverview(b.r.account);
+          const record = required(await loadPortalContainer(b.r.account, "SLLU0000048"));
+          const row = required((await loadPortalContainers(b.r.account)).rows[0]);
+          expect(pick(row.validated)).toBe(pick(overview.validated));
+          expect([pick(record.validated), pick(record.dispute)]).toEqual([pick(overview.validated), pick(overview.dispute)]);
+          return { validated: pick(overview.validated), dispute: pick(overview.dispute) };
+        }
+
+        const all = (amount: string) => `${amount} on 1, 0 pending, 0 changed`;
+
+        /** Writes, prepares, approves and sends the email. Returns the amount frozen in the package. */
+        async function emailed(b: Both, amount: string): Promise<{ packageId: string; asked: string }> {
+          const now = await basis(b.r.w, b.invoice);
+          const payload = await payloadFor(b.r.w, b.invoice, now, { original: amount, requested: amount });
+          payload.facts = { invoice_number: "SL-1", legal_name: b.r.legal };
+          payload.body = `${String(payload.body)}\nWe request a review and adjustment of USD ${amount} on this invoice.`;
+          const stored = await store(b.r.w, b.invoice, required(now.sha256), payload);
+          expect(stored.outcome).toBe("created");
+          const packageId = await prepared({ ...b.r, versionId: required(stored.version_id) });
+          await approveInPortal(b.r, packageId);
+          expect((await shown(b)).validated).toBe(all(amount));
+          const s = ses();
+          expect(await send(b.r, s, { packageId })).toMatchObject({ ok: true, state: "submitted" });
+          expect(new TextDecoder().decode(required(s.calls[0]).raw).replace(/=\r?\n/g, "")).toContain(`USD ${amount}`);
+          return { packageId, asked: String((await pkgRow(packageId)).requested_amount) };
+        }
+
+        it("shows a dispute authorized under money-v1 at what its money-v2 email asks for: Overview, Containers and the email say 1000.00", async () => {
+          const b = await both("portal-v1-auth");
+          for (const id of [b.r3, b.r5]) await approve(b.r.w, id, b.first);
+          await asV1Run(b.first);
+          // From the migration until fresh checks run, approved amounts are being reviewed: none is shown.
+          expect(await shown(b)).toEqual({ validated: "0.00 on 0, 1 pending, 0 changed", dispute: "" });
+          // Fresh checks. Both authorizations still stand on the money-v1 run, and nothing is sent yet.
+          await run(b.r.w, b.seeds, { disputable: "1000.00" });
+          const runs = await owner.query<{ n: number }>(`SELECT count(*)::int AS n FROM "FindingAuthorization" WHERE customer_id = $1 AND authorized_run_id = $2`, [b.r.w.customerId, b.first]);
+          expect(runs.rows[0]?.n).toBe(2);
+          expect(await shown(b)).toEqual({ validated: all("1000.00"), dispute: "" });
+          const { asked } = await emailed(b, "1000.00");
+          expect(asked).toBe("1000.00");
+          expect(await shown(b)).toEqual({ validated: "", dispute: all("1000.00") });
+          // Later checks change nothing about what was asked.
+          await run(b.r.w, b.seeds.slice(0, 1), { disputable: "500.00" });
+          expect((await shown(b)).dispute).toBe(all("1000.00"));
+        }, 60_000);
+
+        it("shows one amount when one finding was authorized under money-v1 and the other under money-v2", async () => {
+          const b = await both("portal-mixed-auth");
+          await approve(b.r.w, b.r3, b.first);
+          await asV1Run(b.first);
+          const second = await run(b.r.w, b.seeds, { disputable: "1000.00" });
+          expect(await shown(b)).toEqual({ validated: all("1000.00"), dispute: "" });
+          await approve(b.r.w, b.r5, second);
+          expect(await shown(b)).toEqual({ validated: all("1000.00"), dispute: "" });
+          expect((await emailed(b, "1000.00")).asked).toBe("1000.00");
+          expect(await shown(b)).toEqual({ validated: "", dispute: all("1000.00") });
+        }, 60_000);
+
+        it("keeps the money-v1 authorization's own amount when the new claim is not the same", async () => {
+          const b = await both("portal-changed-claim");
+          for (const id of [b.r3, b.r5]) await approve(b.r.w, id, b.first);
+          await asV1Run(b.first);
+          await run(b.r.w, [{ ...required(b.seeds[0]), amount: "375.00" }, required(b.seeds[1])], { disputable: "875.00" });
+          // The free-time approval is being reviewed, so there is no amount to show, never a mix of the two.
+          expect(await shown(b)).toEqual({ validated: "0.00 on 0, 1 pending, 0 changed", dispute: "" });
+        }, 60_000);
+
+        it("keeps a dispute whose email was written from a money-v1 draft at its money-v1 amount after new checks", async () => {
+          const b = await both("portal-v1-sent");
+          for (const id of [b.r3, b.r5]) await approve(b.r.w, id, b.first);
+          const { packageId } = await emailed(b, "1000.00");
+          // As it would have been sent before this change: 500.00, from a money-v1 run and draft.
+          await asV1Run(b.first);
+          await asReplica(async () => {
+            await owner.query(`UPDATE "DisputePackage" SET requested_amount = 500.00 WHERE id = $1`, [packageId]);
+            await owner.query(
+              `UPDATE "DisputeDraftVersion" SET money_policy = 'money-v1', requested_amount = 500.00, original_total = 500.00
+               WHERE id = (SELECT draft_version_id FROM "DisputePackage" WHERE id = $1)`,
+              [packageId],
+            );
+          });
+          expect(await shown(b)).toEqual({ validated: "", dispute: all("500.00") });
+          await run(b.r.w, b.seeds, { disputable: "1000.00" });
+          expect(await shown(b)).toEqual({ validated: "", dispute: all("500.00") });
+        }, 60_000);
+
+        // -----------------------------------------------------------------
+        // docs/queries/overlap-money-v2.sql on emails that were really sent.
+        // -----------------------------------------------------------------
+        const QUERY = fs.readFileSync(path.join(webRoot, "../../docs/queries/overlap-money-v2.sql"), "utf8");
+
+        /** The first query's row for this invoice. */
+        async function listed(invoice: string): Promise<Record<string, unknown> | undefined> {
+          const results = (await owner.query(QUERY)) as unknown as { rows: Record<string, unknown>[] }[];
+          return results.flatMap((result) => result.rows).find((row) => "missing_exact" in row && row.invoice_id === invoice);
+        }
+
+        /** Rewrites a sent email as it went out before this change: a money-v1 run and draft, asking for this amount. */
+        async function asV1Email(b: Both, packageId: string, amount: string): Promise<void> {
+          await asV1Run(b.first);
+          await asReplica(async () => {
+            await owner.query(`UPDATE "DisputePackage" SET requested_amount = $2::numeric WHERE id = $1`, [packageId, amount]);
+            await owner.query(
+              `UPDATE "DisputeDraftVersion" SET money_policy = 'money-v1', requested_amount = $2::numeric
+               WHERE id = (SELECT draft_version_id FROM "DisputePackage" WHERE id = $1)`,
+              [packageId, amount],
+            );
+          });
+        }
+
+        it("query: a sent money-v1 email has no exact figure until fresh checks, then what its own findings are short by", async () => {
+          const b = await both("query-sent");
+          for (const id of [b.r3, b.r5]) await approve(b.r.w, id, b.first);
+          const { packageId } = await emailed(b, "1000.00");
+          await asV1Email(b, packageId, "500.00");
+          expect(await listed(b.invoice)).toMatchObject({ email: "submitted", checks: "money-v1", email_amount: "500.00", missing_exact: null, compared: "after fresh checks" });
+          await run(b.r.w, b.seeds, { disputable: "1000.00" });
+          expect(await listed(b.invoice)).toMatchObject({ email: "submitted", checks: "money-v2", email_amount: "500.00", missing_at_most: null, missing_exact: "500.00", compared: "exact" });
+
+          // A finding of the email that changed, or is gone, has no exact figure.
+          await run(b.r.w, [{ ...required(b.seeds[0]), amount: "375.00" }, required(b.seeds[1])], { disputable: "875.00" });
+          expect(await listed(b.invoice)).toMatchObject({ missing_exact: null, compared: "manual review: a finding in the email has changed or is no longer found" });
+          await run(b.r.w, b.seeds.slice(0, 1), { disputable: "500.00" });
+          expect(await listed(b.invoice)).toMatchObject({ missing_exact: null, compared: "manual review: a finding in the email has changed or is no longer found" });
+          // Neither has an amount the checks hold.
+          await run(b.r.w, b.seeds, { disputable: "0.00", hold: { reasons: [{ code: "day_records" }], ceiling: "1000.00" } });
+          expect(await listed(b.invoice)).toMatchObject({ missing_exact: null, compared: "manual review: the amount is held" });
+          // Nor an invoice corrected after the email.
+          await run(b.r.w, b.seeds, { disputable: "1000.00" });
+          await asReplica(async () => {
+            await owner.query(
+              `UPDATE "DisputeDraftVersion" SET invoice_review_revision = invoice_review_revision - 1 WHERE id = (SELECT draft_version_id FROM "DisputePackage" WHERE id = $1)`,
+              [packageId],
+            );
+          });
+          expect(await listed(b.invoice)).toMatchObject({ missing_exact: null, compared: "manual review: the invoice was corrected after the email" });
+        }, 60_000);
+
+        it("query: a finding the email left out is never counted as missing", async () => {
+          const r = await sendReady("query-excluded", { approved: false });
+          const invoice = inv(r.w, 0);
+          const r3 = await status(r.w, invoice, "ln_1|ln_2");
+          const r5 = await status(r.w, invoice, "ln_2", "R5");
+          await validate(r.w, r3);
+          const seeds: Seed[] = [
+            { invoiceId: invoice, statusId: r3, amount: "500.00" },
+            { invoiceId: invoice, statusId: r5, amount: "500.00", rule: "R5" },
+          ];
+          const first = await run(r.w, seeds, { disputable: "1000.00" });
+          await drop(r.w, r.statusId);
+          await approve(r.w, r3, first);
+          await emailed({ r, invoice, r3, r5, seeds, first }, "500.00");
+          // The checks count 1,000.00 with both findings. The email was about free time alone, and asked for all of it.
+          expect(await listed(invoice)).toMatchObject({ email: "submitted", why: "free time and overlap", checks_amount: "1000.00", email_amount: "500.00", missing_exact: "0.00", compared: "exact" });
+        }, 60_000);
+
+        it("query: a whole-invoice finding beside free time and an overlap does not raise what is missing", async () => {
+          const b = await both("query-r1");
+          const r1 = await status(b.r.w, b.invoice, "ln_1|ln_2", "R1");
+          await validate(b.r.w, r1);
+          const seeds: Seed[] = [...b.seeds, { invoiceId: b.invoice, statusId: r1, amount: "2050.00", rule: "R1", days: null }];
+          const first = await run(b.r.w, seeds, { disputable: "2050.00" });
+          for (const id of [b.r3, b.r5, r1]) await approve(b.r.w, id, first);
+          const now = await basis(b.r.w, b.invoice);
+          const payload = await payloadFor(b.r.w, b.invoice, now, { original: "2050.00", requested: "1000.00" });
+          payload.facts = { invoice_number: "SL-1", legal_name: b.r.legal };
+          const stored = await store(b.r.w, b.invoice, required(now.sha256), payload);
+          expect(stored.outcome).toBe("created");
+          const packageId = await prepared({ ...b.r, versionId: required(stored.version_id) });
+          await approveInPortal(b.r, packageId);
+          expect(await send(b.r, ses(), { packageId })).toMatchObject({ ok: true, state: "submitted" });
+          await asV1Email({ ...b, first }, packageId, "500.00");
+          await run(b.r.w, seeds, { disputable: "2050.00" });
+          expect(await listed(b.invoice)).toMatchObject({ checks_amount: "2050.00", email_amount: "500.00", missing_exact: "500.00", compared: "exact" });
+        }, 60_000);
+
+        it("query: shows an open email, a send in progress, an unknown outcome and a confirmed send apart", async () => {
+          const b = await both("query-states");
+          for (const id of [b.r3, b.r5]) await approve(b.r.w, id, b.first);
+          const now = await basis(b.r.w, b.invoice);
+          const payload = await payloadFor(b.r.w, b.invoice, now, { original: "1000.00", requested: "1000.00" });
+          payload.facts = { invoice_number: "SL-1", legal_name: b.r.legal };
+          const stored = await store(b.r.w, b.invoice, required(now.sha256), payload);
+          const packageId = await prepared({ ...b.r, versionId: required(stored.version_id) });
+          await approveInPortal(b.r, packageId);
+          expect(await listed(b.invoice)).toMatchObject({ email: "open", email_amount: "1000.00", missing_exact: null, compared: null });
+
+          const s = ses("unknown");
+          let finish: () => void = () => undefined;
+          s.hold = new Promise<void>((resolve) => (finish = resolve));
+          const started = new Promise<void>((resolve) => (s.started = resolve));
+          const sending = send(b.r, s, { packageId });
+          await started;
+          expect(await listed(b.invoice)).toMatchObject({ email: "sending", missing_exact: "0.00", compared: "exact" });
+          finish();
+          await sending;
+          expect((await attempts(packageId))[0]?.state).toBe("outcome_unknown");
+          expect(await listed(b.invoice)).toMatchObject({ email: "outcome unknown", missing_exact: "0.00" });
+          // A send that never reported back reads the same after five minutes.
+          await asReplica(async () => {
+            await owner.query(`UPDATE "DisputeSendAttempt" SET state = 'sending', finished_at = NULL WHERE package_id = $1`, [packageId]);
+          });
+          await age(required((await attempts(packageId))[0]).id, "10 minutes");
+          expect(await listed(b.invoice)).toMatchObject({ email: "outcome unknown" });
         }, 60_000);
       });
 

@@ -56,9 +56,9 @@ describe("duplicates", () => {
           explain:
             "SYN-1006 charged SLLU0000069 demurrage from 2026-03-01 through 2026-03-10. Overlap on SYN-1007 is 3 days, 2026-03-08 through 2026-03-10, at 200.00 USD per day.",
           day_amounts: [
-            { day: "2026-03-08", amount: "200.00" },
-            { day: "2026-03-09", amount: "200.00" },
-            { day: "2026-03-10", amount: "200.00" },
+            { day: "2026-03-08", amount: "200.00", earlier_invoice_id: "SYN-1006" },
+            { day: "2026-03-09", amount: "200.00", earlier_invoice_id: "SYN-1006" },
+            { day: "2026-03-10", amount: "200.00", earlier_invoice_id: "SYN-1006" },
           ],
         },
       ],
