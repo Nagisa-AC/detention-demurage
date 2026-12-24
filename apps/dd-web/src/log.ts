@@ -29,6 +29,15 @@ export function logEvidenceChecksum(customerId: string, uploadId: string): void 
   write(`evidence customer ${idOrUnknown(customerId)} upload ${idOrUnknown(uploadId)} checksum mismatch`);
 }
 
+/**
+ * An unexpected failure around an email that came back or its customer update. The error class and Postgres's
+ * five-character code only: the message, the query and the row hold what staff wrote and who sent it.
+ */
+export function logCorrespondenceFailure(step: "record" | "notify" | "preview" | "change", error: unknown): void {
+  const code = typeof error === "object" && error !== null && "code" in error ? error.code : null;
+  write(`dispute correspondence ${step} error ${errorClass(error)} code ${typeof code === "string" && /^[0-9A-Z]{5}$/.test(code) ? code : "none"}`);
+}
+
 function idOrUnknown(value: string | null): string {
   return value !== null && ID.test(value) ? value : "unknown";
 }

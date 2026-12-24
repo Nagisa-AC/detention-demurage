@@ -1,5 +1,6 @@
 import type { DisputePackageDetail, DisputePackageList, DisputePackageSummary, DisputeSendState, DisputeUpdate } from "portal";
-import { cutoffBasis, formatDeadlineDay, mustBeSentBy } from "portal/dispute-deadline";
+import { cutoffBasis, mustBeSentBy } from "portal/dispute-deadline";
+import { updateView } from "portal/dispute-update";
 import { PageTitle } from "ui";
 import { DecisionForms, WithdrawForm } from "./dispute-forms";
 import { attachmentHref, PACKAGE_STATE_LABELS, ROLE_LABELS } from "./disputes";
@@ -64,8 +65,6 @@ export function MissingDispute() {
   return <PageTitle eyebrow="Disputes" title="That dispute isn't here." />;
 }
 
-const NEW_YORK_DAY = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", year: "numeric" });
-
 type SendStates = Pick<DisputePackageDetail, "sendState" | "otherSendState">;
 
 /** What withdrawing does now, by what this email's own send came to. It never recalls an email, and an uncertain send is never said to have arrived. */
@@ -108,36 +107,34 @@ function withdrawnAfter({ sendState, otherSendState }: SendStates): string {
 }
 
 /**
- * What Tidemark wrote for the customer after the email was sent: the update, what is asked of them, how to send it,
- * and by when. replyTo is null when no address is configured; the reference still says which dispute it is about.
+ * What Tidemark wrote for the customer after the email was sent, the latest wording of each update only. The words
+ * come from updateView, which the staff preview renders too.
  */
 function Updates({ updates, reference, replyTo }: { updates: DisputeUpdate[]; reference: string; replyTo: string | null }) {
   if (updates.length === 0) return null;
   return (
     <section className="box box-body stack dispute-box" aria-labelledby="dispute-updates">
       <h2 id="dispute-updates">Updates from Tidemark</h2>
-      {updates.map((item) => (
-        <div key={item.id} className="dispute-update">
-          <p className="dispute-update-day">{NEW_YORK_DAY.format(new Date(item.at))}</p>
-          <p>{item.update}</p>
-          {item.action === null ? null : (
-            <p>
-              <strong>What we need from you:</strong> {item.action}
+      {updates.map((item) => {
+        const view = updateView(item, reference, replyTo);
+        return (
+          <div key={item.id} className="dispute-update">
+            <p className="dispute-update-day">
+              {view.day}
+              {view.corrected === null ? null : <strong> · {view.corrected}</strong>}
             </p>
-          )}
-          {item.action === null ? null : (
-            <p>
-              <strong>How to send it:</strong>{" "}
-              {replyTo === null ? "Email it to your Tidemark contact" : <>Email it to <a href={`mailto:${replyTo}?subject=${encodeURIComponent(reference)}`}>{replyTo}</a></>} and quote the dispute reference {reference}.
-            </p>
-          )}
-          {item.dueOn === null ? null : (
-            <p>
-              <strong>Due by:</strong> {formatDeadlineDay(item.dueOn)}
-            </p>
-          )}
-        </div>
-      ))}
+            {view.lines.map((line) => (
+              <p key={line.label ?? ""}>
+                {line.label === null ? null : <strong>{line.label}</strong>}
+                {line.label === null ? "" : " "}
+                {line.text}
+                {line.mail === undefined ? null : <a href={line.mail.href}>{line.mail.address}</a>}
+                {line.after}
+              </p>
+            ))}
+          </div>
+        );
+      })}
     </section>
   );
 }

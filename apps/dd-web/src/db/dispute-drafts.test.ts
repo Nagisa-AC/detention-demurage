@@ -8,7 +8,7 @@ import { Client } from "pg";
 import { loadPortalContainer, loadPortalContainers, loadPortalOverview, resolvePortalCustomer, withPortalDisputes, type PortalAccount, type PortalDisputes } from "portal";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { recipientOptions, recipientState } from "../contact-routing";
 import { addDisputeContact, readDisputeContacts, retireDisputeContact, type ContactChargeType } from "../dispute-contacts";
 import { readDraftPreview } from "../dispute-draft-preview";
@@ -43,6 +43,8 @@ import {
   parseDisputeLists,
   readDisputeLists,
   recordCorrespondence,
+  recordedUpdate,
+  NOT_TICKED,
   resolveBounce,
   resolveNotice,
   sendUpdateNotices,
@@ -52,10 +54,14 @@ import {
   readUpdateRecipients,
   type CorrespondenceResult,
 } from "../dispute-correspondence";
-import type { StoredFile } from "../dispute-representation";
+import { encodeSession, setCookieReader, type Reviewer } from "../session";
+import { setLog } from "../log";
+import { REVIEW_AGAIN, changeUpdate, previewUpdate, type ChangeResult, type UpdatePreview, type UpdateRequest } from "../dispute-updates";
+import { representationIncomingKey, type StoredFile } from "../dispute-representation";
 import { readSentDisputes, type SentDispute } from "../sent-disputes";
 import { linkFinding, recordLedgerEntry, recordedReplyRef, transitionFinding } from "../finding-status";
-import { MissingMessageId, type DisputeNotice } from "portal/dispute-mail";
+import { MissingMessageId, disputeUpdateNotice, type DisputeNotice } from "portal/dispute-mail";
+import { updateView } from "portal/dispute-update";
 import { publishState, recordPublication } from "../publish";
 import { recordApproval, recordBillingParty, type ReviewSql } from "../review-data";
 import { insertSettingsVersion } from "../settings";
@@ -77,6 +83,54 @@ import { earlierInvoice, testDayAmounts } from "./test-days";
 import { appDatabaseUrl, testDatabaseUrl } from "./guard";
 
 // The staff panel's server actions need Next's request scope; the panel is rendered from what the database reads.
+/** What the confirm route reaches outside the database: a bucket and SES, kept in memory. */
+const outside = vi.hoisted(() => ({
+  objects: new Map<string, { bytes: Uint8Array; etag: string; version: string }>(),
+  copies: [] as string[],
+  mails: [] as string[],
+  beforeCopy: null as (() => Promise<void>) | null,
+}));
+vi.mock("../intake/aws", async (original) => ({
+  ...(await original<typeof import("../intake/aws")>()),
+  webS3: () => ({
+    send: async (command: { constructor: { name: string }; input: Record<string, string> }) => {
+      const refused = (name: string) => Object.assign(new Error(name), { name });
+      const at = String(command.input.Key);
+      const found = outside.objects.get(at);
+      const sum = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("base64");
+      switch (command.constructor.name) {
+        case "HeadObjectCommand":
+          if (found === undefined) throw refused("NotFound");
+          return { ETag: found.etag, ContentLength: found.bytes.length, ChecksumSHA256: sum(found.bytes), VersionId: found.version };
+        case "GetObjectCommand":
+          if (found === undefined) throw refused("NoSuchKey");
+          return { Body: { transformToByteArray: async () => found.bytes } };
+        case "CopyObjectCommand": {
+          await outside.beforeCopy?.();
+          if (found !== undefined) throw refused("PreconditionFailed");
+          const from = outside.objects.get(decodeURIComponent(String(command.input.CopySource)).replace(/^[^/]+\//, ""));
+          if (from === undefined) throw refused("NoSuchKey");
+          const version = `v-${randomUUID()}`;
+          outside.objects.set(at, { ...from, version });
+          outside.copies.push(at);
+          return { VersionId: version };
+        }
+        default:
+          throw new Error(`The route used ${command.constructor.name}.`);
+      }
+    },
+  }),
+}));
+vi.mock("portal/dispute-mail", async (original) => {
+  const real = await original<typeof import("portal/dispute-mail")>();
+  const client = {
+    send: async (command: { input: { Destination?: { ToAddresses?: string[] } } }) => {
+      outside.mails.push(String(command.input.Destination?.ToAddresses?.[0]));
+      return { MessageId: `ses-${outside.mails.length}` };
+    },
+  };
+  return { ...real, sesDisputeMailer: (env: Record<string, string | undefined>, given?: Parameters<typeof real.sesDisputeMailer>[1]) => real.sesDisputeMailer(env, given ?? (client as never)) };
+});
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: () => undefined }) }));
 vi.mock("../app/(signed-in)/customers/dispute-package-actions", () => ({
   preparePackageAction: async () => ({ message: "" }),
@@ -95,6 +149,8 @@ vi.mock("../app/(signed-in)/customers/dispute-package-actions", () => ({
   addNoticeRecipientAction: async () => ({ message: "" }),
 }));
 vi.mock("../app/(signed-in)/disputes/sent-disputes-action", () => ({ searchSentDisputes: async () => null }));
+const { POST: confirmRoute } = await import("../app/api/dispute-correspondence/confirm/route");
+const { updateStanding } = await import("../app/(signed-in)/customers/dispute-correspondence-view");
 const { SentDisputesList } = await import("../app/(signed-in)/disputes/sent-disputes-list");
 const { DisputePackagesSection } = await import("../app/(signed-in)/customers/dispute-packages-view");
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./test-role";
@@ -4694,7 +4750,7 @@ describe("dispute drafts (D1a)", () => {
 
       // ---------------------------------------------------------------------
       describe("what comes back: correspondence, bounces, follow-ups, notices and the Disputes page (D3a-4a)", () => {
-        const NEW_TABLES = ["DisputeCorrespondence", "DisputeBounceResolution", "DisputeNextAction", "DisputeNextActionDone", "DisputeNoticeRecipient", "DisputeNoticeClaim", "DisputeApprovalNoticeClaim", "DisputeNoticeResolution"];
+        const NEW_TABLES = ["DisputeCorrespondence", "DisputeBounceResolution", "DisputeNextAction", "DisputeNextActionDone", "DisputeNoticeRecipient", "DisputeNoticeClaim", "DisputeApprovalNoticeClaim", "DisputeNoticeResolution", "DisputeUpdateChange"];
         const today = () => new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
 
         function emailFile(): StoredFile {
@@ -4711,6 +4767,8 @@ describe("dispute drafts (D1a)", () => {
             from: "claims@example-line.test",
             subject: "RE: Invoice SL-1 dispute",
             summary: "The carrier will review the charges and answer within 30 days.",
+            // As the form does: ticked whenever there is something for the customer.
+            tellCustomer: (over.customerUpdate ?? "") !== "",
             customerUpdate: "",
             customerAction: "",
             customerDueOn: "",
@@ -4718,12 +4776,19 @@ describe("dispute drafts (D1a)", () => {
           };
         }
 
-        /** Records one email about the package. The key is the one the server builds for the customer. */
+        /** The settings the preview and delivery read. */
+        const UPDATE_ENV = { DD_SESSION_SECRET: "test-secret-for-previews", DISPUTE_FROM: "audits@tidemark.test", PORTAL_URL: "https://portal.tidemark.test" };
+
+        /** Records one email about the package, with the preview of its update confirmed. The key is the one the server builds. */
         async function record(r: SendReady, over: Partial<CorrespondenceFields> = {}, file = emailFile(), customerId = r.w.customerId, second = false, sql: ReviewSql = sqlOf(app)): Promise<CorrespondenceResult> {
+          const given = fields(r, over);
+          const seen = given.tellCustomer ? await previewUpdate(sql, recordedUpdate(customerId, given), ADA, UPDATE_ENV) : null;
           return recordCorrespondence(sql, {
             customerId,
+            token: seen?.ok === true ? seen.preview.token : "",
+            env: UPDATE_ENV,
             file: { ...file, key: `disputes/correspondence/${customerId}/${file.sha256}.eml` },
-            fields: fields(r, over),
+            fields: given,
             second,
             staff: ADA,
           });
@@ -4828,8 +4893,10 @@ describe("dispute drafts (D1a)", () => {
             "staff_finding_replies",
             "staff_dispute_correspondence_file",
             "staff_dispute_lists",
+            "change_dispute_update",
+            "staff_dispute_update_basis",
           ];
-          const closed = ["dispute_address_bounced", "dispute_approval_notice_state", "dispute_any_send_started", "dispute_withdrawal_after_send", "dispute_withdrawn", "dispute_lapse_on_withdrawal", "dispute_send_word", "dispute_staff_correspondence", "dispute_deadline_state", "dispute_correspondence_guard", "dispute_package_bounced_guard", "dispute_bounced_message", "dispute_recipient_options", "dispute_blocked_addresses", "dispute_selection_fits", "dispute_correspondence_summary", "dispute_latest_bounce", "dispute_recipient_status", "dispute_update_recipients", "dispute_update_addable"];
+          const closed = ["dispute_address_bounced", "dispute_approval_notice_state", "dispute_any_send_started", "dispute_withdrawal_after_send", "dispute_withdrawn", "dispute_lapse_on_withdrawal", "dispute_send_word", "dispute_staff_correspondence", "dispute_deadline_state", "dispute_correspondence_guard", "dispute_package_bounced_guard", "dispute_bounced_message", "dispute_recipient_options", "dispute_blocked_addresses", "dispute_selection_fits", "dispute_correspondence_summary", "dispute_latest_bounce", "dispute_recipient_status", "dispute_update_recipients", "dispute_update_addable", "dispute_update_current", "dispute_update_version", "dispute_update_versions", "dispute_notice_kind", "dispute_recipient_uncertain", "dispute_recipient_reached", "dispute_recipient_sending", "dispute_active_approvers", "dispute_add_update_recipients"];
           const fns = await owner.query<{ name: string; app: boolean; portal: boolean; public: boolean }>(
             `SELECT p.proname AS name, has_function_privilege('dd_app', p.oid, 'EXECUTE') AS app,
                     has_function_privilege('dd_portal', p.oid, 'EXECUTE') AS portal,
@@ -4882,7 +4949,7 @@ describe("dispute drafts (D1a)", () => {
 
           // The portal page: the update, the action and the due date; not the summary, sender, subject or file.
           const detail = required(await asPortal(r.account, (d) => d.get(r.packageId)));
-          expect(detail.updates).toEqual([{ id: saved.id, at: expect.any(String), update: "The carrier agreed to review the charges.", action: "Send us the gate receipt for the container.", dueOn: "2027-03-01" }]);
+          expect(detail.updates).toEqual([{ id: saved.id, at: expect.any(String), state: "current", changedAt: null, update: "The carrier agreed to review the charges.", action: "Send us the gate receipt for the container.", dueOn: "2027-03-01" }]);
           const json = JSON.stringify(detail);
           for (const internal of ["claims@example-line.test", "RE: Invoice SL-1 dispute", "answer within 30 days", "disputes/correspondence", "eml-"]) expect(json).not.toContain(internal);
 
@@ -4926,8 +4993,8 @@ describe("dispute drafts (D1a)", () => {
           expect(await record(f, { attemptId: failed.id })).toEqual({ ok: false, message: "SES refused that send, so nothing can have come back from it." });
           // Dates: not before the send, not in the future; a due date needs an action.
           expect(await record(a, { receivedOn: "2020-01-01" })).toEqual({ ok: false, message: "Enter the day it arrived: from the day of the send to today." });
-          expect(await record(a, { customerDueOn: "2027-01-01" })).toEqual({ ok: false, message: "A due date needs a requested action." });
-          expect(await record(a, { customerAction: "Send the receipt." })).toEqual({ ok: false, message: "Write the customer update that goes with the requested action." });
+          expect(await record(a, { customerUpdate: "The carrier agreed.", customerDueOn: "2027-01-01" })).toEqual({ ok: false, message: "A due date needs a requested action." });
+          expect(await record(a, { tellCustomer: true, customerAction: "Send the receipt." })).toEqual({ ok: false, message: 'Write the update for the customer, or untick "Also tell the customer".' });
           expect(await correspondenceRows(a.packageId)).toEqual([]);
           // The guard holds even for the owner: a row naming b's submission under a's package is refused.
           const good = await record(a, { attemptId: a.attempt.id });
@@ -6051,6 +6118,676 @@ describe("dispute drafts (D1a)", () => {
           expect((await record(other, { attemptId: first.id })).ok).toBe(true);
         }, 180_000);
 
+
+        describe("changing what the customer is told: preview, new update, correction, withdrawal", () => {
+          type Kind = "written" | "corrected" | "withdrawn";
+          type Change = { update?: string; action?: string; dueOn?: string; notify?: boolean; version?: number; reason?: string; staff?: Reviewer; sql?: ReviewSql };
+          const LIN: Reviewer = { sub: "staff-lin", name: "Lin" };
+          const mail = (r: SendReady) => `${r.sub}@example.com`;
+
+          function requestFor(r: SendReady, correspondenceId: string, kind: Kind, over: Change = {}): UpdateRequest {
+            const wording = { update: over.update ?? "", action: over.action ?? "", dueOn: over.dueOn ?? "" };
+            return { customerId: r.w.customerId, packageId: r.packageId, correspondenceId, version: over.version ?? 0, kind, wording, notify: over.notify ?? true };
+          }
+
+          async function review(r: SendReady, correspondenceId: string, kind: Kind, over: Change = {}): Promise<UpdatePreview> {
+            const built = await previewUpdate(over.sql ?? sqlOf(app), requestFor(r, correspondenceId, kind, over), over.staff ?? ADA, UPDATE_ENV);
+            if (!built.ok) throw new Error(built.message);
+            return built.preview;
+          }
+
+          /** Confirms with a token, the one of a fresh preview unless given. */
+          async function change(r: SendReady, correspondenceId: string, kind: Kind, over: Change = {}, token?: string): Promise<ChangeResult> {
+            return changeUpdate(over.sql ?? sqlOf(app), {
+              request: requestFor(r, correspondenceId, kind, over),
+              token: token ?? (await review(r, correspondenceId, kind, over)).token,
+              reason: over.reason ?? (kind === "written" ? "" : "Staff notes went out by mistake."),
+              staff: over.staff ?? ADA,
+              env: UPDATE_ENV,
+            });
+          }
+
+          async function onPortal(r: SendReady) {
+            return required(await asPortal(r.account, (d) => d.get(r.packageId))).updates;
+          }
+
+          async function versions(correspondenceId: string): Promise<Record<string, unknown>[]> {
+            return (await owner.query(`SELECT * FROM "DisputeUpdateChange" WHERE correspondence_id = $1 ORDER BY version`, [correspondenceId])).rows;
+          }
+
+          async function saved(r: SendReady, over: Partial<CorrespondenceFields>): Promise<string> {
+            const result = await record(r, { ...over });
+            if (!result.ok) throw new Error(result.message);
+            return result.id;
+          }
+
+          /** Everything stored that a change must not touch. */
+          async function untouched(r: SendReady): Promise<unknown> {
+            const one = async (sql: string) => (await owner.query(sql, [r.w.customerId])).rows;
+            return {
+              emails: await one(`SELECT * FROM "DisputeCorrespondence" WHERE customer_id = $1 ORDER BY id`),
+              bounces: await one(`SELECT * FROM "DisputeBounceResolution" WHERE customer_id = $1 ORDER BY id`),
+              findings: await one(`SELECT * FROM "FindingStatus" WHERE customer_id = $1 ORDER BY id`),
+              attempts: await one(`SELECT * FROM "DisputeSendAttempt" WHERE customer_id = $1 ORDER BY id`),
+              packages: await one(`SELECT p.*, dispute_package_state(p.id, now()) AS state FROM "DisputePackage" p WHERE customer_id = $1 ORDER BY id`),
+              actions: await one(`SELECT * FROM "DisputeNextAction" WHERE customer_id = $1 ORDER BY id`),
+            };
+          }
+
+          async function minutesLater(r: SendReady): Promise<void> {
+            await asReplica(async () => {
+              await owner.query(`UPDATE "DisputeNoticeClaim" SET at = at - interval '6 minutes' WHERE customer_id = $1`, [r.w.customerId]);
+            });
+          }
+
+          it("customer fields without the box are refused by the server and by the database, the old app's call too; a bounce without an update sends nothing", async () => {
+            const r = await submitted("tell-box");
+            const none = async () => expect(await correspondenceRows(r.packageId)).toHaveLength(0);
+            for (const over of [{ customerUpdate: "bounce" }, { customerAction: "not sure" }, { customerDueOn: "2027-03-01" }]) {
+              expect(await record(r, { ...over, tellCustomer: false })).toEqual({ ok: false, message: NOT_TICKED });
+            }
+            // The app before this change: 15 arguments and no word about a preview.
+            const old = (update: string | null) =>
+              app.query<{ v: { outcome: string } }>(`SELECT record_dispute_correspondence($1::uuid, $2::uuid, $3::uuid, 'bounce', $4::date, 'mailer@x.test', 'Undeliverable', 'User unknown.', $5::jsonb, $6, NULL, NULL, false, 's', 'Ada') AS v`, [
+                r.w.customerId, r.packageId, r.attempt.id, today(), JSON.stringify({ key: `disputes/correspondence/${r.w.customerId}/${"a".repeat(64)}.eml`, version_id: "v1", sha256: "a".repeat(64), bytes: 10, type: "message/rfc822" }), update,
+              ]);
+            await expect(old("bounce")).rejects.toThrow("Nothing was recorded. A customer update needs");
+            await none();
+            expect(required((await old(null)).rows[0]).v.outcome).toBe("recorded");
+            // Recorded with no update: nobody to tell, nothing listed, nothing on the portal.
+            const [row] = await correspondenceRows(r.packageId);
+            const box = notices();
+            expect(await tell(r, String(row?.id), box)).toEqual({ sent: 0, failed: 0, uncertain: 0, skipped: [] });
+            expect(await recipients(r, String(row?.id))).toEqual([]);
+            expect(await listed(r)).toEqual([]);
+            expect(await onPortal(r)).toEqual([]);
+          }, 120_000);
+
+          it("nothing is recorded without the token of the preview staff saw: none, a forged one, someone else's, other words, or other approvers", async () => {
+            const r = await submitted("tell-confirm");
+            const words = { customerUpdate: "The carrier will answer in 30 days.", customerAction: "Send us the gate receipt.", customerDueOn: "2027-03-01" };
+            const seen = await previewUpdate(sqlOf(app), recordedUpdate(r.w.customerId, fields(r, words)), ADA, UPDATE_ENV);
+            if (!seen.ok) throw new Error(seen.message);
+            // The preview is what delivery uses: the portal's words, the email, and the addresses.
+            const link = `https://portal.tidemark.test/disputes/${r.packageId}`;
+            const sent = disputeUpdateNotice("https://portal.tidemark.test", r.packageId, mail(r), "action_required", "2027-03-01");
+            expect(seen.preview.recipients).toEqual([{ portalUserId: r.userId, email: mail(r) }]);
+            expect(seen.preview.email).toEqual({ subject: sent.subject, text: sent.text });
+            expect(seen.preview.email?.text).toContain(link);
+            expect(seen.preview.view.lines.map((line) => `${line.label ?? ""} ${line.text}${line.mail?.address ?? ""}`.trim())).toEqual([
+              "The carrier will answer in 30 days.",
+              "What we need from you: Send us the gate receipt.",
+              "How to send it: Email it to audits@tidemark.test",
+              "Due by: Mar 1, 2027",
+            ]);
+            expect(await correspondenceRows(r.packageId)).toHaveLength(0);
+            expect(await auditCount(r.w, "dispute_notice_claimed")).toBe(0);
+
+            const file = emailFile();
+            const go = (token: string, over: Partial<CorrespondenceFields> = {}, staff = ADA) =>
+              recordCorrespondence(sqlOf(app), { customerId: r.w.customerId, file: { ...file, key: `disputes/correspondence/${r.w.customerId}/${file.sha256}.eml` }, fields: fields(r, { ...words, ...over }), token, staff, env: UPDATE_ENV });
+            const refused = { ok: false, message: REVIEW_AGAIN, preview: expect.objectContaining({ token: seen.preview.token }) };
+            expect(await go("")).toEqual(refused);
+            expect(await go("x".repeat(seen.preview.token.length))).toEqual(refused);
+            for (const over of [{ customerUpdate: "Other words." }, { customerAction: "Another request." }, { customerDueOn: "2027-03-02" }]) expect(await go(seen.preview.token, over)).toMatchObject({ ok: false, message: REVIEW_AGAIN });
+            expect(await go(seen.preview.token, {}, LIN)).toMatchObject({ ok: false, message: REVIEW_AGAIN });
+            // An approver joined since: the new list comes back, and only its token records.
+            const later = await anotherApprover(r, `later-${r.w.configId}`);
+            const again = await go(seen.preview.token);
+            if (again.ok || again.preview === undefined) throw new Error("expected a new preview");
+            expect(again.preview.recipients.map((x) => x.email).sort()).toEqual([mail(r), later.email].sort());
+            expect(await correspondenceRows(r.packageId)).toHaveLength(0);
+            const done = await go(again.preview.token);
+            if (!done.ok) throw new Error(done.message);
+            const box = notices();
+            expect(await tell(r, done.id, box)).toMatchObject({ sent: 2 });
+            expect(required(box.sent.find((n) => n.to === mail(r)))).toEqual(sent);
+            // The portal shows the words of the preview.
+            expect(updateView(required((await onPortal(r))[0]), required(await asPortal(r.account, (d) => d.get(r.packageId))).reference, "audits@tidemark.test")).toEqual(again.preview.view);
+            // The staff fields are not part of it: the token still fits, and the same email is not recorded twice.
+            expect(await go(again.preview.token)).toEqual({ ok: true, id: done.id, existing: true });
+          }, 120_000);
+
+          it("the approvers are compared again under the lock: an id or an address that differs saves nothing", async () => {
+            const r = await submitted("tell-lock");
+            const id = await saved(r, { customerUpdate: "The carrier will answer in 30 days." });
+            const call = (approvers: unknown) =>
+              app.query<{ v: unknown }>(`SELECT change_dispute_update($1, $2, 0, 'corrected', 'Other words.', NULL, NULL, 'A reason.', true, $3::jsonb, 's', 'Ada') AS v`, [r.w.customerId, id, JSON.stringify(approvers)]);
+            for (const list of [[], null, [{ portal_user_id: randomUUID(), email: mail(r) }], [{ portal_user_id: r.userId, email: "old@example.com" }]]) {
+              expect(required((await call(list)).rows[0]).v).toEqual({ outcome: "approvers_changed" });
+            }
+            expect(await versions(id)).toEqual([]);
+            // Between the preview and the save, from the page's side: the new list, and nothing saved.
+            const preview = await review(r, id, "corrected", { update: "Other words." });
+            const base = sqlOf(app);
+            let joined = false;
+            const racing: ReviewSql = {
+              ...base,
+              query: (async (text: string, values?: unknown[]) => {
+                if (text.includes("change_dispute_update(") && !joined) {
+                  joined = true;
+                  await anotherApprover(r, `race-${r.w.configId}`);
+                }
+                return base.query(text, values);
+              }) as ReviewSql["query"],
+            };
+            const result = await change(r, id, "corrected", { update: "Other words.", sql: racing }, preview.token);
+            expect(result).toMatchObject({ ok: false, message: REVIEW_AGAIN });
+            expect(!result.ok && result.preview?.recipients).toHaveLength(2);
+            expect(await versions(id)).toEqual([]);
+            expect(await recipients(r, id)).toHaveLength(1);
+          }, 120_000);
+
+          it('the production case: "bounce" and "not sure" withdrawn, then replaced, with the address still verified and the bounce still handled', async () => {
+            const r = await submitted("tell-production");
+            // A row as recorded before this change: its words sit on the email, and its recipient names no version.
+            const id = await saved(r, { kind: "bounce", attemptId: r.attempt.id, summary: "550 user unknown.", customerUpdate: "bounce", customerAction: "not sure" });
+            expect((await owner.query(`SELECT change_id FROM "DisputeNoticeRecipient" WHERE correspondence_id = $1`, [id])).rows).toEqual([{ change_id: null }]);
+            const box = notices();
+            await tell(r, id, box);
+            for (const kind of ["address_verified", "dispute_handled"]) expect((await resolveBounce(sqlOf(app), { customerId: r.w.customerId, correspondenceId: id, kind, note: "Checked with the carrier.", staff: ADA })).ok).toBe(true);
+            const before = await untouched(r);
+            const standing = async () => {
+              expect(await untouched(r)).toEqual(before);
+              expect((await owner.query<{ b: boolean }>(`SELECT dispute_address_bounced($1, $2) AS b`, [r.w.customerId, LINE_EMAIL])).rows[0]?.b).toBe(false);
+              expect((await lists()).followUps.filter((row) => row.customerId === r.w.customerId)).toEqual([]);
+            };
+            await standing();
+            expect((await onPortal(r))[0]).toMatchObject({ state: "current", update: "bounce", action: "not sure" });
+
+            expect(await change(r, id, "withdrawn")).toEqual({ ok: true, existing: false });
+            expect(await tell(r, id, box)).toMatchObject({ sent: 1 });
+            expect(required(box.sent[1])).toMatchObject({ to: mail(r), subject: "Tidemark withdrew an update on your dispute" });
+            expect(box.sent[1]?.text).not.toMatch(/bounce|not sure|by mistake/);
+            const [withdrawn] = await onPortal(r);
+            expect(withdrawn).toEqual({ id, at: expect.any(String), state: "withdrawn", changedAt: expect.any(String), update: null, action: null, dueOn: null });
+            await standing();
+
+            const words = { update: "Our dispute email did not reach the carrier. We are contacting them another way.", version: 1 };
+            const preview = await review(r, id, "written", words);
+            expect(preview.view.corrected).toBeNull();
+            expect(await change(r, id, "written", words, preview.token)).toEqual({ ok: true, existing: false });
+            expect(await tell(r, id, box)).toMatchObject({ sent: 1 });
+            expect(required(box.sent[2]).subject).toBe("An update on your dispute");
+            const [fresh] = await onPortal(r);
+            const rows = await versions(id);
+            // Its own date, not the withdrawn one's, and no label.
+            expect(fresh).toMatchObject({ id, state: "current", changedAt: null, update: words.update, action: null });
+            expect(new Date(required(fresh).at).getTime()).toBe((rows[1]?.at as Date).getTime());
+            await standing();
+            expect(rows.map((row) => [row.version, row.kind, row.reason])).toEqual([[1, "withdrawn", "Staff notes went out by mistake."], [2, "written", null]]);
+
+            // Staff see every version, who got each, and when.
+            const panel = await staffPanel(r, r.packageId);
+            expect(panel.item.correspondence).toHaveLength(1);
+            expect(panel.text).toContain("Reason (staff only): Staff notes went out by mistake.");
+            expect(panel.text).toMatch(/New customer update.*Our dispute email.*Withdrawn.*Customer update.*bounce.*Asked of the customer: not sure/);
+            expect(panel.text.match(new RegExp(`Customer notice to ${mail(r)}: sent`, "g"))).toHaveLength(3);
+            expect(panel.text.match(/The customer sees this/g)).toHaveLength(1);
+            // The first row is as it was recorded.
+            expect(await owner.query(`SELECT customer_update, customer_action FROM "DisputeCorrespondence" WHERE id = $1`, [id])).toMatchObject({ rows: [{ customer_update: "bounce", customer_action: "not sure" }] });
+          }, 120_000);
+
+          it("a new update goes on an email recorded without one, and never twice over a standing one", async () => {
+            const r = await submitted("tell-new");
+            const id = await saved(r, {});
+            expect(await onPortal(r)).toEqual([]);
+            expect(await change(r, id, "corrected", { update: "Words." })).toEqual({ ok: false, message: "This email has no customer update to change. Reload." });
+            const words = { update: "The carrier asks for the gate receipt.", action: "Send us the gate receipt.", dueOn: "2027-03-01" };
+            expect(await change(r, id, "written", { ...words, notify: false })).toEqual({ ok: true, existing: false });
+            const box = notices();
+            expect(await tell(r, id, box)).toEqual({ sent: 0, failed: 0, uncertain: 0, skipped: [] });
+            expect(await listed(r)).toEqual([]);
+            expect(await onPortal(r)).toEqual([{ id, at: expect.any(String), state: "current", changedAt: null, update: words.update, action: words.action, dueOn: words.dueOn }]);
+            expect(await change(r, id, "written", { ...words, version: 1 })).toEqual({ ok: false, message: "This email already has a customer update. Correct or withdraw it." });
+            expect(await change(r, id, "corrected", { ...words, version: 1 })).toEqual({ ok: false, message: "Nothing changed in the update." });
+            expect(await change(r, id, "corrected", { ...words, dueOn: "2026-01-01", version: 1 })).toEqual({ ok: false, message: "The customer's due date is in the past." });
+            expect(await change(r, id, "corrected", { update: "Better words.", version: 1, reason: "x" })).toEqual({ ok: false, message: "Say why, for staff only, in 3 to 500 characters." });
+            // A date that has passed since may stay, but not be chosen.
+            await asReplica(async () => {
+              await owner.query(`UPDATE "DisputeUpdateChange" SET customer_due_on = '2026-01-01' WHERE correspondence_id = $1`, [id]);
+            });
+            expect(await change(r, id, "corrected", { ...words, update: "Better words.", dueOn: "2026-01-01", version: 1 })).toEqual({ ok: true, existing: false });
+            expect(await change(r, id, "corrected", { ...words, update: "Best words.", dueOn: "2026-01-02", version: 2 })).toEqual({ ok: false, message: "The customer's due date is in the past." });
+          }, 120_000);
+
+          it("corrections: the portal has only the latest words with their date; the approvers are told, or not, as staff choose", async () => {
+            const r = await submitted("tell-correct");
+            const id = await saved(r, { customerUpdate: "The carrier needs 30 days.", customerAction: "Send the first form.", customerDueOn: "2027-02-01" });
+            const box = notices();
+            await tell(r, id, box);
+            const quiet = { update: "The carrier needs 45 days.", action: "Send the first form.", dueOn: "2027-02-01", notify: false };
+            const preview = await review(r, id, "corrected", quiet);
+            expect(preview).toMatchObject({ notify: false, recipients: [], email: null });
+            expect(await change(r, id, "corrected", quiet, preview.token)).toEqual({ ok: true, existing: false });
+            expect(await tell(r, id, box)).toEqual({ sent: 0, failed: 0, uncertain: 0, skipped: [] });
+            expect(await listed(r)).toEqual([]);
+            const first = required((await onPortal(r))[0]);
+            expect(first).toMatchObject({ state: "corrected", update: quiet.update, action: "Send the first form." });
+            expect(updateView(first, "TM-1", null).corrected).toMatch(/^Corrected /);
+            // Again, with an email, which carries the due date and no words.
+            expect(await change(r, id, "corrected", { update: "The carrier needs 60 days.", action: "Send the second form.", dueOn: "2027-03-01", version: 1 })).toEqual({ ok: true, existing: false });
+            expect((await listed(r)).map((n) => [n.kind, n.version, n.status])).toEqual([["update_corrected", 2, "not_sent"]]);
+            expect(await tell(r, id, box)).toMatchObject({ sent: 1 });
+            const notice = required(box.sent[1]);
+            expect(notice.subject).toBe("A correction to an update on your dispute");
+            expect(notice.text).toContain("by Mar 1, 2027");
+            expect(notice.text).not.toMatch(/60 days|second form|by mistake/);
+            const updates = await onPortal(r);
+            expect(updates).toHaveLength(1);
+            expect(updates[0]).toMatchObject({ state: "corrected", at: first.at, update: "The carrier needs 60 days.", action: "Send the second form.", dueOn: "2027-03-01" });
+            const panel = await staffPanel(r, r.packageId);
+            for (const words of ["30 days", "45 days", "60 days", "Staff chose not to email the approvers."]) expect(panel.text).toContain(words);
+            expect((await recipients(r, id)).map((x) => [x.version, x.status])).toEqual([[2, "sent"], [0, "sent"]]);
+          }, 120_000);
+
+          it("a notice that is unsent, failed, being sent, uncertain or sent when the update is corrected or withdrawn", async () => {
+            const r = await submitted("tell-notices");
+            for (const kind of ["corrected", "withdrawn"] as const) {
+              const over = kind === "corrected" ? { update: "Better words." } : {};
+              const old = async (id: string) => required((await recipients(r, id)).find((x) => x.version === 0));
+
+              // Unsent and failed: closed, never sent, no longer listed; a stale retry sends nothing.
+              for (const failed of [false, true]) {
+                const id = await saved(r, { customerUpdate: "Old words." });
+                if (failed) await tell(r, id, notices(true));
+                expect(await listed(r)).toHaveLength(1);
+                expect(await change(r, id, kind, { ...over, notify: false })).toMatchObject({ ok: true });
+                expect(await old(id)).toMatchObject({ status: "replaced", outstanding: false, canSend: false });
+                expect(await listed(r)).toEqual([]);
+                const box = notices();
+                expect(await tell(r, id, box, { only: (await old(id)).id })).toEqual({ sent: 0, failed: 0, uncertain: 0, skipped: ["replaced"] });
+                expect(await tell(r, id, box)).toEqual({ sent: 0, failed: 0, uncertain: 0, skipped: [] });
+                expect(box.sent).toEqual([]);
+                expect(await resolveNotice(sqlOf(app), { customerId: r.w.customerId, recipientId: (await old(id)).id, noticeId: "", claimId: "", note: "Told by phone.", staff: ADA })).toEqual({ ok: false, message: "That notice no longer needs resolving. Reload." });
+                expect((await staffPanel(r, r.packageId)).text).toContain("closed, never sent. A newer version replaced it");
+              }
+
+              // Being sent: the change waits. Then its result never came: possibly delivered, and never sent again.
+              const id = await saved(r, { customerUpdate: "Old words." });
+              const box = notices();
+              await expect(tell(r, id, box, { sql: dyingAt("record_dispute_update_notice") })).rejects.toThrow("Connection terminated");
+              expect(await change(r, id, kind, over)).toEqual({ ok: false, message: "A notice about this update is being sent now. Nothing was saved. Try again in a few minutes." });
+              expect(await versions(id)).toEqual([]);
+              await minutesLater(r);
+              expect(await change(r, id, kind, over)).toEqual({ ok: true, existing: false });
+              expect(await old(id)).toMatchObject({ status: "replaced_uncertain", outstanding: false, canSend: false });
+              expect(await tell(r, id, box, { only: (await old(id)).id })).toMatchObject({ sent: 0, skipped: ["replaced_uncertain"] });
+              expect(await tell(r, id, box)).toMatchObject({ sent: 1 });
+              expect(box.sent.map((n) => n.subject)).toEqual(["An update on your dispute", kind === "corrected" ? "A correction to an update on your dispute" : "Tidemark withdrew an update on your dispute"]);
+              expect((await staffPanel(r, r.packageId)).text).toContain("It may have been delivered: a try had no result. It is not sent again");
+
+              // The late result is saved for its own version. Nothing reopens, and the current notice stays as it was.
+              const claim = required((await owner.query<{ id: string }>(`SELECT id FROM "DisputeNoticeClaim" WHERE recipient_id = $1`, [(await old(id)).id])).rows[0]).id;
+              const now = async () => required((await recipients(r, id)).find((x) => x.version === 1));
+              const current = await now();
+              await app.query(`SELECT record_dispute_update_notice($1, $2, $3, 'failed', NULL, 'late', 'Ada')`, [r.w.customerId, claim, mail(r)]);
+              expect(await old(id)).toMatchObject({ status: "replaced", outstanding: false, canSend: false });
+              expect(await now()).toEqual(current);
+              expect((await owner.query(`SELECT kind FROM "DisputeCustomerNotice" WHERE claim_id = $1`, [claim])).rows).toEqual([{ kind: "carrier_response" }]);
+              expect(await listed(r)).toEqual([]);
+
+              // Sent: stays sent.
+              const told = await saved(r, { customerUpdate: "Old words." });
+              await tell(r, told, notices());
+              expect(await change(r, told, kind, { ...over, notify: false })).toMatchObject({ ok: true });
+              expect(await old(told)).toMatchObject({ status: "sent", outstanding: false });
+            }
+          }, 180_000);
+
+          const claimsOf = async (recipientId: string) =>
+            (await owner.query<{ id: string }>(`SELECT id FROM "DisputeNoticeClaim" WHERE recipient_id = $1 ORDER BY at, id`, [recipientId])).rows.map((row) => row.id);
+          const only = async (r: SendReady, id: string) => required((await recipients(r, id))[0]);
+          const standing = async (r: SendReady, id: string) => updateStanding(required((await staffPanel(r, r.packageId)).item.correspondence.find((row) => row.id === id)));
+
+          it("a first try with no result and a retry that failed: still retryable, and it counts as possibly delivered, also once resolved by hand", async () => {
+            const r = await submitted("tell-attempts-failed");
+            const id = await saved(r, { customerUpdate: "Old words." });
+            expect(await only(r, id)).toMatchObject({ status: "not_sent", reached: false });
+            expect((await standing(r, id)).delivered).toBe(false);
+            await tell(r, id, notices(true));
+            // A definite refusal alone reached nobody.
+            expect(await only(r, id)).toMatchObject({ status: "failed", reached: false });
+            expect((await standing(r, id)).delivered).toBe(false);
+            await expect(tell(r, id, notices(), { sql: dyingAt("record_dispute_update_notice") })).rejects.toThrow("Connection terminated");
+            await minutesLater(r);
+            await tell(r, id, notices(true), { only: (await only(r, id)).id });
+            expect(await only(r, id)).toMatchObject({ status: "failed", canSend: true, outstanding: true, reached: true });
+            expect(await listed(r)).toEqual([expect.objectContaining({ status: "failed", canSend: true, reached: true })]);
+            expect((await standing(r, id)).delivered).toBe(true);
+            expect((await staffPanel(r, r.packageId)).text).toContain("An earlier email may have been delivered");
+            expect((await resolveNotice(sqlOf(app), { customerId: r.w.customerId, recipientId: (await only(r, id)).id, noticeId: "", claimId: "", note: "Told by phone.", staff: ADA })).ok).toBe(true);
+            expect(await only(r, id)).toMatchObject({ status: "resolved", canSend: false, reached: true });
+            expect((await standing(r, id)).delivered).toBe(true);
+            // Resolved with no try at all: nothing went out.
+            const other = await saved(r, { customerUpdate: "Other words." });
+            expect((await resolveNotice(sqlOf(app), { customerId: r.w.customerId, recipientId: (await only(r, other)).id, noticeId: "", claimId: "", note: "Told by phone.", staff: ADA })).ok).toBe(true);
+            expect((await standing(r, other)).delivered).toBe(false);
+          }, 120_000);
+
+          it("a late success of the first try while a second one runs: changes wait for the second, and nobody is emailed again", async () => {
+            const r = await submitted("tell-attempts-late");
+            for (const kind of ["corrected", "withdrawn"] as const) {
+              const over = kind === "corrected" ? { update: "Better words." } : {};
+              const id = await saved(r, { customerUpdate: "Old words." });
+              const dies = () => expect(tell(r, id, notices(), { sql: dyingAt("record_dispute_update_notice") })).rejects.toThrow("Connection terminated");
+              await dies();
+              await minutesLater(r);
+              await dies();
+              const person = (await only(r, id)).id;
+              const [first] = await claimsOf(person);
+              await app.query(`SELECT record_dispute_update_notice($1, $2, $3, 'sent', 'ses-late', NULL, 'Ada')`, [r.w.customerId, first, mail(r)]);
+              expect(await only(r, id)).toMatchObject({ status: "sent", canSend: false, reached: true });
+              expect(await change(r, id, kind, over)).toEqual({ ok: false, message: "A notice about this update is being sent now. Nothing was saved. Try again in a few minutes." });
+              expect(await versions(id)).toEqual([]);
+              const box = notices();
+              expect(await tell(r, id, box, { only: person })).toMatchObject({ sent: 0, skipped: ["sent"] });
+              await minutesLater(r);
+              expect(await tell(r, id, box, { only: person })).toMatchObject({ sent: 0, skipped: ["sent"] });
+              expect(box.sent).toEqual([]);
+              expect(await claimsOf(person)).toHaveLength(2);
+              expect(await change(r, id, kind, { ...over, notify: false })).toEqual({ ok: true, existing: false });
+            }
+          }, 120_000);
+
+          describe("through the confirm route", () => {
+            const lines: string[] = [];
+            beforeEach(() => {
+              outside.objects.clear();
+              outside.copies.length = 0;
+              outside.mails.length = 0;
+              outside.beforeCopy = null;
+              lines.length = 0;
+              setLog((line) => void lines.push(line));
+              for (const [name, value] of Object.entries({ ...UPDATE_ENV, DD_BUCKET: "bucket", AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "test", DATABASE_URL: appDatabaseUrl(ownerUrl) })) vi.stubEnv(name, value);
+              setCookieReader(async () => encodeSession({ ...ADA, exp: Math.floor(Date.now() / 1000) + 600, mfa: true }, UPDATE_ENV.DD_SESSION_SECRET));
+            });
+            afterEach(() => {
+              vi.unstubAllEnvs();
+              setCookieReader(async () => undefined);
+              setLog((line) => console.info(line));
+            });
+
+            const words = { customerUpdate: "The carrier will answer in 30 days.", customerAction: "Send us the gate receipt." };
+            const newEmail = () => new TextEncoder().encode(`Subject: RE\r\n\r\n${randomUUID()}`);
+            const token = async (r: SendReady) => {
+              const seen = await previewUpdate(sqlOf(app), recordedUpdate(r.w.customerId, fields(r, words)), ADA, UPDATE_ENV);
+              if (!seen.ok) throw new Error(seen.message);
+              return seen.preview.token;
+            };
+
+            /** One press of the button: the browser uploads the file again, then asks the route. */
+            async function press(r: SendReady, email: Uint8Array, confirmation: string | undefined, over: Partial<CorrespondenceFields> = words) {
+              const uploadId = randomUUID();
+              outside.objects.set(required(representationIncomingKey(r.w.customerId, uploadId)), { bytes: email, etag: `"${uploadId}"`, version: "in" });
+              const body = { ...fields(r, over), customerId: r.w.customerId, uploadId, sha256: createHash("sha256").update(email).digest("hex"), byteSize: email.length, contentType: "message/rfc822", ...(confirmation === undefined ? {} : { confirmation }) };
+              const response = await confirmRoute(new Request("https://staff.test/api/dispute-correspondence/confirm", { method: "POST", body: JSON.stringify(body) }));
+              return { status: response.status, body: (await response.json()) as { id?: string; message?: string; error?: string; preview?: UpdatePreview } };
+            }
+
+            it("records, copies once and sends once; the same confirmation again does nothing more", async () => {
+              const r = await submitted("route-ok");
+              const email = newEmail();
+              const confirmation = await token(r);
+              const first = await press(r, email, confirmation);
+              expect(first).toMatchObject({ status: 200, body: { accepted: true, message: "Recorded. The approvers were told." } });
+              const again = await press(r, email, confirmation);
+              expect(again).toMatchObject({ status: 200, body: { id: first.body.id, message: "This email was already recorded, so nothing was recorded or sent again." } });
+              const rows = await correspondenceRows(r.packageId);
+              expect(rows).toHaveLength(1);
+              expect(outside.copies).toEqual([rows[0]?.evidence_key]);
+              expect(outside.mails).toEqual([mail(r)]);
+              expect(lines.filter((line) => line.includes("error"))).toEqual([]);
+            }, 120_000);
+
+            it("copies nothing without a confirmation that fits, or when any other check fails", async () => {
+              const r = await submitted("route-refused");
+              for (const given of [undefined, "", "x".repeat(43)]) {
+                expect(await press(r, newEmail(), given)).toMatchObject({ status: 409, body: { error: REVIEW_AGAIN, preview: { recipients: [{ email: mail(r) }] } } });
+              }
+              // Rules only the database knows, with and without an update.
+              expect(await press(r, newEmail(), undefined, { receivedOn: "2020-01-01" })).toMatchObject({ status: 422, body: { error: "Enter the day it arrived: from the day of the send to today." } });
+              expect(await press(r, newEmail(), await token(r), { ...words, attemptId: randomUUID() })).toMatchObject({ status: 422, body: { error: "That send does not belong to this dispute." } });
+              const email = newEmail();
+              expect((await press(r, email, undefined, {})).status).toBe(200);
+              expect(await press(r, email, undefined, { summary: "Other words about it." })).toMatchObject({ status: 409, body: { duplicate: { kind: "carrier_reply" } } });
+              expect(outside.copies).toHaveLength(1);
+              expect(outside.mails).toEqual([]);
+              expect(await correspondenceRows(r.packageId)).toHaveLength(1);
+            }, 120_000);
+
+            /** The refusal, then the new preview confirmed: recorded from the copy that was already there, sent once each. */
+            async function confirmsAgain(r: SendReady, email: Uint8Array, refused: Awaited<ReturnType<typeof press>>, later: string) {
+              const people = [mail(r), later].sort();
+              expect(refused).toMatchObject({ status: 409, body: { error: REVIEW_AGAIN } });
+              expect(REVIEW_AGAIN).toMatch(/^Nothing was recorded or sent\./);
+              expect(refused.body.preview?.recipients.map((x) => x.email).sort()).toEqual(people);
+              expect(await correspondenceRows(r.packageId)).toEqual([]);
+              expect(outside.mails).toEqual([]);
+              expect(outside.copies).toHaveLength(1);
+              const copy = required(outside.objects.get(required(outside.copies[0])));
+              outside.beforeCopy = null;
+              expect(await press(r, email, refused.body.preview?.token)).toMatchObject({ status: 200, body: { message: "Recorded. The approvers were told." } });
+              expect(outside.copies).toHaveLength(1);
+              expect(await correspondenceRows(r.packageId)).toEqual([expect.objectContaining({ evidence_key: outside.copies[0], evidence_version_id: copy.version })]);
+              expect([...outside.mails].sort()).toEqual(people);
+            }
+
+            it("approvers who change during the copy: a new preview, then the same copy", async () => {
+              const r = await submitted("route-copy");
+              const email = newEmail();
+              const later = `copy-${r.w.configId}`;
+              outside.beforeCopy = async () => void (await anotherApprover(r, later));
+              await confirmsAgain(r, email, await press(r, email, await token(r)), `${later}@example.com`);
+            }, 120_000);
+
+            it("approvers who change during the save: a new preview, then the same copy", async () => {
+              const r = await submitted("route-save");
+              const email = newEmail();
+              const later = `save-${r.w.configId}`;
+              const userId = await portalUser(r.w, later);
+              const second = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
+              await second.connect();
+              try {
+                let joined: Promise<void> | null = null;
+                outside.beforeCopy = async () => {
+                  // Not committed yet, so the route's own look at the approvers still sees the old list.
+                  await second.query("BEGIN");
+                  expect((await addApprover(sqlOf(second), { customerId: r.w.customerId, portalUserId: userId, authorizationId: r.authorizationId, staff: ADA })).ok).toBe(true);
+                  joined = (async () => {
+                    // Committed once the save waits for the customer's lock.
+                    for (let i = 0; ; i += 1) {
+                      const waiting = await owner.query(`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%record_dispute_correspondence(%'`);
+                      if (waiting.rows.length > 0) break;
+                      if (i > 500) throw new Error("The save never waited.");
+                      await new Promise((resolve) => setTimeout(resolve, 10));
+                    }
+                    await second.query("COMMIT");
+                  })();
+                };
+                const refused = await press(r, email, await token(r));
+                expect(joined).not.toBeNull();
+                await joined;
+                await confirmsAgain(r, email, refused, `${later}@example.com`);
+              } finally {
+                await second.end();
+              }
+            }, 120_000);
+
+            it("an unexpected failure is logged by class and code, with nothing staff wrote", async () => {
+              const r = await submitted("route-log");
+              const secrets = { ...words, from: "secret-sender@line.test", subject: "secret-subject", summary: "secret-summary" };
+              const seen = await token(r);
+              // A real Postgres error whose detail quotes the whole row.
+              await owner.query(`ALTER TABLE "DisputeCorrespondence" ADD CONSTRAINT test_refuses CHECK (subject <> 'secret-subject') NOT VALID`);
+              try {
+                expect(await press(r, newEmail(), seen, secrets)).toEqual({ status: 500, body: {} });
+              } finally {
+                await owner.query(`ALTER TABLE "DisputeCorrespondence" DROP CONSTRAINT test_refuses`);
+              }
+              expect(lines.filter((line) => line.includes("error"))).toEqual(["dispute correspondence record error DatabaseError code 23514"]);
+              for (const secret of ["secret", words.customerUpdate, words.customerAction, "INSERT"]) expect(lines.join("\n")).not.toContain(secret);
+            }, 120_000);
+          });
+
+          it("two staff at once: one succeeds and the other is told to reload; a double click saves and sends once", async () => {
+            const r = await submitted("tell-race");
+            const second = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
+            await second.connect();
+            try {
+              const id = await saved(r, { customerUpdate: "Old words." });
+              await tell(r, id);
+              const mine = await review(r, id, "corrected", { update: "Ada's words." });
+              const theirs = await review(r, id, "withdrawn", { staff: LIN });
+              const both = await Promise.all([
+                change(r, id, "corrected", { update: "Ada's words." }, mine.token),
+                change(r, id, "withdrawn", { staff: LIN, sql: sqlOf(second) }, theirs.token),
+              ]);
+              expect(both.filter((x) => x.ok)).toHaveLength(1);
+              const lost = required(both.find((x) => !x.ok));
+              expect(!lost.ok && lost.message).toMatch(/^Someone changed this update since you opened it\. .*Reload\.$/);
+              expect(await versions(id)).toHaveLength(1);
+
+              // The same confirmation twice at once, then once more.
+              const other = await saved(r, { customerUpdate: "Old words." });
+              const words = { update: "New words." };
+              const token = (await review(r, other, "corrected", words)).token;
+              const twice = await Promise.all([change(r, other, "corrected", words, token), change(r, other, "corrected", { ...words, sql: sqlOf(second) }, token)]);
+              expect(twice.map((x) => x.ok && x.existing).sort()).toEqual([false, true]);
+              expect(await change(r, other, "corrected", words, token)).toEqual({ ok: true, existing: true });
+              // The same words from someone else are not that click.
+              expect(await change(r, other, "corrected", { ...words, staff: LIN }, token)).toMatchObject({ ok: false });
+              expect(await versions(other)).toHaveLength(1);
+              expect((await recipients(r, other)).filter((x) => x.version === 1)).toHaveLength(1);
+              // A page that shows a version not on file yet cannot save either.
+              expect(await change(r, other, "corrected", { update: "Skipped.", version: 5 }, token)).toMatchObject({ ok: false });
+              expect(await versions(other)).toHaveLength(1);
+            } finally {
+              await second.end();
+            }
+          }, 120_000);
+
+          it("a change and a claim take the customer's lock in turn: no email about old words starts after the change", async () => {
+            const r = await submitted("tell-claim-race");
+            const id = await saved(r, { customerUpdate: "Old words." });
+            const token = (await review(r, id, "corrected", { update: "New words." })).token;
+            const person = required((await recipients(r, id))[0]).id;
+            const second = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
+            await second.connect();
+            try {
+              await second.query("BEGIN");
+              expect(await change(r, id, "corrected", { update: "New words.", sql: sqlOf(second) }, token)).toEqual({ ok: true, existing: false });
+              const box = notices();
+              const claim = tell(r, id, box, { only: person });
+              expect(await Promise.race([claim, new Promise((resolve) => setTimeout(() => resolve("waiting"), 300))])).toBe("waiting");
+              await second.query("COMMIT");
+              expect(await claim).toEqual({ sent: 0, failed: 0, uncertain: 0, skipped: ["replaced"] });
+              expect(box.sent).toEqual([]);
+            } finally {
+              await second.end();
+            }
+          }, 120_000);
+
+          it("sending stops after the change: the change stays, each person not told is listed, and a retry sends the latest version", async () => {
+            const r = await submitted("tell-stopped");
+            await anotherApprover(r, `zz-${r.w.configId}`);
+            const id = await saved(r, { customerUpdate: "Old words." });
+            await tell(r, id);
+            expect(await change(r, id, "corrected", { update: "New words." })).toMatchObject({ ok: true });
+            const box = notices();
+            await expect(tell(r, id, box, { sql: dyingAt("claim_dispute_notice", 1) })).rejects.toThrow("Connection terminated");
+            expect((await onPortal(r))[0]).toMatchObject({ state: "corrected", update: "New words." });
+            const left = await listed(r);
+            expect(left).toEqual([expect.objectContaining({ kind: "update_corrected", version: 1, status: "not_sent", email: `zz-${r.w.configId}@example.com`, canSend: true })]);
+            expect(await tell(r, id, box, { only: required(left[0]?.recipientId) })).toMatchObject({ sent: 1 });
+            expect(box.sent.map((n) => n.subject)).toEqual(Array(2).fill("A correction to an update on your dispute"));
+            expect(await listed(r)).toEqual([]);
+          }, 120_000);
+
+          it("no active approver: staff can still correct and withdraw, the portal's words change, and one row per version is resolved by hand", async () => {
+            const r = await submitted("tell-nobody");
+            expect((await removeApprover(sqlOf(app), { customerId: r.w.customerId, approverId: r.approverId, reason: "Left", staff: ADA })).ok).toBe(true);
+            const id = await saved(r, { customerUpdate: "Old words." });
+            const preview = await review(r, id, "corrected", { update: "New words." });
+            expect(preview).toMatchObject({ notify: true, recipients: [], email: null });
+            expect(await change(r, id, "corrected", { update: "New words." }, preview.token)).toMatchObject({ ok: true });
+            expect((await listed(r)).map((n) => [n.version, n.status, n.kind])).toEqual([[1, "nobody", "update_corrected"]]);
+            expect(await change(r, id, "withdrawn", { version: 1 })).toMatchObject({ ok: true });
+            expect((await listed(r)).map((n) => [n.version, n.status, n.kind])).toEqual([[2, "nobody", "update_withdrawn"]]);
+            expect((await recipients(r, id)).map((x) => [x.version, x.status])).toEqual([[2, "nobody"], [1, "replaced"], [0, "replaced"]]);
+            // Someone added later is offered for the latest version only, and a page that shows an older one is refused.
+            const later = await anotherApprover(r, `later-${r.w.configId}`);
+            const add = (version: number) => addNoticeRecipient(sqlOf(app), { customerId: r.w.customerId, correspondenceId: id, portalUserId: later.userId, version, staff: ADA });
+            expect(await add(1)).toEqual({ ok: false, message: "This update changed since you opened it. Nothing was sent. Reload." });
+            const added = await add(2);
+            if (!added.ok) throw new Error(added.message);
+            const box = notices();
+            expect(await tell(r, id, box, { only: added.id })).toMatchObject({ sent: 1 });
+            expect(box.sent.map((n) => [n.to, n.subject])).toEqual([[later.email, "Tidemark withdrew an update on your dispute"]]);
+            expect(await listed(r)).toEqual([]);
+
+            const other = await saved(r, {});
+            expect((await removeApprover(sqlOf(app), { customerId: r.w.customerId, approverId: later.approverId, reason: "Left too", staff: ADA })).ok).toBe(true);
+            expect(await change(r, other, "written", { update: "New words." })).toMatchObject({ ok: true });
+            const row = required((await listed(r))[0]);
+            expect((await resolveNotice(sqlOf(app), { customerId: r.w.customerId, recipientId: required(row.recipientId), noticeId: "", claimId: "", note: "Called the CFO.", staff: ADA })).ok).toBe(true);
+            expect(await listed(r)).toEqual([]);
+          }, 120_000);
+
+          it("the portal role never gets replaced or withdrawn words, a reason, a summary or the saved email, and neither do audit rows or emails", async () => {
+            const r = await submitted("tell-private");
+            const id = await saved(r, { from: "secret-sender@line.test", subject: "secret subject", summary: "secret summary", customerUpdate: "first words", customerAction: "first request" });
+            const box = notices();
+            await tell(r, id, box);
+            expect(await change(r, id, "corrected", { update: "second words", action: "second request", reason: "secret reason one" })).toMatchObject({ ok: true });
+            await tell(r, id, box);
+            const secrets = ["first words", "first request", "secret", "disputes/correspondence"];
+            const seen = async () => JSON.stringify([await asPortal(r.account, (d) => d.get(r.packageId)), await asPortal(r.account, (d) => d.list())]);
+            const corrected = await seen();
+            expect(corrected).toContain("second words");
+            for (const secret of secrets) expect(corrected).not.toContain(secret);
+            expect(await change(r, id, "withdrawn", { version: 1, reason: "secret reason two" })).toMatchObject({ ok: true });
+            await tell(r, id, box);
+            const withdrawn = await seen();
+            for (const secret of [...secrets, "second words", "second request"]) expect(withdrawn).not.toContain(secret);
+
+            // As the real role, straight at the database.
+            const url = new URL(ownerUrl);
+            url.username = "dd_portal";
+            url.password = "dd_portal_test";
+            const portal = new Client({ connectionString: url.toString() });
+            await portal.connect();
+            try {
+              for (const table of ["DisputeUpdateChange", "DisputeCorrespondence", "DisputeNoticeRecipient", "AuditEvent"]) await expect(portal.query(`SELECT * FROM "${table}"`), table).rejects.toThrow("permission denied");
+              for (const call of ["dispute_update_versions($1)", "dispute_update_current($1)", "dispute_update_version($1)", "dispute_staff_correspondence($1, now())", "dispute_correspondence_summary($1)", "staff_dispute_update_basis($1, $1, $1, now())", "staff_dispute_correspondence_file($1, $1)"]) {
+                await expect(portal.query(`SELECT ${call}`, [id]), call).rejects.toThrow("permission denied");
+              }
+              await portal.query("SELECT set_config('app.customer_id', $1, false)", [r.w.customerId]);
+              const raw = await portal.query<{ v: unknown }>(`SELECT portal_dispute_package($1, $2) AS v`, [r.account.sub, r.packageId]);
+              expect(JSON.stringify(raw.rows)).toContain('"withdrawn"');
+              for (const secret of [...secrets, "second words", "second request"]) expect(JSON.stringify(raw.rows)).not.toContain(secret);
+            } finally {
+              await portal.end();
+            }
+            const audit = JSON.stringify((await owner.query(`SELECT action, payload FROM "AuditEvent" WHERE customer_id = $1`, [r.w.customerId])).rows);
+            expect(audit).toContain("dispute_update_withdrawn");
+            for (const secret of ["first words", "first request", "second words", "second request", "secret"]) expect(audit).not.toContain(secret);
+            for (const notice of box.sent) expect(`${notice.subject} ${notice.text}`).not.toMatch(/first|second|secret/);
+            expect(box.sent).toHaveLength(3);
+          }, 120_000);
+
+          it("another customer's email, or another package's, is not found, and dd_app cannot write a version itself", async () => {
+            const r = await submitted("tell-isolation");
+            const other = await submitted("tell-isolation-other");
+            const id = await saved(other, { customerUpdate: "Old words." });
+            expect(await previewUpdate(sqlOf(app), requestFor(r, id, "withdrawn"), ADA, UPDATE_ENV)).toEqual({ ok: false, message: "This changed since you opened it. Reload." });
+            await expect(app.query(`SELECT change_dispute_update($1, $2, 0, 'withdrawn', NULL, NULL, NULL, 'A reason.', false, NULL, 's', 'Ada')`, [r.w.customerId, id])).rejects.toThrow("That email was not found.");
+            await expect(app.query(`SELECT * FROM "DisputeUpdateChange"`)).rejects.toThrow("permission denied");
+            expect(await change(other, id, "withdrawn")).toMatchObject({ ok: true });
+            await expect(owner.query(`UPDATE "DisputeUpdateChange" SET reason = 'Other' WHERE correspondence_id = $1`, [id])).rejects.toThrow();
+            await expect(owner.query(`DELETE FROM "DisputeUpdateChange" WHERE correspondence_id = $1`, [id])).rejects.toThrow();
+          }, 120_000);
+        });
 
         it("a reply picked for a finding must answer the send it names", async () => {
           const a = await submitted("came-back-ref-a");

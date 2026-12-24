@@ -257,7 +257,7 @@ export async function addNoticeRecipientAction(_previous: PackageFormState, form
   const customerId = text(formData, "customerId");
   let recipientId = "";
   const result = await run("/customers/dispute-packages/add-recipient", customerId, text(formData, "invoiceId"), async (sql, staff) => {
-    const added = await addNoticeRecipient(sql, { customerId, correspondenceId: text(formData, "correspondenceId"), portalUserId: text(formData, "portalUserId"), staff });
+    const added = await addNoticeRecipient(sql, { customerId, correspondenceId: text(formData, "correspondenceId"), portalUserId: text(formData, "portalUserId"), version: Number(text(formData, "version")), staff });
     if (added.ok) recipientId = added.id;
     return added;
   });

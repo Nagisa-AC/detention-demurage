@@ -59,7 +59,24 @@ export type StaffNote = { note: string; by: string; at: string };
 
 export type CorrespondenceKind = "carrier_reply" | "bounce" | "delivery_delay" | "documents_requested" | "auto_reply" | "other";
 
-/** One email that came back about a sent dispute (D3a-4a). Internal, except the three customer fields. */
+/**
+ * One version of a customer update. recorded: written with the email. written: a new one, later. A withdrawn version
+ * has no words. The reason is for staff only.
+ */
+export type UpdateVersion = {
+  version: number;
+  kind: "recorded" | "written" | "corrected" | "withdrawn";
+  update: string | null;
+  action: string | null;
+  dueOn: string | null;
+  reason: string | null;
+  /** Staff chose to email the approvers about it. */
+  notify: boolean;
+  by: string;
+  at: string;
+};
+
+/** One email that came back about a sent dispute (D3a-4a). Internal, except the words of the latest version. */
 export type StaffCorrespondence = {
   id: string;
   kind: CorrespondenceKind;
@@ -72,16 +89,17 @@ export type StaffCorrespondence = {
   addressBlocked: boolean;
   addressVerified: StaffNote | null;
   disputeHandled: StaffNote | null;
-  customerUpdate: string | null;
-  customerAction: string | null;
-  customerDueOn: string | null;
+  /** The version of the customer update: 0 until it is changed after recording. A change names the one staff saw. */
+  version: number;
+  /** Every version, newest first. Empty when no update was ever written. */
+  versions: UpdateVersion[];
   by: string;
   at: string;
   /** The latest bounce of its address: the only one an address can be verified on. */
   latestBounce: boolean;
   /** Staff confirmed a second record of an email already recorded on the dispute. */
   duplicate: boolean;
-  /** Who the customer update is for, written with it. Empty without an update. */
+  /** Who each version is for, written with it. Empty without an update. */
   recipients: UpdateRecipient[];
   /** Active approvers staff may add, only while nobody the update is for could be told. */
   addable: { portalUserId: string; email: string }[];
@@ -90,15 +108,20 @@ export type StaffCorrespondence = {
 /**
  * sent, resolved: done. sending: a try is under way. interrupted: a try ended with no result; the email may have gone
  * out; interrupted_inactive when the person is no longer an active approver either. inactive: no longer an active
- * approver. nobody: the customer had no active approver when it was recorded.
+ * approver. nobody: the customer had no active approver when it was recorded. replaced: a newer version stands, so
+ * it is never sent; replaced_uncertain when a try had no result, so the old wording may have been delivered.
  */
-export type RecipientStatus = "sent" | "resolved" | "sending" | "interrupted" | "interrupted_inactive" | "failed" | "not_sent" | "inactive" | "nobody";
+export type RecipientStatus = "sent" | "resolved" | "sending" | "interrupted" | "interrupted_inactive" | "failed" | "not_sent" | "inactive" | "nobody" | "replaced" | "replaced_uncertain";
 
 export type UpdateRecipient = {
   id: string;
+  /** The version of the update this person was to be told about. */
+  version: number;
   email: string | null;
   status: RecipientStatus;
   canSend: boolean;
+  /** An email about this went out or may have, counting every try, also after a retry failed or staff resolved it. */
+  reached: boolean;
   /** Still needs someone. */
   outstanding: boolean;
   error: string | null;
@@ -343,7 +366,7 @@ function noteOf(raw: unknown): StaffNote | null {
   return at === null ? null : { note: text(raw, "note") ?? "", by: text(raw, "by") ?? "", at };
 }
 
-const RECIPIENT_STATUSES: ReadonlySet<string> = new Set(["sent", "resolved", "sending", "interrupted", "interrupted_inactive", "failed", "not_sent", "inactive", "nobody"]);
+const RECIPIENT_STATUSES: ReadonlySet<string> = new Set(["sent", "resolved", "sending", "interrupted", "interrupted_inactive", "failed", "not_sent", "inactive", "nobody", "replaced", "replaced_uncertain"]);
 
 export function updateRecipients(raw: unknown): UpdateRecipient[] {
   return list(raw).flatMap((item) => {
@@ -353,9 +376,11 @@ export function updateRecipients(raw: unknown): UpdateRecipient[] {
     return [
       {
         id,
+        version: Number(field(item, "version") ?? 0),
         email: text(item, "email"),
         status: status as RecipientStatus,
         canSend: field(item, "can_send") === true,
+        reached: field(item, "reached") === true,
         outstanding: field(item, "outstanding") === true,
         error: text(item, "error"),
         at: text(item, "at") ?? "",
@@ -388,9 +413,18 @@ function correspondenceOf(row: unknown): StaffCorrespondence | null {
     addressBlocked: field(row, "address_blocked") === true,
     addressVerified: noteOf(field(row, "address_verified")),
     disputeHandled: noteOf(field(row, "dispute_handled")),
-    customerUpdate: text(row, "customer_update"),
-    customerAction: text(row, "customer_action"),
-    customerDueOn: text(row, "customer_due_on"),
+    version: Number(field(row, "version") ?? 0),
+    versions: list(field(row, "versions")).map((item) => ({
+      version: Number(field(item, "version") ?? 0),
+      kind: (text(item, "kind") ?? "recorded") as UpdateVersion["kind"],
+      update: text(item, "customer_update"),
+      action: text(item, "customer_action"),
+      dueOn: text(item, "customer_due_on"),
+      reason: text(item, "reason"),
+      notify: field(item, "notify") === true,
+      by: text(item, "by") ?? "",
+      at: text(item, "at") ?? "",
+    })),
     by: text(row, "by") ?? "",
     at: text(row, "at") ?? "",
     latestBounce: field(row, "latest_bounce") === true,

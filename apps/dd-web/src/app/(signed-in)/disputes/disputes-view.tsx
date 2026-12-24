@@ -13,6 +13,8 @@ const NOTICES: Readonly<Record<string, string>> = {
   approval_requested: "Approval request",
   carrier_response: "Carrier answered",
   action_required: "Something needed from the customer",
+  update_corrected: "Corrected update",
+  update_withdrawn: "Withdrawn update",
 };
 
 const AUTHORIZATIONS: Readonly<Record<string, string>> = {
@@ -141,14 +143,14 @@ function NoticeItem({ row }: { row: NoticeRow }) {
       <DisputeLink row={row} />
       <p>
         {NOTICES[row.kind] ?? row.kind}
-        {row.email === null ? "" : `, to ${row.email}`}: {recipientText(row.status, row.error)}. {formatSavedAt(row.at)}
+        {row.email === null ? "" : `, to ${row.email}`}: {recipientText(row.status, row.error, row.reached)}. {formatSavedAt(row.at)}
       </p>
       {row.canSend && row.correspondenceId !== null && row.recipientId !== null ? (
         <UpdateNoticeForm {...ids} correspondenceId={row.correspondenceId} recipientId={row.recipientId} label={row.status === "not_sent" ? "Send notice" : "Retry notice"} />
       ) : null}
       {row.correspondenceId === null
         ? null
-        : row.addable.map((person) => <AddNoticeRecipientForm key={person.portalUserId} {...ids} correspondenceId={row.correspondenceId ?? ""} {...person} />)}
+        : row.addable.map((person) => <AddNoticeRecipientForm key={person.portalUserId} {...ids} correspondenceId={row.correspondenceId ?? ""} version={row.version} {...person} />)}
       {row.canSend && row.correspondenceId === null && row.portalUserId !== null ? <ResendNoticeForm {...ids} packageId={row.packageId} portalUserId={row.portalUserId} /> : null}
       {row.status === "sending" ? null : (
         <details className={styles.more}>

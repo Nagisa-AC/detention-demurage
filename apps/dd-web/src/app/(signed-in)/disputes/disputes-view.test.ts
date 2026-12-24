@@ -54,10 +54,10 @@ describe("the staff Disputes page", () => {
           ],
           uncertain: [{ ...ref, id: "a1", reference: "TM-ABC", recipientEmail: "disputes@sample-line.test", startedAt: "2026-12-21T15:00:00Z", confirmed: false, cutoffAt: "2026-12-10T05:00:00Z", deadlineState: "passed" }],
           notices: [
-            { ...ref, noticeId: null, claimId: null, recipientId: "r1", status: "not_sent", addable: [], kind: "carrier_response", correspondenceId: "c1", packageId: "p1", portalUserId: "u1", email: "dana@acme.test", error: null, at: "2026-12-21T15:00:00Z", canSend: true },
-            { ...ref, noticeId: null, claimId: null, recipientId: "r3", status: "sending", addable: [], kind: "carrier_response", correspondenceId: "c1", packageId: "p1", portalUserId: "u2", email: "lee@acme.test", error: null, at: "2026-12-21T15:00:00Z", canSend: false },
-            { ...ref, noticeId: "x1", claimId: null, recipientId: null, status: "failed", addable: [], kind: "approval_requested", correspondenceId: null, packageId: "p1", portalUserId: "u1", email: "dana@acme.test", error: "SES refused: Throttling", at: "2026-12-21T15:00:00Z", canSend: true },
-            { ...ref, noticeId: null, claimId: null, recipientId: "r2", status: "nobody", addable: [{ portalUserId: "u9", email: "new@acme.test" }], kind: "action_required", correspondenceId: "c2", packageId: "p1", portalUserId: null, email: null, error: null, at: "2026-12-21T15:00:00Z", canSend: false },
+            { ...ref, noticeId: null, claimId: null, recipientId: "r1", status: "not_sent", addable: [], kind: "carrier_response", correspondenceId: "c1", packageId: "p1", portalUserId: "u1", email: "dana@acme.test", error: null, at: "2026-12-21T15:00:00Z", canSend: true, version: 0, reached: false },
+            { ...ref, noticeId: null, claimId: null, recipientId: "r3", status: "sending", addable: [], kind: "carrier_response", correspondenceId: "c1", packageId: "p1", portalUserId: "u2", email: "lee@acme.test", error: null, at: "2026-12-21T15:00:00Z", canSend: false, version: 0, reached: false },
+            { ...ref, noticeId: "x1", claimId: null, recipientId: null, status: "failed", addable: [], kind: "approval_requested", correspondenceId: null, packageId: "p1", portalUserId: "u1", email: "dana@acme.test", error: "SES refused: Throttling", at: "2026-12-21T15:00:00Z", canSend: true, version: 0, reached: false },
+            { ...ref, noticeId: null, claimId: null, recipientId: "r2", status: "nobody", addable: [{ portalUserId: "u9", email: "new@acme.test" }], kind: "action_required", correspondenceId: "c2", packageId: "p1", portalUserId: null, email: null, error: null, at: "2026-12-21T15:00:00Z", canSend: false, version: 0, reached: false },
           ],
           authorizations: [
             { customerId: CUSTOMER, customer: "Acme Imports", state: "current", validUntil: "2027-01-05", openDisputes: 2 },

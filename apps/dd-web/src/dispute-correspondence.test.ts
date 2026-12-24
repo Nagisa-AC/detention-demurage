@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { NOTICE_UNCERTAIN, noticesText, oneNoticeText, parseDisputeLists, correspondenceFieldsProblem, type CorrespondenceFields } from "./dispute-correspondence";
+import { NOTICE_UNCERTAIN, NOT_TICKED, noticesText, oneNoticeText, parseDisputeLists, correspondenceFieldsProblem, type CorrespondenceFields } from "./dispute-correspondence";
 import { looksLikeEmail, representationFileKey, representationFileTypes, fileRejectMessage } from "./dispute-representation";
 import { disputeUpdateNotice } from "portal/dispute-mail";
 
@@ -15,6 +15,7 @@ function fields(over: Partial<CorrespondenceFields> = {}): CorrespondenceFields 
     from: "claims@example-line.test",
     subject: "RE: dispute",
     summary: "They will review it.",
+    tellCustomer: false,
     customerUpdate: "",
     customerAction: "",
     customerDueOn: "",
@@ -49,9 +50,13 @@ describe("saved emails as evidence (D3a-4a)", () => {
     expect(correspondenceFieldsProblem(fields({ kind: "spam" }))).toBe("Choose what came back.");
     expect(correspondenceFieldsProblem(fields({ receivedOn: "yesterday" }))).toBe("Enter the day it arrived.");
     expect(correspondenceFieldsProblem(fields({ summary: "ok" }))).toBe("Say in 3 to 2,000 characters what it says.");
-    expect(correspondenceFieldsProblem(fields({ customerAction: "Send the receipt." }))).toBe("Write the customer update that goes with the requested action.");
-    expect(correspondenceFieldsProblem(fields({ customerDueOn: "2027-01-01" }))).toBe("A due date needs a requested action.");
-    expect(correspondenceFieldsProblem(fields({ customerUpdate: "The carrier agreed.", customerAction: "Send the receipt.", customerDueOn: "2027-01-01" }))).toBeNull();
+    // Without "Also tell the customer" no customer field may be sent at all.
+    for (const over of [{ customerUpdate: "bounce" }, { customerAction: "Send the receipt." }, { customerDueOn: "2027-01-01" }]) expect(correspondenceFieldsProblem(fields(over))).toBe(NOT_TICKED);
+    const told = { tellCustomer: true, customerUpdate: "The carrier agreed." };
+    expect(correspondenceFieldsProblem(fields({ tellCustomer: true }))).toBe('Write the update for the customer, or untick "Also tell the customer".');
+    expect(correspondenceFieldsProblem(fields({ tellCustomer: true, customerAction: "Send the receipt." }))).toBe('Write the update for the customer, or untick "Also tell the customer".');
+    expect(correspondenceFieldsProblem(fields({ ...told, customerDueOn: "2027-01-01" }))).toBe("A due date needs a requested action.");
+    expect(correspondenceFieldsProblem(fields({ tellCustomer: true, customerUpdate: "The carrier agreed.", customerAction: "Send the receipt.", customerDueOn: "2027-01-01" }))).toBeNull();
     expect(correspondenceFieldsProblem(fields({ attemptId: "nope" }))).toBe("This changed since you opened it. Reload.");
   });
 

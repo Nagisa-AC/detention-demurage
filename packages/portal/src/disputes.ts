@@ -3,6 +3,9 @@
  * database decides everything: only an active approver of the signed-in customer gets a package back, and every
  * action names the material hash the page showed. Nothing here sends anything; staff send from dd-web (D3a-3).
  */
+import type { DisputeUpdate } from "./dispute-update";
+
+export type { DisputeUpdate };
 
 export type DisputePackageStateName =
   | "awaiting_approval"
@@ -65,9 +68,6 @@ export type DisputePackageDetail = DisputePackageSummary & {
 
 /** uncertain: Tidemark does not know whether the carrier has the email. */
 export type DisputeSendState = "none" | "sending" | "uncertain" | "sent";
-
-/** dueOn is an ISO day, only with an action. */
-export type DisputeUpdate = { id: string; at: string; update: string; action: string | null; dueOn: string | null };
 
 export type DisputePackageList = { approver: boolean; packages: DisputePackageSummary[] };
 
@@ -169,7 +169,11 @@ export function parsePackageDetail(value: unknown): DisputePackageDetail | null 
       const id = text(item, "id");
       const at = text(item, "at");
       const update = text(item, "update");
-      return id === null || at === null || update === null ? [] : [{ id, at, update, action: text(item, "action"), dueOn: text(item, "due_on") }];
+      const changedAt = text(item, "changed_at");
+      const shown = text(item, "state");
+      const state = shown === "corrected" || shown === "withdrawn" ? shown : "current";
+      if (id === null || at === null || (update === null) !== (state === "withdrawn") || (state !== "current" && changedAt === null)) return [];
+      return [{ id, at, state, changedAt, update, action: text(item, "action"), dueOn: text(item, "due_on") }];
     }),
   };
 }

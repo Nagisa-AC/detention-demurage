@@ -2,9 +2,11 @@ import { StatusPill } from "ui";
 import { formatDeadlineDay } from "portal/dispute-deadline";
 import { CORRESPONDENCE_KINDS } from "../../../correspondence-kinds";
 import { recipientText } from "../../../dispute-correspondence";
-import type { StaffCorrespondence, StaffFollowUp, StaffPackage } from "../../../dispute-packages";
+import type { RecipientStatus, StaffCorrespondence, StaffFollowUp, StaffPackage, UpdateVersion } from "../../../dispute-packages";
 import { formatSavedAt } from "../../../settings";
 import { AddNoticeRecipientForm, BounceForm, FollowUpDoneForm, FollowUpForm, RecordCorrespondenceForm, ResolveNoticeForm, UpdateNoticeForm } from "./dispute-correspondence-forms";
+import { CustomerUpdateForms, type CustomerUpdateProps } from "./dispute-update-forms";
+import updates from "./dispute-update.module.css";
 import styles from "./dispute-draft-preview.module.css";
 
 type Dispute = { customerId: string; invoiceId: string };
@@ -18,7 +20,7 @@ export function PackageCorrespondence({ customerId, invoiceId, item }: Dispute &
       <p className={styles.cameTitle}>What came back</p>
       {item.correspondence.length === 0 ? <p className={styles.cameNote}>Nothing recorded yet.</p> : null}
       {item.correspondence.map((row) => (
-        <Correspondence key={row.id} customerId={customerId} invoiceId={invoiceId} row={row} />
+        <Correspondence key={row.id} customerId={customerId} invoiceId={invoiceId} packageId={item.id} row={row} />
       ))}
       {sends.length === 0 ? null : (
         <details className={styles.more}>
@@ -34,7 +36,7 @@ export function PackageCorrespondence({ customerId, invoiceId, item }: Dispute &
   );
 }
 
-function Correspondence({ customerId, invoiceId, row }: Dispute & { row: StaffCorrespondence }) {
+function Correspondence({ customerId, invoiceId, packageId, row }: Dispute & { packageId: string; row: StaffCorrespondence }) {
   const ids = { customerId, invoiceId };
   const bounce = row.kind === "bounce";
   const outstanding = row.recipients.filter((person) => person.outstanding);
@@ -53,13 +55,6 @@ function Correspondence({ customerId, invoiceId, row }: Dispute & { row: StaffCo
           From {row.from}: {row.subject}. <a href={`/api/dispute-correspondence/${customerId}/${row.id}`}>Download the email</a>
         </li>
         <li>{row.summary}</li>
-        {row.customerUpdate === null ? null : <li>Customer update: {row.customerUpdate}</li>}
-        {row.customerAction === null ? null : (
-          <li>
-            Asked of the customer: {row.customerAction}
-            {row.customerDueOn === null ? "" : ` Due by ${formatDeadlineDay(row.customerDueOn)}.`}
-          </li>
-        )}
         <li>
           Recorded by {row.by}, {formatSavedAt(row.at)}
         </li>
@@ -73,22 +68,16 @@ function Correspondence({ customerId, invoiceId, row }: Dispute & { row: StaffCo
             Dispute handled by {row.disputeHandled.by}, {formatSavedAt(row.disputeHandled.at)}: {row.disputeHandled.note}
           </li>
         )}
-        {row.recipients
-          .filter((person) => person.email !== null || person.outstanding || person.resolution !== null)
-          .map((person) => (
-            <li key={person.id}>
-              {person.email === null ? "Customer notice" : `Customer notice to ${person.email}`}: {recipientText(person.status, person.error)}, {formatSavedAt(person.at)}
-              {person.resolution === null ? "" : `. Resolved by ${person.resolution.by}: ${person.resolution.note}`}
-            </li>
-          ))}
       </ul>
+      <Versions row={row} />
+      <CustomerUpdateForms customerId={customerId} invoiceId={invoiceId} packageId={packageId} correspondenceId={row.id} version={row.version} {...updateStanding(row)} />
       {outstanding
         .filter((person) => person.canSend)
         .map((person) => (
           <UpdateNoticeForm key={person.id} {...ids} correspondenceId={row.id} recipientId={person.id} label={`${person.status === "not_sent" ? "Send" : "Retry"} notice to ${person.email ?? ""}`} />
         ))}
       {row.addable.map((person) => (
-        <AddNoticeRecipientForm key={person.portalUserId} {...ids} correspondenceId={row.id} {...person} />
+        <AddNoticeRecipientForm key={person.portalUserId} {...ids} correspondenceId={row.id} version={row.version} {...person} />
       ))}
       {outstanding
         .filter((person) => person.status !== "sending")
@@ -118,6 +107,64 @@ function Correspondence({ customerId, invoiceId, row }: Dispute & { row: StaffCo
     </div>
   );
 }
+
+const VERSIONS: Readonly<Record<UpdateVersion["kind"], string>> = { recorded: "Customer update", written: "New customer update", corrected: "Corrected", withdrawn: "Withdrawn" };
+
+/** Every version of the customer update, newest first, with who was told about each. Only the first is on the portal. */
+function Versions({ row }: { row: StaffCorrespondence }) {
+  if (row.versions.length === 0) return null;
+  return (
+    <ul className={updates.versions} aria-label="Customer update history">
+      {row.versions.map((item) => (
+        <li key={item.version} className={item.version === row.version ? updates.now : undefined}>
+          <p>
+            <strong>{VERSIONS[item.kind]}</strong>, by {item.by}, {formatSavedAt(item.at)}{" "}
+            {item.version !== row.version ? <StatusPill tone="neutral">No longer on the portal</StatusPill> : item.kind === "withdrawn" ? null : <StatusPill tone="warn">The customer sees this</StatusPill>}
+          </p>
+          {item.update === null ? null : <p>{item.update}</p>}
+          {item.action === null ? null : (
+            <p>
+              Asked of the customer: {item.action}
+              {item.dueOn === null ? "" : ` Due by ${formatDeadlineDay(item.dueOn)}.`}
+            </p>
+          )}
+          {item.reason === null ? null : <p className={updates.mute}>Reason (staff only): {item.reason}</p>}
+          {item.notify ? null : <p className={updates.mute}>Staff chose not to email the approvers.</p>}
+          {row.recipients
+            .filter((person) => person.version === item.version && (person.email !== null || person.outstanding || person.resolution !== null))
+            .map((person) => (
+              <p key={person.id} className={updates.mute}>
+                {person.email === null ? "Customer notice" : `Customer notice to ${person.email}`}: {recipientText(person.status, person.error, person.reached)}, {formatSavedAt(person.at)}
+                {person.resolution === null ? "" : `. Resolved by ${person.resolution.by}: ${person.resolution.note}`}
+              </p>
+            ))}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/**
+ * Where the current update stands: its words, whether an email about it went or may have gone out, and whether anyone
+ * it was for was never told. Counted since the update was written; an earlier, withdrawn one does not matter.
+ */
+export function updateStanding(row: Pick<StaffCorrespondence, "versions" | "recipients">): Pick<CustomerUpdateProps, "current" | "untold" | "delivered"> {
+  const latest = row.versions[0];
+  if (latest === undefined || latest.update === null) return { current: null, untold: false, delivered: false };
+  const start = row.versions.find((item) => item.kind === "recorded" || item.kind === "written")?.version ?? 0;
+  const people = row.recipients.filter((person) => person.version >= start);
+  const reached = people.filter((person) => REACHED.has(person.status));
+  const told = new Set(reached.map((person) => person.email));
+  const someone = reached.length > 0;
+  return {
+    current: { update: latest.update, action: latest.action ?? "", dueOn: latest.dueOn ?? "" },
+    untold: people.some((person) => (person.email === null ? !someone && person.status !== "resolved" : !told.has(person.email))),
+    delivered: people.some((person) => person.reached),
+  };
+}
+
+/** Told, told another way, or possibly told. */
+const REACHED: ReadonlySet<RecipientStatus> = new Set(["sent", "resolved", "sending", "interrupted", "interrupted_inactive", "replaced_uncertain"]);
 
 /** The dispute's one follow-up: what to do and when. It shows on the Disputes page from that day. */
 export function FollowUp({ customerId, invoiceId, followUp }: Dispute & { followUp: StaffFollowUp | null }) {
