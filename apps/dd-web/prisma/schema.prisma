@@ -2157,12 +2157,38 @@ model DisputeNextActionDone {
   @@map("DisputeNextActionDone")
 }
 
+/// A later version of a customer update: written (a new one), corrected or withdrawn. Version 0 is the wording on the
+/// DisputeCorrespondence row. The reason is for staff only.
+model DisputeUpdateChange {
+  id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId       String    @map("customer_id") @db.Uuid
+  correspondenceId String    @map("correspondence_id") @db.Uuid
+  version          Int
+  kind             String
+  customerUpdate   String?   @map("customer_update")
+  customerAction   String?   @map("customer_action")
+  customerDueOn    DateTime? @map("customer_due_on") @db.Date
+  reason           String?
+  notify           Boolean
+  changedBySub     String    @map("changed_by_sub")
+  changedByName    String    @map("changed_by_name")
+  at               DateTime  @default(dbgenerated("clock_timestamp()")) @db.Timestamptz(6)
+  auditEventId     String    @map("audit_event_id") @db.Uuid
+
+  @@unique([correspondenceId, version], map: "DisputeUpdateChange_version_key")
+  @@unique([id, correspondenceId], map: "DisputeUpdateChange_id_correspondence_key")
+  @@index([customerId])
+  @@map("DisputeUpdateChange")
+}
+
 /// D3a-4a: who one customer update is for, written with the update. portalUserId is null on the one row that says the
 /// customer had no active approver.
 model DisputeNoticeRecipient {
   id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   customerId       String   @map("customer_id") @db.Uuid
   correspondenceId String   @map("correspondence_id") @db.Uuid
+  /// The version of the update this is about. Null for the wording recorded with the email.
+  changeId         String?  @map("change_id") @db.Uuid
   portalUserId     String?  @map("portal_user_id") @db.Uuid
   addedBySub       String   @map("added_by_sub")
   addedByName      String   @map("added_by_name")

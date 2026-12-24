@@ -825,7 +825,7 @@ describe("sample audit data purge", () => {
         "DisputePackageChangeRequest", "DisputePackageDecline", "DisputePackageWithdrawal", "DisputePackageLapse", "DisputeCustomerNotice",
         "DisputeSendAttempt", "DisputeResendAcknowledgment", "DisputeSendEvidence",
         "DisputeCorrespondence", "DisputeBounceResolution", "DisputeNextAction", "DisputeNextActionDone",
-        "DisputeNoticeRecipient", "DisputeNoticeClaim", "DisputeApprovalNoticeClaim", "DisputeNoticeResolution",
+        "DisputeNoticeRecipient", "DisputeNoticeClaim", "DisputeApprovalNoticeClaim", "DisputeNoticeResolution", "DisputeUpdateChange",
       ]),
     );
     // And the combined schema still purges an expired prospect that has a sample report and a private link

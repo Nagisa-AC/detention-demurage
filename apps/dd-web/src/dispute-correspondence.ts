@@ -1,4 +1,4 @@
-import { disputeUpdateNotice, type DisputeMailer } from "portal/dispute-mail";
+import { disputeUpdateNotice, type DisputeMailer, type UpdateNoticeKind } from "portal/dispute-mail";
 import type { StoredFile } from "./dispute-representation";
 import {
   addablePeople,
@@ -19,6 +19,7 @@ import { isUuid } from "./intake/limits";
 import { reviewMessage } from "./review-actions";
 import type { ReviewSql } from "./review-data";
 import type { Reviewer } from "./session";
+import { approversJson, confirmPreview, reviewAgain, wordingProblem, type UpdateEnv, type UpdatePreview, type UpdateRequest } from "./dispute-updates";
 
 /**
  * What comes back after a dispute is sent (D3a-4a, docs/d3-dispute-sending.md 3.9, 3.12 and 0b): replies, bounces
@@ -40,10 +41,14 @@ export type CorrespondenceFields = {
   from: string;
   subject: string;
   summary: string;
+  /** Staff ticked "Also tell the customer". Without it the three customer fields must be empty. */
+  tellCustomer: boolean;
   customerUpdate: string;
   customerAction: string;
   customerDueOn: string;
 };
+
+export const NOT_TICKED = 'Nothing was recorded. The customer fields were sent without "Also tell the customer".';
 
 /** Plain checks before the file is copied, so a form mistake leaves no stored file behind. Null when fine. */
 export function correspondenceFieldsProblem(fields: CorrespondenceFields): string | null {
@@ -54,14 +59,14 @@ export function correspondenceFieldsProblem(fields: CorrespondenceFields): strin
   if (outside(fields.from, 3, 320)) return "Enter the address it came from.";
   if (outside(fields.subject, 1, 500)) return "Enter the email's subject, up to 500 characters.";
   if (outside(fields.summary, 3, 2000)) return "Say in 3 to 2,000 characters what it says.";
-  const update = oneLine(fields.customerUpdate);
-  const action = oneLine(fields.customerAction);
-  if (update !== "" && outside(update, 3, 1000)) return "Keep the customer update to 3 to 1,000 characters.";
-  if (action !== "" && outside(action, 3, 500)) return "Keep the requested action to 3 to 500 characters.";
-  if (action !== "" && update === "") return "Write the customer update that goes with the requested action.";
-  if (fields.customerDueOn !== "" && action === "") return "A due date needs a requested action.";
-  if (fields.customerDueOn !== "" && !ISO_DAY.test(fields.customerDueOn)) return "Enter the due date as a date.";
-  return null;
+  if (!fields.tellCustomer) return [fields.customerUpdate, fields.customerAction, fields.customerDueOn].some((value) => value.trim() !== "") ? NOT_TICKED : null;
+  return wordingProblem({ update: fields.customerUpdate, action: fields.customerAction, dueOn: fields.customerDueOn });
+}
+
+/** The preview request for an update that goes in with a new email. */
+export function recordedUpdate(customerId: string, fields: Pick<CorrespondenceFields, "packageId" | "customerUpdate" | "customerAction" | "customerDueOn">): UpdateRequest {
+  const wording = { update: fields.customerUpdate, action: fields.customerAction, dueOn: fields.customerDueOn };
+  return { customerId, packageId: fields.packageId, correspondenceId: "", version: 0, kind: "recorded", wording, notify: true };
 }
 
 function outside(value: string, min: number, max: number): boolean {
@@ -73,24 +78,35 @@ function outside(value: string, min: number, max: number): boolean {
 export type RecordedEmail = { id: string; kind: string; receivedOn: string; from: string; subject: string; summary: string; customerUpdate: string | null; by: string; at: string };
 
 /** existing: the same email with the same details was already recorded, and nothing was written. */
-export type CorrespondenceResult = { ok: true; id: string; existing: boolean } | { ok: false; message: string; duplicate?: RecordedEmail };
+export type CorrespondenceResult = { ok: true; id: string; existing: boolean } | { ok: false; message: string; duplicate?: RecordedEmail; preview?: UpdatePreview };
 
 /**
  * Records one email that came back, and who its customer update is for. The database ties it to one dispute and refuses
  * a send of another. The same saved email is recorded once per dispute: again with the same details returns the record
  * on file; with other details it is refused with that record, unless staff confirmed a second one.
+ *
+ * With a customer update, token must confirm its preview (dispute-updates.ts). Otherwise nothing is recorded and the
+ * preview to review comes back.
  */
 export async function recordCorrespondence(
   sql: ReviewSql,
-  input: { customerId: string; file: StoredFile; fields: CorrespondenceFields; second?: boolean; staff: Reviewer },
+  input: { customerId: string; file: StoredFile; fields: CorrespondenceFields; second?: boolean; token?: string; staff: Reviewer; env?: UpdateEnv },
 ): Promise<CorrespondenceResult> {
   const { fields, file } = input;
   const problem = correspondenceFieldsProblem(fields);
   if (problem !== null) return { ok: false, message: problem };
+  const env = input.env ?? process.env;
+  const update = recordedUpdate(input.customerId, fields);
+  let approvers: string | null = null;
+  if (fields.tellCustomer) {
+    const confirmed = await confirmPreview(sql, update, input.token ?? "", input.staff, env);
+    if (!confirmed.ok) return { ok: false, message: confirmed.message, ...(confirmed.preview === undefined ? {} : { preview: confirmed.preview }) };
+    approvers = approversJson(confirmed.preview.recipients);
+  }
   let value: unknown;
   try {
     const result = await sql.query<{ v: unknown }>(
-      `SELECT record_dispute_correspondence($1::uuid, $2::uuid, $3::uuid, $4, $5::date, $6, $7, $8, $9::jsonb, $10, $11, $12::date, $13::boolean, $14, $15) AS v`,
+      `SELECT record_dispute_correspondence($1::uuid, $2::uuid, $3::uuid, $4, $5::date, $6, $7, $8, $9::jsonb, $10, $11, $12::date, $13::boolean, $14, $15, $16::boolean, $17::jsonb) AS v`,
       [
         input.customerId,
         fields.packageId,
@@ -107,6 +123,8 @@ export async function recordCorrespondence(
         input.second === true,
         input.staff.sub,
         input.staff.name,
+        fields.tellCustomer,
+        approvers,
       ],
     );
     value = result.rows[0]?.v;
@@ -117,6 +135,7 @@ export async function recordCorrespondence(
   }
   const id = text(value, "id");
   const outcome = text(value, "outcome");
+  if (outcome === "approvers_changed") return reviewAgain(sql, update, input.staff, env);
   if (id === null) throw new Error("record_dispute_correspondence returned no id.");
   if (outcome === "duplicate") return { ok: false, message: ALREADY_RECORDED, duplicate: recordedEmail(field(value, "record")) };
   return { ok: true, id, existing: outcome === "existing" };
@@ -206,19 +225,20 @@ export async function resolveNotice(
   );
 }
 
-/** Adds one active approver to an update nobody it was for could be told about. Returns the recipient's id; sends nothing. */
+/** Adds one active approver to the latest version of an update, which must be the one staff saw, when nobody it was for could be told. Returns the recipient's id; sends nothing. */
 export async function addNoticeRecipient(
   sql: ReviewSql,
-  input: { customerId: string; correspondenceId: string; portalUserId: string; staff: Reviewer },
+  input: { customerId: string; correspondenceId: string; portalUserId: string; version?: number; staff: Reviewer },
 ): Promise<PackageResult> {
   if (!isUuid(input.customerId) || !isUuid(input.correspondenceId) || !isUuid(input.portalUserId)) return { ok: false, message: CHANGED };
   return write(() =>
-    sql.query<{ id: string }>(`SELECT add_dispute_notice_recipient($1::uuid, $2::uuid, $3::uuid, $4, $5) AS id`, [
+    sql.query<{ id: string }>(`SELECT add_dispute_notice_recipient($1::uuid, $2::uuid, $3::uuid, $4, $5, $6::integer) AS id`, [
       input.customerId,
       input.correspondenceId,
       input.portalUserId,
       input.staff.sub,
       input.staff.name,
+      input.version ?? 0,
     ]),
   );
 }
@@ -252,7 +272,8 @@ export async function sendUpdateNotices(
       result.skipped.push((text(claimed, "status") ?? "inactive") as RecipientStatus);
       continue;
     }
-    const kind = text(claimed, "kind") === "action_required" ? "action_required" : "carrier_response";
+    const said = text(claimed, "kind");
+    const kind: UpdateNoticeKind = said === "action_required" || said === "update_corrected" || said === "update_withdrawn" ? said : "carrier_response";
     const outcome = await sendNotice(input, (origin) => disputeUpdateNotice(origin, packageId, email, kind, text(claimed, "due_on")));
     if (outcome.state !== "uncertain") await recordNotice(sql, "record_dispute_update_notice", input, claimId, email, outcome);
     result[outcome.state] += 1;
@@ -277,6 +298,9 @@ export function oneNoticeText(result: Notices<RecipientStatus | "closed">): stri
       return "That notice is already being sent. Reload in a few minutes.";
     case "closed":
       return "Nothing was sent. The package is no longer waiting for approval.";
+    case "replaced":
+    case "replaced_uncertain":
+      return "Nothing was sent. The update was changed since. Reload.";
     case "nobody":
       return "No active approver to tell. Tell the customer another way, then resolve the notice.";
     case "inactive":
@@ -293,6 +317,7 @@ export function noticesText(result: UpdateNotices): string {
   if (result.failed > 0) return "Some approvers could not be told. Retry each one on the update.";
   if (result.skipped.includes("nobody")) return "No active approver to tell. Tell the customer another way, then resolve the notice.";
   if (result.skipped.includes("sending")) return "That notice is already being sent. Reload in a few minutes.";
+  if (result.skipped.some((status) => status === "replaced" || status === "replaced_uncertain")) return "The update was changed again before everyone was told. Reload.";
   if (result.skipped.includes("inactive")) return "That person is no longer an active approver, so nothing was sent to them. Tell the customer another way, then resolve the notice.";
   if (result.sent > 0) return "The approvers were told.";
   return "Nobody is left to tell.";
@@ -319,6 +344,10 @@ export function recipientText(status: RecipientStatus, error: string | null): st
       return "not sent. No longer an active approver, so not emailed";
     case "nobody":
       return "not sent. The customer had no active approver";
+    case "replaced":
+      return "closed, never sent. A newer version replaced it";
+    case "replaced_uncertain":
+      return "closed. It may have been delivered: a try had no result. It is not sent again";
   }
 }
 
@@ -367,6 +396,8 @@ export type NoticeRow = DisputeRowRef & {
   error: string | null;
   at: string;
   canSend: boolean;
+  /** The version of the update the notice is about. */
+  version: number;
   /** Active approvers staff may add to the update instead. */
   addable: { portalUserId: string; email: string }[];
 };
@@ -414,6 +445,7 @@ export function parseDisputeLists(value: unknown): DisputeLists {
       error: text(row, "error"),
       at: text(row, "at") ?? "",
       canSend: field(row, "can_send") === true,
+      version: Number(field(row, "version") ?? 0),
       addable: addablePeople(field(row, "addable")),
     })),
     authorizations: list(field(value, "authorizations")).map((row) => ({

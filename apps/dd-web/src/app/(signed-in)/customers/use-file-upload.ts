@@ -33,8 +33,9 @@ export function useFileUpload() {
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
   const [refused, setRefused] = useState<Record<string, unknown> | null>(null);
-  async function run(form: HTMLFormElement, kind: UploadKind, fields: Record<string, unknown>) {
-    if (busy) return;
+  /** Returns the server's answer, refused or not. Undefined when it never answered. */
+  async function run(form: HTMLFormElement, kind: UploadKind, fields: Record<string, unknown>): Promise<Record<string, unknown> | undefined> {
+    if (busy) return undefined;
     setDone(false);
     setRefused(null);
     let confirming = false;
@@ -43,11 +44,11 @@ export function useFileUpload() {
     const contentType = file === undefined ? "" : fileType(file);
     if (file === undefined || !kind.types.includes(contentType)) {
       setMessage(kind.choose);
-      return;
+      return undefined;
     }
     if (file.size < 1 || file.size > MAX_BYTES) {
       setMessage(file.size > MAX_BYTES ? "This file is over 20 MB. No upload was started." : "Choose a file.");
-      return;
+      return undefined;
     }
     setBusy(true);
     setMessage("Checking the file.");
@@ -62,14 +63,14 @@ export function useFileUpload() {
         byteSize: bytes.byteLength,
         contentType,
       });
-      if (!issued.ok) return setMessage(issued.message);
-      if (typeof issued.value.url !== "string" || typeof issued.value.uploadId !== "string") return setMessage("Upload is not configured.");
+      if (!issued.ok) return void setMessage(issued.message);
+      if (typeof issued.value.url !== "string" || typeof issued.value.uploadId !== "string") return void setMessage("Upload is not configured.");
       const put = await fetch(issued.value.url, {
         method: "PUT",
         headers: { "content-type": contentType, "x-amz-checksum-sha256": hexToBase64(sha256) },
         body: bytes,
       });
-      if (!put.ok) return setMessage(EXPIRES);
+      if (!put.ok) return void setMessage(EXPIRES);
       confirming = true;
       const confirmed = await postJson(kind.confirmPath, {
         ...fields,
@@ -81,18 +82,21 @@ export function useFileUpload() {
       });
       if (!confirmed.ok) {
         setRefused(confirmed.value);
-        return setMessage(confirmed.answered ? confirmed.message : UNKNOWN);
+        setMessage(confirmed.answered ? confirmed.message : UNKNOWN);
+        return confirmed.value;
       }
-      if (confirmed.value.accepted !== true) return setMessage(UNKNOWN);
+      if (confirmed.value.accepted !== true) return void setMessage(UNKNOWN);
       setDone(true);
       setMessage(typeof confirmed.value.message === "string" ? confirmed.value.message : kind.done);
       form.reset();
       router.refresh();
+      return confirmed.value;
     } catch {
       setMessage(confirming ? UNKNOWN : EXPIRES);
     } finally {
       setBusy(false);
     }
+    return undefined;
   }
   /** Another file was chosen: what the server said about the last one no longer applies. */
   function forget() {

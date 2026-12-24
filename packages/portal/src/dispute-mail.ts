@@ -84,11 +84,36 @@ export function approvalRequestedNotice(origin: string, packageId: string, to: s
   };
 }
 
+/** action_required: the update asks for something. update_corrected, update_withdrawn: an update they may have read changed. */
+export type UpdateNoticeKind = "carrier_response" | "action_required" | "update_corrected" | "update_withdrawn";
+
 /**
- * An update about a sent dispute (D3a-4a): the carrier answered, or the customer has something to do, with the day
- * it is due. Like every notice it carries a portal link and nothing about the dispute; the page shows the update.
+ * An update about a sent dispute (D3a-4a): the carrier answered, the customer has something to do, with the day it is
+ * due, or an earlier update was corrected or withdrawn. Like every notice it carries a portal link and nothing about
+ * the dispute; the page shows the update.
  */
-export function disputeUpdateNotice(origin: string, packageId: string, to: string, kind: "carrier_response" | "action_required", dueOn: string | null = null): DisputeNotice {
+export function disputeUpdateNotice(origin: string, packageId: string, to: string, kind: UpdateNoticeKind, dueOn: string | null = null): DisputeNotice {
+  const link = `${origin}/disputes/${packageId}`;
+  if (kind === "update_corrected") {
+    return {
+      to,
+      subject: "A correction to an update on your dispute",
+      text: [
+        "Tidemark corrected an update on a dispute it sent for you. Please use the corrected version.",
+        ...(dueOn === null ? [] : ["", `Please do what it asks by ${formatDeadlineDay(dueOn)}.`]),
+        "",
+        "Sign in to read it:",
+        link,
+      ].join("\n"),
+    };
+  }
+  if (kind === "update_withdrawn") {
+    return {
+      to,
+      subject: "Tidemark withdrew an update on your dispute",
+      text: ["Tidemark withdrew an update on a dispute it sent for you. Please disregard that update.", "", "Sign in to see the dispute:", link].join("\n"),
+    };
+  }
   const action = kind === "action_required";
   return {
     to,
@@ -98,7 +123,7 @@ export function disputeUpdateNotice(origin: string, packageId: string, to: strin
       ...(action && dueOn !== null ? ["", `Please do this by ${formatDeadlineDay(dueOn)}.`] : []),
       "",
       action ? "Sign in to see the update and what is needed:" : "Sign in to read it:",
-      `${origin}/disputes/${packageId}`,
+      link,
     ].join("\n"),
   };
 }

@@ -1,0 +1,63 @@
+/* Recording an email that came back, and what the customer is told about it, in the INTERNAL theme. Every color is a
+   --tm-* variable from packages/ui/src/tokens.ts. Textareas and the file input match the kit's Field. */
+
+.form { max-width: 760px; padding-top: 6px; }
+.step { display: flex; flex-direction: column; gap: 14px; }
+.step[hidden] { display: none; }
+
+.group { min-width: 0; margin: 0; padding: 12px 8px 8px; border: 1px solid var(--tm-line); border-radius: 10px; background: var(--tm-panel); }
+.shared { border: 2px solid var(--tm-warn-ink); }
+.groupHead { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 0; padding: 0 12px 6px; font-size: 14px; font-weight: 600; color: var(--tm-ink); }
+.groupNote { margin: 0; padding: 0 12px 6px; color: var(--tm-mute); font-size: 13px; line-height: 1.5; }
+
+.fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+.wide { grid-column: 1 / -1; }
+.field { min-width: 0; padding: 12px; }
+.field label { display: block; margin: 0 0 6px; color: var(--tm-ink-2); font-size: 12.5px; font-weight: 500; }
+.field textarea,
+.field input[type="file"] {
+  display: block;
+  width: 100%;
+  margin: 0;
+  border: 1px solid var(--tm-control-border);
+  border-radius: 8px;
+  background: var(--tm-panel);
+  color: var(--tm-ink);
+  font: 14px/1.5 var(--tm-font-sans), Inter, sans-serif;
+}
+.field textarea { min-height: 84px; padding: 10px 14px; resize: vertical; }
+.field input[type="file"] { height: 42px; padding: 8px 14px; }
+.field textarea:focus-visible,
+.field input[type="file"]:focus-visible { outline: 2px solid var(--tm-focus); outline-offset: 2px; }
+.hint { margin: 6px 0 0; color: var(--tm-dim-readable); font-size: 12.5px; line-height: 1.45; }
+.note { margin: 0; color: var(--tm-mute); font-size: 13.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* The preview: the portal's words, then the email, then who gets it. */
+.preview { min-width: 0; padding: 16px 20px; border: 2px solid var(--tm-warn-ink); border-radius: 10px; background: var(--tm-panel); }
+.preview h4 { margin: 18px 0 6px; font: 600 13px/1.4 var(--tm-font-sans), Inter, sans-serif; color: var(--tm-ink-2); }
+.preview h4:first-child { margin-top: 0; }
+.sheet { display: grid; gap: 6px; padding: 12px 14px; border: 1px solid var(--tm-line); border-radius: 8px; background: var(--tm-panel-2); color: var(--tm-ink); font-size: 14px; line-height: 1.5; }
+.sheet p { margin: 0; overflow-wrap: anywhere; }
+.day { color: var(--tm-mute); font-size: 13px; }
+/* The package row this sits in puts its own strong text on a line of its own. */
+.sheet p strong,
+.versions p strong { display: inline; }
+.preview + .note { margin: 12px 0; }
+.email { white-space: pre-wrap; }
+.people { margin: 0; padding-left: 18px; font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+
+/* Every version of an update, newest first. */
+.versions { margin: 6px 0 0; padding: 0; list-style: none; }
+.versions > li { padding: 8px 0 8px 12px; border-left: 3px solid var(--tm-line); font-size: 13.5px; line-height: 1.55; overflow-wrap: anywhere; }
+.versions > li + li { margin-top: 6px; }
+.versions .now { border-left-color: var(--tm-warn-ink); }
+.versions p { margin: 0; }
+.mute { color: var(--tm-mute); }
+
+@media (max-width: 760px) {
+  .fields { grid-template-columns: minmax(0, 1fr); }
+  .group { padding: 12px 0 4px; }
+  .preview { padding: 14px 12px; }
+  .actions > button { flex: 1 1 100%; }
+}
