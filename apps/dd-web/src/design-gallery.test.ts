@@ -42,6 +42,7 @@ describe("design gallery", () => {
       "app/(signed-in)/customers/settings-view.tsx",
       "app/(signed-in)/design/page.tsx",
       "app/(signed-in)/disputes/disputes-view.tsx",
+      "app/(signed-in)/disputes/sent-disputes-list.tsx",
       "app/(signed-in)/expired-sample.tsx",
       "app/(signed-in)/firm/firm-form.tsx",
       "app/(signed-in)/firm/firm-view.tsx",

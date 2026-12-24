@@ -178,6 +178,20 @@ their notices, and the staff Disputes page. **D3a-4b**: recovery resolution and 
   customer update is for who was not told, until a try succeeds or staff resolve it), and Authorizations ending soon (within 30 days, or ended while
   the customer has open disputes).
   The headline counts the first three lists and names the authorization reminders separately.
+- **Sent disputes** (follow-up to 4a, migration `20270102180000_sent_disputes`) sits below those four lists, so staff
+  can find a dispute when the carrier answers. It is not a work list and the headline does not count it. One row per
+  dispute (communication) with any send that SES did not refuse, handled, withdrawn and answered ones included. A
+  resend copies the first email's reference and recipient (3.7), so a dispute has one of each and a resend adds no row.
+  - Status, first match wins: Withdrawn, Bounced (until staff mark the dispute handled), then the send: Sent, Being
+    sent, Uncertain. A dispute confirmed from the reference alone is Sent, although both attempts stay uncertain.
+  - The latest email that came back shows with its kind and day. Bounces, delivery delays and automatic replies are
+    marked "Not an answer from the carrier."
+  - One search box covers the reference (with or without `Tidemark ref:`), invoice number, customer, carrier and
+    recipient, as plain text, in the database (`staff_sent_disputes`). At most 50 rows show, newest first, with the
+    full count. The text travels in a server action's body, never in a URL or a log.
+  - The same list, for one customer, is on that customer's Dispute drafts page once a dispute was sent.
+  - Disputes recorded with the old "Mark sent" before D3a-3 have no send attempt, so they are not listed. The
+    customer's findings table still shows them.
 - **Who an update is for is recorded with it.** `DisputeNoticeRecipient` rows are written in the transaction that
   records the update, one per active approver, so an interruption loses nobody. Each email is claimed first
   (`DisputeNoticeClaim`): the claim checks, under the customer's lock, that the person is still an active
@@ -956,6 +970,8 @@ Outlines only; each gets its own plan before code.
   to refuse during a live attempt; `REVOKE EXECUTE` on `record_finding_send_delivery`.
 - D3a-4 `…_dispute_correspondence`: correspondence, next actions, bounce marking, recovery resolutions,
   open-part decisions, writers.
+
+- Follow-up to D3a-4a, `…_sent_disputes`: the read-only function `staff_sent_disputes`, granted to `dd_app` only.
 
 New tables with foreign keys to `Invoice` or `FindingStatus` join the fixture TRUNCATE lists and the boundary
 and design-gallery allowlists, as in D1a.

@@ -1,7 +1,9 @@
+import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { DisputeLists } from "../../../dispute-correspondence";
+import type { SentDisputes } from "../../../sent-disputes";
 
 const refuse = async () => ({ message: "" });
 vi.mock("../customers/dispute-package-actions", () => ({
@@ -20,11 +22,13 @@ vi.mock("../customers/dispute-package-actions", () => ({
   acknowledgeResendAction: refuse,
   prepareResendAction: refuse,
 }));
+vi.mock("./sent-disputes-action", () => ({ searchSentDisputes: async () => null }));
 const { DisputesView } = await import("./disputes-view");
 
 const CUSTOMER = "11111111-1111-4111-8111-111111111111";
 const ref = { customerId: CUSTOMER, customer: "Acme Imports", invoiceId: "22222222-2222-4222-8222-222222222222", invoiceNumber: "SL-1", carrier: "Sample Line" };
 const empty: DisputeLists = { followUps: [], uncertain: [], notices: [], authorizations: [] };
+const noneSent: SentDisputes = { total: 0, rows: [] };
 
 function text(html: string): string {
   return html.replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/\s+/g, " ");
@@ -32,7 +36,7 @@ function text(html: string): string {
 
 describe("the staff Disputes page", () => {
   it("says when nothing needs anyone", () => {
-    const html = text(renderToStaticMarkup(createElement(DisputesView, { lists: empty })));
+    const html = text(renderToStaticMarkup(createElement(DisputesView, { lists: empty, sent: noneSent })));
     expect(html).toContain("0 items need someone, plus 0 authorization reminders");
     expect(html).toContain("No follow-up is due and no bounce is waiting.");
     expect(html).toContain("Every send has a known outcome.");
@@ -60,6 +64,7 @@ describe("the staff Disputes page", () => {
             { customerId: "33333333-3333-4333-8333-333333333333", customer: "Harbor Goods", state: "revoked", validUntil: "2026-12-01", openDisputes: 1 },
           ],
         },
+        sent: noneSent,
       }),
     );
     const plain = text(html);
@@ -91,5 +96,28 @@ describe("the staff Disputes page", () => {
     expect(plain).toContain("It was valid until Dec 1, 2026. 1 open dispute. Nothing new can be sent. Replies and money can still be recorded.");
     expect(html).toContain(`href="/customers/${CUSTOMER}/dispute-drafts/${ref.invoiceId}"`);
     expect(html).toContain(`href="/customers/${CUSTOMER}/representation"`);
+  });
+
+  it("lists sent disputes last, never counts them as work, and keeps the search out of the URL", () => {
+    const sent: SentDisputes = {
+      total: 63,
+      rows: [
+        { ...ref, id: "s1", reference: "TM-0123ABCDEF", recipientEmail: "disputes@sample-line.test", sentOn: "2026-12-20", status: "sent", latest: { kind: "auto_reply", receivedOn: "2026-12-21" } },
+        { ...ref, id: "s2", reference: "TM-1123ABCDEF", recipientEmail: "disputes@sample-line.test", sentOn: "2026-12-19", status: "bounced", latest: null },
+      ],
+    };
+    const html = renderToStaticMarkup(createElement(DisputesView, { lists: empty, sent }));
+    const plain = text(html);
+    expect(plain).toContain("0 items need someone, plus 0 authorization reminders");
+    expect(plain.indexOf("Sent disputes")).toBeGreaterThan(plain.indexOf("Authorizations ending soon"));
+    expect(plain).toContain("Showing 2 of 63. Search to find older ones.");
+    expect(plain).toContain("TM-0123ABCDEF, to disputes@sample-line.test. First send Dec 20, 2026.");
+    expect(plain).toContain("Latest email back: Automatic reply, Dec 21, 2026. Not an answer from the carrier.");
+    expect(plain).toContain("No reply recorded.");
+    expect(html).toContain(`href="/customers/${CUSTOMER}/dispute-drafts/${ref.invoiceId}"`);
+    // No GET form anywhere in the source, and nothing pushes the text to the router.
+    const source = readFileSync(new URL("./sent-disputes-list.tsx", import.meta.url), "utf8");
+    expect(source).not.toMatch(/method="get"|useRouter|useSearchParams|console\./);
+    expect(text(renderToStaticMarkup(createElement(DisputesView, { lists: empty, sent: noneSent })))).toContain("No dispute has been sent yet.");
   });
 });
