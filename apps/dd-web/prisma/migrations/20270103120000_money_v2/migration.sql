@@ -899,6 +899,8 @@ DECLARE
   v_auth record;
   v_run record;
   v_convention text;
+  v_latest boolean;
+  v_state text;
   v_found uuid;
   v_net numeric;
   v_any boolean;
@@ -907,6 +909,14 @@ BEGIN
   IF v_run.id IS NOT NULL THEN
     v_convention := portal_chosen_convention(v_run.page_records);
   END IF;
+  -- authorization_state judges an approval on the latest finished checks. Its amount is shown only when those are
+  -- the published ones, under the money policy in use: otherwise the portal would show an amount from older checks.
+  v_latest := (v_run.page_records->>'money_policy' = 'money-v2' AND v_run.id = (
+    SELECT r.id FROM "ProcessingRun" r
+    WHERE r.customer_id = p_customer AND r.kind = 'rules' AND r.finished_at IS NOT NULL
+    ORDER BY r.finished_at DESC, r.id DESC
+    LIMIT 1
+  )) IS TRUE;
 
   FOR v_status IN
     SELECT s.id, s.invoice_id, s.status, s.approved_convention, s.reply_submission_id, s.agreed_amount, s.agreed_currency
@@ -1009,7 +1019,10 @@ BEGIN
         label := 'Approved';
         step := 2;
         currency := v_auth.authorized_currency;
-        IF (authorization_state(p_customer, v_status.id, v_status.approved_convention) = 'current') IS NOT TRUE THEN
+        v_state := authorization_state(p_customer, v_status.id, v_status.approved_convention);
+        IF v_state IN ('current', 'waiting') AND NOT v_latest THEN
+          amount_note := 'to_be_confirmed';
+        ELSIF (v_state = 'current') IS NOT TRUE THEN
           amount_note := 'being_reviewed';
         ELSIF v_auth.authorized_amount IS NULL THEN
           amount_note := 'to_be_confirmed';

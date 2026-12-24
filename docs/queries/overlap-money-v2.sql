@@ -23,6 +23,10 @@
 --   compared         'exact', or why there is no exact figure: 'after fresh checks', or 'manual review' with the reason.
 --                    A sent dispute is never changed: this is for a person to decide.
 --
+-- missing_exact is a confirmed shortfall only where email is 'submitted' and compared is 'exact'. For 'sending' and
+-- 'outcome unknown' it is what would be missing if the carrier has the email: a person settles the send first, then
+-- runs this again.
+--
 -- Query 2: approved invoices that cite no rule (found, not fixed), counted per customer in two separate cases.
 --   earlier_left_out  it bills days that a later invoice bills again, and the overlap check never sees it, so the later
 --                     invoice has no overlap finding.

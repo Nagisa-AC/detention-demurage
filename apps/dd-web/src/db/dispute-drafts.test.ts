@@ -4253,7 +4253,7 @@ describe("dispute drafts (D1a)", () => {
           const b = await both("portal-v1-auth");
           for (const id of [b.r3, b.r5]) await approve(b.r.w, id, b.first);
           await asV1Run(b.first);
-          // From the migration until fresh checks run, approved amounts are being reviewed: none is shown.
+          // From the migration until fresh checks run, approved amounts are being confirmed: none is shown.
           expect(await shown(b)).toEqual({ validated: "0.00 on 0, 1 pending, 0 changed", dispute: "" });
           // Fresh checks. Both authorizations still stand on the money-v1 run, and nothing is sent yet.
           await run(b.r.w, b.seeds, { disputable: "1000.00" });
