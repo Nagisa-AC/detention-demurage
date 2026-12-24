@@ -109,6 +109,7 @@ describe("dd-web boundary", () => {
       "(signed-in)/customers/save-settings.ts",
       "(signed-in)/customers/trip-actions.ts",
       "(signed-in)/customers/unpaid-action.ts",
+      "(signed-in)/disputes/sent-disputes-action.ts",
       "(signed-in)/firm/save-firm.ts",
       "(signed-in)/reads/close-actions.ts",
       "(signed-in)/reads/read-again-action.ts",

@@ -2,7 +2,9 @@ import { Button, Notice, PageTitle, StatusPill, Table, type Column, type PillTon
 import type { HeldAmount } from "../../../amount-holds";
 import { candidateLimits } from "../../../contact-routing";
 import { DISPUTE_BATCH, type DraftState } from "../../../dispute-drafts";
+import type { SentDisputes } from "../../../sent-disputes";
 import { formatSavedAt } from "../../../settings";
+import { SentDisputesList } from "../disputes/sent-disputes-list";
 import { generateDraftsNow } from "./dispute-drafts-actions";
 import styles from "./dispute-contacts.module.css";
 
@@ -110,9 +112,10 @@ export function draftSections(rows: readonly DraftState[]): DraftSections {
 /**
  * Dispute drafts that are missing, out of date or failed, per customer. Drafts are written automatically after
  * a publish, a finding step and a contact change; this list is where staff see what did not get written and
- * ask again. Each invoice links to its read-only Dispute email preview.
+ * ask again. Each invoice links to its read-only Dispute email preview. A sent dispute has no draft row, so the
+ * customer's sent disputes are listed last, once there is one.
  */
-export function DisputeDraftsView({ customerId, customerName, rows }: { customerId: string; customerName: string; rows: readonly DraftState[] }) {
+export function DisputeDraftsView({ customerId, customerName, rows, sent }: { customerId: string; customerName: string; rows: readonly DraftState[]; sent: SentDisputes }) {
   // A current draft's email text is ready either way. It counts as ready only when it also has a recipient.
   const { shown, ready: readyRows, confirm, missing, attention } = draftSections(rows);
   const ready = readyRows.length;
@@ -251,6 +254,11 @@ export function DisputeDraftsView({ customerId, customerName, rows }: { customer
           <h2 className={styles.sub}>Ready drafts</h2>
           <Table stack="beside" label="Drafts that are ready" columns={readyColumns} rows={readyRows} rowKey={(row) => row.invoiceId} empty="No draft is ready." />
         </>
+      )}
+      {sent.total === 0 ? null : (
+        <div className={styles.sent}>
+          <SentDisputesList initial={sent} customerId={customerId} />
+        </div>
       )}
     </>
   );

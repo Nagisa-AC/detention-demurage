@@ -2,8 +2,10 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { DraftState } from "../../../dispute-drafts";
+import type { SentDisputes } from "../../../sent-disputes";
 
 vi.mock("./dispute-drafts-actions", () => ({ generateDraftsNow: async () => undefined }));
+vi.mock("../disputes/sent-disputes-action", () => ({ searchSentDisputes: async () => null }));
 
 const { DisputeDraftsView, draftRow, draftSections } = await import("./dispute-drafts-view");
 
@@ -11,8 +13,8 @@ function state(over: Partial<DraftState>): DraftState {
   return { invoiceId: "inv-1", invoiceNumber: "EXL-1", state: "awaiting", reason: null, detail: null, versionId: null, failure: null, newerTemplate: false, work: true, recipient: null, held: null, ...over };
 }
 
-function render(rows: DraftState[]): string {
-  return renderToStaticMarkup(createElement(DisputeDraftsView, { customerId: "c-1", customerName: "Harbor Home Goods", rows }));
+function render(rows: DraftState[], sent: SentDisputes = { total: 0, rows: [] }): string {
+  return renderToStaticMarkup(createElement(DisputeDraftsView, { customerId: "c-1", customerName: "Harbor Home Goods", rows, sent }));
 }
 
 describe("Dispute drafts list", () => {
@@ -219,5 +221,17 @@ describe("Dispute drafts list", () => {
       );
       expect(new Set(listed).size).toBe(listed.length);
     }
+  });
+
+  it("lists the customer's sent disputes under Ready drafts, and hides the list when there is none", () => {
+    const ready = [state({ state: "available", versionId: "v1", work: false })];
+    expect(render(ready)).not.toContain("Sent disputes");
+    const row = { id: "s1", customerId: "c-1", customer: "Harbor Home Goods", invoiceId: "inv-9", invoiceNumber: "EXL-9", carrier: "Sample Line", reference: "TM-0123ABCDEF", recipientEmail: "d@line.test", sentOn: "2026-12-20", status: "sent" as const, latest: null };
+    const html = render(ready, { total: 1, rows: [row] });
+    expect(html.indexOf("Sent disputes")).toBeGreaterThan(html.indexOf("Ready drafts"));
+    expect(html).toContain('href="/customers/c-1/dispute-drafts/inv-9"');
+    // The search stays with this customer.
+    expect(html).toContain('<input type="hidden" name="customerId" value="c-1"/>');
+    expect(html).toContain("1 draft is ready · 0 need attention");
   });
 });

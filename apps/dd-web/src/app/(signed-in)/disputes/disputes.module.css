@@ -18,6 +18,12 @@
 .more[open] > summary::before { transform: rotate(45deg); }
 .more > summary:focus-visible { outline: 2px solid var(--tm-focus); outline-offset: 2px; }
 
+/* The sent disputes search: a line above the rows. */
+.search { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 14px 20px; border-bottom: 1px solid var(--tm-line-2); }
+.search .searchBox { flex: 1 1 260px; width: auto; max-width: 420px; }
+
 @media (max-width: 760px) {
+  .search { padding-left: 16px; padding-right: 16px; }
+  .search .searchBox { flex-basis: 100%; max-width: none; }
   .rows > li, .empty { padding-left: 16px; padding-right: 16px; }
 }
