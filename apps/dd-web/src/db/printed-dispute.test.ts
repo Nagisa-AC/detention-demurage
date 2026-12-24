@@ -133,6 +133,34 @@ describe("dispute emails for printed free time (dispute-email-v4)", () => {
     for (const row of stored.rows) expect(row.v).not.toMatch(/contract is on file|ask the customer/i);
   });
 
+  it("asks for free days and days an earlier invoice billed, 500.00 each, and explains both parts of the 1,000.00", async () => {
+    // December 6 to 11, 6 days at 250.00. Free time ends December 7, and December 10 and 11 were billed before.
+    const elements = { container_availability_date: "2026-12-03", free_time_start: "2026-12-03", free_time_end: "2026-12-07", free_time_days: "5 days", rates: "USD 250.00 per day" };
+    const w = await world([
+      { number: "SYN-1201", date: "2026-12-12", elements, lines: [{ from: "2026-12-10", to: "2026-12-11", days: 2, rate: "250.00", amount: "500.00" }] },
+      { number: "SYN-1202", date: "2026-12-14", elements, lines: [{ from: "2026-12-06", to: "2026-12-11", days: 6, rate: "250.00", amount: "1500.00" }] },
+    ]);
+    const found = await check(w);
+    expect(found.map((item) => [item.invoice_id === inv(w, 1), item.rule, item.amount])).toEqual([[true, "R3", "500.00"], [true, "R5", "500.00"]]);
+    for (const item of found) {
+      await validate(w, item);
+      await approve(w, item);
+    }
+    await representation(w);
+    expect((await generate(w))[1]).toMatchObject({ outcome: "created" });
+    const version = await latest(inv(w, 1));
+    expect(version.requested_amount).toBe("1000.00");
+    const sent = await prepareApproveSend(w, 1);
+    for (const body of [version.body, sent.text]) {
+      expect(body).toContain("The invoice total is USD 1,500.00.");
+      expect(body).toContain("The charges for December 6 through December 7, 2026 (2 days) are within that free time");
+      expect(body).toContain("Invoice SYN-1201 dated December 12, 2026 also charges demurrage for this container from December 10 through December 11, 2026.");
+      expect(body).toContain("The amount requested below is USD 1,000.00: USD 500.00 for item 1 and USD 500.00 for item 2. Each day is counted once.");
+      expect(body).toContain("We request a review and adjustment of USD 1,000.00 on this invoice.");
+      expect(body).not.toMatch(/contract|tariff/i);
+    }
+  });
+
   it("accepts a finding with one question, and asks it in the email", async () => {
     const w = await world([ONE_FLAG]);
     const [r3] = await check(w);

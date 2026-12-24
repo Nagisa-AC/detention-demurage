@@ -124,7 +124,7 @@ export const DISPUTE_TEMPLATES = {
   manual_ask_one: "Please review this charge.",
   manual_ask_many: "Please review these charges.",
 
-  // v4: written only when the requested amount is not the listed amounts added up.
+  // v4: how the requested amount is made up. draft.ts (amountNote) says when it is written.
   amount_one: "The amount requested below is {{amount}}, for {{items}}.",
   amount_many: "The amount requested below is {{total}}: {{parts}}.",
   amount_part: "{{amount}} for {{items}}",

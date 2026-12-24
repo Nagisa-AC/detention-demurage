@@ -521,7 +521,7 @@ an alias (the gate's rule, 3.6, which stays). The Dispute email page shows these
 
 **Printed free time (`dispute-email-v4`, added 2026-12-24).** Adds an item for free-time findings that rest on the
 free time the invoice prints (`Finding.free_time_basis = 'printed'`), and one sentence that explains a requested
-amount that is not the listed findings added up. Every other email reads as it did in v3. The new version ends every
+amount that is not the listed findings added up, or that joins printed free time and an overlap. Every other email reads as it did in v3. The new version ends every
 open v3 package (`template_changed`), customer by customer as v4 drafts are stored; sent packages do not change, and a
 v3 send whose outcome is unknown can't be resent. The draft builder, "Mark validated", approval, re-authorization and
 the staff pages use one check, `printedFindingProblem`:

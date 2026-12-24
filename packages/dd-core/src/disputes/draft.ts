@@ -322,8 +322,8 @@ function requestedParts(input: DisputeDraftInput, amounts: DisputeAmounts): { pa
 
 /**
  * How the requested amount was put together, for staff. Recorded with the draft and never part of the email.
- * differs_from_findings: the amount is not the listed R3, R4 and R5 amounts added up. The email then says how it is
- * made up (amountNote).
+ * differs_from_findings: the amount is not the listed R3, R4 and R5 amounts added up. The email says how it is made up
+ * then, and in some other cases (amountNote).
  */
 function calculation(input: DisputeDraftInput, amounts: DisputeAmounts): Record<string, unknown> | null {
   const read = requestedParts(input, amounts);
@@ -331,16 +331,18 @@ function calculation(input: DisputeDraftInput, amounts: DisputeAmounts): Record<
 }
 
 /**
- * How the requested amount is made up, when it is not the listed findings' amounts added up. Null when it is.
+ * How the requested amount is made up: when it is not the listed findings' amounts added up, and whenever printed
+ * free time and an overlap are asked for together, since the overlap's item names its days and not its dollars. Null otherwise.
  * The parts are counted()'s own. If they don't add up to the requested amount, the email can't explain it and
  * the draft stops.
  */
 function amountNote(input: DisputeDraftInput, ordered: readonly DraftFinding[], amounts: DisputeAmounts): string | null {
   const { invoice } = input;
   const read = requestedParts(input, amounts);
-  if (read === null || amounts.requested_amount === null || !read.differs) return null;
-  const { parts } = read;
   const free = ordered.find((finding) => finding.rule === "R3");
+  const both = free?.freeTimeBasis === "printed" && ordered.some((finding) => finding.rule === "R5");
+  if (read === null || amounts.requested_amount === null || !(read.differs || both)) return null;
+  const { parts } = read;
   const numbered = ordered.map((finding, index) => ({ finding, number: index + 1 }));
   const money = numbered.filter(({ finding }) => finding.rule === "R3" || finding.rule === "R4" || finding.rule === "R5");
   const shares = (finding: DraftFinding): boolean =>
@@ -362,7 +364,9 @@ function amountNote(input: DisputeDraftInput, ordered: readonly DraftFinding[], 
     const left = sum(parts.overlap_days.map((item) => item.amount));
     const owing = new Set(parts.overlap_days.filter((item) => !new Decimal(item.amount).isZero()).map((item) => item.day));
     const overlaps = shared.filter(({ finding }) => finding.rule === "R5" && (finding.dayAmounts ?? []).some((item) => owing.has(item.day)));
-    if (left.greaterThan(0)) {
+    // Free time takes nothing from these overlaps: each is asked for in full.
+    if (left.greaterThan(0) && left.equals(sum(overlaps.map((item) => item.finding.amount)))) own(overlaps);
+    else if (left.greaterThan(0)) {
       const numbers = overlaps.map((item) => item.number);
       pieces.push({
         amount: left,
@@ -372,6 +376,7 @@ function amountNote(input: DisputeDraftInput, ordered: readonly DraftFinding[], 
     }
   } else own(shared);
   own(money.filter(({ finding }) => finding !== free && !shares(finding)));
+  pieces.sort((left, right) => (left.numbers[0] ?? 0) - (right.numbers[0] ?? 0));
   const total = pieces.reduce((added, piece) => added.plus(piece.amount), new Decimal(0));
   const only = pieces[0];
   if (only === undefined || !total.equals(amounts.requested_amount)) {

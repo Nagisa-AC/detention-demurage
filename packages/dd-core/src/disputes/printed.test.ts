@@ -144,11 +144,11 @@ The dates shown for free time span 5 days, while the invoice shows 4 days of fre
     );
   });
 
-  it("explains the amount for overlaps on separate and partly shared days, and adds no sentence when the items add up", () => {
+  it("explains the amount for overlaps on separate and partly shared days, also when the items add up", () => {
     // The overlap is on the second line's days, billed at 250.00 and still owed at 250.00: 500 + 500.
     const apart = draft(syn1004(), [{ ...earlier("2026-02-19", "2026-02-20") }]);
     expect(apart.requested_amount).toBe("1000.00");
-    expect(apart.body).not.toContain("The amount requested below");
+    expect(apart.body).toContain("The amount requested below is USD 1,000.00: USD 500.00 for item 1 and USD 500.00 for item 2. Each day is counted once.");
     const partly = draft(syn1004(), [earlier("2026-02-14", "2026-02-15")]);
     expect(partly.requested_amount).toBe("650.00");
     expect(partly.body).toContain(
@@ -222,10 +222,9 @@ describe("the words and the amount agree", () => {
           const left = (r3.dayAmounts ?? []).filter((item) => overlap.has(item.day)).reduce((sum, item) => sum + Number(item.amount), 0);
           expect(requested, label).toBe(Number(r3.amount) + left);
           expect(requested, label).toBeLessThanOrEqual(1600);
-          // The parts in the explaining sentence are the amount, and it is there exactly when the items don't add up.
+          // The parts in the explaining sentence are the amount, and it is always there: the overlap's own item names no dollars.
           const sentence = /The amount requested below is USD ([\d,.]+)(?:: (.*?)\. Each day|, for)/.exec(payload.body);
-          const added = Number((payload.facts.calculation as { findings_added_up: string }).findings_added_up);
-          expect(sentence !== null, label).toBe(added !== requested);
+          expect(sentence, label).not.toBeNull();
           if (sentence?.[2] !== undefined) {
             const parts = [...sentence[2].matchAll(/USD ([\d,]+\.\d{2})/g)].map((match) => Number((match[1] ?? "").replaceAll(",", "")));
             expect(parts.reduce((sum, part) => sum + part, 0), label).toBe(requested);
