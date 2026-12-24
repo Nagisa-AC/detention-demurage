@@ -1,19 +1,11 @@
 import { StatusPill } from "ui";
 import { formatDeadlineDay } from "portal/dispute-deadline";
+import { CORRESPONDENCE_KINDS } from "../../../correspondence-kinds";
 import { recipientText } from "../../../dispute-correspondence";
-import type { CorrespondenceKind, StaffCorrespondence, StaffFollowUp, StaffPackage } from "../../../dispute-packages";
+import type { StaffCorrespondence, StaffFollowUp, StaffPackage } from "../../../dispute-packages";
 import { formatSavedAt } from "../../../settings";
 import { AddNoticeRecipientForm, BounceForm, FollowUpDoneForm, FollowUpForm, RecordCorrespondenceForm, ResolveNoticeForm, UpdateNoticeForm } from "./dispute-correspondence-forms";
 import styles from "./dispute-draft-preview.module.css";
-
-const KINDS: Readonly<Record<CorrespondenceKind, string>> = {
-  carrier_reply: "Carrier's reply",
-  bounce: "Bounce",
-  delivery_delay: "Delivery delayed",
-  documents_requested: "Carrier asks for documents",
-  auto_reply: "Automatic reply",
-  other: "Other email",
-};
 
 type Dispute = { customerId: string; invoiceId: string };
 
@@ -50,7 +42,7 @@ function Correspondence({ customerId, invoiceId, row }: Dispute & { row: StaffCo
     <div className={styles.cameRow}>
       <p className={styles.cameHead}>
         <strong>
-          {KINDS[row.kind]}, {formatDeadlineDay(row.receivedOn)}
+          {CORRESPONDENCE_KINDS[row.kind]}, {formatDeadlineDay(row.receivedOn)}
         </strong>{" "}
         {row.duplicate ? <StatusPill tone="neutral">Second record of the same email</StatusPill> : null}
         {bounce && row.disputeHandled === null ? <StatusPill tone="bad">Needs handling</StatusPill> : null}

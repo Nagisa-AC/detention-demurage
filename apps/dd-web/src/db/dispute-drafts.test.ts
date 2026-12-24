@@ -53,6 +53,7 @@ import {
   type CorrespondenceResult,
 } from "../dispute-correspondence";
 import type { StoredFile } from "../dispute-representation";
+import { readSentDisputes, type SentDispute } from "../sent-disputes";
 import { linkFinding, recordLedgerEntry, recordedReplyRef, transitionFinding } from "../finding-status";
 import { MissingMessageId, type DisputeNotice } from "portal/dispute-mail";
 import { recordPublication } from "../publish";
@@ -92,6 +93,8 @@ vi.mock("../app/(signed-in)/customers/dispute-package-actions", () => ({
   sendUpdateNoticeAction: async () => ({ message: "" }),
   addNoticeRecipientAction: async () => ({ message: "" }),
 }));
+vi.mock("../app/(signed-in)/disputes/sent-disputes-action", () => ({ searchSentDisputes: async () => null }));
+const { SentDisputesList } = await import("../app/(signed-in)/disputes/sent-disputes-list");
 const { DisputePackagesSection } = await import("../app/(signed-in)/customers/dispute-packages-view");
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./test-role";
 
@@ -5563,6 +5566,213 @@ describe("dispute drafts (D1a)", () => {
           expect(bReplies.rows[0]?.v.map((row) => row.id)).toEqual([reply.id]);
           expect(parseDisputeLists(null)).toEqual({ followUps: [], uncertain: [], notices: [], authorizations: [] });
         }, 120_000);
+
+        describe("the Sent disputes list", () => {
+          async function sentOf(r: SendReady, search = ""): Promise<SentDispute[]> {
+            return (await readSentDisputes(sqlOf(app), { customerId: r.w.customerId, search })).rows;
+          }
+
+          /** What staff read on the customer's list. */
+          async function shown(r: SendReady): Promise<string> {
+            const html = renderToStaticMarkup(createElement(SentDisputesList, { initial: await readSentDisputes(sqlOf(app), { customerId: r.w.customerId, search: "" }), customerId: r.w.customerId }));
+            return html.replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ");
+          }
+
+          async function withdraw(r: SendReady): Promise<void> {
+            expect((await recordStaffWithdrawal(sqlOf(app), { customerId: r.w.customerId, packageId: r.packageId, instructionRef: "Call with Grace, Dec 24", staff: ADA })).ok).toBe(true);
+          }
+
+          it("runs for dd_app only: dd_portal and dd_portal_reader cannot call it", async () => {
+            const fn = await owner.query(
+              `SELECT p.prosecdef AS definer, has_function_privilege('dd_app', p.oid, 'EXECUTE') AS app, has_function_privilege('dd_portal', p.oid, 'EXECUTE') AS portal,
+                      has_function_privilege('dd_portal_reader', p.oid, 'EXECUTE') AS reader, EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee = 0) AS public
+               FROM pg_proc p WHERE p.proname = 'staff_sent_disputes'`,
+            );
+            expect(fn.rows).toEqual([{ definer: true, app: true, portal: false, reader: false, public: false }]);
+            const url = new URL(ownerUrl);
+            url.username = "dd_portal";
+            url.password = "dd_portal_test";
+            const portal = new Client({ connectionString: url.toString() });
+            await portal.connect();
+            try {
+              await expectDenied(portal.query(`SELECT staff_sent_disputes(NULL, '', now())`));
+            } finally {
+              await portal.end();
+            }
+          });
+
+          it("never lists a dispute that was never sent, one SES refused, or a sample audit prospect's", async () => {
+            const never = await sendReady("sent-never");
+            expect(await sentOf(never)).toEqual([]);
+            const refused = await sendReady("sent-refused");
+            expect(await send(refused, ses("rejected"))).toMatchObject({ ok: true, state: "failed" });
+            expect((await attempts(refused.packageId)).map((row) => row.state)).toEqual(["failed"]);
+            expect(await sentOf(refused)).toEqual([]);
+            // Sent again after the refusal: listed once, by the send that went.
+            expect(await send(refused, ses())).toMatchObject({ ok: true, state: "submitted" });
+            expect((await sentOf(refused)).map((row) => row.status)).toEqual(["sent"]);
+
+            // No path writes a prospect's send; even with one, the list leaves it out.
+            const kind = (value: string) => asReplica(async () => void (await owner.query(`UPDATE "Customer" SET kind = $2 WHERE id = $1`, [refused.w.customerId, value])));
+            await kind("prospect");
+            expect(await sentOf(refused)).toEqual([]);
+            expect((await readSentDisputes(sqlOf(app), { customerId: null, search: "sent-refused" })).total).toBe(0);
+            await kind("customer");
+          }, 120_000);
+
+          it("lists an uncertain first send and its resend as one dispute, under the one reference both emails carry", async () => {
+            const { r, s, first, resendId } = await approvedResend("sent-resend");
+            const reference = (await pkgRow(r.packageId)).reference;
+            expect((await pkgRow(resendId)).reference).toBe(reference);
+            expect((await sentOf(r)).map((row) => row.status)).toEqual(["uncertain"]);
+            s.outcome = "accepted";
+            expect(await send(r, s, { packageId: resendId })).toMatchObject({ ok: true, state: "submitted" });
+            const rows = (await readSentDisputes(sqlOf(app), { customerId: null, search: reference })).rows;
+            expect(rows).toHaveLength(1);
+            const day = await owner.query<{ day: string }>(`SELECT (started_at AT TIME ZONE 'America/New_York')::date::text AS day FROM "DisputeSendAttempt" WHERE id = $1`, [first.id]);
+            expect(rows[0]).toMatchObject({ customerId: r.w.customerId, invoiceId: inv(r.w, 0), reference, recipientEmail: LINE_EMAIL, sentOn: day.rows[0]?.day, status: "sent", latest: null });
+          }, 120_000);
+
+          it("a dispute confirmed from the reference alone is sent, although both sends stay uncertain", async () => {
+            const { r, s, first, resendId } = await approvedResend("sent-reference-only");
+            expect(await send(r, s, { packageId: resendId })).toMatchObject({ ok: true, state: "outcome_unknown" });
+            expect((await sentOf(r)).map((row) => row.status)).toEqual(["uncertain"]);
+            expect((await settleDisputeSend(sqlOf(app), { customerId: r.w.customerId, attemptId: first.id, basis: "reference_only", messageId: "", foundIn: "carrier_email", note: "", staff: ADA })).ok).toBe(true);
+            expect([...(await attempts(r.packageId)), ...(await attempts(resendId))].map((row) => row.state)).toEqual(["outcome_unknown", "outcome_unknown"]);
+            expect((await sentOf(r)).map((row) => row.status)).toEqual(["sent"]);
+          }, 120_000);
+
+          it("says being sent, then uncertain after five minutes, and withdrawn above both", async () => {
+            const r = await sendReady("sent-states");
+            expect(await send(r, ses("unknown"))).toMatchObject({ ok: true, state: "outcome_unknown" });
+            const attempt = required((await attempts(r.packageId))[0]);
+            await asReplica(async () => {
+              await owner.query(`UPDATE "DisputeSendAttempt" SET state = 'sending', finished_at = NULL, error_code = NULL, error_text = NULL WHERE id = $1`, [attempt.id]);
+            });
+            expect((await sentOf(r))[0]?.status).toBe("sending");
+            expect(await shown(r)).toContain("Being sent");
+            await age(attempt.id, "6 minutes");
+            expect((await sentOf(r))[0]?.status).toBe("uncertain");
+            expect(await shown(r)).toContain("Uncertain");
+            await withdraw(r);
+            expect((await sentOf(r))[0]?.status).toBe("withdrawn");
+            expect(await shown(r)).toContain("Withdrawn");
+          }, 120_000);
+
+          it("shows a bounce over the send until staff handle it, and a withdrawal over a bounce", async () => {
+            const r = await submitted("sent-bounce");
+            expect((await sentOf(r))[0]).toMatchObject({ status: "sent", latest: null });
+            expect(await shown(r)).toContain("No reply recorded.");
+            const bounce = await record(r, { kind: "bounce", attemptId: r.attempt.id, from: "mailer-daemon@example-line.test", summary: "550 user unknown." });
+            if (!bounce.ok) throw new Error(bounce.message);
+            expect((await sentOf(r))[0]).toMatchObject({ status: "bounced", latest: { kind: "bounce", receivedOn: today() } });
+            expect(await shown(r)).toMatch(/Latest email back: Bounce, .*Not an answer from the carrier\./);
+            // A verified address says nothing about the dispute that bounced.
+            const resolve = (kind: string) => resolveBounce(sqlOf(app), { customerId: r.w.customerId, correspondenceId: bounce.id, kind, note: "Case 4411 by phone.", staff: ADA });
+            expect((await resolve("address_verified")).ok).toBe(true);
+            expect((await sentOf(r))[0]?.status).toBe("bounced");
+            expect((await resolve("dispute_handled")).ok).toBe(true);
+            expect((await sentOf(r))[0]?.status).toBe("sent");
+
+            const both = await submitted("sent-bounce-withdrawn");
+            expect((await record(both, { kind: "bounce", attemptId: both.attempt.id, summary: "550 user unknown." })).ok).toBe(true);
+            await withdraw(both);
+            expect((await sentOf(both))[0]).toMatchObject({ status: "withdrawn", latest: { kind: "bounce" } });
+          }, 120_000);
+
+          it("shows the email that arrived last, not the one recorded last, and never an automatic reply as an answer", async () => {
+            const r = await submitted("sent-latest");
+            await asReplica(async () => {
+              await owner.query(`UPDATE "DisputeSendAttempt" SET started_at = started_at - interval '10 days', finished_at = finished_at - interval '10 days' WHERE id = $1`, [r.attempt.id]);
+            });
+            const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+            const came = async (kind: string, receivedOn: string) => expect((await record(r, { kind, receivedOn })).ok).toBe(true);
+            await came("auto_reply", ago(5));
+            expect((await sentOf(r))[0]?.latest).toEqual({ kind: "auto_reply", receivedOn: ago(5) });
+            expect(await shown(r)).toMatch(/Latest email back: Automatic reply, [^.]+\. Not an answer from the carrier\./);
+            await came("carrier_reply", ago(2));
+            await came("delivery_delay", ago(4));
+            expect((await sentOf(r))[0]?.latest).toEqual({ kind: "carrier_reply", receivedOn: ago(2) });
+            const text = await shown(r);
+            expect(text).toContain("Latest email back: Carrier's reply,");
+            expect(text).not.toContain("Not an answer");
+            // The same day: the one recorded last.
+            await came("documents_requested", ago(2));
+            expect((await sentOf(r))[0]?.latest).toEqual({ kind: "documents_requested", receivedOn: ago(2) });
+          }, 120_000);
+
+          it("searches each field in any case, the reference with its label, and % and _ as plain text", async () => {
+            const r = await submitted("sent-search 100%_Sure");
+            const other = await submitted("sent-search other");
+            await asReplica(async () => {
+              await owner.query(`UPDATE "Invoice" SET invoice_number = 'INV-Find_77', billing_party = 'Quay\\Line GmbH' WHERE id = $1`, [inv(r.w, 0)]);
+              await owner.query(`UPDATE "DisputeSendAttempt" SET recipient_email = 'Find.Me@quay-line.test' WHERE id = $1`, [r.attempt.id]);
+            });
+            const reference = (await pkgRow(r.packageId)).reference;
+            const found = async (search: string) => (await readSentDisputes(sqlOf(app), { customerId: null, search })).rows.map((row) => row.customerId);
+            for (const search of [
+              reference,
+              reference.toLowerCase(),
+              `  ${reference}\n`,
+              `Tidemark ref: ${reference}`,
+              `\u00a0tidemark REF:${reference.toLowerCase()} `,
+              "inv-find_77",
+              "SENT-SEARCH 100%_sure",
+              "quay\\line",
+              " find.me@QUAY-line.test ",
+              "100%_",
+            ]) {
+              expect(await found(search), search).toEqual([r.w.customerId]);
+            }
+            // As wildcards these would match.
+            for (const search of ["INV%77", "INV-Find.77", "sent-search 100__Sure", "find%me@quay-line.test", "Quay_Line"]) expect(await found(search), search).toEqual([]);
+            const all = await found("sent-search");
+            expect(all).toEqual([other.w.customerId, r.w.customerId]);
+            // Blank, or only the label, searches for nothing.
+            const total = (await readSentDisputes(sqlOf(app), { customerId: null, search: "" })).total;
+            for (const search of ["   ", "Tidemark ref: "]) expect((await readSentDisputes(sqlOf(app), { customerId: null, search })).total).toBe(total);
+            // A customer's page searches that customer's disputes only.
+            expect(await sentOf(other, reference)).toEqual([]);
+            expect((await sentOf(other)).map((row) => row.customerId)).toEqual([other.w.customerId]);
+            expect(await readSentDisputes(sqlOf(app), { customerId: "not-an-id", search: "" })).toEqual({ total: 0, rows: [] });
+          }, 120_000);
+
+          it("shows the newest 50 of more, counts them all, and search still finds the oldest", async () => {
+            const r = await submitted("sent-many");
+            // 54 more disputes of the customer, copied row by row, each a day older than the last.
+            await asReplica(async () => {
+              for (let n = 1; n <= 54; n += 1) {
+                const [invoice, comm, pkg, attempt] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+                const copy = (table: string, id: string, over: Record<string, unknown>) =>
+                  owner.query(`INSERT INTO "${table}" SELECT (jsonb_populate_record(t, $2::jsonb)).* FROM "${table}" t WHERE t.id = $1`, [id, JSON.stringify(over)]);
+                const source = required((await owner.query<{ c: string }>(`SELECT communication_id AS c FROM "DisputePackage" WHERE id = $1`, [r.packageId])).rows[0]).c;
+                const reference = required((await owner.query<{ v: string }>(`SELECT dispute_package_reference($1) AS v`, [pkg])).rows[0]).v;
+                await copy("Invoice", inv(r.w, 0), { id: invoice, invoice_number: `MANY-${String(n).padStart(2, "0")}` });
+                await copy("DisputeCommunication", source, { id: comm, invoice_id: invoice });
+                await copy("DisputePackage", r.packageId, { id: pkg, root_package_id: pkg, reference, communication_id: comm, invoice_id: invoice });
+                await copy("DisputeSendAttempt", r.attempt.id, {
+                  id: attempt,
+                  package_id: pkg,
+                  communication_id: comm,
+                  invoice_id: invoice,
+                  mime_key: `disputes/sent/${attempt}.eml`,
+                  started_at: new Date(Date.now() - n * 86_400_000).toISOString(),
+                });
+              }
+            });
+            const mine = await readSentDisputes(sqlOf(app), { customerId: r.w.customerId, search: "" });
+            expect(mine.total).toBe(55);
+            expect(mine.rows).toHaveLength(50);
+            expect(mine.rows.map((row) => row.invoiceNumber).slice(1)).toEqual(Array.from({ length: 49 }, (_, n) => `MANY-${String(n + 1).padStart(2, "0")}`));
+            expect(await shown(r)).toContain("Showing 50 of 55. Search to find older ones.");
+            const everyone = await readSentDisputes(sqlOf(app), { customerId: null, search: "" });
+            const count = await owner.query<{ n: number }>(`SELECT count(DISTINCT communication_id)::int AS n FROM "DisputeSendAttempt" WHERE state <> 'failed'`);
+            expect(everyone.total).toBe(count.rows[0]?.n);
+            expect(everyone.rows).toHaveLength(50);
+            const oldest = await readSentDisputes(sqlOf(app), { customerId: null, search: "many-54" });
+            expect(oldest).toMatchObject({ total: 1, rows: [{ invoiceNumber: "MANY-54", customerId: r.w.customerId }] });
+          }, 120_000);
+        });
       });
     });
 

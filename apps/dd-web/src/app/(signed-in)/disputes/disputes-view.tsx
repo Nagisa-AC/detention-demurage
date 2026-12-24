@@ -5,7 +5,9 @@ import { recipientText, type AuthorizationRow, type DeadlineState, type DisputeL
 import { formatSavedAt } from "../../../settings";
 import { AddNoticeRecipientForm, FollowUpDoneForm, ResolveNoticeForm, UpdateNoticeForm } from "../customers/dispute-correspondence-forms";
 import { ResendNoticeForm } from "../customers/dispute-package-forms";
+import type { SentDisputes } from "../../../sent-disputes";
 import styles from "./disputes.module.css";
+import { SentDisputesList } from "./sent-disputes-list";
 
 const NOTICES: Readonly<Record<string, string>> = {
   approval_requested: "Approval request",
@@ -25,8 +27,9 @@ const AUTHORIZATIONS: Readonly<Record<string, string>> = {
 /**
  * Everything about sent disputes that needs a person, over all customers. The lists come from staff_dispute_lists().
  * The headline counts the first three lists; authorization reminders are named on their own, never added in.
+ * Sent disputes, below them, is for finding a dispute. It is no work list, so the headline never counts it.
  */
-export function DisputesView({ lists }: { lists: DisputeLists }) {
+export function DisputesView({ lists, sent }: { lists: DisputeLists; sent: SentDisputes }) {
   const open = lists.followUps.length + lists.uncertain.length + lists.notices.length;
   const reminders = lists.authorizations.length;
   const meta = `${open === 1 ? "1 item needs" : `${open} items need`} someone, plus ${reminders} authorization ${reminders === 1 ? "reminder" : "reminders"}`;
@@ -63,6 +66,7 @@ export function DisputesView({ lists }: { lists: DisputeLists }) {
             <AuthorizationItem key={row.customerId} row={row} />
           ))}
         </List>
+        <SentDisputesList initial={sent} />
       </div>
     </>
   );
