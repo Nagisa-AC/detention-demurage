@@ -842,7 +842,7 @@ $fn$;
 
 -- The finding a sent email was written from: the one in the draft version of the package that went out, never the
 -- one a customer authorized under earlier checks. Null for a dispute sent before the app wrote the emails.
-CREATE FUNCTION sent_draft_finding(p_customer uuid, p_status uuid, p_submission uuid) RETURNS uuid
+CREATE FUNCTION portal_sent_draft_finding(p_customer uuid, p_status uuid, p_submission uuid) RETURNS uuid
 LANGUAGE sql
 STABLE
 SECURITY DEFINER
@@ -856,11 +856,11 @@ AS $fn$
   ORDER BY a.state = 'submitted' DESC, a.started_at DESC, a.id DESC
   LIMIT 1
 $fn$;
-REVOKE ALL ON FUNCTION sent_draft_finding(uuid, uuid, uuid) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION sent_draft_finding(uuid, uuid, uuid) TO dd_portal_reader;
+REVOKE ALL ON FUNCTION portal_sent_draft_finding(uuid, uuid, uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION portal_sent_draft_finding(uuid, uuid, uuid) TO dd_portal_reader;
 
 -- Whether one invoice of a run is held, for the portal: the same check as staff and disputes, without the reasons.
-CREATE FUNCTION run_invoice_held(p_customer uuid, p_run uuid, p_convention text, p_invoice uuid) RETURNS boolean
+CREATE FUNCTION portal_run_invoice_held(p_customer uuid, p_run uuid, p_convention text, p_invoice uuid) RETURNS boolean
 LANGUAGE sql
 STABLE
 SECURITY DEFINER
@@ -871,8 +871,8 @@ AS $fn$
   FROM "ProcessingRun" r
   WHERE r.id = p_run AND r.customer_id = p_customer
 $fn$;
-REVOKE ALL ON FUNCTION run_invoice_held(uuid, uuid, text, uuid) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION run_invoice_held(uuid, uuid, text, uuid) TO dd_portal_reader;
+REVOKE ALL ON FUNCTION portal_run_invoice_held(uuid, uuid, text, uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION portal_run_invoice_held(uuid, uuid, text, uuid) TO dd_portal_reader;
 
 -- Two changes: a sent finding is the one in the email's own draft, and an approved one that is not sent is the
 -- matching finding of the published checks. Containers, the Overview and the invoice page all read this.
@@ -942,7 +942,7 @@ BEGIN
         AND fs.customer_id = p_customer
         AND fs.finding_status_id = v_status.id;
       IF v_auth.authorized_finding_id IS NOT NULL THEN
-        finding_id := COALESCE(sent_draft_finding(p_customer, v_status.id, v_auth.submission_id), v_auth.authorized_finding_id);
+        finding_id := COALESCE(portal_sent_draft_finding(p_customer, v_status.id, v_auth.submission_id), v_auth.authorized_finding_id);
         IF v_status.status = 'rejected' THEN
           label := 'Carrier declined';
           step := 4;
@@ -963,7 +963,7 @@ BEGIN
       FROM "FindingAuthorization" a
       WHERE a.id = v_send.authorization_id AND a.customer_id = p_customer AND a.finding_status_id = v_status.id;
       IF v_auth.authorized_finding_id IS NOT NULL THEN
-        finding_id := COALESCE(sent_draft_finding(p_customer, v_status.id, v_send.submission_id), v_auth.authorized_finding_id);
+        finding_id := COALESCE(portal_sent_draft_finding(p_customer, v_status.id, v_send.submission_id), v_auth.authorized_finding_id);
         currency := v_auth.authorized_currency;
         IF v_status.status = 'disputed' THEN
           label := 'Under dispute';
@@ -1115,7 +1115,7 @@ BEGIN
     WHERE v.label IN ('Validated', 'Approved', 'Under dispute', 'Accepted', 'Partially recovered')
   ),
   held AS (
-    SELECT x.invoice_id, x.run_id, x.convention, run_invoice_held(v_customer, x.run_id, x.convention, x.invoice_id) AS held
+    SELECT x.invoice_id, x.run_id, x.convention, portal_run_invoice_held(v_customer, x.run_id, x.convention, x.invoice_id) AS held
     FROM (
       SELECT DISTINCT s.invoice_id, f.processing_run_id AS run_id, f.convention
       FROM staged s JOIN "Finding" f ON f.id = s.finding_id AND f.customer_id = v_customer
