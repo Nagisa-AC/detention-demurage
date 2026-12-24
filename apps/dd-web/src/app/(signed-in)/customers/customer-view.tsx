@@ -5,6 +5,7 @@ import type { PublishState } from "../../../publish";
 import type { RecoveredAmount } from "../../../recovered-view";
 import type { ExportView } from "../../../report/export";
 import type { WaitingItem } from "../../../waiting-invoices";
+import { ReadFailureDetail } from "../reads/read-failure";
 import { FindingsTable } from "./findings-table";
 import { ReportFlow } from "./report-flow";
 import { RerunForm } from "./rerun-form";
@@ -37,6 +38,7 @@ export type CustomerViewProps = {
 const TONE: Record<WaitingItem["status"], PillTone> = {
   Uploading: "neutral",
   "Being read": "neutral",
+  "Could not be read": "bad",
   "Needs manual entry": "warn",
   "Waiting for review": "warn",
 };
@@ -125,7 +127,7 @@ function WaitingList({ items }: { items: readonly WaitingItem[] }) {
       <ul className={styles.rows}>
         {items.map((item) => (
           <li key={item.key} className={styles.row}>
-            <span className={styles.rowMain}>
+            <div className={styles.rowMain}>
               {item.href === null ? (
                 <span className={styles.mono}>{item.label}</span>
               ) : (
@@ -134,7 +136,8 @@ function WaitingList({ items }: { items: readonly WaitingItem[] }) {
                 </a>
               )}
               <span className={styles.sub}>{item.sub}</span>
-            </span>
+              {item.failure === undefined ? null : <ReadFailureDetail failure={item.failure} />}
+            </div>
             <StatusPill tone={TONE[item.status]}>{item.status}</StatusPill>
           </li>
         ))}

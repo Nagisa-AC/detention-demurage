@@ -6,7 +6,7 @@ import { requireSession } from "../../../session";
 import { formatSavedAt } from "../../../settings";
 import { shellFrame } from "../../../shell-frame";
 import { StaffFrame } from "./staff-frame";
-import { QueueView, type ApprovedRow, type AsideRow, type ManualRow, type QueueRow } from "./queue-view";
+import { QueueView, type ApprovedRow, type AsideRow, type FailedRow, type ManualRow, type QueueRow } from "./queue-view";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -17,6 +17,7 @@ export default async function ReviewPage() {
   const queue: Awaited<ReturnType<typeof readQueue>> = (await withReviewDb(readQueue)) ?? {
     invoices: [],
     manual: [],
+    failed: [],
     mismatches: [],
     rereadNotes: {},
     aside: [],
@@ -46,9 +47,13 @@ export default async function ReviewPage() {
     ...(document.enterable === true ? { href: `/review/manual/${document.id}` } : {}),
     ...(document.pageCount === undefined ? {} : { pageCount: document.pageCount }),
     ...(document.fileName === undefined ? {} : { fileName: document.fileName }),
-    ...(document.label === undefined ? {} : { label: document.label }),
-    ...(document.note === undefined ? {} : { note: document.note }),
-    ...(document.conflicts === undefined ? {} : { conflicts: document.conflicts }),
+  }));
+  const failed: FailedRow[] = queue.failed.map((document) => ({
+    id: document.id,
+    customer: document.customer,
+    received: formatSavedAt(document.receivedAt),
+    fileName: document.fileName ?? "Name not recorded",
+    failure: document.failure,
   }));
   const approvedToday = invoices.filter((invoice) => invoice.approved && invoice.approvedAt !== null && isSameEtDay(invoice.approvedAt));
   const reviewTimes = (await withReviewDb((sql) => readReviewTimes(sql, approvedToday.map((invoice) => invoice.id)))) ?? new Map<string, number>();
@@ -76,7 +81,7 @@ export default async function ReviewPage() {
   }));
   return (
     <StaffFrame session={session} theme={frame.theme} waiting={frame.waiting}>
-      <QueueView waiting={waiting} manual={manual} approved={approved} aside={aside} />
+      <QueueView waiting={waiting} manual={manual} failed={failed} approved={approved} aside={aside} />
     </StaffFrame>
   );
 }

@@ -1,4 +1,3 @@
-import { rejectionLabel } from "./intake/reasons";
 import {
   ELEMENT_KEYS,
   ELEMENTS,
@@ -315,94 +314,11 @@ export function reviewQueue(invoices: readonly QueueSource[], runs: readonly Fin
   return open;
 }
 
-export type ManualConflict = {
-  field: string;
-  page: number;
-  text: string;
-};
-
-export type ManualDocument = {
-  id: string;
-  customer: string;
-  receivedAt: string;
-  /** No-text-layer files only: the page count from the stored page records. */
-  pageCount?: number;
-  /** True when the page records qualify for manual entry (manual_entry_pages). The queue offers Enter. */
-  enterable?: boolean;
-  /** The uploaded file name, when one was recorded. */
-  fileName?: string;
-  label?: string;
-  note?: string;
-  conflicts?: ManualConflict[];
-};
-
-const REFUSAL_REASONS = new Set([
-  "checksum",
-  "missing",
-  "not_synthetic",
-  "copy",
-  "too_large",
-  "too_many_pages",
-  "encrypted",
-  "malformed",
-  "identity_conflict",
-  "page_set",
-]);
-
+/** A finished read that is linked to an invoice. */
 export type FinishedRun = {
-  documentId: string;
-  customer: string;
-  receivedAt: string;
   invoiceId: string | null;
-  finishedAt: string;
   pageRecords: unknown;
-  conflicts?: ManualConflict[];
-  /** manual_entry_pages() of this run's page records. Null or absent when they don't qualify. */
-  manualPages?: readonly number[] | null;
-  /** The uploaded file name, when one was recorded. */
-  fileName?: string | null;
 };
-
-/**
- * Latest finished run per document, when that run saved no invoice and a page has no text layer.
- * Documents in `started` already have a manual invoice and leave the list.
- */
-export function manualEntries(runs: readonly FinishedRun[], started: ReadonlySet<string> = new Set()): ManualDocument[] {
-  const latest = new Map<string, FinishedRun>();
-  for (const run of runs) {
-    const current = latest.get(run.documentId);
-    if (current === undefined || run.finishedAt > current.finishedAt) latest.set(run.documentId, run);
-  }
-  const documents: ManualDocument[] = [];
-  for (const run of latest.values()) {
-    if (run.invoiceId !== null || started.has(run.documentId)) continue;
-    if (hasNoTextLayer(run.pageRecords)) {
-      const pages = run.manualPages ?? null;
-      documents.push({
-        id: run.documentId,
-        customer: run.customer,
-        receivedAt: run.receivedAt,
-        ...(run.fileName === undefined || run.fileName === null ? {} : { fileName: run.fileName }),
-        ...(pages === null ? { enterable: false } : { pageCount: pages.length, enterable: true }),
-      });
-      continue;
-    }
-    const reason = refusalReason(run.pageRecords);
-    if (reason === null) continue;
-    documents.push({
-      id: run.documentId,
-      customer: run.customer,
-      receivedAt: run.receivedAt,
-      label: rejectionLabel(reason),
-      ...(reason === "identity_conflict"
-        ? { note: "Split the PDF. Each invoice is its own file.", conflicts: run.conflicts ?? [] }
-        : {}),
-      ...(reason === "page_set" ? { note: pageSetNote(run.pageRecords) } : {}),
-    });
-  }
-  documents.sort((left, right) => left.receivedAt.localeCompare(right.receivedAt) || left.id.localeCompare(right.id));
-  return documents;
-}
 
 export const REREAD_REFUSED_NOTE =
   "A re-read was refused. Re-reading is paused until a later update. The existing read is unchanged.";
@@ -424,55 +340,6 @@ function isRereadRefusal(value: unknown): boolean {
     const record = item as { status?: unknown; reason?: unknown };
     const status = record.status;
     return record.reason === "reread_refused" && (status === "failed" || status === "refused");
-  });
-}
-
-function pageSetNote(value: unknown): string {
-  const detail = pageSetDetail(value);
-  const parts: string[] = [];
-  if (detail.duplicate.length > 0) parts.push(`Duplicate pages: ${detail.duplicate.join(", ")}.`);
-  if (detail.missing.length > 0) parts.push(`Missing pages: ${detail.missing.join(", ")}.`);
-  if (detail.out_of_range.length > 0) parts.push(`Pages outside the PDF: ${detail.out_of_range.join(", ")}.`);
-  return parts.length === 0 ? "The page set does not match the PDF." : parts.join(" ");
-}
-
-function pageSetDetail(value: unknown): { missing: number[]; duplicate: number[]; out_of_range: number[] } {
-  const empty = { missing: [], duplicate: [], out_of_range: [] };
-  if (!Array.isArray(value)) return empty;
-  for (const item of value) {
-    if (item === null || typeof item !== "object") continue;
-    const record = item as { reason?: unknown; missing?: unknown; duplicate?: unknown; out_of_range?: unknown };
-    if (record.reason !== "page_set") continue;
-    return {
-      missing: numberList(record.missing),
-      duplicate: numberList(record.duplicate),
-      out_of_range: numberList(record.out_of_range),
-    };
-  }
-  return empty;
-}
-
-function numberList(value: unknown): number[] {
-  if (!Array.isArray(value)) return [];
-  return value.filter((item): item is number => typeof item === "number" && Number.isInteger(item));
-}
-
-function refusalReason(value: unknown): string | null {
-  if (!Array.isArray(value)) return null;
-  for (const item of value) {
-    if (item === null || typeof item !== "object") continue;
-    const reason = (item as { status?: unknown; reason?: unknown }).reason;
-    const status = (item as { status?: unknown }).status;
-    if (status === "failed" && typeof reason === "string" && REFUSAL_REASONS.has(reason)) return reason;
-  }
-  return null;
-}
-
-function hasNoTextLayer(value: unknown): boolean {
-  if (!Array.isArray(value)) return false;
-  return value.some((item) => {
-    if (item === null || typeof item !== "object") return false;
-    return (item as { status?: unknown }).status === "no_text_layer";
   });
 }
 
