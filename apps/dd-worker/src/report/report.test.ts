@@ -34,7 +34,7 @@ import { sumAmounts } from "./format.js";
 import { runOutcomes } from "./load.js";
 import { REPORT_FAILURES, ReportJobError } from "./reasons.js";
 import { cardCopy, citationFootnote, dateSpan, notCheckedReason, PRINTED_METHOD, reviewedParagraph } from "./wording.js";
-import { buildReport, csvCell, csvInvoiceTotals, NOT_AUDITED_TITLE, parseCsv, type ConventionSource, type ReportOutcome, type SourceInvoice } from "./model.js";
+import { buildReport, csvCell, csvInvoiceTotals, NOT_AUDITED_TITLE, notAuditedSummary, parseCsv, type ConventionSource, type ReportOutcome, type SourceInvoice } from "./model.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 const fixtureDir = path.join(repoRoot, "fixtures/synthetic");
@@ -813,6 +813,37 @@ describe("sample report fixes", () => {
     }
   }, 60_000);
 
+  it("lists held amounts and files closed as not audited in one report, each its own way and neither in a total", async () => {
+    const short = "The printed total, 1500.00 USD, is below the printed lines, 1600.00 USD. The difference may already cover the charge in question.";
+    const only = ["free_time_overbill", "duplicate_a", "duplicate_b"] as const;
+    const held = harborReport(only, {}, [], [], { printedTotal: "1500.00" });
+    const model = harborReport(
+      only,
+      { notAudited: [{ invoice: "scan.pdf", reason: "Too faint to read.", file: true }, { invoice: "SYN-9", reason: "Pages are cut off" }] },
+      [],
+      [],
+      { printedTotal: "1500.00" },
+    );
+    expect(model.rows.map((item) => [item.invoice, item.dispute])).toEqual([["SYN-1007", "600.00"]]);
+    // The files change no amount, and the held invoice is still audited: it stays in the counts.
+    expect([model.stats, model.callout, model.rows, model.total, model.scope]).toEqual([held.stats, held.callout, held.rows, held.total, held.scope]);
+    expect(model.notAuditedSummary).toContain("1 invoice and 1 file were not audited.");
+    const [, header, ...rows] = parseCsv(model.csv);
+    expect(rows.every((row) => row.length === header?.length)).toBe(true);
+    // Findings, then held amounts, then what was not audited. Amounts in dispute are blank on the last three.
+    expect(rows.map((row) => [row[0], row[3], row[6], row[7]])).toEqual([
+      ["SYN-1007", expect.any(String), "600.00", "600.00"],
+      ["SYN-1004", "Amount held", "", ""],
+      ["SYN-9", NOT_AUDITED_TITLE, "", ""],
+      ["File: scan.pdf", NOT_AUDITED_TITLE, "", ""],
+    ]);
+    expect(rows.slice(1).map((row) => row.at(-1))).toEqual([short, "Reason recorded: Pages are cut off", "Reason recorded: Too faint to read."]);
+    const text = squash(await pdfText(await renderReport(model)));
+    expect(text).toContain(`Amount held. ${short}`);
+    expect(text).toContain("File: scan.pdf");
+    expect(text).toContain("Reason recorded: Too faint to read.");
+  }, 60_000);
+
   it("names each source once in a footnote", () => {
     const schedule = "Sample Line Logistics demurrage schedule SL-1";
     expect(citationFootnote([schedule, schedule])).toBe(`${schedule}, as cited on the invoice`);
@@ -943,6 +974,58 @@ describe("not audited", () => {
     expect(buildReport({ ...base, coveredAt: "2026-07-01T17:35:00.000Z" }).coverage).toContain("July 1, 2026, 1:35 PM ET.");
     const text = await pdfText(await renderReport(report));
     expect(text.replace(/\s+/g, " ")).toContain(COVERAGE);
+  });
+
+
+  it("lists files closed as not audited after the invoices, names them as files, counts them near the top, and keeps their amounts out", () => {
+    const without = buildReport(base);
+    const report = buildReport({
+      ...base,
+      notAudited: [
+        { invoice: "scan.pdf", reason: "Too faint to read.", file: true },
+        { invoice: "SYN-9", reason: "Pages are cut off" },
+        { invoice: "SL-100 part 2.pdf", reason: "Page 2 is blank.", file: true },
+      ],
+    });
+    // Invoices first, then files, each by name.
+    expect(report.notAudited.map((item) => item.invoice)).toEqual(["SYN-9", "scan.pdf", "SL-100 part 2.pdf"]);
+    expect(report.notAuditedSummary).toBe("1 invoice and 2 files were not audited. See Not audited at the end for the list and the reasons recorded. The amounts are unknown and are not counted in this report.");
+    expect(report.notAuditedSummary).not.toMatch(/\$|0\.00/);
+    expect(report.notAuditedNote).toMatch(/files/);
+    expect(report.notAuditedNote).toMatch(/unknown, not zero/);
+    // Nothing a file would add: the counts, totals, cards, rows and letter are the report without them.
+    expect(report.stats).toEqual(without.stats);
+    expect(report.callout).toEqual(without.callout);
+    expect(report.headline).toEqual(without.headline);
+    expect(report.rows).toEqual(without.rows);
+    expect(report.scope).toEqual(without.scope);
+    expect(report.letter).toEqual(without.letter);
+    expect(JSON.stringify([report.cards, report.scope, report.rows])).not.toMatch(/scan\.pdf|SL-100/);
+    // The CSV names each file in the invoice column, with blank amounts.
+    const [coverage, header, ...rows] = parseCsv(report.csv);
+    expect(coverage).toEqual([COVERAGE]);
+    expect(rows.every((row) => row.length === header?.length)).toBe(true);
+    const listed = rows.filter((row) => row[3] === NOT_AUDITED_TITLE);
+    expect(listed.map((row) => [row[0], row.at(-1)])).toEqual([
+      ["SYN-9", "Reason recorded: Pages are cut off"],
+      ["File: scan.pdf", "Reason recorded: Too faint to read."],
+      ["File: SL-100 part 2.pdf", "Reason recorded: Page 2 is blank."],
+    ]);
+    expect(listed.every((row) => row.slice(1, 3).concat(row.slice(4, 9)).every((cell) => cell === ""))).toBe(true);
+    expect(csvInvoiceTotals(report.csv, "in dispute (day 1)").get("File: scan.pdf")).toBe("");
+    // The summary wording for each shape, and none when nothing was closed or set aside.
+    expect(without.notAuditedSummary).toBeNull();
+    expect(notAuditedSummary(0, 1)).toMatch(/^1 file was not audited\./);
+    expect(notAuditedSummary(2, 0)).toMatch(/^2 invoices were not audited\./);
+    expect(notAuditedSummary(1, 1)).toMatch(/^1 invoice and 1 file were not audited\./);
+  });
+
+  it("prints the not-audited count on the cover and the file names in the list", async () => {
+    const report = buildReport({ ...base, notAudited: [{ invoice: "scan.pdf", reason: "Too faint to read.", file: true }] });
+    const text = (await pdfText(await renderReport(report))).replace(/\s+/g, " ");
+    expect(text).toContain("1 file was not audited.");
+    expect(text).toContain("File: scan.pdf");
+    expect(text).toContain("Too faint to read.");
   });
 
   it("renders every Not audited row across pages when there are many with long reasons", async () => {

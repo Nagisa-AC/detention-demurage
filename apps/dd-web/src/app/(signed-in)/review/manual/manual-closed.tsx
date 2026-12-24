@@ -1,7 +1,8 @@
 import { Notice } from "ui";
 import type { ReadStatus } from "../../../../read-status";
-import { COULD_NOT_BE_READ } from "../../reads/read-text";
+import { COULD_NOT_BE_READ, NOT_AUDITED, REPLACED } from "../../reads/read-text";
 import { ReadFailureDetail } from "../../reads/read-failure";
+import { ClosurePanel } from "../../reads/closure-panel";
 
 /** A file that is not waiting for manual entry, and why. A null status means it already has an invoice. */
 export function ManualClosed({ fileName, status }: { fileName: string | null; status: ReadStatus | null }) {
@@ -11,6 +12,14 @@ export function ManualClosed({ fileName, status }: { fileName: string | null; st
     return (
       <Notice tone="error" title={`${name}: ${COULD_NOT_BE_READ.toLowerCase()}`}>
         <ReadFailureDetail failure={status.failure} />
+        {back}
+      </Notice>
+    );
+  }
+  if (status?.kind === "closed") {
+    return (
+      <Notice tone="info" title={`${name}: ${(status.closure.outcome === "replaced" ? REPLACED : NOT_AUDITED).toLowerCase()}`}>
+        <ClosurePanel closure={status.closure} />
         {back}
       </Notice>
     );

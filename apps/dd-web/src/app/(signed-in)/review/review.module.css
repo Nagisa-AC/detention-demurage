@@ -493,3 +493,8 @@ button.row:focus-visible,
   font-size: 13px;
   font-weight: 500;
 }
+
+/* The queue's action column when a row offers two things, such as Enter and Replace or close. */
+.rowActions { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; }
+.rowActions a { color: var(--tm-ink); font-size: 13px; text-decoration: underline; text-underline-offset: 2px; white-space: nowrap; }
+.rowActions a:focus-visible { outline: 2px solid var(--tm-focus); outline-offset: 2px; }

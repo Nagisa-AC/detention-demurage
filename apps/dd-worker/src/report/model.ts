@@ -209,10 +209,12 @@ export type ReportBuild = {
   method: string;
   limitsTitle: string;
   limits: string;
-  /** Set-aside invoices. Never counted, totaled or described as checked. Empty when there are none. */
-  notAudited: { invoice: string; reason: string }[];
+  /** Set-aside invoices and files closed as not audited. Never counted, totaled or described as checked. Empty when there are none. */
+  notAudited: { invoice: string; reason: string; file?: boolean }[];
   notAuditedTitle: string;
   notAuditedNote: string;
+  /** How many invoices and files were not audited, said near the top of the report. Null when none. */
+  notAuditedSummary: string | null;
   /** What the report covers: invoices approved as of the queue time. On the cover and atop the CSV. */
   coverage: string;
   csv: string;
@@ -247,8 +249,8 @@ export function buildReport(input: {
   day0: ConventionSource;
   day1: ConventionSource;
   invoices: readonly SourceInvoice[];
-  /** Invoices staff set aside, with the recorded reason. They are not in `invoices` or any total. */
-  notAudited?: readonly { invoice: string; reason: string }[];
+  /** Invoices staff set aside and files closed as not audited (file: true), with the recorded reason. Not in `invoices` or any total. */
+  notAudited?: readonly { invoice: string; reason: string; file?: boolean }[];
   /** When the export was queued (ISO). The report covers the scope captured then. */
   coveredAt: string;
 }): ReportBuild {
@@ -259,7 +261,10 @@ export function buildReport(input: {
   const coverage = coverageLine(new Date(input.coveredAt));
   const sample = input.sample === true;
   const amountLabel = sample ? SAMPLE_AMOUNT_LABEL : AMOUNT_LABEL;
-  const notAudited = [...(input.notAudited ?? [])].sort((left, right) => left.invoice.localeCompare(right.invoice));
+  // Invoices first, then files, each by name.
+  const notAudited = [...(input.notAudited ?? [])].sort(
+    (left, right) => Number(left.file === true) - Number(right.file === true) || left.invoice.localeCompare(right.invoice),
+  );
   const day0 = policyFindings(input.day0, input.timeLimitPolicy);
   const day1 = policyFindings(input.day1, input.timeLimitPolicy);
   const finishedAt = new Date(input.finishedAt);
@@ -506,6 +511,7 @@ export function buildReport(input: {
     notAudited,
     notAuditedTitle: NOT_AUDITED_TITLE,
     notAuditedNote: NOT_AUDITED_NOTE,
+    notAuditedSummary: notAuditedSummary(notAudited.filter((item) => item.file !== true).length, notAudited.filter((item) => item.file === true).length),
     coverage,
     csv: csvFrom({
       coverage,
@@ -537,7 +543,7 @@ export function csvFrom(input: {
   day1: ConventionSource;
   invoices: readonly SourceInvoice[];
   findings: readonly ReportFindingSource[];
-  notAudited?: readonly { invoice: string; reason: string }[];
+  notAudited?: readonly { invoice: string; reason: string; file?: boolean }[];
   /** Invoices whose amount is held. */
   held?: readonly ReportInvoiceAmount[];
 }): string {
@@ -587,9 +593,9 @@ export function csvFrom(input: {
         .join(","),
     );
   }
-  // Not audited rows have no amounts: blank, never 0.00.
+  // Not audited rows have no amounts: blank, never 0.00. A file is named in the invoice column as "File: <name>".
   for (const item of input.notAudited ?? []) {
-    lines.push([item.invoice, "", "", NOT_AUDITED_TITLE, "", "", "", "", "", `Reason recorded: ${item.reason}`].map(csvCell).join(","));
+    lines.push([notAuditedLabel(item), "", "", NOT_AUDITED_TITLE, "", "", "", "", "", `Reason recorded: ${item.reason}`].map(csvCell).join(","));
   }
   return `${lines.join("\n")}\n`;
 }
@@ -832,7 +838,23 @@ function bandsFor(
 
 export const NOT_AUDITED_TITLE = "Not audited";
 export const NOT_AUDITED_NOTE =
-  "We could not read these invoices reliably, so we did not audit them. They are not included in the invoice counts, billed totals or amounts in dispute in this report, and this report makes no finding about them either way.";
+  "We could not read these invoices and files reliably, so we did not audit them. They are not included in the invoice counts, billed totals or amounts in dispute in this report, and this report makes no finding about them either way. Their amounts are unknown, not zero.";
+
+/** How a Not audited row names its subject: the invoice number, or the file by name. */
+export function notAuditedLabel(item: { invoice: string; file?: boolean }): string {
+  return item.file === true ? `File: ${item.invoice}` : item.invoice;
+}
+
+/** Near the top of the report: how many invoices and files were not audited. Null when none. */
+export function notAuditedSummary(invoices: number, files: number): string | null {
+  if (invoices === 0 && files === 0) return null;
+  const parts: string[] = [];
+  if (invoices > 0) parts.push(invoices === 1 ? "1 invoice" : `${invoices} invoices`);
+  if (files > 0) parts.push(files === 1 ? "1 file" : `${files} files`);
+  const subject = parts.join(" and ");
+  const verb = invoices + files === 1 ? "was" : "were";
+  return `${subject} ${verb} not audited. See ${NOT_AUDITED_TITLE} at the end for the list and the reasons recorded. The amounts are unknown and are not counted in this report.`;
+}
 
 /**
  * One CSV cell. A value a spreadsheet would run as a formula (=, +, -, @, tab or carriage return

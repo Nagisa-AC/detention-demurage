@@ -1,6 +1,6 @@
 import { Document, Page, StyleSheet, Text, View, renderToBuffer } from "@react-pdf/renderer";
 import { registerReportFonts } from "./fonts.js";
-import type { ReportBuild } from "./model.js";
+import { notAuditedLabel, type ReportBuild } from "./model.js";
 
 const ink = "#1A1A17";
 const mute = "#66655E";
@@ -138,6 +138,7 @@ function Front({ model }: { model: ReportBuild }) {
           Re: {model.kicker} · report <Text style={styles.mono}>{model.reportNumber}</Text>
         </Text>
         <Text style={styles.muted}>{model.coverage}</Text>
+        {model.notAuditedSummary === null ? null : <Text style={styles.muted}>{model.notAuditedSummary}</Text>}
         {model.notice === null ? null : <Text style={styles.notice}>{model.notice}</Text>}
         <Text style={styles.letter}>{headline}</Text>
         <View style={styles.callout}>
@@ -164,6 +165,7 @@ function Front({ model }: { model: ReportBuild }) {
         <Text style={styles.kicker}>{model.kicker}</Text>
         <Text style={styles.h1}>{model.customerName}</Text>
         <Text style={styles.sub}>{model.summarySub}</Text>
+        {model.notAuditedSummary === null ? null : <Text style={styles.sub}>{model.notAuditedSummary}</Text>}
         {model.notice === null ? null : <Text style={styles.notice}>{model.notice}</Text>}
         <View style={styles.stats}>
           {model.stats.map((stat, index) => (
@@ -309,8 +311,8 @@ function Scope({ model }: { model: ReportBuild }) {
             <Text style={styles.h3}>{model.notAuditedTitle}</Text>
             <Text style={styles.body}>{model.notAuditedNote}</Text>
             {model.notAudited.map((row) => (
-              <View key={row.invoice} style={styles.scopeRow}>
-                <Text style={[styles.mono, { width: 80 }]}>{row.invoice}</Text>
+              <View key={`${row.file === true ? "file" : "invoice"}-${row.invoice}`} style={styles.scopeRow}>
+                <Text style={[styles.mono, { width: row.file === true ? 160 : 80 }]}>{notAuditedLabel(row)}</Text>
                 <Text style={{ flex: 1, paddingLeft: 12, fontSize: 8.5 }}>Reason recorded: {row.reason}</Text>
               </View>
             ))}

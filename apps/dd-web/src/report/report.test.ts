@@ -20,7 +20,8 @@ const open: ExportGate = {
   approved: 1,
   unapproved: 0,
   setAside: 0,
-  pendingDocuments: 0,
+  pendingFiles: { reading: 0, manual: 0, failed: 0 },
+  notAuditedFiles: 0,
 };
 
 describe("report export", () => {
@@ -40,7 +41,17 @@ describe("report export", () => {
     // Set-aside invoices are not unapproved, but a report still needs one approved invoice.
     expect(exportRefusal({ ...open, setAside: 2 })).toBeNull();
     expect(exportRefusal({ ...open, approved: 0, setAside: 2 })).toBe("There are no approved invoices to report.");
-    expect(exportRefusal({ ...open, pendingDocuments: 1 })).toBe("An upload is waiting for review.");
+    // A stored file with no invoice blocks, and the sentence says what resolves it. A failed read is named first.
+    expect(exportRefusal({ ...open, pendingFiles: { reading: 1, manual: 0, failed: 0 } })).toBe("A file is still being read.");
+    expect(exportRefusal({ ...open, pendingFiles: { reading: 0, manual: 1, failed: 0 } })).toBe(
+      "A scanned file needs manual entry. Enter it, mark it replaced, or close it as not audited.",
+    );
+    expect(exportRefusal({ ...open, pendingFiles: { reading: 1, manual: 1, failed: 1 } })).toBe(
+      "A file could not be read. Read it again, mark it replaced, or close it as not audited.",
+    );
+    // A file closed as not audited does not block; a report still needs an approved invoice.
+    expect(exportRefusal({ ...open, notAuditedFiles: 2 })).toBeNull();
+    expect(exportRefusal({ ...open, approved: 0, notAuditedFiles: 2 })).toBe("There are no approved invoices to report.");
     expect(exportRefusal(open)).toBeNull();
 
     const openTexts: string[] = [];

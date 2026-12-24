@@ -14,8 +14,9 @@ import {
 import { SampleConversionPanel } from "./sample-conversion";
 import { SampleDecisionForm } from "./sample-decision-form";
 import { SampleReportPanel } from "./sample-report-share";
-import { COULD_NOT_BE_READ } from "../reads/read-text";
+import { COULD_NOT_BE_READ, NOT_AUDITED, REPLACED } from "../reads/read-text";
 import { ReadFailureDetail } from "../reads/read-failure";
+import { ClosurePanel } from "../reads/closure-panel";
 import styles from "./samples.module.css";
 
 const TONES: Record<SampleStage, PillTone> = {
@@ -164,6 +165,12 @@ export function SampleDetailView({ detail, now = new Date() }: { detail: SampleD
                       {" "}
                       <StatusPill tone="bad">{COULD_NOT_BE_READ}</StatusPill>
                       <ReadFailureDetail failure={file.status.failure} open={detail.stage === "processing"} />
+                    </>
+                  ) : file.status?.kind === "closed" && detail.filesDeletedAt === null && detail.stage !== "expired" ? (
+                    <>
+                      {" "}
+                      <StatusPill tone="neutral">{file.status.closure.outcome === "replaced" ? REPLACED : NOT_AUDITED}</StatusPill>
+                      <ClosurePanel closure={file.status.closure} open={detail.stage === "processing"} />
                     </>
                   ) : (
                     <span className={styles.sub}>{fileStatus(file, detail.stage, detail.filesDeletedAt !== null)}</span>
@@ -315,6 +322,7 @@ function fileStatus(file: SampleDetail["files"][number], stage: SampleDetail["st
     // Nothing read from an expired sample's files is shown, so the read's outcome is not loaded either.
     if (stage === "expired") return "Not shown: the sample expired";
     if (file.status === undefined) return "Read into review";
+    if (file.status.kind === "closed") return file.status.closure.outcome === "replaced" ? REPLACED : NOT_AUDITED;
     return file.status.kind === "manual" ? "Needs manual entry" : "Being read";
   }
   return `Not read: ${REFUSALS[file.readReason ?? ""] ?? "refused"}`;

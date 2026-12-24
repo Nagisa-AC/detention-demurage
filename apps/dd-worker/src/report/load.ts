@@ -24,8 +24,14 @@ export type ReportRequest = {
   queuedAt?: Date;
 };
 
-/** One invoice a staff member set aside. The reason is staff-entered text. */
-export type NotAudited = { invoiceId: string; decisionId: string; invoiceNumber: string; reason: string };
+/**
+ * One thing the report lists under Not audited: an invoice a staff member set aside, or a stored file staff closed
+ * as not audited (a file replaced by other files is left out of the report instead). The reason is staff-entered
+ * text the customer sees; a closure's staff note is never loaded here.
+ */
+export type NotAudited =
+  | { kind: "invoice"; invoiceId: string; decisionId: string; invoiceNumber: string; reason: string }
+  | { kind: "file"; documentId: string; closureId: string; fileName: string | null; reason: string };
 
 /** Source PDFs above this are refused. The 8-fixture report is far under it; a larger set is capped so the 768M worker is not killed. */
 export const REPORT_PDF_BYTE_CAP = 8 * 1024 * 1024;
@@ -87,7 +93,7 @@ export type PreparedReport = {
     day0: Convention;
     day1: Convention;
     invoices: SourceInvoice[];
-    notAudited: { invoice: string; reason: string }[];
+    notAudited: { invoice: string; reason: string; file?: boolean }[];
     coveredAt: string;
   };
 };
@@ -214,7 +220,9 @@ export async function prepareReport(
       day0: conventionOf(run, "day0", findings, byId),
       day1: conventionOf(run, "day1", findings, byId),
       invoices: sources,
-      notAudited: notAudited.map((item) => ({ invoice: item.invoiceNumber, reason: item.reason })),
+      notAudited: notAudited.map((item) =>
+        item.kind === "invoice" ? { invoice: item.invoiceNumber, reason: item.reason } : { invoice: item.fileName ?? UNNAMED_FILE, reason: item.reason, file: true },
+      ),
       coveredAt: (request.queuedAt ?? run.finishedAt).toISOString(),
     },
   };
@@ -236,25 +244,67 @@ async function refuseUnprovenAmounts(sql: Sql, customerId: string, run: Summary 
 }
 
 /** The set-aside decisions named in the queued scope, with their recorded reasons. */
+/** A closed file whose name was never recorded, as the report names it. */
+export const UNNAMED_FILE = "Unnamed file";
+
+/** The file name a person uploaded: the portal upload, the staff upload audit, or the sample audit file. Needs Document as `d`. */
+const FILE_NAME = `COALESCE(
+  (SELECT u.file_name FROM "PortalUpload" u WHERE u.document_id = d.id AND u.customer_id = d.customer_id LIMIT 1),
+  (SELECT e.payload->>'file_name' FROM "AuditEvent" e
+   WHERE e.customer_id = d.customer_id AND e.action = 'upload_received' AND e.payload->>'document_id' = d.id::text
+   ORDER BY e.at, e.id LIMIT 1),
+  (SELECT f.file_name FROM "SampleIntake" si JOIN "SampleFile" f ON f.id = si.file_id
+   WHERE si.document_id = d.id AND si.customer_id = d.customer_id ORDER BY f.position LIMIT 1)
+)`;
+
+/**
+ * The Not audited list, from the scope captured when the export was queued: the set-aside decisions and the file
+ * closures by id. Each must still exist exactly; otherwise the scope changed and the build is refused. A file closed
+ * as replaced is in the scope (so undoing it refuses the build) but is not listed.
+ */
 async function loadNotAudited(sql: Sql, customerId: string, scope: unknown): Promise<NotAudited[]> {
   if (scope === undefined || scope === null) return [];
-  if (!isRecord(scope) || !Array.isArray(scope.set_aside)) throw new ReportJobError("changed");
+  if (!isRecord(scope) || !Array.isArray(scope.set_aside) || !Array.isArray(scope.closed)) throw new ReportJobError("changed");
   const ids: string[] = [];
   for (const item of scope.set_aside) {
     if (!Array.isArray(item) || typeof item[1] !== "string" || !UUID.test(item[1])) throw new ReportJobError("changed");
     ids.push(item[1]);
   }
-  if (ids.length === 0) return [];
-  const result = await sql.query<{ id: string; invoice_id: string; invoice_number: string; reason: string }>(
-    `SELECT s.id, s.invoice_id, i.invoice_number, s.reason
-     FROM "InvoiceSetAside" s
-     JOIN "Invoice" i ON i.id = s.invoice_id AND i.customer_id = s.customer_id
-     WHERE s.customer_id = $1::uuid AND s.id = ANY($2::uuid[])
-     ORDER BY i.invoice_number, s.id`,
-    [customerId, ids],
-  );
-  if (result.rows.length !== ids.length) throw new ReportJobError("changed");
-  return result.rows.map((row) => ({ invoiceId: row.invoice_id, decisionId: row.id, invoiceNumber: row.invoice_number, reason: row.reason }));
+  const closureIds: string[] = [];
+  for (const item of scope.closed) {
+    if (!Array.isArray(item) || typeof item[1] !== "string" || !UUID.test(item[1]) || typeof item[2] !== "string") throw new ReportJobError("changed");
+    if (item[2] === "not_audited") closureIds.push(item[1]);
+  }
+  const listed: NotAudited[] = [];
+  if (ids.length > 0) {
+    const result = await sql.query<{ id: string; invoice_id: string; invoice_number: string; reason: string }>(
+      `SELECT s.id, s.invoice_id, i.invoice_number, s.reason
+       FROM "InvoiceSetAside" s
+       JOIN "Invoice" i ON i.id = s.invoice_id AND i.customer_id = s.customer_id
+       WHERE s.customer_id = $1::uuid AND s.id = ANY($2::uuid[])
+       ORDER BY i.invoice_number, s.id`,
+      [customerId, ids],
+    );
+    if (result.rows.length !== ids.length) throw new ReportJobError("changed");
+    for (const row of result.rows) listed.push({ kind: "invoice", invoiceId: row.invoice_id, decisionId: row.id, invoiceNumber: row.invoice_number, reason: row.reason });
+  }
+  if (closureIds.length > 0) {
+    // Only the customer's reason. The staff note stays on the staff pages.
+    const result = await sql.query<{ id: string; document_id: string; file_name: string | null; reason: string | null }>(
+      `SELECT fc.id, fc.document_id, ${FILE_NAME} AS file_name, fc.reason
+       FROM "FileClosure" fc
+       JOIN "Document" d ON d.id = fc.document_id AND d.customer_id = fc.customer_id
+       WHERE fc.customer_id = $1::uuid AND fc.id = ANY($2::uuid[]) AND fc.outcome = 'not_audited'
+       ORDER BY d.received_at, fc.id`,
+      [customerId, closureIds],
+    );
+    if (result.rows.length !== closureIds.length) throw new ReportJobError("changed");
+    for (const row of result.rows) {
+      if (row.reason === null) throw new ReportJobError("changed");
+      listed.push({ kind: "file", documentId: row.document_id, closureId: row.id, fileName: row.file_name, reason: row.reason });
+    }
+  }
+  return listed;
 }
 
 export async function nextSequence(sql: Sql, year: number): Promise<number> {

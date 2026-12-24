@@ -1057,6 +1057,54 @@ model InvoiceReread {
   @@map("InvoiceReread")
 }
 
+/// A staff decision on a stored file that could not be read: replaced by other files of the same customer,
+/// or not audited with a reason the customer sees. Written only by close_file and undo_file_closure. Undo
+/// keeps the row. The staff note never leaves the staff app.
+model FileClosure {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId    String    @map("customer_id") @db.Uuid
+  documentId    String    @map("document_id") @db.Uuid
+  /// replaced or not_audited.
+  outcome       String
+  /// The customer-visible reason. Set exactly when the outcome is not_audited.
+  reason        String?
+  staffNote     String?   @map("staff_note")
+  /// failed or manual: what the staff pages showed before closing.
+  priorState    String    @map("prior_state")
+  /// The crashed extract run this closure ended, if any. Undo reopens it as it was.
+  endedRunId    String?   @map("ended_run_id") @db.Uuid
+  closedBySub   String    @map("closed_by_sub")
+  closedByName  String    @map("closed_by_name")
+  closedAt      DateTime  @default(now()) @map("closed_at") @db.Timestamptz(6)
+  closedEventId String    @map("closed_event_id") @db.Uuid
+  undoneBySub   String?   @map("undone_by_sub")
+  undoneByName  String?   @map("undone_by_name")
+  undoneAt      DateTime? @map("undone_at") @db.Timestamptz(6)
+  undoneEventId String?   @map("undone_event_id") @db.Uuid
+
+  replacements FileReplacement[]
+
+  @@index([customerId])
+  @@index([endedRunId])
+  @@map("FileClosure")
+}
+
+/// The files that replace a closed file. Written with the closure, never changed.
+model FileReplacement {
+  id                    String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  customerId            String @map("customer_id") @db.Uuid
+  closureId             String @map("closure_id") @db.Uuid
+  documentId            String @map("document_id") @db.Uuid
+  replacementDocumentId String @map("replacement_document_id") @db.Uuid
+
+  closure FileClosure @relation(fields: [closureId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([closureId, replacementDocumentId])
+  @@index([customerId])
+  @@index([replacementDocumentId])
+  @@map("FileReplacement")
+}
+
 /// A staff decision to leave an unreadable invoice out of the audit. Written only by
 /// set_invoice_aside and undo_invoice_aside. Undo keeps the row and its reason.
 model InvoiceSetAside {

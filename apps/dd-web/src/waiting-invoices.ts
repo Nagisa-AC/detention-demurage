@@ -12,12 +12,15 @@ export type WaitingItem = {
   href: string | null;
   /** Why the read failed and what to do. Only for "Could not be read". */
   failure?: ReadFailure;
+  /** The page that marks the file replaced or closes it as not audited. For a scan waiting for manual entry. */
+  resolveHref?: string;
 };
 
 /**
  * Everything for one customer that is not an approved invoice yet, oldest first:
  * - customer uploads still queued (Uploading, or Being read once a worker holds them),
- * - stored files with no invoice yet (Being read, Needs manual entry for a scan, or Could not be read),
+ * - stored files with no invoice yet (Being read, Needs manual entry for a scan, or Could not be read), except a file
+ *   staff closed as replaced or not audited, which no longer waits (readClosedFiles lists those),
  * - invoices that are not approved (Waiting for review), except a replaced original or a set-aside invoice (H4), which no longer wait.
  * Stored files with no invoice and unapproved invoices are exactly what the export gate counts.
  * Queued customer uploads do not block the export yet; they become stored files once read. Read only.
@@ -65,21 +68,22 @@ export async function readWaitingInvoices(sql: ReviewSql, customerId: string, at
         href: null,
       }),
     ),
-    ...documents.rows.map((row): WaitingItem => {
+    ...documents.rows.flatMap((row): WaitingItem[] => {
       const status = statuses.get(row.id);
+      if (status?.kind === "closed") return [];
       const when = `received ${at(instant(row.received_at))}`;
       const file = {
         key: `document-${row.id}`,
         // Files stored before names were recorded have none.
         label: row.file_name ?? "Name not recorded",
       };
-      if (status?.kind === "failed") return { ...file, sub: when, status: "Could not be read", href: null, failure: status.failure };
+      if (status?.kind === "failed") return [{ ...file, sub: when, status: "Could not be read", href: null, failure: status.failure }];
       if (status?.kind === "manual") {
-        return { ...file, sub: `Not read yet · ${when}`, status: "Needs manual entry", href: `/review/manual/${row.id}` };
+        return [{ ...file, sub: `Not read yet · ${when}`, status: "Needs manual entry", href: `/review/manual/${row.id}`, resolveHref: `/reads/${row.id}` }];
       }
       const tries = status?.failedTries ?? 0;
       const progress = tries === 0 ? "Not read yet" : `${tries} of ${MAX_READ_TRIES} tries failed, trying again`;
-      return { ...file, sub: `${progress} · ${when}`, status: "Being read", href: null };
+      return [{ ...file, sub: `${progress} · ${when}`, status: "Being read", href: null }];
     }),
     ...invoices.rows.map(
       (row): WaitingItem => ({

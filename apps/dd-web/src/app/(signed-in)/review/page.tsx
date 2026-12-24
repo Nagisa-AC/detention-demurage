@@ -21,6 +21,7 @@ export default async function ReviewPage() {
     mismatches: [],
     rereadNotes: {},
     aside: [],
+    closed: [],
     resume: {},
   };
   const invoices = (await listInvoices()) ?? [];
@@ -69,16 +70,30 @@ export default async function ReviewPage() {
       note: queue.rereadNotes[invoice.id] ?? null,
       reviewSeconds: reviewTimes.get(invoice.id) ?? null,
     }));
-  const aside: AsideRow[] = queue.aside.map((invoice) => ({
-    id: invoice.id,
-    customer: invoice.customer,
-    invoiceNumber: invoice.invoiceNumber,
-    billingParty: invoice.billingParty,
-    pageCount: invoice.pageCount,
-    received: formatSavedAt(invoice.createdAt),
-    kind: invoice.kind,
-    reason: invoice.reason,
-  }));
+  const aside: AsideRow[] = [
+    ...queue.aside.map(
+      (invoice): AsideRow => ({
+        id: invoice.id,
+        customer: invoice.customer,
+        invoiceNumber: invoice.invoiceNumber,
+        billingParty: invoice.billingParty,
+        pageCount: invoice.pageCount,
+        received: formatSavedAt(invoice.createdAt),
+        kind: invoice.kind,
+        reason: invoice.reason,
+      }),
+    ),
+    ...queue.closed.map(
+      (file): AsideRow => ({
+        id: file.documentId,
+        customer: file.customer,
+        fileName: file.fileName ?? "Name not recorded",
+        received: formatSavedAt(file.receivedAt),
+        kind: "file",
+        closure: file.closure,
+      }),
+    ),
+  ];
   return (
     <StaffFrame session={session} theme={frame.theme} waiting={frame.waiting}>
       <QueueView waiting={waiting} manual={manual} failed={failed} approved={approved} aside={aside} />

@@ -1,5 +1,6 @@
 import { Client } from "pg";
 import { FILE_NAME } from "./manual-entry";
+import { readClosedFiles, type ClosedFile } from "./file-closure";
 import {
   UNCONFIGURED_BILLING_PARTY,
   billingPartyListed,
@@ -164,6 +165,8 @@ export async function readQueue(
   mismatches: { customerId: string; invoiceId: string; message: string }[];
   rereadNotes: Record<string, string>;
   aside: AsideInvoice[];
+  /** Files staff closed as replaced or not audited. Listed with the set-aside invoices, with Undo. */
+  closed: ClosedFile[];
   /** Invoice id to document id, for manual invoices whose entry isn't finished. The queue offers Resume entry. */
   resume: Record<string, string>;
 }> {
@@ -267,14 +270,15 @@ export async function readQueue(
     mismatches: await readFindingMismatches(sql),
     rereadNotes: { ...rereadNotes(finished), ...Object.fromEntries(rereadState) },
     aside,
+    closed: await readClosedFiles(sql),
     resume: Object.fromEntries(manualRows.rows.filter((row) => row.incomplete).map((row) => [row.invoice_id, row.document_id])),
   };
 }
 
-/** Files with no invoice that a person has to act on: scans to type, and failed reads. Oldest first. */
+/** Files with no invoice that a person has to act on: scans to type, and failed reads. Oldest first. A closed file is neither. */
 async function unreadFiles(sql: ReviewSql): Promise<{ manual: ManualDocument[]; failed: FailedDocument[] }> {
   const statuses = await readFileStatuses(sql);
-  const ids = [...statuses].filter(([, status]) => status.kind !== "reading").map(([id]) => id);
+  const ids = [...statuses].filter(([, status]) => status.kind === "failed" || status.kind === "manual").map(([id]) => id);
   const manual: ManualDocument[] = [];
   const failed: FailedDocument[] = [];
   if (ids.length === 0) return { manual, failed };
