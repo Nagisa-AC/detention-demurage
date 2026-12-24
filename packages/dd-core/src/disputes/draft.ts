@@ -72,6 +72,8 @@ export type DraftFinding = {
   currency: string;
   convention: string | null;
   contractVersionId: string | null;
+  /** R3: "printed" when the free time came from the invoice itself. Absent or null on older rows. */
+  freeTimeBasis?: string | null;
 };
 
 export type DraftContractTerm = {
@@ -515,6 +517,8 @@ function invoiceDate(finding: DraftFinding, invoice: DraftInvoice): Item {
 
 /** R3. The contract's free time against the billed demurrage days, with the day count the run chose. */
 function freeTime(finding: DraftFinding, input: DisputeDraftInput): Item {
+  // There is no dispute template for a finding based on the free time printed on the invoice yet.
+  if (finding.freeTimeBasis === "printed") throw mismatch(finding, PRINTED_DRAFT_REFUSED);
   const { invoice } = input;
   const expected = /^(\d+) chargeable days?, (\d+\.\d{2}) ([A-Z]{3}) \(counting (\d{4}-\d{2}-\d{2}) as day ([01])\)$/.exec(finding.expected);
   const actual = /^billed (\d+) days?, (\d+\.\d{2}) ([A-Z]{3})$/.exec(finding.actual);
@@ -928,6 +932,9 @@ function elementEvidence(finding: DraftFinding, invoice: DraftInvoice, key: stri
   if (row === undefined) throw mismatch(finding, `${key} is not a stored element`);
   return { finding_status_id: finding.findingStatusId, kind: "element", source_invoice_id: invoice.id, element_key: key, element_field_version: row.fieldVersion };
 }
+
+export const PRINTED_DRAFT_REFUSED =
+  "this finding is based on the free time printed on the invoice, and there is no dispute email for that yet";
 
 function mismatch(finding: DraftFinding, what: string): FactsError {
   return new FactsError("facts_unavailable", `${finding.rule}: ${what}.`);

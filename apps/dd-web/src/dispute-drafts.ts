@@ -387,9 +387,10 @@ async function readSnapshot(sql: ReviewSql, customerId: string, invoiceId: strin
     currency: string;
     convention: string | null;
     contract_version_id: string | null;
+    free_time_basis: string | null;
   }>(
     `SELECT id, finding_status_id, rule, rule_version, line_ids, evidence, expected, actual,
-            disputable_amount::text AS amount, currency, convention, contract_version_id
+            disputable_amount::text AS amount, currency, convention, contract_version_id, free_time_basis
      FROM "Finding" WHERE customer_id = $1 AND invoice_id = $2 AND id = ANY($3::uuid[])`,
     [customerId, invoiceId, basis.findings.map((finding) => finding.finding_id)],
   );
@@ -411,6 +412,7 @@ async function readSnapshot(sql: ReviewSql, customerId: string, invoiceId: strin
       currency: row.currency,
       convention: row.convention,
       contractVersionId: row.contract_version_id,
+      freeTimeBasis: row.free_time_basis,
     });
   }
 

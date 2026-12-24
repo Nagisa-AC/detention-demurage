@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { loadCustomerConfig, UNCONFIGURED_BILLING_PARTY, billerKind, type CustomerConfig } from "../config.js";
 import { ELEMENT_KEYS, type ElementKey } from "../elements.js";
-import { catalogFromConfig } from "../contracts.js";
+import { catalogFromConfig, CONTRACT_MISSING } from "../contracts.js";
 import { findingsCsv, reportJson } from "../findings.js";
 import { assignPresence } from "../presence.js";
 import { startReview, type ReviewedElement } from "../review.js";
@@ -20,6 +20,7 @@ import {
 } from "../schema.js";
 import { stitch } from "../stitch.js";
 import { OSRA_2022_ELEMENTS } from "./elementLists.js";
+import { PRINTED_MISSING } from "./printedFreeTime.js";
 import { runRules, type ReportFinding, type RunInvoice, type RunLine, type RunReport } from "./runRules.js";
 import { ruleSetFor, ruleSetLabel, type BillerKind, type RuleSetId } from "./ruleSet.js";
 
@@ -50,6 +51,25 @@ function fixtureRules(
 }
 
 describe("runRules", () => {
+  it("finds SYN-1004's 500.00 from its printed free time with no contract, and nothing else from printed free time", () => {
+    const loaded = fixtureIds.map((id) => load(id));
+    const invoices = loaded.map((entry) => entry.invoice);
+    const parties = partyMap(invoices, "sample_line");
+    const config = { ...harbor(), contract_terms: [] };
+    for (const convention of ["day1", "day0"] as const) {
+      const report = fixtureRules(invoices, config, convention, parties, []);
+      expect(amounts(report, "SYN-1004")).toEqual([{ rule: "R3", ground: "billing_error", disputable_amount: "500.00", currency: "USD" }]);
+      expect(outcome(report, "SYN-1004", "R3")).toEqual({ rule: "R3", outcome: "finding", convention_sensitive: false, basis: "printed" });
+      expect(report.findings.filter((finding) => finding.rule === "R3").map((finding) => finding.invoice_id)).toEqual(["SYN-1004"]);
+      // SYN-1005's first line does not add up (6 x 250.00 is not 1750.00), so its printed free time is not used.
+      expect(outcome(report, "SYN-1005", "R3")).toMatchObject({
+        outcome: "needs_info",
+        missing: CONTRACT_MISSING.noContract,
+        printed: PRINTED_MISSING.lines,
+      });
+    }
+  });
+
   it("matches all eight fixtures under both conventions", () => {
     const loaded = fixtureIds.map((id) => load(id));
     const invoices = loaded.map((entry) => entry.invoice);
@@ -307,10 +327,9 @@ describe("runRules", () => {
     const report = fixtureRules([invoice], config, "day1", partyMap([invoice], "sample_line"), []);
     expect(report.invoices.find((row) => row.invoice_id === "SYN-1003")?.rule_set).toBe("part541_nvocc");
     expect(report.findings.filter((finding) => finding.rule === "R2")).toEqual([]);
-    expect(report.needs_info).toEqual([
-      { invoice_id: "SYN-1003", rule: "R2" },
-      { invoice_id: "SYN-1003", missing: "no contract version covers this free-time period", rule: "R3" },
-    ]);
+    // R3 has no contract terms for these dates, so it checks the free time printed on the invoice: nothing inside it is charged.
+    expect(report.needs_info).toEqual([{ invoice_id: "SYN-1003", rule: "R2" }]);
+    expect(outcome(report, "SYN-1003", "R3")).toMatchObject({ outcome: "none", basis: "printed" });
     expect(report.total_disputable).toEqual([{ currency: "USD", amount: "0.00" }]);
   });
 
@@ -319,9 +338,8 @@ describe("runRules", () => {
     const config = { ...harbor(), billed_party_role: "nvocc_passthrough" as const, nvocc: "Harbor Forwarding" };
     const report = fixtureRules([invoice], config, "day1", partyMap([invoice], "sample_line"), []);
     expect(report.findings.some((finding) => finding.rule === "R2" && finding.rule_set === "part541")).toBe(true);
-    expect(report.needs_info).toEqual([
-      { invoice_id: "SYN-1003", missing: "no contract version covers this free-time period", rule: "R3" },
-    ]);
+    expect(report.needs_info).toEqual([]);
+    expect(outcome(report, "SYN-1003", "R3")).toMatchObject({ outcome: "none", basis: "printed" });
   });
 
   it("marks do-not-pursue findings and leaves them out of the total", () => {

@@ -1,6 +1,6 @@
 import { routingCandidate, routingOf, type ContactRouting, type RoutingCandidate } from "./contact-routing";
 import { draftStates, DRAFT_WRITER, type DraftState, type DraftWriter } from "./dispute-drafts";
-import { readStaffPackages, type StaffPackages } from "./dispute-packages";
+import { readPrepareProblems, readStaffPackages, type PrepareProblems, type StaffPackages } from "./dispute-packages";
 import type { ReviewSql } from "./review-data";
 
 /**
@@ -121,6 +121,8 @@ export type DraftPreview = {
   excluded: PreviewExcluded[];
   /** Customer approval packages for this invoice and the current recipient choice (D3a-2), read in the same snapshot. */
   packages: StaffPackages;
+  /** What stops a package from being prepared, shown before staff press Prepare. */
+  prepareProblems: PrepareProblems;
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -197,6 +199,7 @@ async function readSnapshot(sql: ReviewSql, customerId: string, invoiceId: strin
 
   const latest = versions.rows[0];
   const packages = await readStaffPackages(sql, customerId, invoiceId);
+  const prepareProblems = await readPrepareProblems(sql, customerId, invoiceId, process.env.DISPUTE_FROM);
   return {
     customerId,
     invoiceId,
@@ -217,6 +220,7 @@ async function readSnapshot(sql: ReviewSql, customerId: string, invoiceId: strin
       return findingId === null || reason === null ? [] : [{ findingId, reason }];
     }),
     packages,
+    prepareProblems,
   };
 }
 

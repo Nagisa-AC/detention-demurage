@@ -1,5 +1,5 @@
 /**
- * dispute-email-v2. Every word Tidemark writes in a dispute email is in this file, and nowhere else.
+ * dispute-email-v3. Every word Tidemark writes in a dispute email is in this file, and nowhere else.
  * A placeholder is {{name}} and nothing else. Values come from reviewed invoice data, contract terms and
  * the finding's own figures; no explanation, note or model text is ever filled in.
  *
@@ -7,7 +7,7 @@
  * text to the version, so a change without one fails. Older versions stay in the list, in order, so an app
  * can tell a draft from an earlier template from one written by a newer app.
  */
-export const DISPUTE_TEMPLATE_VERSIONS = ["dispute-email-v1", "dispute-email-v2"] as const;
+export const DISPUTE_TEMPLATE_VERSIONS = ["dispute-email-v1", "dispute-email-v2", "dispute-email-v3"] as const;
 
 /** The one template version this build writes with. */
 export const DISPUTE_TEMPLATE_VERSION: string = DISPUTE_TEMPLATE_VERSIONS[DISPUTE_TEMPLATE_VERSIONS.length - 1] ?? "";
@@ -110,6 +110,9 @@ export const DISPUTE_TEMPLATES = {
   // to the logical submission; a resend carries the same reference.
   footer_reference: "Tidemark ref: {{reference}}",
   subject_resent: "Resent: {{subject}}",
+  // v3: package only, like the footer. It follows the draft's closing "Thank you," line; the footer comes after it.
+  // The database writes it (dispute_signature_text) from values frozen in the package; a test compares the two.
+  signature: "{{signer_name}}\n{{firm_name}}\n{{address}}\nOn behalf of {{customer}}",
 } as const;
 
 export type DisputeTemplateName = keyof typeof DISPUTE_TEMPLATES;
