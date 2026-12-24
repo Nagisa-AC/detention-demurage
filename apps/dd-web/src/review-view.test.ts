@@ -10,7 +10,6 @@ import {
   REREAD_REFUSED_NOTE,
   buildDecision,
   formatAmount,
-  manualEntries,
   matchingIndexes,
   pillFor,
   presentReview,
@@ -232,7 +231,7 @@ describe("approval", () => {
 });
 
 describe("review queue", () => {
-  it("lists unapproved invoices oldest first and documents that finished with no text layer", () => {
+  it("lists unapproved invoices oldest first, and notes a refused re-read", () => {
     const older = source("2026-11-01T00:00:00.000Z", "invoice-old");
     const newer = source("2026-11-02T00:00:00.000Z", "invoice-new");
     const approved = source("2026-10-01T00:00:00.000Z", "invoice-done");
@@ -258,89 +257,10 @@ describe("review queue", () => {
     expect(queue[0]?.billingParty).toBe("Sample Line Logistics");
     expect(queue[0]?.pageCount).toBe(2);
 
-    const manual = manualEntries([
-      {
-        documentId: "doc-done",
-        customer: "Harbor Home Goods",
-        receivedAt: "2026-11-01T00:00:00.000Z",
-        invoiceId: null,
-        finishedAt: "2026-11-01T01:00:00.000Z",
-        pageRecords: [{ page: 1, status: "no_text_layer", ungrounded: [] }],
-      },
-      {
-        documentId: "doc-done",
-        customer: "Harbor Home Goods",
-        receivedAt: "2026-11-01T00:00:00.000Z",
-        invoiceId: "invoice-1",
-        finishedAt: "2026-11-02T01:00:00.000Z",
-        pageRecords: [{ page: 1, status: "ok", ungrounded: [] }],
-      },
-      {
-        documentId: "doc-scan",
-        customer: "Other Goods",
-        receivedAt: "2026-11-03T00:00:00.000Z",
-        invoiceId: null,
-        fileName: "scan.pdf",
-        finishedAt: "2026-11-03T01:00:00.000Z",
-        pageRecords: [
-          { page: 1, status: "ok", ungrounded: [] },
-          { page: 2, status: "no_text_layer", ungrounded: [] },
-        ],
-      },
-    ]);
-    expect(manual).toEqual([
-      { id: "doc-scan", customer: "Other Goods", receivedAt: "2026-11-03T00:00:00.000Z", fileName: "scan.pdf", enterable: false },
-    ]);
-
-    const refused = manualEntries([
-      {
-        documentId: "doc-real",
-        customer: "Harbor Home Goods",
-        receivedAt: "2026-11-04T00:00:00.000Z",
-        invoiceId: null,
-        finishedAt: "2026-11-04T01:00:00.000Z",
-        pageRecords: [{ page: 1, status: "failed", reason: "encrypted", ungrounded: [] }],
-      },
-    ]);
-    expect(refused).toEqual([
-      {
-        id: "doc-real",
-        customer: "Harbor Home Goods",
-        receivedAt: "2026-11-04T00:00:00.000Z",
-        label: "This PDF is encrypted or password-protected.",
-      },
-    ]);
-
-    const duplicatePages = manualEntries([
-      {
-        documentId: "doc-pages",
-        customer: "Harbor Home Goods",
-        receivedAt: "2026-11-05T00:00:00.000Z",
-        invoiceId: null,
-        finishedAt: "2026-11-05T01:00:00.000Z",
-        pageRecords: [{ page: 1, status: "failed", reason: "page_set", ungrounded: [], missing: [], duplicate: [1], out_of_range: [] }],
-      },
-    ]);
-    expect(duplicatePages).toEqual([
-      {
-        id: "doc-pages",
-        customer: "Harbor Home Goods",
-        receivedAt: "2026-11-05T00:00:00.000Z",
-        label: "The page set was refused",
-        note: "Duplicate pages: 1.",
-      },
-    ]);
-
     const rereadRun: FinishedRun = {
-      documentId: "doc-reread",
-      customer: "Harbor Home Goods",
-      receivedAt: "2026-11-06T00:00:00.000Z",
       invoiceId: "invoice-old",
-      finishedAt: "2026-11-06T01:00:00.000Z",
       pageRecords: [{ page: 1, status: "failed", reason: "reread_refused", ungrounded: [] }],
     };
-    expect(manualEntries([rereadRun])).toEqual([]);
-    expect(manualEntries([{ ...rereadRun, invoiceId: null }])).toEqual([]);
     const noted = reviewQueue([older], [rereadRun]);
     expect(noted.find((invoice) => invoice.id === "invoice-old")?.note).toBe(REREAD_REFUSED_NOTE);
     const refusedStatus: FinishedRun = {
@@ -369,7 +289,6 @@ describe("review queue", () => {
     );
     expect(html).toContain(REREAD_REFUSED_NOTE);
     expect(html).toContain("SYN-1002");
-    expect(html).not.toContain("doc-reread");
     const screen = renderToStaticMarkup(
       createElement(ReviewScreen, {
         invoiceId: "invoice-old",
@@ -397,26 +316,6 @@ describe("review queue", () => {
       }),
     );
     expect(screen).toContain(REREAD_REFUSED_NOTE);
-
-    const labels = [
-      ["too_large", "This PDF is over 25 MB."],
-      ["too_many_pages", "This PDF has more than 30 pages."],
-      ["encrypted", "This PDF is encrypted or password-protected."],
-      ["malformed", "This PDF could not be read."],
-    ] as const;
-    for (const [reason, label] of labels) {
-      const rows = manualEntries([
-        {
-          documentId: "doc-real",
-          customer: "Harbor Home Goods",
-          receivedAt: "2026-11-04T00:00:00.000Z",
-          invoiceId: null,
-          finishedAt: "2026-11-04T01:00:00.000Z",
-          pageRecords: [{ page: 1, status: "failed", reason, ungrounded: [] }],
-        },
-      ]);
-      expect(rows[0]?.label).toBe(label);
-    }
   });
 
   it("stacks queue rows on a phone: invoice and status lead unlabelled, then customer, pages, total, received, and the button", () => {

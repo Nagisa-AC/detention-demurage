@@ -5,7 +5,8 @@ import { requireSession } from "../../../../../session";
 import { shellFrame } from "../../../../../shell-frame";
 import { StaffFrame } from "../../staff-frame";
 import { ExpiredSample, expiredSample } from "../../../expired-sample";
-import { Notice } from "ui";
+import { readFileStatuses, type ReadStatus } from "../../../../../read-status";
+import { ManualClosed } from "../manual-closed";
 import { ManualEntryForm, ManualStart, type CarrierChoice, type StartSource } from "../manual-entry-view";
 
 export const dynamic = "force-dynamic";
@@ -14,7 +15,7 @@ export const runtime = "nodejs";
 type Loaded =
   | { kind: "start"; source: StartSource }
   | { kind: "entry"; invoice: ManualInvoice; carrier: CarrierChoice }
-  | { kind: "closed"; customer: string; fileName: string | null };
+  | { kind: "closed"; fileName: string | null; status: ReadStatus | null };
 
 /**
  * Manual entry for one stored file (I08). Before entry starts it offers the header form. After that it
@@ -37,7 +38,10 @@ export default async function ManualEntryPage({
   const loaded = await withReviewDb(async (sql): Promise<Loaded | null> => {
     const file = await readManualFile(sql, documentId);
     if (file === null) return null;
-    if (file.kind === "not_eligible") return { kind: "closed", customer: file.customer, fileName: file.fileName };
+    if (file.kind === "not_eligible") {
+      const statuses = await readFileStatuses(sql, { documentId });
+      return { kind: "closed", fileName: file.fileName, status: statuses.get(documentId.toLowerCase()) ?? null };
+    }
     if (file.kind === "eligible") {
       const { source } = file;
       return {
@@ -68,12 +72,7 @@ export default async function ManualEntryPage({
     <StaffFrame session={session} theme={frame.theme} waiting={frame.waiting}>
       {loaded.kind === "start" ? <ManualStart source={loaded.source} initialPage={initialPage} /> : null}
       {loaded.kind === "entry" ? <ManualEntryForm invoice={loaded.invoice} carrier={loaded.carrier} initialPage={initialPage} /> : null}
-      {loaded.kind === "closed" ? (
-        <Notice tone="info" title={loaded.fileName ?? "Scanned file"}>
-          This file is not waiting for manual entry. It may still be being read, or it already has an invoice.{" "}
-          <a href="/review">Back to the review queue</a>
-        </Notice>
-      ) : null}
+      {loaded.kind === "closed" ? <ManualClosed fileName={loaded.fileName} status={loaded.status} /> : null}
     </StaffFrame>
   );
 }

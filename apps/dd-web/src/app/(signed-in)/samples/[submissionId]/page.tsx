@@ -1,6 +1,6 @@
 import { notFound } from "next/navigation";
 import { withReviewDb } from "../../../../review-data";
-import { readSampleDetail } from "../../../../samples";
+import { readSampleReads } from "../../../../sample-reads";
 import { requireSession } from "../../../../session";
 import { shellFrame } from "../../../../shell-frame";
 import { StaffFrame } from "../../../../staff-frame";
@@ -13,7 +13,7 @@ export default async function SamplePage({ params }: { params: Promise<{ submiss
   const session = await requireSession({ path: "/samples/sample" });
   const { submissionId } = await params;
   const frame = await shellFrame();
-  const detail = await withReviewDb((sql) => readSampleDetail(sql, submissionId));
+  const detail = await withReviewDb((sql) => readSampleReads(sql, submissionId));
   if (detail === null || detail === undefined) notFound();
   return (
     <StaffFrame session={session} active="samples" theme={frame.theme} waiting={frame.waiting}>

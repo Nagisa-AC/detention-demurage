@@ -321,7 +321,13 @@ describe("portal upload database", () => {
     const { readQueue } = await import("../review-data");
     const queue = await readQueue({ query: (sql: string, params?: readonly unknown[]) => app.query(sql, params as unknown[]) } as never);
     const manualDoc = await owner.query<{ document_id: string }>(`SELECT document_id FROM "PortalUpload" WHERE id = $1`, [manualId]);
-    expect(queue.manual.filter((doc) => doc.label === undefined).map((doc) => doc.id)).toContain(manualDoc.rows[0]?.document_id);
+    expect(queue.manual.map((doc) => doc.id)).toEqual([manualDoc.rows[0]?.document_id]);
+    // Staff see both failed reads with their run ids. The customer sees neither the run id nor staff wording.
+    expect(queue.failed.map((doc) => doc.fileName).sort()).toEqual(["1.pdf", "3.pdf"]);
+    for (const { failure } of queue.failed) {
+      expect(JSON.stringify(rows)).not.toContain(failure.runId);
+      expect(JSON.stringify(rows)).not.toContain(failure.reason);
+    }
   });
 
   it("records exactly one upload when the same id is confirmed at the same moment", async () => {

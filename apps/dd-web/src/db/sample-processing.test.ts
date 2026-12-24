@@ -17,6 +17,8 @@ import { transitionFinding } from "../finding-status";
 import { readManualFile } from "../manual-entry";
 import { readInvoice, readQueue, recordApproval, recordBillingParty } from "../review-data";
 import { runCustomerChecks } from "../rules-run";
+import { readAgain } from "../read-again";
+import { readSampleReads } from "../sample-reads";
 import { createSampleReportLink, declineSample, processSample, readSampleDetail, readSampleList, updateSampleReportLink } from "../samples";
 import { enqueueReport, openReport, readExportView, SAMPLE_REPORT_CLOSED } from "../report/export";
 import { listInvoices } from "../screen-data";
@@ -521,6 +523,44 @@ describe("sample audit processing database (E3a)", () => {
     await expectCode(app.query(`UPDATE "ProcessingRun" SET attempts = attempts WHERE customer_id = $1`, [customer]), "55000");
   });
 
+  it("shows how an accepted file's read went, and refuses to read it again once the sample expired", async () => {
+    const seeded = await seedSubmission({ files: [PDF] });
+    const customer = await acceptAndProcess(seeded.id);
+    const sql = sqlOf(app);
+    const shown = async () => (await readSampleReads(sql, seeded.id))?.files[0];
+    expect(await shown()).toMatchObject({ read: "queued" });
+    expect(await intake(bucket(seeded).objects)).toBe("accepted");
+    expect(await shown()).toMatchObject({ read: "accepted", status: { kind: "reading", failedTries: 0 } });
+    // The file holds two invoice numbers, so the read stopped and kept both values for staff.
+    const run = await owner.query<{ id: string; document_id: string }>(
+      `UPDATE "ProcessingRun" SET finished_at = now(), attempts = 1, page_records = '[{"page": 1, "status": "failed", "reason": "identity_conflict"}]'
+       WHERE customer_id = $1 RETURNING id, document_id`,
+      [customer],
+    );
+    const { id: runId, document_id: documentId } = run.rows[0] ?? { id: "", document_id: "" };
+    for (const [page, value] of [[1, "SYN-7001"], [2, "SYN-7002"]] as const) {
+      await owner.query(
+        `INSERT INTO "DocumentConflict" (customer_id, document_id, processing_run_id, field, page, value) VALUES ($1, $2, $3, 'invoice_number', $4, $5)`,
+        [customer, documentId, runId, page, value],
+      );
+    }
+    const status = (await shown())?.status;
+    if (status?.kind !== "failed") throw new Error(JSON.stringify(status));
+    expect(status.failure).toMatchObject({ customerId: customer, runId, retry: false, exhausted: false });
+    expect(status.failure.conflicts.map((conflict) => conflict.text)).toEqual(["SYN-7001", "SYN-7002"]);
+    await expireSubmission(seeded.id);
+    // Expired, before the purge: nothing read from the file is loaded, not the failure, not the two invoice numbers.
+    const expired = await readSampleReads(sql, seeded.id);
+    expect(expired).toMatchObject({ stage: "expired", files: [{ read: "accepted" }] });
+    expect(expired?.files[0]).not.toHaveProperty("status");
+    for (const value of ["SYN-7001", "SYN-7002", runId]) expect(JSON.stringify(expired)).not.toContain(value);
+    expect((await owner.query(`SELECT count(*)::int AS n FROM "DocumentConflict" WHERE document_id = $1`, [documentId])).rows[0]).toEqual({ n: 2 });
+    // Nothing of an expired sample is read again either.
+    const { stamp } = status.failure;
+    expect(await readAgain(sql, { customerId: customer, runId, stamp, reviewer: { name: "Ada", sub: REVIEWER } })).toMatchObject({ ok: false });
+    expect((await owner.query(`SELECT attempts FROM "ProcessingRun" WHERE id = $1`, [runId])).rows).toEqual([{ attempts: 1 }]);
+  });
+
   it("repeat checks: normalized company and work email domain, with what became of each earlier request", async () => {
     const delivered = await seedSubmission({ company: "ACME Imports LLC", email: "lee@acme-imports.com" });
     await acceptAndProcess(delivered.id);
@@ -777,11 +817,16 @@ describe("sample audit processing database (E3a)", () => {
     // Never among the customers, before or after.
     expect(listedCustomers(await readCustomerSettings()).map((row) => row.id)).toEqual([real.rows[0]?.id]);
 
+    // A refused re-read on its run would put a note on the queue page. Not once the sample expired.
+    await owner.query(`UPDATE "ProcessingRun" SET page_records = '[{"page": 1, "status": "failed", "reason": "reread_refused"}]' WHERE id = $1`, [sample.run]);
+    expect((await readQueue(sql)).rereadNotes).toHaveProperty(sample.invoice);
     await expireSubmission(sample.submission);
     const queue = await readQueue(sql);
     expect(queue.invoices.find((row) => row.id === sample.invoice)).toBeUndefined();
     expect(queue.aside.find((row) => row.id === sample.invoice)).toBeUndefined();
     expect(queue.manual).toEqual([]);
+    expect(queue.rereadNotes).not.toHaveProperty(sample.invoice);
+    expect(JSON.stringify(queue)).not.toContain(sample.invoice);
     expect(await readInvoice(sql, sample.invoice)).toBeNull();
     expect((await listInvoices())?.find((row) => row.id === sample.invoice)).toBeUndefined();
     expect(listedCustomers(await readCustomerSettings()).map((row) => row.id)).toEqual([real.rows[0]?.id]);
