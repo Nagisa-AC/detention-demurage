@@ -19,7 +19,7 @@ const CHANGED = "This changed since you opened it. Reload.";
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 /** What staff read when their confirmation does not fit what would happen now. */
-export const REVIEW_AGAIN = "Nothing was saved or sent. What the customer would get, or who would be emailed, is not what you reviewed. Check it again.";
+export const REVIEW_AGAIN = "Nothing was recorded or sent. What the customer would get, or who would be emailed, is not what you reviewed. Check it again.";
 
 export type UpdateWording = { update: string; action: string; dueOn: string };
 

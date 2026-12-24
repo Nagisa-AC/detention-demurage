@@ -143,7 +143,7 @@ function NoticeItem({ row }: { row: NoticeRow }) {
       <DisputeLink row={row} />
       <p>
         {NOTICES[row.kind] ?? row.kind}
-        {row.email === null ? "" : `, to ${row.email}`}: {recipientText(row.status, row.error)}. {formatSavedAt(row.at)}
+        {row.email === null ? "" : `, to ${row.email}`}: {recipientText(row.status, row.error, row.reached)}. {formatSavedAt(row.at)}
       </p>
       {row.canSend && row.correspondenceId !== null && row.recipientId !== null ? (
         <UpdateNoticeForm {...ids} correspondenceId={row.correspondenceId} recipientId={row.recipientId} label={row.status === "not_sent" ? "Send notice" : "Retry notice"} />

@@ -88,10 +88,23 @@ export type CorrespondenceResult = { ok: true; id: string; existing: boolean } |
  * With a customer update, token must confirm its preview (dispute-updates.ts). Otherwise nothing is recorded and the
  * preview to review comes back.
  */
-export async function recordCorrespondence(
-  sql: ReviewSql,
-  input: { customerId: string; file: StoredFile; fields: CorrespondenceFields; second?: boolean; token?: string; staff: Reviewer; env?: UpdateEnv },
-): Promise<CorrespondenceResult> {
+export async function recordCorrespondence(sql: ReviewSql, input: RecordInput & { file: StoredFile }): Promise<CorrespondenceResult> {
+  const result = await submitCorrespondence(sql, input, false);
+  if (result === null) throw new Error("record_dispute_correspondence recorded nothing.");
+  return result;
+}
+
+/**
+ * Every check recordCorrespondence makes, before the saved email is copied. Null when it would be recorded now. Anything
+ * else is the answer already, and there is nothing to copy. Writes nothing.
+ */
+export async function checkCorrespondence(sql: ReviewSql, input: RecordInput & { file: Omit<StoredFile, "key" | "versionId"> }): Promise<CorrespondenceResult | null> {
+  return submitCorrespondence(sql, { ...input, file: { ...input.file, key: "", versionId: "" } }, true);
+}
+
+type RecordInput = { customerId: string; fields: CorrespondenceFields; second?: boolean; token?: string; staff: Reviewer; env?: UpdateEnv };
+
+async function submitCorrespondence(sql: ReviewSql, input: RecordInput & { file: StoredFile }, check: boolean): Promise<CorrespondenceResult | null> {
   const { fields, file } = input;
   const problem = correspondenceFieldsProblem(fields);
   if (problem !== null) return { ok: false, message: problem };
@@ -106,7 +119,7 @@ export async function recordCorrespondence(
   let value: unknown;
   try {
     const result = await sql.query<{ v: unknown }>(
-      `SELECT record_dispute_correspondence($1::uuid, $2::uuid, $3::uuid, $4, $5::date, $6, $7, $8, $9::jsonb, $10, $11, $12::date, $13::boolean, $14, $15, $16::boolean, $17::jsonb) AS v`,
+      `SELECT record_dispute_correspondence($1::uuid, $2::uuid, $3::uuid, $4, $5::date, $6, $7, $8, $9::jsonb, $10, $11, $12::date, $13::boolean, $14, $15, $16::boolean, $17::jsonb, $18::boolean) AS v`,
       [
         input.customerId,
         fields.packageId,
@@ -125,6 +138,7 @@ export async function recordCorrespondence(
         input.staff.name,
         fields.tellCustomer,
         approvers,
+        check,
       ],
     );
     value = result.rows[0]?.v;
@@ -135,6 +149,7 @@ export async function recordCorrespondence(
   }
   const id = text(value, "id");
   const outcome = text(value, "outcome");
+  if (outcome === "ready" && check) return null;
   if (outcome === "approvers_changed") return reviewAgain(sql, update, input.staff, env);
   if (id === null) throw new Error("record_dispute_correspondence returned no id.");
   if (outcome === "duplicate") return { ok: false, message: ALREADY_RECORDED, duplicate: recordedEmail(field(value, "record")) };
@@ -324,7 +339,13 @@ export function noticesText(result: UpdateNotices): string {
 }
 
 /** Where one recipient of an update stands, in words. */
-export function recipientText(status: RecipientStatus, error: string | null): string {
+export function recipientText(status: RecipientStatus, error: string | null, reached = false): string {
+  const text = statusText(status, error);
+  // The status speaks of the latest try. An earlier one with no result may still have reached the person.
+  return reached && (status === "failed" || status === "resolved" || status === "inactive") ? `${text}. An earlier email may have been delivered` : text;
+}
+
+function statusText(status: RecipientStatus, error: string | null): string {
   switch (status) {
     case "sent":
       return "sent";
@@ -396,6 +417,8 @@ export type NoticeRow = DisputeRowRef & {
   error: string | null;
   at: string;
   canSend: boolean;
+  /** An email about this went out or may have, counting every try. */
+  reached: boolean;
   /** The version of the update the notice is about. */
   version: number;
   /** Active approvers staff may add to the update instead. */
@@ -445,6 +468,7 @@ export function parseDisputeLists(value: unknown): DisputeLists {
       error: text(row, "error"),
       at: text(row, "at") ?? "",
       canSend: field(row, "can_send") === true,
+      reached: field(row, "reached") === true,
       version: Number(field(row, "version") ?? 0),
       addable: addablePeople(field(row, "addable")),
     })),

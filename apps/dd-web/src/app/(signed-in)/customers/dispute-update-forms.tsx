@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
 import { Button, Field, Notice, StatusPill } from "ui";
 import type { UpdatePreview, UpdateRequest, UpdateWording } from "../../../dispute-updates";
 import { changeUpdateAction, previewUpdateAction } from "./dispute-update-actions";
@@ -17,6 +17,22 @@ export function formText(form: HTMLFormElement, name: string): string {
 export function wordingOf(form: HTMLFormElement): UpdateWording {
   return { update: formText(form, "customerUpdate"), action: formText(form, "customerAction"), dueOn: formText(form, "customerDueOn") };
 }
+
+/** What staff read when they changed the update while its preview was loading. */
+export const PREVIEW_STALE = "The update changed while its preview was loading. Review it again.";
+
+const never = () => () => undefined;
+
+/**
+ * False in the server's HTML and until React runs the form. The submit buttons stay disabled until then, because a
+ * submit before that would leave the page instead of asking for a preview.
+ */
+export function useReady(): boolean {
+  return useSyncExternalStore(never, () => true, () => false);
+}
+
+/** A preview, and exactly what was asked for. The confirmation sends this again, never what the fields hold by then. */
+export type Reviewed<Asked> = { asked: Asked; preview: UpdatePreview };
 
 /** Fields the customer never sees. */
 export function StaffGroup({ children }: { children: ReactNode }) {
@@ -108,7 +124,7 @@ export function PreviewPanel({ preview, busy, confirmLabel, onBack }: { preview:
           </>
         )}
       </div>
-      <p className={styles.note}>Nothing has been saved or sent yet.</p>
+      <p className={styles.note}>Nothing has been recorded or sent yet.</p>
       <div className={styles.actions}>
         <Button type="button" variant="secondary" disabled={busy} onClick={onBack}>
           Back
@@ -164,7 +180,10 @@ const CONFIRM = {
 } as const;
 
 function ChangeForm({ kind, current, untold, delivered, version, invoiceId, onDone, ...ids }: CustomerUpdateProps & { kind: "written" | "corrected" | "withdrawn"; onDone: (message: string) => void }) {
-  const [preview, setPreview] = useState<UpdatePreview | null>(null);
+  const ready = useReady();
+  const [reviewed, setReviewed] = useState<Reviewed<UpdateRequest> | null>(null);
+  /** Counts every change to what a preview shows, so one that was asked for before the change is dropped. */
+  const edits = useRef(0);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const working = useRef(false);
@@ -178,32 +197,39 @@ function ChangeForm({ kind, current, untold, delivered, version, invoiceId, onDo
     event.preventDefault();
     if (working.current) return;
     const form = event.currentTarget;
-    const request: UpdateRequest = { ...ids, version, kind, wording: kind === "withdrawn" ? { update: "", action: "", dueOn: "" } : wordingOf(form), notify };
     working.current = true;
     setBusy(true);
     setMessage("");
     try {
-      if (preview === null) {
-        const built = await previewUpdateAction(request);
-        if (built.ok) setPreview(built.preview);
+      if (reviewed === null) {
+        const asked: UpdateRequest = { ...ids, version, kind, wording: kind === "withdrawn" ? { update: "", action: "", dueOn: "" } : wordingOf(form), notify };
+        const turn = edits.current;
+        const built = await previewUpdateAction(asked);
+        if (turn !== edits.current) setMessage(PREVIEW_STALE);
+        else if (built.ok) setReviewed({ asked, preview: built.preview });
         else setMessage(built.message);
         return;
       }
-      const saved = await changeUpdateAction(request, preview.token, formText(form, "reason"), invoiceId);
+      const saved = await changeUpdateAction(reviewed.asked, reviewed.preview.token, formText(form, "reason"), invoiceId);
       if (saved.ok) return onDone(saved.message);
       setMessage(saved.message);
-      setPreview(saved.preview ?? null);
+      setReviewed(saved.preview === undefined ? null : { asked: reviewed.asked, preview: saved.preview });
     } catch {
-      setMessage(preview === null ? "The preview could not be built. Try again." : UNKNOWN);
-      setPreview(null);
+      setMessage(reviewed === null ? "The preview could not be built. Try again." : UNKNOWN);
+      setReviewed(null);
     } finally {
       working.current = false;
       setBusy(false);
     }
   }
 
+  function changed() {
+    edits.current += 1;
+    setReviewed(null);
+  }
+
   function edited(event: FormEvent<HTMLDivElement>) {
-    setPreview(null);
+    changed();
     const form = event.currentTarget.closest("form");
     if (form === null) return;
     const now = wordingOf(form);
@@ -211,8 +237,8 @@ function ChangeForm({ kind, current, untold, delivered, version, invoiceId, onDo
   }
 
   return (
-    <form className={styles.form} onSubmit={onSubmit}>
-      <div className={styles.step} hidden={preview !== null}>
+    <form className={styles.form} method="post" onSubmit={onSubmit}>
+      <div className={styles.step} hidden={reviewed !== null}>
         {kind === "withdrawn" ? (
           <p className={styles.note}>
             The portal will say that Tidemark withdrew this update, and no longer show its words. A withdrawal cannot recall an email that was already delivered.
@@ -233,17 +259,17 @@ function ChangeForm({ kind, current, untold, delivered, version, invoiceId, onDo
           checked={notify}
           onChange={(event) => {
             setChosen(event.currentTarget.checked);
-            setPreview(null);
+            changed();
           }}
         />
         <div className={styles.actions}>
-          <Button type="submit" variant="primary" disabled={busy}>
+          <Button type="submit" variant="primary" disabled={busy || !ready}>
             {busy ? "Preparing…" : kind === "withdrawn" ? "Review withdrawal" : "Review update"}
           </Button>
         </div>
       </div>
       {message === "" ? null : <Notice tone="info" role="status" title={message} />}
-      {preview === null ? null : <PreviewPanel preview={preview} busy={busy} confirmLabel={CONFIRM[kind][notify ? "send" : "quiet"]} onBack={() => setPreview(null)} />}
+      {reviewed === null ? null : <PreviewPanel preview={reviewed.preview} busy={busy} confirmLabel={CONFIRM[kind][reviewed.asked.notify ? "send" : "quiet"]} onBack={() => setReviewed(null)} />}
     </form>
   );
 }

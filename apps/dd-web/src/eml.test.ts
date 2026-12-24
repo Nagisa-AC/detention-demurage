@@ -80,4 +80,40 @@ describe("reading a saved email's headers", () => {
     expect(read(["Content-Type: text/plain"], "Action: failed").deliveryFailure).toBe(false);
     expect(read(['Content-Type: multipart/mixed; boundary="b"'], body("failed")).deliveryFailure).toBe(false);
   });
+
+  it("reads only the report's own status part: a delay with an attached email that says failed is not a bounce", () => {
+    const report = 'Content-Type: multipart/report; report-type=delivery-status; boundary="outer"';
+    const status = (action: string) => ["--outer", "Content-Type: message/delivery-status", "", "Reporting-MTA: dns; mx.line.test", "", "Final-Recipient: rfc822; claims@line.test", `Action: ${action}`, "Status: 4.4.1", ""];
+    const attached = ["--outer", "Content-Type: message/rfc822", "", 'Content-Type: multipart/report; report-type=delivery-status; boundary="inner"', "", "--inner", "Content-Type: message/delivery-status", "", "Action: failed", "--inner--", "Action: failed", "--outer--"];
+    const words = ["--outer", "Content-Type: text/plain", "", "Content-Type: message/delivery-status", "", "Action: failed", ""];
+    expect(read([report], [...words, ...status("delayed"), ...attached].join("\r\n")).deliveryFailure).toBe(false);
+    expect(read([report], [...words, ...status("failed"), ...attached].join("\r\n")).deliveryFailure).toBe(true);
+    // No status part of its own, no boundary, or text after the report's end.
+    expect(read([report], [...words, ...attached].join("\r\n")).deliveryFailure).toBe(false);
+    expect(read(["Content-Type: multipart/report; report-type=delivery-status"], status("failed").join("\r\n")).deliveryFailure).toBe(false);
+    expect(read([report], ["--outer--", ...status("failed")].join("\r\n")).deliveryFailure).toBe(false);
+  });
+
+  it("recognizes an Amazon SES failure report: a folded Content-Type with the boundary before the report type", () => {
+    const boundary = "----=_Part_1234_567890.1766534400000";
+    const headers = [
+      "Date: Thu, 24 Dec 2026 04:10:00 +0000",
+      "From: MAILER-DAEMON@us-east-2.amazonses.test",
+      "To: audits@tidemark.test",
+      "Subject: Delivery Status Notification (Failure)",
+      "MIME-Version: 1.0",
+      "Content-Type: multipart/report; ",
+      `\tboundary="${boundary}"; `,
+      "\treport-type=delivery-status",
+    ];
+    const body = [
+      `--${boundary}`, "Content-Type: text/plain; charset=us-ascii", "Content-Transfer-Encoding: 7bit", "Content-Description: Notification", "",
+      "An error occurred while trying to deliver the mail to the following recipients:", "claims@line.test",
+      `--${boundary}`, "Content-Type: message/delivery-status", "Content-Transfer-Encoding: 7bit", "Content-Description: Delivery Status Notification", "",
+      "Reporting-MTA: dns; a1-2.smtp-out.amazonses.test", "", "Action: failed", "Final-Recipient: rfc822; claims@line.test", "Diagnostic-Code: smtp; 550 5.1.1 user unknown", "Status: 5.1.1", "",
+      `--${boundary}`, "Content-Type: message/rfc822", "Content-Description: Undelivered Message", "", "Subject: Dispute", "", "Hello",
+      `--${boundary}--`, "",
+    ].join("\r\n");
+    expect(read(headers, body)).toEqual({ from: "MAILER-DAEMON@us-east-2.amazonses.test", subject: "Delivery Status Notification (Failure)", receivedOn: "2026-12-23", deliveryFailure: true });
+  });
 });

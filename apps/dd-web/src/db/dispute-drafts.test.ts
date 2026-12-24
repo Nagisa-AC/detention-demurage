@@ -8,7 +8,7 @@ import { Client } from "pg";
 import { resolvePortalCustomer, withPortalDisputes, type PortalAccount, type PortalDisputes } from "portal";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { recipientOptions, recipientState } from "../contact-routing";
 import { addDisputeContact, readDisputeContacts, retireDisputeContact, type ContactChargeType } from "../dispute-contacts";
 import { readDraftPreview } from "../dispute-draft-preview";
@@ -54,9 +54,10 @@ import {
   readUpdateRecipients,
   type CorrespondenceResult,
 } from "../dispute-correspondence";
-import type { Reviewer } from "../session";
+import { encodeSession, setCookieReader, type Reviewer } from "../session";
+import { setLog } from "../log";
 import { REVIEW_AGAIN, changeUpdate, previewUpdate, type ChangeResult, type UpdatePreview, type UpdateRequest } from "../dispute-updates";
-import type { StoredFile } from "../dispute-representation";
+import { representationIncomingKey, type StoredFile } from "../dispute-representation";
 import { readSentDisputes, type SentDispute } from "../sent-disputes";
 import { linkFinding, recordLedgerEntry, recordedReplyRef, transitionFinding } from "../finding-status";
 import { MissingMessageId, disputeUpdateNotice, type DisputeNotice } from "portal/dispute-mail";
@@ -81,6 +82,54 @@ import type { CarrierEmail, CarrierMailer } from "portal/dispute-mail";
 import { appDatabaseUrl, testDatabaseUrl } from "./guard";
 
 // The staff panel's server actions need Next's request scope; the panel is rendered from what the database reads.
+/** What the confirm route reaches outside the database: a bucket and SES, kept in memory. */
+const outside = vi.hoisted(() => ({
+  objects: new Map<string, { bytes: Uint8Array; etag: string; version: string }>(),
+  copies: [] as string[],
+  mails: [] as string[],
+  beforeCopy: null as (() => Promise<void>) | null,
+}));
+vi.mock("../intake/aws", async (original) => ({
+  ...(await original<typeof import("../intake/aws")>()),
+  webS3: () => ({
+    send: async (command: { constructor: { name: string }; input: Record<string, string> }) => {
+      const refused = (name: string) => Object.assign(new Error(name), { name });
+      const at = String(command.input.Key);
+      const found = outside.objects.get(at);
+      const sum = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("base64");
+      switch (command.constructor.name) {
+        case "HeadObjectCommand":
+          if (found === undefined) throw refused("NotFound");
+          return { ETag: found.etag, ContentLength: found.bytes.length, ChecksumSHA256: sum(found.bytes), VersionId: found.version };
+        case "GetObjectCommand":
+          if (found === undefined) throw refused("NoSuchKey");
+          return { Body: { transformToByteArray: async () => found.bytes } };
+        case "CopyObjectCommand": {
+          await outside.beforeCopy?.();
+          if (found !== undefined) throw refused("PreconditionFailed");
+          const from = outside.objects.get(decodeURIComponent(String(command.input.CopySource)).replace(/^[^/]+\//, ""));
+          if (from === undefined) throw refused("NoSuchKey");
+          const version = `v-${randomUUID()}`;
+          outside.objects.set(at, { ...from, version });
+          outside.copies.push(at);
+          return { VersionId: version };
+        }
+        default:
+          throw new Error(`The route used ${command.constructor.name}.`);
+      }
+    },
+  }),
+}));
+vi.mock("portal/dispute-mail", async (original) => {
+  const real = await original<typeof import("portal/dispute-mail")>();
+  const client = {
+    send: async (command: { input: { Destination?: { ToAddresses?: string[] } } }) => {
+      outside.mails.push(String(command.input.Destination?.ToAddresses?.[0]));
+      return { MessageId: `ses-${outside.mails.length}` };
+    },
+  };
+  return { ...real, sesDisputeMailer: (env: Record<string, string | undefined>, given?: Parameters<typeof real.sesDisputeMailer>[1]) => real.sesDisputeMailer(env, given ?? (client as never)) };
+});
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: () => undefined }) }));
 vi.mock("../app/(signed-in)/customers/dispute-package-actions", () => ({
   preparePackageAction: async () => ({ message: "" }),
@@ -99,6 +148,8 @@ vi.mock("../app/(signed-in)/customers/dispute-package-actions", () => ({
   addNoticeRecipientAction: async () => ({ message: "" }),
 }));
 vi.mock("../app/(signed-in)/disputes/sent-disputes-action", () => ({ searchSentDisputes: async () => null }));
+const { POST: confirmRoute } = await import("../app/api/dispute-correspondence/confirm/route");
+const { updateStanding } = await import("../app/(signed-in)/customers/dispute-correspondence-view");
 const { SentDisputesList } = await import("../app/(signed-in)/disputes/sent-disputes-list");
 const { DisputePackagesSection } = await import("../app/(signed-in)/customers/dispute-packages-view");
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./test-role";
@@ -4344,7 +4395,7 @@ describe("dispute drafts (D1a)", () => {
             "change_dispute_update",
             "staff_dispute_update_basis",
           ];
-          const closed = ["dispute_address_bounced", "dispute_approval_notice_state", "dispute_any_send_started", "dispute_withdrawal_after_send", "dispute_withdrawn", "dispute_lapse_on_withdrawal", "dispute_send_word", "dispute_staff_correspondence", "dispute_deadline_state", "dispute_correspondence_guard", "dispute_package_bounced_guard", "dispute_bounced_message", "dispute_recipient_options", "dispute_blocked_addresses", "dispute_selection_fits", "dispute_correspondence_summary", "dispute_latest_bounce", "dispute_recipient_status", "dispute_update_recipients", "dispute_update_addable", "dispute_update_current", "dispute_update_version", "dispute_update_versions", "dispute_notice_kind", "dispute_recipient_uncertain", "dispute_active_approvers", "dispute_add_update_recipients"];
+          const closed = ["dispute_address_bounced", "dispute_approval_notice_state", "dispute_any_send_started", "dispute_withdrawal_after_send", "dispute_withdrawn", "dispute_lapse_on_withdrawal", "dispute_send_word", "dispute_staff_correspondence", "dispute_deadline_state", "dispute_correspondence_guard", "dispute_package_bounced_guard", "dispute_bounced_message", "dispute_recipient_options", "dispute_blocked_addresses", "dispute_selection_fits", "dispute_correspondence_summary", "dispute_latest_bounce", "dispute_recipient_status", "dispute_update_recipients", "dispute_update_addable", "dispute_update_current", "dispute_update_version", "dispute_update_versions", "dispute_notice_kind", "dispute_recipient_uncertain", "dispute_recipient_reached", "dispute_recipient_sending", "dispute_active_approvers", "dispute_add_update_recipients"];
           const fns = await owner.query<{ name: string; app: boolean; portal: boolean; public: boolean }>(
             `SELECT p.proname AS name, has_function_privilege('dd_app', p.oid, 'EXECUTE') AS app,
                     has_function_privilege('dd_portal', p.oid, 'EXECUTE') AS portal,
@@ -5882,6 +5933,201 @@ describe("dispute drafts (D1a)", () => {
               expect(await old(told)).toMatchObject({ status: "sent", outstanding: false });
             }
           }, 180_000);
+
+          const claimsOf = async (recipientId: string) =>
+            (await owner.query<{ id: string }>(`SELECT id FROM "DisputeNoticeClaim" WHERE recipient_id = $1 ORDER BY at, id`, [recipientId])).rows.map((row) => row.id);
+          const only = async (r: SendReady, id: string) => required((await recipients(r, id))[0]);
+          const standing = async (r: SendReady, id: string) => updateStanding(required((await staffPanel(r, r.packageId)).item.correspondence.find((row) => row.id === id)));
+
+          it("a first try with no result and a retry that failed: still retryable, and it counts as possibly delivered, also once resolved by hand", async () => {
+            const r = await submitted("tell-attempts-failed");
+            const id = await saved(r, { customerUpdate: "Old words." });
+            expect(await only(r, id)).toMatchObject({ status: "not_sent", reached: false });
+            expect((await standing(r, id)).delivered).toBe(false);
+            await tell(r, id, notices(true));
+            // A definite refusal alone reached nobody.
+            expect(await only(r, id)).toMatchObject({ status: "failed", reached: false });
+            expect((await standing(r, id)).delivered).toBe(false);
+            await expect(tell(r, id, notices(), { sql: dyingAt("record_dispute_update_notice") })).rejects.toThrow("Connection terminated");
+            await minutesLater(r);
+            await tell(r, id, notices(true), { only: (await only(r, id)).id });
+            expect(await only(r, id)).toMatchObject({ status: "failed", canSend: true, outstanding: true, reached: true });
+            expect(await listed(r)).toEqual([expect.objectContaining({ status: "failed", canSend: true, reached: true })]);
+            expect((await standing(r, id)).delivered).toBe(true);
+            expect((await staffPanel(r, r.packageId)).text).toContain("An earlier email may have been delivered");
+            expect((await resolveNotice(sqlOf(app), { customerId: r.w.customerId, recipientId: (await only(r, id)).id, noticeId: "", claimId: "", note: "Told by phone.", staff: ADA })).ok).toBe(true);
+            expect(await only(r, id)).toMatchObject({ status: "resolved", canSend: false, reached: true });
+            expect((await standing(r, id)).delivered).toBe(true);
+            // Resolved with no try at all: nothing went out.
+            const other = await saved(r, { customerUpdate: "Other words." });
+            expect((await resolveNotice(sqlOf(app), { customerId: r.w.customerId, recipientId: (await only(r, other)).id, noticeId: "", claimId: "", note: "Told by phone.", staff: ADA })).ok).toBe(true);
+            expect((await standing(r, other)).delivered).toBe(false);
+          }, 120_000);
+
+          it("a late success of the first try while a second one runs: changes wait for the second, and nobody is emailed again", async () => {
+            const r = await submitted("tell-attempts-late");
+            for (const kind of ["corrected", "withdrawn"] as const) {
+              const over = kind === "corrected" ? { update: "Better words." } : {};
+              const id = await saved(r, { customerUpdate: "Old words." });
+              const dies = () => expect(tell(r, id, notices(), { sql: dyingAt("record_dispute_update_notice") })).rejects.toThrow("Connection terminated");
+              await dies();
+              await minutesLater(r);
+              await dies();
+              const person = (await only(r, id)).id;
+              const [first] = await claimsOf(person);
+              await app.query(`SELECT record_dispute_update_notice($1, $2, $3, 'sent', 'ses-late', NULL, 'Ada')`, [r.w.customerId, first, mail(r)]);
+              expect(await only(r, id)).toMatchObject({ status: "sent", canSend: false, reached: true });
+              expect(await change(r, id, kind, over)).toEqual({ ok: false, message: "A notice about this update is being sent now. Nothing was saved. Try again in a few minutes." });
+              expect(await versions(id)).toEqual([]);
+              const box = notices();
+              expect(await tell(r, id, box, { only: person })).toMatchObject({ sent: 0, skipped: ["sent"] });
+              await minutesLater(r);
+              expect(await tell(r, id, box, { only: person })).toMatchObject({ sent: 0, skipped: ["sent"] });
+              expect(box.sent).toEqual([]);
+              expect(await claimsOf(person)).toHaveLength(2);
+              expect(await change(r, id, kind, { ...over, notify: false })).toEqual({ ok: true, existing: false });
+            }
+          }, 120_000);
+
+          describe("through the confirm route", () => {
+            const lines: string[] = [];
+            beforeEach(() => {
+              outside.objects.clear();
+              outside.copies.length = 0;
+              outside.mails.length = 0;
+              outside.beforeCopy = null;
+              lines.length = 0;
+              setLog((line) => void lines.push(line));
+              for (const [name, value] of Object.entries({ ...UPDATE_ENV, DD_BUCKET: "bucket", AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "test", DATABASE_URL: appDatabaseUrl(ownerUrl) })) vi.stubEnv(name, value);
+              setCookieReader(async () => encodeSession({ ...ADA, exp: Math.floor(Date.now() / 1000) + 600, mfa: true }, UPDATE_ENV.DD_SESSION_SECRET));
+            });
+            afterEach(() => {
+              vi.unstubAllEnvs();
+              setCookieReader(async () => undefined);
+              setLog((line) => console.info(line));
+            });
+
+            const words = { customerUpdate: "The carrier will answer in 30 days.", customerAction: "Send us the gate receipt." };
+            const newEmail = () => new TextEncoder().encode(`Subject: RE\r\n\r\n${randomUUID()}`);
+            const token = async (r: SendReady) => {
+              const seen = await previewUpdate(sqlOf(app), recordedUpdate(r.w.customerId, fields(r, words)), ADA, UPDATE_ENV);
+              if (!seen.ok) throw new Error(seen.message);
+              return seen.preview.token;
+            };
+
+            /** One press of the button: the browser uploads the file again, then asks the route. */
+            async function press(r: SendReady, email: Uint8Array, confirmation: string | undefined, over: Partial<CorrespondenceFields> = words) {
+              const uploadId = randomUUID();
+              outside.objects.set(required(representationIncomingKey(r.w.customerId, uploadId)), { bytes: email, etag: `"${uploadId}"`, version: "in" });
+              const body = { ...fields(r, over), customerId: r.w.customerId, uploadId, sha256: createHash("sha256").update(email).digest("hex"), byteSize: email.length, contentType: "message/rfc822", ...(confirmation === undefined ? {} : { confirmation }) };
+              const response = await confirmRoute(new Request("https://staff.test/api/dispute-correspondence/confirm", { method: "POST", body: JSON.stringify(body) }));
+              return { status: response.status, body: (await response.json()) as { id?: string; message?: string; error?: string; preview?: UpdatePreview } };
+            }
+
+            it("records, copies once and sends once; the same confirmation again does nothing more", async () => {
+              const r = await submitted("route-ok");
+              const email = newEmail();
+              const confirmation = await token(r);
+              const first = await press(r, email, confirmation);
+              expect(first).toMatchObject({ status: 200, body: { accepted: true, message: "Recorded. The approvers were told." } });
+              const again = await press(r, email, confirmation);
+              expect(again).toMatchObject({ status: 200, body: { id: first.body.id, message: "This email was already recorded, so nothing was recorded or sent again." } });
+              const rows = await correspondenceRows(r.packageId);
+              expect(rows).toHaveLength(1);
+              expect(outside.copies).toEqual([rows[0]?.evidence_key]);
+              expect(outside.mails).toEqual([mail(r)]);
+              expect(lines.filter((line) => line.includes("error"))).toEqual([]);
+            }, 120_000);
+
+            it("copies nothing without a confirmation that fits, or when any other check fails", async () => {
+              const r = await submitted("route-refused");
+              for (const given of [undefined, "", "x".repeat(43)]) {
+                expect(await press(r, newEmail(), given)).toMatchObject({ status: 409, body: { error: REVIEW_AGAIN, preview: { recipients: [{ email: mail(r) }] } } });
+              }
+              // Rules only the database knows, with and without an update.
+              expect(await press(r, newEmail(), undefined, { receivedOn: "2020-01-01" })).toMatchObject({ status: 422, body: { error: "Enter the day it arrived: from the day of the send to today." } });
+              expect(await press(r, newEmail(), await token(r), { ...words, attemptId: randomUUID() })).toMatchObject({ status: 422, body: { error: "That send does not belong to this dispute." } });
+              const email = newEmail();
+              expect((await press(r, email, undefined, {})).status).toBe(200);
+              expect(await press(r, email, undefined, { summary: "Other words about it." })).toMatchObject({ status: 409, body: { duplicate: { kind: "carrier_reply" } } });
+              expect(outside.copies).toHaveLength(1);
+              expect(outside.mails).toEqual([]);
+              expect(await correspondenceRows(r.packageId)).toHaveLength(1);
+            }, 120_000);
+
+            /** The refusal, then the new preview confirmed: recorded from the copy that was already there, sent once each. */
+            async function confirmsAgain(r: SendReady, email: Uint8Array, refused: Awaited<ReturnType<typeof press>>, later: string) {
+              const people = [mail(r), later].sort();
+              expect(refused).toMatchObject({ status: 409, body: { error: REVIEW_AGAIN } });
+              expect(REVIEW_AGAIN).toMatch(/^Nothing was recorded or sent\./);
+              expect(refused.body.preview?.recipients.map((x) => x.email).sort()).toEqual(people);
+              expect(await correspondenceRows(r.packageId)).toEqual([]);
+              expect(outside.mails).toEqual([]);
+              expect(outside.copies).toHaveLength(1);
+              const copy = required(outside.objects.get(required(outside.copies[0])));
+              outside.beforeCopy = null;
+              expect(await press(r, email, refused.body.preview?.token)).toMatchObject({ status: 200, body: { message: "Recorded. The approvers were told." } });
+              expect(outside.copies).toHaveLength(1);
+              expect(await correspondenceRows(r.packageId)).toEqual([expect.objectContaining({ evidence_key: outside.copies[0], evidence_version_id: copy.version })]);
+              expect([...outside.mails].sort()).toEqual(people);
+            }
+
+            it("approvers who change during the copy: a new preview, then the same copy", async () => {
+              const r = await submitted("route-copy");
+              const email = newEmail();
+              const later = `copy-${r.w.configId}`;
+              outside.beforeCopy = async () => void (await anotherApprover(r, later));
+              await confirmsAgain(r, email, await press(r, email, await token(r)), `${later}@example.com`);
+            }, 120_000);
+
+            it("approvers who change during the save: a new preview, then the same copy", async () => {
+              const r = await submitted("route-save");
+              const email = newEmail();
+              const later = `save-${r.w.configId}`;
+              const userId = await portalUser(r.w, later);
+              const second = new Client({ connectionString: appDatabaseUrl(ownerUrl) });
+              await second.connect();
+              try {
+                let joined: Promise<void> | null = null;
+                outside.beforeCopy = async () => {
+                  // Not committed yet, so the route's own look at the approvers still sees the old list.
+                  await second.query("BEGIN");
+                  expect((await addApprover(sqlOf(second), { customerId: r.w.customerId, portalUserId: userId, authorizationId: r.authorizationId, staff: ADA })).ok).toBe(true);
+                  joined = (async () => {
+                    // Committed once the save waits for the customer's lock.
+                    for (let i = 0; ; i += 1) {
+                      const waiting = await owner.query(`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%record_dispute_correspondence(%'`);
+                      if (waiting.rows.length > 0) break;
+                      if (i > 500) throw new Error("The save never waited.");
+                      await new Promise((resolve) => setTimeout(resolve, 10));
+                    }
+                    await second.query("COMMIT");
+                  })();
+                };
+                const refused = await press(r, email, await token(r));
+                expect(joined).not.toBeNull();
+                await joined;
+                await confirmsAgain(r, email, refused, `${later}@example.com`);
+              } finally {
+                await second.end();
+              }
+            }, 120_000);
+
+            it("an unexpected failure is logged by class and code, with nothing staff wrote", async () => {
+              const r = await submitted("route-log");
+              const secrets = { ...words, from: "secret-sender@line.test", subject: "secret-subject", summary: "secret-summary" };
+              const seen = await token(r);
+              // A real Postgres error whose detail quotes the whole row.
+              await owner.query(`ALTER TABLE "DisputeCorrespondence" ADD CONSTRAINT test_refuses CHECK (subject <> 'secret-subject') NOT VALID`);
+              try {
+                expect(await press(r, newEmail(), seen, secrets)).toEqual({ status: 500, body: {} });
+              } finally {
+                await owner.query(`ALTER TABLE "DisputeCorrespondence" DROP CONSTRAINT test_refuses`);
+              }
+              expect(lines.filter((line) => line.includes("error"))).toEqual(["dispute correspondence record error DatabaseError code 23514"]);
+              for (const secret of ["secret", words.customerUpdate, words.customerAction, "INSERT"]) expect(lines.join("\n")).not.toContain(secret);
+            }, 120_000);
+          });
 
           it("two staff at once: one succeeds and the other is told to reload; a double click saves and sends once", async () => {
             const r = await submitted("tell-race");

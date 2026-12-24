@@ -228,7 +228,12 @@ their notices, and the staff Disputes page. **D3a-4b**: recovery resolution and 
     notice email (`disputeUpdateNotice`, the same function delivery uses) and each address, or that there is no active
     approver. The preview carries a signed token over all of it, the staff member and the version. A confirmation
     without a token that still fits saves nothing and gets the new preview back. The database compares the approvers'
-    ids and addresses once more, under the customer's lock, in the transaction that saves.
+    ids and addresses once more, under the customer's lock, in the transaction that saves. A preview that arrives after
+    staff changed the wording, the box or the email choice is dropped, and the confirmation sends exactly what was
+    previewed.
+  - Every check runs before the saved email is copied (`record_dispute_correspondence` with `p_check`). If the approvers
+    change during the copy or the save, nothing is recorded and the copy stays without a record. Its key is the file's
+    hash, so confirming the new preview uses the same copy.
   - **An update can be corrected, withdrawn and written anew** on the email it belongs to, without recording the email
     again (a second bounce record would block the address again). `DisputeUpdateChange` keeps every version, append-only;
     version 0 is what was recorded with the email. `change_dispute_update` takes the version staff saw, so one of two
@@ -239,12 +244,14 @@ their notices, and the staff Disputes page. **D3a-4b**: recovery resolution and 
     email that was delivered, and the form says so.
   - **Notices belong to a version** (`DisputeNoticeRecipient.change_id`, null for version 0), and so do their claims,
     results and resolutions. A notice for older words is closed and never sent; one whose try had no result reads "may
-    have been delivered". One being sent now blocks the change until it has a result or 5 minutes pass. A late result is
-    saved for its own version and reopens nothing.
+    have been delivered". A try being sent now blocks the change until it has a result or 5 minutes pass, also when an
+    earlier try succeeded. A late result is saved for its own version and reopens nothing. `reached` says whether an email
+    about the notice went out or may have, counting every try, whatever the latest one's status is.
   - Wording and reasons stay out of audit payloads and logs, and `dd_portal` cannot read earlier versions.
   - From, Subject and the arrival day (New York, from the newest `Received` header, else `Date`) are read from the
     chosen `.eml` in the browser as plain text. They never replace what staff typed. A value that cannot be read, or
-    more than one From address, is left empty. A delivery failure report brings a hint to choose "Bounce".
+    more than one From address, is left empty. A report whose own status part says delivery failed brings a hint to
+    choose "Bounce".
 - **One dispute.** Correspondence, attempt and submission must belong to the same communication (composite
   keys and a guard trigger), not merely the same customer.
 - **Evidence** is the saved email (`.eml`) under `disputes/correspondence/<customer>/<sha256>.eml`, pinned by
@@ -1003,7 +1010,9 @@ Outlines only; each gets its own plan before code.
 - Follow-up to D3a-4a, `…_sent_disputes`: the read-only function `staff_sent_disputes`, granted to `dd_app` only.
 - Follow-up to D3a-4a, `…_dispute_update_changes`: `DisputeUpdateChange`, `DisputeNoticeRecipient.change_id`,
   `change_dispute_update`, `staff_dispute_update_basis`; the update and notice functions of 4a replaced to work per
-  version. Existing rows are not rewritten. No Terraform.
+  version. Existing rows are not rewritten. No Terraform. It works applied before or after
+  `20270103120000_money_v2`. `DISPUTE_FROM` must be the same on the staff and portal projects: the preview shows the
+  staff app's address, and the portal page shows its own.
 
 New tables with foreign keys to `Invoice` or `FindingStatus` join the fixture TRUNCATE lists and the boundary
 and design-gallery allowlists, as in D1a.

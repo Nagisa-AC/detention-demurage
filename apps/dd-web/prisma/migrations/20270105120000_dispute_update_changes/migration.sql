@@ -144,6 +144,28 @@ AS $$
                  AND NOT EXISTS (SELECT 1 FROM "DisputeCustomerNotice" n WHERE n.claim_id = k.id))
 $$;
 
+-- Whether any email about this went out or may have, whatever the status says now: a retry that failed, or a
+-- resolution by hand, does not take back an earlier try.
+CREATE FUNCTION dispute_recipient_reached(p_recipient uuid) RETURNS boolean
+LANGUAGE sql
+STABLE
+SET search_path = pg_catalog, public
+AS $$
+  SELECT dispute_recipient_uncertain(p_recipient)
+      OR EXISTS (SELECT 1 FROM "DisputeCustomerNotice" n WHERE n.recipient_id = p_recipient AND n.state = 'sent')
+$$;
+
+-- Whether any try is still inside its 5 minutes without a result. Not the same as status 'sending', which a success
+-- of an earlier try hides.
+CREATE FUNCTION dispute_recipient_sending(p_recipient uuid, p_at timestamptz) RETURNS boolean
+LANGUAGE sql
+STABLE
+SET search_path = pg_catalog, public
+AS $$
+  SELECT EXISTS (SELECT 1 FROM "DisputeNoticeClaim" k WHERE k.recipient_id = p_recipient AND p_at < k.at + interval '5 minutes'
+                 AND NOT EXISTS (SELECT 1 FROM "DisputeCustomerNotice" n WHERE n.claim_id = k.id))
+$$;
+
 -- Who a new version would be emailed to now. The preview shows this list; the writers compare it under the
 -- customer's lock, which adding or removing an approver and changing the authorization also take.
 CREATE FUNCTION dispute_active_approvers(p_customer uuid, p_at timestamptz) RETURNS jsonb
@@ -168,7 +190,8 @@ $$;
 -- As in 20270101120000_dispute_correspondence, with two more:
 --   replaced: a newer version replaced the wording this notice was about, so it is never sent.
 --   replaced_uncertain: the same, and a try had no result, so the old wording may have been delivered.
--- 'sending' comes first and blocks a change, so nobody is emailed about a version that is no longer the latest.
+-- A try under way blocks a change (dispute_recipient_sending), so nobody is emailed about a version that is no longer
+-- the latest. 'sent' comes first, so a person who was told is never claimed again.
 CREATE OR REPLACE FUNCTION dispute_recipient_status(p_recipient uuid, p_at timestamptz) RETURNS text
 LANGUAGE sql
 STABLE
@@ -204,6 +227,7 @@ AS $$
   SELECT COALESCE(jsonb_agg(jsonb_build_object(
     'id', r.id, 'version', COALESCE(ch.version, 0), 'email', u.email, 'status', x.status,
     'can_send', x.status IN ('not_sent', 'failed', 'interrupted'),
+    'reached', dispute_recipient_reached(r.id),
     'outstanding', x.status NOT IN ('sent', 'resolved', 'replaced', 'replaced_uncertain') AND (r.portal_user_id IS NOT NULL OR NOT EXISTS (
       SELECT 1 FROM "DisputeNoticeRecipient" o WHERE o.correspondence_id = r.correspondence_id AND o.change_id IS NOT DISTINCT FROM r.change_id AND o.portal_user_id IS NOT NULL)),
     'error', (SELECT n.error FROM "DisputeCustomerNotice" n WHERE n.recipient_id = r.id ORDER BY n.at DESC, n.id DESC LIMIT 1),
@@ -238,7 +262,8 @@ $$;
 -- ---------------------------------------------------------------------------
 -- As in 20270101120000_dispute_correspondence, with p_tell (staff ticked "Also tell the customer" and confirmed the
 -- preview) and p_approvers (the list that preview showed). The old app's 15 arguments still resolve here, with
--- p_tell false. outcome approvers_changed: the list differs, and nothing is written.
+-- p_tell false. outcome approvers_changed: the list differs, and nothing is written. p_check runs every check and
+-- writes nothing: outcome ready means it would be recorded. The app asks before it copies the saved email.
 DROP FUNCTION record_dispute_correspondence(uuid, uuid, uuid, text, date, text, text, text, jsonb, text, text, date, boolean, text, text);
 CREATE FUNCTION record_dispute_correspondence(
   p_customer uuid,
@@ -257,7 +282,8 @@ CREATE FUNCTION record_dispute_correspondence(
   p_sub text,
   p_name text,
   p_tell boolean DEFAULT false,
-  p_approvers jsonb DEFAULT NULL
+  p_approvers jsonb DEFAULT NULL,
+  p_check boolean DEFAULT false
 ) RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -368,6 +394,9 @@ BEGIN
     IF p_approvers IS DISTINCT FROM v_approvers THEN
       RETURN jsonb_build_object('outcome', 'approvers_changed');
     END IF;
+  END IF;
+  IF p_check THEN
+    RETURN jsonb_build_object('outcome', 'ready');
   END IF;
 
   INSERT INTO "AuditEvent" (customer_id, actor, action, payload)
@@ -480,7 +509,7 @@ BEGIN
      AND (p_kind = 'corrected' AND p_due_on IS NOT DISTINCT FROM v.customer_due_on) IS NOT TRUE THEN
     RAISE EXCEPTION 'The customer''s due date is in the past.';
   END IF;
-  IF EXISTS (SELECT 1 FROM "DisputeNoticeRecipient" r WHERE r.correspondence_id = c.id AND dispute_recipient_status(r.id, clock_timestamp()) = 'sending') THEN
+  IF EXISTS (SELECT 1 FROM "DisputeNoticeRecipient" r WHERE r.correspondence_id = c.id AND dispute_recipient_sending(r.id, clock_timestamp())) THEN
     RAISE EXCEPTION 'A notice about this update is being sent now. Nothing was saved. Try again in a few minutes.';
   END IF;
   IF p_notify THEN
@@ -803,7 +832,7 @@ BEGIN
       SELECT jsonb_agg(jsonb_build_object(
         'notice_id', x.notice_id, 'claim_id', x.claim_id, 'recipient_id', x.recipient_id, 'status', x.status, 'kind', x.kind,
         'correspondence_id', x.correspondence_id, 'package_id', x.package_id, 'portal_user_id', x.portal_user_id,
-        'email', x.email, 'error', x.error, 'at', x.at, 'can_send', x.can_send, 'addable', x.addable, 'version', x.version,
+        'email', x.email, 'error', x.error, 'at', x.at, 'can_send', x.can_send, 'reached', x.reached, 'addable', x.addable, 'version', x.version,
         'customer_id', x.customer_id, 'customer', cu.display_name, 'invoice_id', p.invoice_id,
         'invoice_number', i.invoice_number, 'carrier', i.billing_party
       ) ORDER BY x.at, x.notice_id, x.claim_id, x.recipient_id)
@@ -811,7 +840,7 @@ BEGIN
         -- One row per approver and package: the failed notice, or the try that has no result.
         SELECT n.id AS notice_id, k.id AS claim_id, NULL::text AS recipient_id, z.state->>'status' AS status, 'approval_requested' AS kind,
                NULL::uuid AS correspondence_id, q.package_id, q.portal_user_id, u.email, n.error, COALESCE(k.at, n.at) AS at, q.customer_id,
-               z.state->>'status' <> 'sending' AND dispute_approver_active(q.customer_id, q.portal_user_id, p_at) AS can_send, '[]'::jsonb AS addable, 0 AS version
+               z.state->>'status' <> 'sending' AND dispute_approver_active(q.customer_id, q.portal_user_id, p_at) AS can_send, '[]'::jsonb AS addable, 0 AS version, false AS reached
         FROM (
           SELECT f.customer_id, f.package_id, f.portal_user_id FROM "DisputeCustomerNotice" f WHERE f.kind = 'approval_requested' AND f.state = 'failed'
           UNION SELECT c.customer_id, c.package_id, c.portal_user_id FROM "DisputeApprovalNoticeClaim" c
@@ -823,7 +852,7 @@ BEGIN
         WHERE z.state->>'status' IN ('failed', 'sending', 'interrupted')
         UNION ALL
         SELECT NULL, NULL, r->>'id', r->>'status', dispute_notice_kind((r->>'id')::uuid), c.id, c.package_id,
-               NULL, r->>'email', r->>'error', (r->>'at')::timestamptz, c.customer_id, (r->>'can_send')::boolean, dispute_update_addable(c.id, p_at), (r->>'version')::integer
+               NULL, r->>'email', r->>'error', (r->>'at')::timestamptz, c.customer_id, (r->>'can_send')::boolean, dispute_update_addable(c.id, p_at), (r->>'version')::integer, (r->>'reached')::boolean
         FROM "DisputeCorrespondence" c, jsonb_array_elements(dispute_update_recipients(c.id, p_at)) r
         WHERE (r->>'outstanding')::boolean
       ) x
@@ -896,13 +925,15 @@ REVOKE ALL ON FUNCTION dispute_update_version(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION dispute_update_versions(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION dispute_notice_kind(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION dispute_recipient_uncertain(uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION dispute_recipient_reached(uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION dispute_recipient_sending(uuid, timestamptz) FROM PUBLIC;
 REVOKE ALL ON FUNCTION dispute_active_approvers(uuid, timestamptz) FROM PUBLIC;
 REVOKE ALL ON FUNCTION dispute_add_update_recipients(uuid, uuid, uuid, jsonb, text, text, uuid) FROM PUBLIC;
-REVOKE ALL ON FUNCTION record_dispute_correspondence(uuid, uuid, uuid, text, date, text, text, text, jsonb, text, text, date, boolean, text, text, boolean, jsonb) FROM PUBLIC;
+REVOKE ALL ON FUNCTION record_dispute_correspondence(uuid, uuid, uuid, text, date, text, text, text, jsonb, text, text, date, boolean, text, text, boolean, jsonb, boolean) FROM PUBLIC;
 REVOKE ALL ON FUNCTION change_dispute_update(uuid, uuid, integer, text, text, text, date, text, boolean, jsonb, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION add_dispute_notice_recipient(uuid, uuid, uuid, text, text, integer) FROM PUBLIC;
 REVOKE ALL ON FUNCTION staff_dispute_update_basis(uuid, uuid, uuid, timestamptz) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION record_dispute_correspondence(uuid, uuid, uuid, text, date, text, text, text, jsonb, text, text, date, boolean, text, text, boolean, jsonb) TO dd_app;
+GRANT EXECUTE ON FUNCTION record_dispute_correspondence(uuid, uuid, uuid, text, date, text, text, text, jsonb, text, text, date, boolean, text, text, boolean, jsonb, boolean) TO dd_app;
 GRANT EXECUTE ON FUNCTION change_dispute_update(uuid, uuid, integer, text, text, text, date, text, boolean, jsonb, text, text) TO dd_app;
 GRANT EXECUTE ON FUNCTION add_dispute_notice_recipient(uuid, uuid, uuid, text, text, integer) TO dd_app;
 GRANT EXECUTE ON FUNCTION staff_dispute_update_basis(uuid, uuid, uuid, timestamptz) TO dd_app;

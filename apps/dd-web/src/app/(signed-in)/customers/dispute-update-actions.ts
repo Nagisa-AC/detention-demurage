@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { portalOrigin, sesDisputeMailer } from "portal/dispute-mail";
 import { noticesText, sendUpdateNotices } from "../../../dispute-correspondence";
 import { changeUpdate, previewUpdate, type PreviewResult, type UpdatePreview, type UpdateRequest } from "../../../dispute-updates";
+import { logCorrespondenceFailure } from "../../../log";
 import { withReviewDb } from "../../../review-data";
 import { ReviewerRequired, SIGN_IN_AGAIN, requireSession, reviewerOf, type Reviewer } from "../../../session";
 
@@ -19,7 +20,8 @@ export async function previewUpdateAction(input: UpdateRequest): Promise<Preview
   if (request === null) return { ok: false, message: NOT_VALID };
   try {
     return (await withReviewDb((sql) => previewUpdate(sql, request, staff, process.env))) ?? { ok: false, message: NOT_CONFIGURED };
-  } catch {
+  } catch (error) {
+    logCorrespondenceFailure("preview", error);
     return { ok: false, message: "The preview could not be built. Try again." };
   }
 }
@@ -35,7 +37,8 @@ export async function changeUpdateAction(input: UpdateRequest, token: string, re
   let saved: Awaited<ReturnType<typeof changeUpdate>> | null;
   try {
     saved = await withReviewDb((sql) => changeUpdate(sql, { request, token, reason, staff, env: process.env }));
-  } catch {
+  } catch (error) {
+    logCorrespondenceFailure("change", error);
     return { ok: false, message: UNKNOWN };
   }
   if (saved === null) return { ok: false, message: NOT_CONFIGURED };
@@ -56,7 +59,8 @@ export async function changeUpdateAction(input: UpdateRequest, token: string, re
         }),
       );
       told = result === null ? "" : ` ${noticesText(result)}`;
-    } catch {
+    } catch (error) {
+      logCorrespondenceFailure("notify", error);
       // The change and who it is for are saved. Everyone not told is listed on the update and on Disputes.
       told = " Telling the approvers stopped with an error. Check each one on the update and retry.";
     }

@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { renderToString } from "react-dom/server";
+import { EML_READ_BYTES } from "../../../eml";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: () => undefined }) }));
@@ -15,7 +17,7 @@ vi.mock("./dispute-package-actions", () => ({
 }));
 const updates = vi.hoisted(() => ({ preview: vi.fn(), change: vi.fn() }));
 vi.mock("./dispute-update-actions", () => ({ previewUpdateAction: updates.preview, changeUpdateAction: updates.change }));
-const { CustomerUpdateForms } = await import("./dispute-update-forms");
+const { CustomerUpdateForms, PREVIEW_STALE } = await import("./dispute-update-forms");
 const { RecordCorrespondenceForm } = await import("./dispute-correspondence-forms");
 const { UNKNOWN } = await import("./use-file-upload");
 
@@ -29,6 +31,7 @@ let host: HTMLElement | null = null;
 /** What the confirm route does next, and every body it was sent. */
 let answer: () => Promise<Response>;
 let confirms: Record<string, unknown>[] = [];
+let wholeReads = 0;
 
 const reply = (status: number, body: unknown) => async () => new Response(typeof body === "string" ? body : JSON.stringify(body), { status });
 
@@ -36,6 +39,7 @@ beforeEach(() => {
   updates.preview.mockReset();
   updates.change.mockReset();
   confirms = [];
+  wholeReads = 0;
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
     if (url === "/api/representation-files") return new Response(JSON.stringify({ url: "https://bucket.test/incoming/x", uploadId: "u-1" }));
     if (url === CONFIRM) {
@@ -64,7 +68,14 @@ function render(): HTMLElement {
 function choose(view: HTMLElement, name: string, content = "X-Other: x\r\n\r\nHello"): void {
   const input = view.querySelector<HTMLInputElement>('input[type="file"]');
   const bytes = new TextEncoder().encode(content);
-  const file = Object.assign(new File([bytes], name), { arrayBuffer: async () => bytes.buffer });
+  // jsdom has no Blob.arrayBuffer. Reading the whole file is noted: only the upload may do it.
+  const file = Object.assign(new File([bytes], name), {
+    arrayBuffer: async () => {
+      wholeReads += 1;
+      return bytes.buffer;
+    },
+    slice: (from: number, to: number) => ({ arrayBuffer: async () => bytes.slice(from, to).buffer }),
+  });
   Object.defineProperty(input, "files", { value: [file], configurable: true });
   act(() => {
     input?.dispatchEvent(new Event("change", { bubbles: true }));
@@ -176,7 +187,7 @@ describe("also telling the customer", () => {
     type(view, "customerUpdate", "They will answer in 30 days.");
     expect(buttons(view)).toEqual(["Review update"]);
     let text = await submit(view);
-    for (const shown of ["cfo@importer.test", "An update on your dispute", "See it in the portal.", "Nothing has been saved or sent yet."]) expect(text).toContain(shown);
+    for (const shown of ["cfo@importer.test", "An update on your dispute", "See it in the portal.", "Nothing has been recorded or sent yet."]) expect(text).toContain(shown);
     // The preview is asked for with the customer's fields only.
     expect(JSON.stringify(updates.preview.mock.calls)).not.toContain("Staff summary.");
     expect(confirms).toHaveLength(0);
@@ -208,6 +219,67 @@ describe("also telling the customer", () => {
     expect(named(view, "tellCustomer")).toHaveProperty("checked", false);
   });
 
+  it("a preview is dropped when the box or the wording changed while it loaded, and the button says what is sent", async () => {
+    const view = render();
+    const box = () => act(() => named(view, "tellCustomer")?.click());
+    let arrive: (value: unknown) => void = () => undefined;
+    const ask = async () => {
+      updates.preview.mockImplementationOnce(() => new Promise((resolve) => (arrive = resolve)));
+      await act(async () => void view.querySelector("form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+    };
+    const land = () => act(async () => arrive({ ok: true, preview: PREVIEW }));
+    box();
+    type(view, "customerUpdate", "They will answer in 30 days.");
+
+    // Unticked while loading: no preview, and the only button records without telling anyone.
+    await ask();
+    box();
+    await land();
+    expect(view.textContent).toContain(PREVIEW_STALE);
+    expect(buttons(view)).toEqual(["Record email"]);
+    // Unticked and ticked again is a change too: the fields were cleared.
+    box();
+    type(view, "customerUpdate", "They will answer in 30 days.");
+    await ask();
+    box();
+    box();
+    await land();
+    expect(buttons(view)).toEqual(["Review update"]);
+
+    // Other words while loading.
+    type(view, "customerUpdate", "They will answer in 30 days.");
+    await ask();
+    type(view, "customerUpdate", "They will answer in 45 days.");
+    await land();
+    expect(buttons(view)).toEqual(["Review update"]);
+    expect(confirms).toHaveLength(0);
+
+    // Unchanged: the preview stands, and the confirmation sends what it showed.
+    await ask();
+    await land();
+    expect(buttons(view)).toEqual(["Back", "Record and send to customer"]);
+    answer = reply(200, { accepted: true, message: "Recorded." });
+    await submit(view);
+    expect(confirms).toEqual([expect.objectContaining({ tellCustomer: true, customerUpdate: "They will answer in 45 days.", confirmation: "token-1" })]);
+  });
+
+  it("the server's HTML posts and cannot be submitted before the page is ready", () => {
+    const pages = [
+      createElement(RecordCorrespondenceForm, { customerId: "c-1", packageId: "p-1", sends: [] }),
+      ...[null, { update: "Old words.", action: "", dueOn: "" }].map((current) =>
+        createElement(CustomerUpdateForms, { customerId: "c-1", invoiceId: "i-1", packageId: "p-1", correspondenceId: "m-1", version: 1, current, untold: false, delivered: false }),
+      ),
+    ].map((page) => new DOMParser().parseFromString(renderToString(page), "text/html"));
+    expect(pages.map((page) => page.querySelectorAll("form").length)).toEqual([1, 1, 2]);
+    for (const form of pages.flatMap((page) => [...page.querySelectorAll("form")])) {
+      expect(form.getAttribute("method")).toBe("post");
+      const submits = [...form.querySelectorAll<HTMLButtonElement>('button[type="submit"]')];
+      expect(submits.map((button) => button.disabled)).toEqual([true]);
+    }
+    // Once React runs it, the button works.
+    expect(render().querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(false);
+  });
+
   it("no active approver is said plainly", async () => {
     updates.preview.mockResolvedValue({ ok: true, preview: { ...PREVIEW, recipients: [], email: null } });
     const view = render();
@@ -237,6 +309,17 @@ describe("filling the form from the saved email", () => {
     await settle();
     expect(values(view)).toEqual(["", "My own subject", ""]);
     expect(view.querySelector("img")).toBeNull();
+  });
+
+  it("reads only the start of a large file", async () => {
+    const view = render();
+    choose(view, "big.eml", `X-Pad: ${"a".repeat(EML_READ_BYTES)}\r\nSubject: too far\r\n\r\n`);
+    await settle();
+    expect(values(view)).toEqual(["", "", ""]);
+    choose(view, "a.eml", eml("claims@line.test", "RE", "21") + "a".repeat(EML_READ_BYTES));
+    await settle();
+    expect(values(view)).toEqual(["claims@line.test", "RE", "2026-12-21"]);
+    expect(wholeReads).toBe(0);
   });
 
   it("suggests Bounce for a delivery failure report, and leaves the choice to staff", async () => {
@@ -281,6 +364,36 @@ describe("changing the customer update of a recorded email", () => {
     act(() => view.querySelector<HTMLInputElement>('[name="notify"]')?.click());
     type(view, "customerAction", "Send a third form.");
     expect(boxes(view)).toEqual([false, false]);
+  });
+
+  it("a preview is dropped when the wording or the email choice changed while it loaded, in all three forms", async () => {
+    for (const [current, index] of [[null, 0], [NOW, 0], [NOW, 1]] as const) {
+      const view = open({ current, delivered: true, untold: true });
+      const form = view.querySelectorAll("form")[index] as HTMLFormElement;
+      const change: (() => void)[] = [() => act(() => form.querySelector<HTMLInputElement>('[name="notify"]')?.click())];
+      if (index === 0) change.push(() => type(form, "customerUpdate", `Words ${String(Math.random())}`));
+      for (const edit of change) {
+        let arrive: (value: unknown) => void = () => undefined;
+        const ask = async () => {
+          updates.preview.mockImplementationOnce(() => new Promise((resolve) => (arrive = resolve)));
+          await act(async () => void form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+        };
+        const land = () => act(async () => arrive({ ok: true, preview: PREVIEW }));
+        await ask();
+        edit();
+        await land();
+        expect(form.textContent).toContain(PREVIEW_STALE);
+        expect(form.textContent).not.toContain("Back");
+        // Asked again, the button follows the choice that was asked for.
+        await ask();
+        await land();
+        const notify = (updates.preview.mock.lastCall?.[0] as { notify: boolean }).notify;
+        expect(form.textContent?.includes("without emailing")).toBe(!notify);
+        click(form, "Back");
+      }
+      expect(updates.change).not.toHaveBeenCalled();
+      act(() => root?.unmount());
+    }
   });
 
   it("asks for a staff reason except on a new update, previews first, and never puts the reason in the preview", async () => {

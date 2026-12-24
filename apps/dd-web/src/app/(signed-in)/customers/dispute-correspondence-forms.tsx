@@ -3,8 +3,8 @@
 import { useRef, useState, type FormEvent } from "react";
 import { formatDeadlineDay } from "portal/dispute-deadline";
 import { Button, Field, Notice } from "ui";
-import type { UpdatePreview } from "../../../dispute-updates";
-import { readEml, type EmlFacts } from "../../../eml";
+import type { UpdatePreview, UpdateWording } from "../../../dispute-updates";
+import { EML_READ_BYTES, readEml, type EmlFacts } from "../../../eml";
 import { useKeptForm } from "../kept-form";
 import styles from "./dispute-contacts.module.css";
 import {
@@ -17,7 +17,7 @@ import {
   type PackageFormState,
 } from "./dispute-package-actions";
 import { previewUpdateAction } from "./dispute-update-actions";
-import { CustomerGroup, PreviewPanel, StaffGroup, TextBox, formText, wordingOf } from "./dispute-update-forms";
+import { CustomerGroup, PREVIEW_STALE, PreviewPanel, StaffGroup, TextBox, formText, useReady, wordingOf, type Reviewed } from "./dispute-update-forms";
 import updates from "./dispute-update.module.css";
 import { useFileUpload, type UploadKind } from "./use-file-upload";
 
@@ -68,7 +68,10 @@ type Filled = "from" | "subject" | "receivedOn";
 export function RecordCorrespondenceForm({ customerId, packageId, sends }: { customerId: string; packageId: string; sends: readonly { id: string; label: string }[] }) {
   const upload = useFileUpload();
   const [tell, setTell] = useState(false);
-  const [preview, setPreview] = useState<UpdatePreview | null>(null);
+  const ready = useReady();
+  const [reviewed, setReviewed] = useState<Reviewed<UpdateWording> | null>(null);
+  /** Counts every change to the customer's fields and the box, so a preview asked for before one is dropped. */
+  const edits = useRef(0);
   const [previewing, setPreviewing] = useState(false);
   const [problem, setProblem] = useState("");
   const [failure, setFailure] = useState(false);
@@ -86,7 +89,7 @@ export function RecordCorrespondenceForm({ customerId, packageId, sends }: { cus
     const turn = (file.current += 1);
     let facts: EmlFacts = { from: null, subject: null, receivedOn: null, deliveryFailure: false };
     try {
-      if (chosen !== undefined) facts = readEml(new Uint8Array(await chosen.arrayBuffer()));
+      if (chosen !== undefined) facts = readEml(new Uint8Array(await chosen.slice(0, EML_READ_BYTES).arrayBuffer()));
     } catch {
       // Unreadable: staff type the fields.
     }
@@ -112,15 +115,22 @@ export function RecordCorrespondenceForm({ customerId, packageId, sends }: { cus
     }
   }
 
+  function changed() {
+    edits.current += 1;
+    setReviewed(null);
+  }
+
   async function submit(form: HTMLFormElement) {
     const value = (name: string) => formText(form, name);
-    const wording = wordingOf(form);
     setProblem("");
-    if (tell && preview === null) {
+    if (tell && reviewed === null) {
+      const wording = wordingOf(form);
+      const turn = edits.current;
       setPreviewing(true);
       try {
         const built = await previewUpdateAction({ customerId, packageId, correspondenceId: "", version: 0, kind: "recorded", wording, notify: true });
-        if (built.ok) setPreview(built.preview);
+        if (turn !== edits.current) setProblem(PREVIEW_STALE);
+        else if (built.ok) setReviewed({ asked: wording, preview: built.preview });
         else setProblem(built.message);
       } catch {
         setProblem("The preview could not be built. Try again.");
@@ -138,11 +148,14 @@ export function RecordCorrespondenceForm({ customerId, packageId, sends }: { cus
       from: value("from"),
       subject: value("subject"),
       summary: value("summary"),
-      tellCustomer: tell,
-      ...(tell ? { customerUpdate: wording.update, customerAction: wording.action, customerDueOn: wording.dueOn, confirmation: preview?.token ?? "" } : {}),
+      tellCustomer: reviewed !== null,
+      ...(reviewed === null
+        ? {}
+        : { customerUpdate: reviewed.asked.update, customerAction: reviewed.asked.action, customerDueOn: reviewed.asked.dueOn, confirmation: reviewed.preview.token }),
       second: value("second") === "on",
     });
-    setPreview((answer?.preview as UpdatePreview | undefined) ?? null);
+    const again = answer?.preview as UpdatePreview | undefined;
+    setReviewed(reviewed === null || again === undefined ? null : { asked: reviewed.asked, preview: again });
     if (answer?.accepted === true) {
       setTell(false);
       setFailure(false);
@@ -155,8 +168,8 @@ export function RecordCorrespondenceForm({ customerId, packageId, sends }: { cus
   const recorded = upload.refused?.duplicate as { kind: string; receivedOn: string; subject: string; summary: string; by: string } | undefined;
   const id = (name: string) => `${name}-${packageId}`;
   return (
-    <form className={updates.form} onSubmit={onSubmit}>
-      <div className={updates.step} hidden={preview !== null}>
+    <form className={updates.form} method="post" onSubmit={onSubmit}>
+      <div className={updates.step} hidden={reviewed !== null}>
         <StaffGroup>
           <div className={`${updates.field} ${updates.wide}`}>
             <label htmlFor={id("email-file")}>Saved email (.eml)</label>
@@ -192,11 +205,11 @@ export function RecordCorrespondenceForm({ customerId, packageId, sends }: { cus
           checked={tell}
           onChange={(event) => {
             setTell(event.currentTarget.checked);
-            setPreview(null);
+            changed();
             setProblem("");
           }}
         />
-        {tell ? <CustomerGroup id={id("record")} onEdit={() => setPreview(null)} /> : null}
+        {tell ? <CustomerGroup id={id("record")} onEdit={changed} /> : null}
         {recorded === undefined ? null : (
           <>
             <p className={updates.note}>
@@ -210,14 +223,14 @@ export function RecordCorrespondenceForm({ customerId, packageId, sends }: { cus
           </>
         )}
         <div className={updates.actions}>
-          <Button type="submit" variant="primary" disabled={busy}>
+          <Button type="submit" variant="primary" disabled={busy || !ready}>
             {tell ? (previewing ? "Preparing…" : "Review update") : upload.busy ? "Recording…" : "Record email"}
           </Button>
         </div>
       </div>
       {problem === "" ? null : <Notice tone="info" role="status" title={problem} />}
       {upload.message === "" ? null : <Notice tone={upload.done ? "success" : "info"} role="status" title={upload.message} />}
-      {preview === null ? null : <PreviewPanel preview={preview} busy={busy} confirmLabel="Record and send to customer" onBack={() => setPreview(null)} />}
+      {reviewed === null ? null : <PreviewPanel preview={reviewed.preview} busy={busy} confirmLabel="Record and send to customer" onBack={() => setReviewed(null)} />}
     </form>
   );
 }

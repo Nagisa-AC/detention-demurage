@@ -15,7 +15,7 @@ export type EmlFacts = {
   deliveryFailure: boolean;
 };
 
-/** Headers and a report's status part sit at the start. The rest of a large attachment is never read. */
+/** Headers and a report's status part sit at the start. The form slices this much off the file and never reads the rest. */
 export const EML_READ_BYTES = 1024 * 1024;
 
 export function readEml(bytes: Uint8Array): EmlFacts {
@@ -137,11 +137,44 @@ function newYorkDay(value: string): string | null {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(local.getTime() - offset * 60_000));
 }
 
-/** A report (RFC 3464) whose status part says failed for someone. Only the email itself counts, not one attached to it. */
+/**
+ * A report (RFC 3464) whose status part says failed for someone. Only the report's own message/delivery-status part
+ * counts: the text before it and the email attached after it can hold any words.
+ */
 function isDeliveryFailure(contentType: string | null, body: string): boolean {
-  if (contentType === null || !/^\s*multipart\/report\s*;/i.test(contentType) || !/report-type\s*=\s*"?delivery-status/i.test(contentType)) return false;
-  const status = /^content-type:[ \t]*message\/(?:global-)?delivery-status/im.exec(body);
-  return status !== null && /^action:[ \t]*failed\b/im.test(body.slice(status.index));
+  if (contentType === null || !/^\s*multipart\/report\s*(?:;|$)/i.test(contentType)) return false;
+  const parameters = parametersOf(contentType);
+  const boundary = parameters.get("boundary") ?? "";
+  if (parameters.get("report-type")?.toLowerCase() !== "delivery-status" || boundary === "") return false;
+  return partsOf(body, boundary).some((part) => {
+    // A part with no headers starts with its blank line.
+    const end = /(?:^|\r?\n)\r?\n/.exec(part);
+    if (end === null) return false;
+    const type = single(headersOf(part.slice(0, end.index)).flatMap((header) => (header.name === "content-type" ? [header.value] : [])));
+    return type !== null && /^\s*message\/(?:global-)?delivery-status\s*(?:;|$)/i.test(type) && /^action:[ \t]*failed\b/im.test(part.slice(end.index));
+  });
+}
+
+/** The parameters of an unfolded Content-Type, in any order, quoted or not. The first of a name counts. */
+function parametersOf(value: string): Map<string, string> {
+  const found = new Map<string, string>();
+  for (const match of value.matchAll(/;\s*([^\s=;"]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s;"]*))/g)) {
+    const name = String(match[1]).toLowerCase();
+    if (!found.has(name)) found.set(name, match[2] === undefined ? String(match[3]) : match[2].replace(/\\(.)/g, "$1"));
+  }
+  return found;
+}
+
+/** The parts between the boundary's own lines (RFC 2046 5.1.1). One cut off by the read limit still counts. */
+function partsOf(body: string, boundary: string): string[] {
+  const parts: string[][] = [];
+  for (const line of body.split(/\r?\n/)) {
+    const mark = line.trimEnd();
+    if (mark === `--${boundary}--`) break;
+    if (mark === `--${boundary}`) parts.push([]);
+    else parts.at(-1)?.push(line);
+  }
+  return parts.map((lines) => lines.join("\n"));
 }
 
 function latin1(bytes: Uint8Array): string {

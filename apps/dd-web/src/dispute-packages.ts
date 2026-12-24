@@ -120,6 +120,8 @@ export type UpdateRecipient = {
   email: string | null;
   status: RecipientStatus;
   canSend: boolean;
+  /** An email about this went out or may have, counting every try, also after a retry failed or staff resolved it. */
+  reached: boolean;
   /** Still needs someone. */
   outstanding: boolean;
   error: string | null;
@@ -378,6 +380,7 @@ export function updateRecipients(raw: unknown): UpdateRecipient[] {
         email: text(item, "email"),
         status: status as RecipientStatus,
         canSend: field(item, "can_send") === true,
+        reached: field(item, "reached") === true,
         outstanding: field(item, "outstanding") === true,
         error: text(item, "error"),
         at: text(item, "at") ?? "",

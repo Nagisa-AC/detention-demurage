@@ -134,7 +134,7 @@ function Versions({ row }: { row: StaffCorrespondence }) {
             .filter((person) => person.version === item.version && (person.email !== null || person.outstanding || person.resolution !== null))
             .map((person) => (
               <p key={person.id} className={updates.mute}>
-                {person.email === null ? "Customer notice" : `Customer notice to ${person.email}`}: {recipientText(person.status, person.error)}, {formatSavedAt(person.at)}
+                {person.email === null ? "Customer notice" : `Customer notice to ${person.email}`}: {recipientText(person.status, person.error, person.reached)}, {formatSavedAt(person.at)}
                 {person.resolution === null ? "" : `. Resolved by ${person.resolution.by}: ${person.resolution.note}`}
               </p>
             ))}
@@ -159,7 +159,7 @@ export function updateStanding(row: Pick<StaffCorrespondence, "versions" | "reci
   return {
     current: { update: latest.update, action: latest.action ?? "", dueOn: latest.dueOn ?? "" },
     untold: people.some((person) => (person.email === null ? !someone && person.status !== "resolved" : !told.has(person.email))),
-    delivered: people.some((person) => person.status !== "resolved" && REACHED.has(person.status)),
+    delivered: people.some((person) => person.reached),
   };
 }
 
