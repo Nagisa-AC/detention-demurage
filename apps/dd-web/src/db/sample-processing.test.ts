@@ -817,11 +817,16 @@ describe("sample audit processing database (E3a)", () => {
     // Never among the customers, before or after.
     expect(listedCustomers(await readCustomerSettings()).map((row) => row.id)).toEqual([real.rows[0]?.id]);
 
+    // A refused re-read on its run would put a note on the queue page. Not once the sample expired.
+    await owner.query(`UPDATE "ProcessingRun" SET page_records = '[{"page": 1, "status": "failed", "reason": "reread_refused"}]' WHERE id = $1`, [sample.run]);
+    expect((await readQueue(sql)).rereadNotes).toHaveProperty(sample.invoice);
     await expireSubmission(sample.submission);
     const queue = await readQueue(sql);
     expect(queue.invoices.find((row) => row.id === sample.invoice)).toBeUndefined();
     expect(queue.aside.find((row) => row.id === sample.invoice)).toBeUndefined();
     expect(queue.manual).toEqual([]);
+    expect(queue.rereadNotes).not.toHaveProperty(sample.invoice);
+    expect(JSON.stringify(queue)).not.toContain(sample.invoice);
     expect(await readInvoice(sql, sample.invoice)).toBeNull();
     expect((await listInvoices())?.find((row) => row.id === sample.invoice)).toBeUndefined();
     expect(listedCustomers(await readCustomerSettings()).map((row) => row.id)).toEqual([real.rows[0]?.id]);

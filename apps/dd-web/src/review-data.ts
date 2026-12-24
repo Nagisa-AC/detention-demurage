@@ -216,6 +216,8 @@ export async function readQueue(
     if (asideIds.has(row.id) || !row.has_reread) continue;
     rereadState.set(row.id, row.reread_outcome === null ? REREAD_QUEUED_NOTE : REREAD_FAILED_NOTE);
   }
+  // Every invoice the queue may show, before the set-aside split. The runs below are read for these only.
+  const listedIds = invoices.rows.map((row) => row.id);
   invoices.rows = invoices.rows.filter((row) => !asideIds.has(row.id));
   const ids = invoices.rows.map((row) => row.id);
   const elements = ids.length === 0 ? [] : await elementRows(sql, ids);
@@ -237,9 +239,14 @@ export async function readQueue(
     decisions: events.filter((event) => event.customer_id === row.customer_id).map((event) => event.payload),
     approved: row.approved,
   }));
-  const runs = await sql.query<{ invoice_id: string; page_records: unknown }>(
-    `SELECT invoice_id, page_records FROM "ProcessingRun" WHERE finished_at IS NOT NULL AND invoice_id IS NOT NULL`,
-  );
+  // Only runs of the invoices selected above, so an expired sample audit's runs never reach the page.
+  const runs =
+    listedIds.length === 0
+      ? { rows: [] as { invoice_id: string; page_records: unknown }[] }
+      : await sql.query<{ invoice_id: string; page_records: unknown }>(
+          `SELECT invoice_id, page_records FROM "ProcessingRun" WHERE finished_at IS NOT NULL AND invoice_id = ANY($1::uuid[])`,
+          [listedIds],
+        );
   const finished: FinishedRun[] = runs.rows.map((row) => ({ invoiceId: row.invoice_id, pageRecords: row.page_records }));
   const { manual, failed } = await unreadFiles(sql);
   // Files whose manual entry has started. Their invoice waits for review.

@@ -7,6 +7,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { runOnce } from "../../dd-worker/src/loop";
 import type { ProcessResult } from "../../dd-worker/src/process";
 import { claimNext, finishRun, runCustomerLive, type ClaimedExtract } from "../../dd-worker/src/queue";
+import { assembleRead } from "../../dd-worker/src/read";
+import { pagesFromFixture, textOf } from "../../dd-worker/src/synthetic-pages";
 import { appDatabaseUrl, testDatabaseUrl } from "./db/guard";
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./db/test-role";
 import { readAgain, READ_AGAIN_BUSY, READ_AGAIN_CHANGED, READ_AGAIN_NOT_FAILED } from "./read-again";
@@ -125,13 +127,17 @@ describe("failed reads against the worker's own states", () => {
     const doc = await upload();
     await crashOnLastTry(doc);
     const first = await failureOf(doc);
+    const runStamp = (run: string) => one(`SELECT manual_entry_run_stamp($1::uuid)`, run);
+    const beforeRetry = await runStamp(first.runId);
     expect(await again(first)).toMatchObject({ ok: true });
-    // The second crash leaves the same finished_at, attempts, invoice and page records as the first.
-    const second = await crashOnLastTry(doc);
+    expect(await runStamp(first.runId)).not.toBe(beforeRetry);
+    // The second crash leaves the same finished_at, attempts, invoice and page records as the first, so
+    // the run stamp alone is back to what the page saw. Only the lease time tells them apart.
+    await crashOnLastTry(doc);
     const now = await failureOf(doc);
     expect(now).toMatchObject({ runId: first.runId, reason: first.reason });
+    expect(await runStamp(first.runId)).toBe(beforeRetry);
     expect(now.stamp).not.toBe(first.stamp);
-    expect(await one(`SELECT manual_entry_run_stamp($1::uuid)`, second.id)).toBe(await one(`SELECT manual_entry_run_stamp($1::uuid)`, first.runId));
     expect(await again(first)).toEqual({ ok: false, message: READ_AGAIN_CHANGED });
     expect(await attemptsOf(doc)).toBe(3);
     expect(await again(now)).toMatchObject({ ok: true });
@@ -142,8 +148,9 @@ describe("failed reads against the worker's own states", () => {
     const doc = await upload();
     const claimed = await crashOnLastTry(doc);
     expect(await again(await failureOf(doc))).toMatchObject({ ok: true });
-    // The worker was only slow. Its result arrives under the lease the reset cleared.
-    const late = { permanent: true, finish: "ok" as const, pages: [{ page: 1, status: "ok" as const, ungrounded: [] }], modelVersion: null, promptVersion: null, schemaVersion: null };
+    // The worker was only slow. Its complete read, one store_extraction would save as an invoice, arrives
+    // under the lease the reset cleared.
+    const late = readOf("missing_elements");
     await expect(finishRun(pool, claimed, late)).rejects.toThrow("The run lease was lost.");
     const row = await owner.query(`SELECT finished_at, attempts, lease_token, page_records, invoice_id FROM "ProcessingRun" WHERE id = $1`, [claimed.id]);
     expect(row.rows).toEqual([{ finished_at: null, attempts: 0, lease_token: null, page_records: null, invoice_id: null }]);
@@ -153,6 +160,11 @@ describe("failed reads against the worker's own states", () => {
     expect(next).toMatchObject({ id: claimed.id, attempts: 1 });
     await expect(finishRun(pool, claimed, late)).rejects.toThrow("The run lease was lost.");
     expect((await owner.query(`SELECT count(*)::int AS n FROM "Invoice" WHERE document_id = $1`, [doc])).rows[0]).toEqual({ n: 0 });
+    // The same result under the live lease is what the refused one would have saved.
+    if (next?.kind !== "extract") throw new Error("not claimed");
+    await finishRun(pool, next, late);
+    expect((await owner.query(`SELECT invoice_number FROM "Invoice" WHERE document_id = $1`, [doc])).rows).toEqual([{ invoice_number: late.read.invoiceNumber }]);
+    expect(await statusOf(doc)).toBeUndefined();
   });
 
   it("keeps a scan under Needs manual entry", async () => {
@@ -308,6 +320,27 @@ describe("failed reads against the worker's own states", () => {
     return claimed;
   }
 });
+
+/** A complete worker read of a synthetic fixture: what finishRun stores as an invoice. */
+function readOf(fixture: Parameters<typeof pagesFromFixture>[0]) {
+  const pages = pagesFromFixture(fixture);
+  const read = assembleRead(pages, pages.map((page) => textOf(page)));
+  const numbers = Array.from({ length: read.pageCount }, (_, index) => index + 1);
+  return {
+    permanent: true,
+    finish: "ok" as const,
+    pages: numbers.map((page) => ({ page, status: "ok" as const, ungrounded: [] })),
+    read,
+    extraction: {
+      extraction_policy: "extract-v1" as const,
+      extraction_id: randomUUID(),
+      page_set: { complete: true, pages: numbers, pdf_page_count: read.pageCount, missing: [] as number[], duplicate: [] as number[], out_of_range: [] as number[] },
+    },
+    modelVersion: "test",
+    promptVersion: "test",
+    schemaVersion: "test",
+  };
+}
 
 function sqlOf(client: Pick<Client, "query">): ReviewSql {
   return {
