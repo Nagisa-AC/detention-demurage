@@ -429,7 +429,7 @@ async function seed(configId: string, extra: Record<string, unknown> = {}): Prom
   const invoiceId = required(invoice.rows[0]?.id);
   const summary = {
     failed: false,
-    money_policy: "money-v1",
+    money_policy: "money-v2",
     review_policy: "review-v1",
     eligibility_revision: "0",
     invoice_revisions: { [invoiceId]: "0" },
@@ -440,8 +440,8 @@ async function seed(configId: string, extra: Record<string, unknown> = {}): Prom
       day1: [{ currency: "USD", amount: "0.00" }],
     },
     invoices: {
-      day0: [{ invoice_id: invoiceId, disputable: "0.00", do_not_pursue: false, superseded_by: "" }],
-      day1: [{ invoice_id: invoiceId, disputable: "0.00", do_not_pursue: false, superseded_by: "" }],
+      day0: [{ invoice_id: invoiceId, disputable: "0.00", do_not_pursue: false, superseded_by: "", hold: null }],
+      day1: [{ invoice_id: invoiceId, disputable: "0.00", do_not_pursue: false, superseded_by: "", hold: null }],
     },
     outcomes: {
       day0: ["R1", "R2", "R3", "R4", "R5"].map((rule) => ({ invoice_id: invoiceId, rule, outcome: "none" })),

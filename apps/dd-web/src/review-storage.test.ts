@@ -395,7 +395,7 @@ type World = { customerId: string; documentId: string; hash: string };
 function freshRecords(): Record<string, unknown> {
   return {
     failed: false,
-    money_policy: "money-v1",
+    money_policy: "money-v2",
     review_policy: "review-v1",
     eligibility_revision: "0",
     invoice_ids: [],
@@ -619,7 +619,7 @@ async function insertFresh(customerId: string, invoiceId: string): Promise<strin
       customerId,
       JSON.stringify({
         failed: false,
-        money_policy: "money-v1",
+        money_policy: "money-v2",
         review_policy: "review-v1",
         eligibility_revision: "0",
         invoice_ids: [invoiceId],

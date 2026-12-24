@@ -97,7 +97,7 @@ function inputs(specs: Spec[], extra: { notAudited?: number } = {}) {
     billed: spec.billed === undefined ? "2050.00" : spec.billed,
     review_revision: "3",
     total_due: { state: "present", text: "2,050.00", value: "2050.00", page: 1 },
-    lines: spec.lines.map((line) => ({ id: line.id, amount: line.amount ?? "500.00" })),
+    lines: spec.lines.map((line) => ({ id: line.id, charged_from: "2026-02-13", charged_to: "2026-02-13", rate: line.amount ?? "500.00", amount: line.amount ?? "500.00" })),
     findings: (spec.findings ?? [])
       .filter((finding) => finding.bucket !== undefined)
       .map((finding, index) => ({
@@ -114,9 +114,20 @@ function inputs(specs: Spec[], extra: { notAudited?: number } = {}) {
         amount: finding.amount === undefined ? "100.00" : finding.amount,
         currency: finding.currency ?? spec.currency ?? "USD",
         recovered: finding.recovered ?? [],
+        money_policy: "money-v2",
+        // Every line is one day. What free time leaves of it is still owed.
+        day_amounts: (finding.rule ?? "R3") === "R3" ? [{ day: "2026-02-13", amount: owed(spec, finding) }] : null,
+        held: false,
       })),
   }));
   return { lines, facts, findings, invoices, overview };
+}
+
+/** The finding's lines less its amount. */
+function owed(spec: Spec, finding: NonNullable<Spec["findings"]>[number]): string {
+  const cited = finding.lines ?? [spec.lines[0]?.id ?? "ln_1"];
+  const billed = spec.lines.filter((line) => cited.includes(line.id)).reduce((sum, line) => sum + Number(line.amount ?? "500.00"), 0);
+  return (billed - Number(finding.amount ?? "100.00")).toFixed(2);
 }
 
 function html(node: ReactElement): string {

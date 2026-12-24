@@ -28,6 +28,7 @@ import {
   largestR1,
   largestR2,
   largestR3,
+  largestR3AndR5,
   largestR4,
   largestR5,
   limitationsParagraph,
@@ -39,6 +40,8 @@ import {
   noFindingsParagraph,
   noFindingsTag,
   unconfirmedTag,
+  heldText,
+  overlapInvoices,
   emptyFindingsText,
   notCheckedReason,
   notCheckedText,
@@ -75,6 +78,8 @@ export type ReportInvoiceAmount = {
   currency: string;
   doNotPursue: boolean;
   supersededBy: string;
+  /** Why no amount could be proven for this invoice, one sentence per reason. Absent or empty when nothing holds it. */
+  held?: readonly string[];
 };
 
 export type ReportFindingSource = ReportFindingInput & {
@@ -295,7 +300,7 @@ export function buildReport(input: {
     if (source === undefined || findings.length === 0) continue;
     const unrecorded = termsUnrecorded(input, findings);
     const bands = unrecorded ? [] : bandsFor(input, source.partyId, findings);
-    const copy = cardCopy(findings, source.lines, bands, mark, unrecorded);
+    const copy = cardCopy(findings, source.lines, bands, mark, unrecorded, amount.disputable);
     const correct = minusAmount(source.billed, amount.disputable) ?? source.billed;
     const amber = (otherAmount.get(amount.number)?.disputable ?? amount.disputable) !== amount.disputable;
     const letter = letterByInvoice.get(amount.number) ?? exhibitLetter(cards.length);
@@ -324,7 +329,7 @@ export function buildReport(input: {
     const findings = findingsByInvoice.get(card.invoice) ?? [];
     const unrecorded = termsUnrecorded(input, findings);
     const bands = unrecorded ? [] : bandsFor(input, source?.partyId, findings);
-    const copy = source === undefined ? null : cardCopy(findings, source.lines, bands, () => "", unrecorded);
+    const copy = source === undefined ? null : cardCopy(findings, source.lines, bands, () => "", unrecorded, amount?.disputable);
     return {
       invoice: card.invoice,
       title: copy?.tableTitle ?? card.title,
@@ -339,6 +344,8 @@ export function buildReport(input: {
   // Any card with an unresolved charge makes the balances "remaining", never "correct", across the report.
   const remaining = cards.some((card) => card.correctLabel !== balanceLabels(false).card);
   const checks = checksOf(chosen.outcomes);
+  // Invoices with an issue whose amount can't be proven. Listed in Scope with the reason, never counted.
+  const held = chosen.invoices.filter((invoice) => !invoice.doNotPursue && invoice.supersededBy === "" && (invoice.held ?? []).length > 0);
   const carrier = carrierPhrase(input.invoices.map((invoice) => invoice.carrier));
   const span = dateSpan(input.invoices.map((invoice) => invoice.invoiceDate ?? "").filter((date) => date !== ""));
   const findingCount = cards.reduce((sum, card) => sum + (findingsByInvoice.get(card.invoice)?.length ?? 0), 0);
@@ -354,7 +361,7 @@ export function buildReport(input: {
   // every check ran and none identified an issue: an unconfirmed finding or a check that could not run is
   // pointed to in Scope instead. Either way there are no charges to invite a dispute of.
   const quantified = cards.length > 0;
-  const open = !quantified && (checks.unconfirmed.size > 0 || checks.skipped.size > 0);
+  const open = !quantified && (checks.unconfirmed.size > 0 || checks.skipped.size > 0 || held.length > 0);
   const letter = [
     `${reviewedParagraph(input.invoices.length, carrier, span)} ${open ? noConfirmedAmountSentence() : containSentence(cards.length)}`,
     quantified ? largestParagraph(largestText) : open ? "" : noFindingsParagraph(),
@@ -385,7 +392,7 @@ export function buildReport(input: {
     const findings = findingsByInvoice.get(amount.number) ?? [];
     const unrecorded = termsUnrecorded(input, findings);
     const bands = unrecorded ? [] : bandsFor(input, source?.partyId, findings);
-    const copy = source === undefined ? null : cardCopy(findings, source.lines, bands, () => "", unrecorded);
+    const copy = source === undefined ? null : cardCopy(findings, source.lines, bands, () => "", unrecorded, amount.disputable);
     const letter = letterByInvoice.get(amount.number) ?? "";
     const extras = copy?.extraInvoices ?? [];
     const pages = copy?.pages.length ? copy.pages : [1];
@@ -482,7 +489,7 @@ export function buildReport(input: {
     rows,
     total: totalRow(rows, remaining),
     balanceHeader: balanceLabels(remaining).header,
-    emptyFindings: emptyFindingsText(checks.unconfirmed.size > 0),
+    emptyFindings: emptyFindingsText(checks.unconfirmed.size > 0 || held.length > 0),
     amberNote: rows.some((row) => row.amber) ? amberNote() : null,
     steps: !quantified ? [] : sample ? sampleNextSteps(carrier, input.feeLabel) : nextSteps(carrier, input.feeLabel),
     cards,
@@ -512,6 +519,7 @@ export function buildReport(input: {
       day1,
       invoices: input.invoices,
       notAudited,
+      held,
       findings: chosen.findings.filter((finding) => {
         const amount = chosenAmount.get(finding.invoiceNumber);
         return amount !== undefined && !amount.doNotPursue && amount.supersededBy === "" && cents(amount.disputable) > 0;
@@ -536,6 +544,8 @@ export function csvFrom(input: {
   invoices: readonly SourceInvoice[];
   findings: readonly ReportFindingSource[];
   notAudited?: readonly { invoice: string; reason: string; file?: boolean }[];
+  /** Invoices whose amount is held. */
+  held?: readonly ReportInvoiceAmount[];
 }): string {
   const invoices = new Map(input.invoices.map((invoice) => [invoice.number, invoice]));
   const day0 = new Map(input.day0.invoices.map((invoice) => [invoice.number, invoice]));
@@ -574,6 +584,15 @@ export function csvFrom(input: {
       ].map(csvCell).join(","),
     );
   }
+  // A held amount is blank, never 0.00, with the reason in the note.
+  for (const item of input.held ?? []) {
+    const invoice = invoices.get(item.number);
+    lines.push(
+      [item.number, invoice?.carrier ?? "", invoice?.container ?? "", "Amount held", "", invoice?.billed ?? "", "", "", invoice?.invoiceDate ?? "", (item.held ?? []).join(" ")]
+        .map(csvCell)
+        .join(","),
+    );
+  }
   // Not audited rows have no amounts: blank, never 0.00. A file is named in the invoice column as "File: <name>".
   for (const item of input.notAudited ?? []) {
     lines.push([notAuditedLabel(item), "", "", NOT_AUDITED_TITLE, "", "", "", "", "", `Reason recorded: ${item.reason}`].map(csvCell).join(","));
@@ -608,9 +627,10 @@ function scopeOf(
       const amount = chosen.get(invoice.number);
       const card = cardOf.get(invoice.number);
       const notChecked = checks.skipped.get(invoice.number) ?? [];
-      // An R1 or R5 issue whose amount is not established: named, never counted.
+      const reasons = amount?.held ?? [];
+      // An issue whose amount is held or not established: named, never counted.
       const notes = [
-        ...(checks.unconfirmed.has(invoice.number) ? [unconfirmedTag()] : []),
+        ...(reasons.length > 0 ? [heldText(reasons)] : checks.unconfirmed.has(invoice.number) ? [unconfirmedTag()] : []),
         ...(notChecked.length === 0 ? [] : [notCheckedText(notChecked)]),
       ];
       const note = notes.length === 0 ? null : notes.join(" · ");
@@ -676,6 +696,8 @@ function checksOf(outcomes: readonly ReportOutcome[]): {
 
 function largestTextFor(rule: string | null, amount: string, findings: readonly ReportFindingSource[], invoice: string): string | null {
   if (rule === null) return null;
+  const alsoBilled = overlapInvoices(findings);
+  if (alsoBilled.length > 0 && (rule === "R3" || rule === "R4" || rule === "R5")) return largestR3AndR5(amount, invoice, alsoBilled);
   if (rule === "R2") return largestR2(invoice, gapOf(findings.find((finding) => finding.rule === "R2")?.explain ?? ""));
   if (rule === "R3") return largestR3(amount, invoice);
   if (rule === "R4") return largestR4(amount, invoice);

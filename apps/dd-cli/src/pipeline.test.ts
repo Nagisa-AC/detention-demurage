@@ -224,6 +224,7 @@ describe("dd commands", () => {
         "elements",
         "outcomes",
         "disputable",
+        "hold",
         "defense",
         "currency",
         "do_not_pursue",

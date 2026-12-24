@@ -17,6 +17,7 @@ import { insertSettingsVersion } from "../settings";
 import { TEST_DELIVERY } from "../test-delivery";
 import { sendByHandForTest } from "../test-send";
 import { appDatabaseUrl, testDatabaseUrl } from "./guard";
+import { earlierInvoice, testDayAmounts } from "./test-days";
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./test-role";
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -34,12 +35,14 @@ type Seed = {
   total?: boolean;
   currency?: string;
   convention?: "day0" | "day1";
+  /** The day record behind an R3 or R5 amount. */
+  days?: { day: string; amount: string }[];
 };
-type RunOptions = { publish?: boolean };
+type RunOptions = { publish?: boolean; hold?: { reasons: Record<string, unknown>[]; ceiling: string } };
 
 /**
  * The Overview's totals, end to end: staff steps through the staff app's own functions, the portal's
- * reads through dd_portal, and every total through money-v1's counted() on the portal server.
+ * reads through dd_portal, and every total through dd-core's counted() on the portal server.
  * Each invoice prints two lines of 500.00 (ln_1, ln_2) and a total of 2,050.00.
  */
 describe("portal overview totals", () => {
@@ -110,17 +113,17 @@ describe("portal overview totals", () => {
   });
 
   it("never lets an unvalidated finding contribute", async () => {
-    const w = await world("unvalidated");
+    const w = await world("unvalidated", [{}, {}]);
     const shown = await status(w, inv(w, 0), "ln_1");
     const hidden = await status(w, inv(w, 0), "ln_2", "R5");
     await validate(w, shown);
     await run(w, [
       { invoiceId: inv(w, 0), statusId: shown, amount: "100.00" },
-      { invoiceId: inv(w, 0), statusId: hidden, amount: "450.00", rule: "R5", lines: ["ln_2"] },
+      { invoiceId: inv(w, 0), statusId: hidden, amount: "250.00", rule: "R5", lines: ["ln_2"] },
     ]);
     const overview = await overviewOf(w);
     expect(overview.validated).toEqual([stage("USD", "100.00", 1)]);
-    expect(JSON.stringify(overview)).not.toContain("550.00");
+    expect(JSON.stringify(overview)).not.toContain("350.00");
   });
 
   it("hides unsent Validated amounts once checks are stale, and keeps sent and recovered", async () => {
@@ -491,6 +494,79 @@ describe("portal overview totals", () => {
   });
 
   // -------------------------------------------------------------------------
+  // money-v2: free time and an overlap on different days
+  // -------------------------------------------------------------------------
+
+  /** Free time through February 16 (500.00), and two of the four chargeable days also billed earlier (250.00). */
+  async function bothFindings(w: World, options: RunOptions = {}): Promise<{ ids: [string, string]; runId: string }> {
+    const day = (n: number, amount: string) => ({ day: `2026-02-${n}`, amount });
+    const r3 = await linkFinding(sqlOf(app), { customerId: w.customerId, invoiceId: inv(w, 0), rule: "R3", ground: "billing_error", lineIds: ["ln_1", "ln_2"], evidence: [] });
+    const r5 = await status(w, inv(w, 0), "ln_2", "R5");
+    for (const id of [r3, r5]) await validate(w, id);
+    const earlier = await earlierInvoice(owner, r5);
+    const runId = await run(
+      w,
+      [
+        {
+          invoiceId: inv(w, 0),
+          statusId: r3,
+          amount: "500.00",
+          lines: ["ln_1", "ln_2"],
+          days: [...[13, 14, 15, 16].map((n) => day(n, "0.00")), ...[17, 18, 19, 20].map((n) => day(n, "125.00"))],
+        },
+        { invoiceId: inv(w, 0), statusId: r5, amount: "250.00", rule: "R5", lines: ["ln_2"], days: [19, 20].map((n) => ({ ...day(n, "125.00"), earlier_invoice_id: earlier })) },
+      ],
+      options,
+    );
+    return { ids: [r3, r5], runId };
+  }
+
+  it("counts the overlapping days beside free time, and keeps a dispute sent under money-v1 at the amount its email asked for", async () => {
+    const w = await world("both-days", [{}, {}]);
+    const { ids, runId } = await bothFindings(w);
+    expect((await overviewOf(w)).validated).toEqual([stage("USD", "750.00", 1)]);
+    for (const id of ids) {
+      await approve(w, id, runId);
+      await send(w, id);
+    }
+    expect((await overviewOf(w)).dispute).toEqual([stage("USD", "750.00", 1)]);
+    // The same dispute as it was stored and sent before this change: no day records, no word on holds.
+    await owner.query("BEGIN");
+    await owner.query("SET LOCAL session_replication_role = replica");
+    await owner.query(`UPDATE "Finding" SET day_amounts = NULL WHERE processing_run_id = $1`, [runId]);
+    await owner.query(
+      `UPDATE "ProcessingRun" SET page_records = jsonb_set(jsonb_set(page_records, '{money_policy}', '"money-v1"'),
+         '{invoices,day1}', (SELECT jsonb_agg(item - 'hold') FROM jsonb_array_elements(page_records->'invoices'->'day1') item)) WHERE id = $1`,
+      [runId],
+    );
+    await owner.query("COMMIT");
+    expect((await overviewOf(w)).dispute).toEqual([stage("USD", "500.00", 1)]);
+  });
+
+  it("shows a held amount as pending, never as 0.00 counted", async () => {
+    const pending = [{ currency: "USD", amount: "0.00", invoices: 0, changed: 0, pending: 1 }];
+    const unclear = await world("held-overlap", [{}, {}]);
+    await bothFindings(unclear, { hold: { reasons: [{ code: "overlap_same_date", invoices: ["SL-9"] }], ceiling: "750.00" } });
+    expect((await overviewOf(unclear)).validated).toEqual(pending);
+
+    const missing = await world("held-days", [{}, {}]);
+    const { runId } = await bothFindings(missing);
+    await owner.query("BEGIN");
+    await owner.query("SET LOCAL session_replication_role = replica");
+    await owner.query(`UPDATE "Finding" SET day_amounts = NULL WHERE processing_run_id = $1`, [runId]);
+    await owner.query("COMMIT");
+    expect((await overviewOf(missing)).validated).toEqual(pending);
+
+    const short = await world("held-total", [{}, {}]);
+    await bothFindings(short);
+    await owner.query("BEGIN");
+    await owner.query("SET LOCAL session_replication_role = replica");
+    await owner.query(`UPDATE "ElementValue" SET text = '999.99', value = '999.99' WHERE invoice_id = $1 AND element_key = 'total_due'`, [inv(short, 0)]);
+    await owner.query("COMMIT");
+    expect((await overviewOf(short)).validated).toEqual(pending);
+  });
+
+  // -------------------------------------------------------------------------
   // Review round 1
   // -------------------------------------------------------------------------
 
@@ -708,7 +784,7 @@ describe("portal overview totals", () => {
        WHERE customer_id = $1 AND invoice_is_approved(customer_id, id) ORDER BY id`,
       [w.customerId],
     );
-    const items = approved.rows.map((row) => ({ invoice_id: row.id, disputable: "0.00", do_not_pursue: false, superseded_by: "" }));
+    const items = approved.rows.map((row) => ({ invoice_id: row.id, disputable: "0.00", do_not_pursue: false, superseded_by: "", hold: options.hold ?? null }));
     const eligibility = await owner.query<{ value: string }>(`SELECT eligibility_revision::text AS value FROM "Customer" WHERE id = $1`, [w.customerId]);
     const inserted = await owner.query<{ id: string }>(
       `INSERT INTO "ProcessingRun" (customer_id, kind, started_at, finished_at, page_records)
@@ -717,7 +793,7 @@ describe("portal overview totals", () => {
         w.customerId,
         JSON.stringify({
           failed: false,
-          money_policy: "money-v1",
+          money_policy: "money-v2",
           review_policy: "review-v1",
           eligibility_revision: eligibility.rows[0]?.value,
           inputs_loaded_at: new Date().toISOString(),
@@ -737,10 +813,10 @@ describe("portal overview totals", () => {
       await owner.query(
         `INSERT INTO "Finding" (
            customer_id, invoice_id, processing_run_id, rule, rule_version, ground, citations, line_ids, expected, actual,
-           disputable_amount, currency, evidence, explain, convention, finding_status_id, time_limit, defense_only, party_kind
+           disputable_amount, currency, evidence, explain, convention, finding_status_id, time_limit, defense_only, party_kind, day_amounts
          )
          SELECT $1, $2, $3, $4, 2, 'billing_error', '["46 CFR 541.7"]'::jsonb, $5::jsonb, 'free', 'billed',
-                $6::numeric, $7, $8::jsonb, $9, $10, s.id, 'open', false, 'ocean_carrier'
+                $6::numeric, $7, $8::jsonb, $9, $10, s.id, 'open', false, 'ocean_carrier', $12::jsonb
          FROM "FindingStatus" s WHERE s.id = $11`,
         [
           w.customerId,
@@ -754,6 +830,7 @@ describe("portal overview totals", () => {
           `Charged during free time ${seed.amount}`,
           seed.convention ?? "day1",
           seed.statusId,
+          seed.days === undefined ? await testDayAmounts(owner, seed.statusId, seed.amount) : JSON.stringify(seed.days),
         ],
       );
     }

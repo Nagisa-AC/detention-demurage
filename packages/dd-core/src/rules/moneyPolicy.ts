@@ -1,5 +1,8 @@
 /** Stamped on every rules run. Send and acceptance refuse any other value, including a missing one. */
-export const MONEY_POLICY = "money-v1";
+export const MONEY_POLICY = "money-v2";
+
+/** The policy before days were priced one by one. Published results and sent disputes made under it keep its figures. */
+export const MONEY_POLICY_V1 = "money-v1";
 
 /** Stamped on an extraction that passed the H2a checks. Older rows have no record. */
 export const EXTRACTION_POLICY = "extract-v1";
@@ -19,6 +22,8 @@ export const FRAGMENTS_UNRESOLVED = "A charge line on this invoice is unresolved
 
 export const R5_OVERLAP_UNDETERMINED =
   "The overlapping charge amount cannot be established from the printed invoice. Additional billing information is required.";
+
+export const R5_SAME_DATE = "Another invoice with the same date bills the same days, so it is not clear which one repeats the other.";
 
 /** Marks an R1 result whose dollars are not established. It is not a stored finding of 0.00. */
 export const AMOUNT_UNDETERMINED = "The disputable amount is undetermined.";

@@ -7,6 +7,7 @@ export const REPORT_FAILURES = {
   large: "This report is too large to build at once.",
   money: RUN_CHECKS_FOR_MONEY,
   results: RUN_CHECKS_FOR_RESULTS,
+  held: "The days behind an amount do not add up. Run checks again.",
   stale: "Checks have not run on every approved invoice. Run checks again.",
   changed: "An invoice was approved, set aside or replaced after the export was queued. Export again.",
   closed: "A sample audit report can only be built in the first 16 days.",

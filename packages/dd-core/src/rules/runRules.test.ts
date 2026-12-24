@@ -20,6 +20,7 @@ import {
 } from "../schema.js";
 import { stitch } from "../stitch.js";
 import { OSRA_2022_ELEMENTS } from "./elementLists.js";
+import { R5_SAME_DATE } from "./moneyPolicy.js";
 import { PRINTED_MISSING } from "./printedFreeTime.js";
 import { runRules, type ReportFinding, type RunInvoice, type RunLine, type RunReport } from "./runRules.js";
 import { ruleSetFor, ruleSetLabel, type BillerKind, type RuleSetId } from "./ruleSet.js";
@@ -135,6 +136,7 @@ describe("runRules", () => {
       "elements",
       "outcomes",
       "disputable",
+      "hold",
       "defense",
       "currency",
       "do_not_pursue",
@@ -228,8 +230,12 @@ describe("runRules", () => {
       { rule: "R4", ground: "billing_error", disputable_amount: "400.00", currency: "USD" },
     ]);
     expect(report.needs_info.some((note) => note.rule === "R5" && note.missing?.includes("cannot be established"))).toBe(true);
-    expect(report.total_disputable).toEqual([{ currency: "USD", amount: "900.00" }]);
-    expect(invoiceOf(report, "SYN-9001")?.disputable).toBe("900.00");
+    // The overlap can't be priced, so nothing is counted until a person looks at both invoices (money-v2).
+    expect(report.total_disputable).toEqual([{ currency: "USD", amount: "0.00" }]);
+    expect(invoiceOf(report, "SYN-9001")).toMatchObject({
+      disputable: "0.00",
+      hold: { reasons: [{ code: "overlap_amount", invoices: [earlier.invoice_number] }] },
+    });
 
     const alone = fixtureRules([later], harbor(), "day1", partyMap([later], "sample_line"), []);
     expect(amounts(alone, "SYN-9001").map((finding) => finding.disputable_amount)).toEqual(["900.00", "400.00"]);
@@ -239,13 +245,17 @@ describe("runRules", () => {
     const withGap = fixtureRules([gap, earlier], harbor(), "day1", partyMap([gap, earlier], "sample_line"), []);
     expect(amounts(withGap, "SYN-9001").map((finding) => finding.disputable_amount).sort()).toEqual(["100.00", "400.00", "900.00"]);
     expect(withGap.needs_info.some((note) => note.rule === "R5")).toBe(true);
-    expect(withGap.total_disputable).toEqual([{ currency: "USD", amount: "1000.00" }]);
+    expect(withGap.total_disputable).toEqual([{ currency: "USD", amount: "0.00" }]);
+    const gapAlone = fixtureRules([gap], harbor(), "day1", partyMap([gap], "sample_line"), []);
+    expect(gapAlone.total_disputable).toEqual([{ currency: "USD", amount: "1000.00" }]);
 
     const late = overbillLine("SYN-9001", "2026-04-01", "2100.00");
     const withLate = fixtureRules([late, earlier], harbor(), "day1", partyMap([late, earlier], "sample_line"), []);
     expect(amounts(withLate, "SYN-9001").map((finding) => finding.rule).sort()).toEqual(["R2", "R3", "R4", "R4"]);
     expect(withLate.findings.find((finding) => finding.rule === "R2")?.disputable_amount).toBe("2100.00");
-    expect(withLate.total_disputable).toEqual([{ currency: "USD", amount: "2100.00" }]);
+    expect(withLate.total_disputable).toEqual([{ currency: "USD", amount: "0.00" }]);
+    const lateAlone = fixtureRules([late], harbor(), "day1", partyMap([late], "sample_line"), []);
+    expect(lateAlone.total_disputable).toEqual([{ currency: "USD", amount: "2100.00" }]);
   });
 
   it("does not net an underbilled line against an overbilled line", () => {
@@ -300,8 +310,8 @@ describe("runRules", () => {
     expect(overlapOf(report, "SYN-1007")).toEqual([
       { rule: "R5", ground: "duplicate_charge", overlapping_days: 3, disputable_amount: "600.00", currency: "USD" },
     ]);
-    expect(report.not_evaluable).toContainEqual({ invoice_id: "SYN-1007", rule: "R5" });
-    expect(outcome(report, "SYN-1007", "R5")).toEqual({ rule: "R5", outcome: "finding", not_evaluable: true });
+    expect(report.not_evaluable).toContainEqual({ invoice_id: "SYN-1007", rule: "R5", missing: R5_SAME_DATE });
+    expect(outcome(report, "SYN-1007", "R5")).toEqual({ rule: "R5", outcome: "finding", not_evaluable: true, missing: R5_SAME_DATE });
   });
 
   it("uses the resolved party id and never the printed name", () => {
@@ -1122,7 +1132,7 @@ describe("time limits", () => {
     expect(Number(defense.total_defense[0]?.amount)).toBeLessThan(summed);
     expect(defense.total_defense).toEqual([{ currency: "USD", amount: "900.00" }]);
 
-    const mixed = withLines(overbillLine("SYN-9001", "2026-02-25", "2600.00"), [
+    const mixed = withLines(overbillLine("SYN-9001", "2026-02-25", "2900.00"), [
       line({ charged_from: "2026-02-13", charged_to: "2026-02-20", amount: "2000.00" }),
       line({
         id: "ln_2",

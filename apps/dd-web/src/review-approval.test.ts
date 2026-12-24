@@ -1216,7 +1216,7 @@ describe("review approval", () => {
        VALUES ($1, 'rules', clock_timestamp() - make_interval(hours => $3::int), $2::jsonb) RETURNING id`,
       [customerId, JSON.stringify({
         failed: false,
-        money_policy: "money-v1",
+        money_policy: "money-v2",
         review_policy: "review-v1",
         eligibility_revision: eligibility,
         invoice_ids: [...invoiceIds].sort(),

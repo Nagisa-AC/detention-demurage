@@ -541,6 +541,9 @@ model Finding {
   contractVersionId String? @map("contract_version_id") @db.Uuid
   /// R3 only: "contract" or "printed" (the free time printed on the invoice). Null on other rules and older rows.
   freeTimeBasis     String? @map("free_time_basis")
+  /// R3: every billed day with the amount still owed. R5: every overlapping day with the billed rate.
+  /// Null on other rules and on rows stored before money-v2; never backfilled. The database checks it (finding_days_add_up).
+  dayAmounts        Json?   @map("day_amounts") @db.JsonB
   /// Null on a finding stored before time limits. Never treat null as open.
   timeLimit        String?  @map("time_limit")
   /// Estimated file-by for an open terminal finding. Not attorney-confirmed.

@@ -2,15 +2,23 @@ import { Decimal } from "decimal.js";
 import {
   confirmedAbsentFromStore,
   counted,
+  countedV1,
+  dayAmountsFromStore,
   type ConfirmedAbsent,
   type CountedFinding,
   type CountedInvoice,
+  type CountedLine,
+  type DayAmount,
   type ElementValue,
+  MONEY_POLICY,
+  MONEY_POLICY_V1,
 } from "dd-core";
 
 /**
  * The Overview totals, built on the portal server from portal_overview's reviewed inputs.
- * Every total is money-v1's counted() per invoice, then a sum of whole invoices in one currency.
+ * Every total is dd-core's counted() per invoice, then a sum of whole invoices in one currency. A stage whose
+ * findings were all found under money-v1 is counted as money-v1 counted it, so a dispute sent then still shows
+ * what its email asked for. An amount the rules hold as unproven is Pending, never 0.00.
  * Every finding's own run must have recorded the invoice's current review revision; otherwise the invoice
  * changed after that finding (Changed), or that can't be shown (Pending). Only then are findings on one
  * invoice combined, and only when they come from one rules run and convention, or all have an equivalent
@@ -91,6 +99,10 @@ export type Item = {
   amount: string | null;
   currency: string | null;
   recovered: OverviewMoney[];
+  moneyPolicy: string | null;
+  dayAmounts: DayAmount[] | null;
+  /** Not sent, and the invoice's amount can't be proven: the same hold staff and the dispute email see. */
+  held: boolean;
 };
 
 type Invoice = {
@@ -100,7 +112,7 @@ type Invoice = {
   billed: string | null;
   revision: string;
   totalDue: ElementValue | ConfirmedAbsent | null;
-  lines: { id: string; amount: string }[] | null;
+  lines: CountedLine[] | null;
   items: Item[];
 };
 
@@ -212,8 +224,13 @@ function stageOf(invoice: Invoice, items: readonly Item[]): InvoiceStage {
     line_ids: item.lineIds,
     disputable_amount: item.amount,
     evidence: item.evidenceFields.map((field) => ({ field })),
+    day_amounts: item.dayAmounts,
   }));
-  return { kind: "counted", currency, amount: counted(input, findings) };
+  if (priced.every((item) => item.moneyPolicy === MONEY_POLICY_V1)) return { kind: "counted", currency, amount: countedV1(input, findings) };
+  if (!priced.every((item) => item.moneyPolicy === MONEY_POLICY || item.moneyPolicy === MONEY_POLICY_V1)) return { kind: "pending", currency };
+  if (priced.some((item) => item.held)) return { kind: "pending", currency };
+  const { amount, hold } = counted(input, findings);
+  return hold === null ? { kind: "counted", currency, amount } : { kind: "pending", currency };
 }
 
 /** The one currency every finding was authorized in, or null. */
@@ -395,6 +412,9 @@ function itemOf(value: unknown): Item[] {
               : [],
           )
         : [],
+      moneyPolicy: stringOrNull(value.money_policy),
+      dayAmounts: dayAmountsFromStore(value.day_amounts),
+      held: value.held !== false,
     },
   ];
 }
@@ -416,12 +436,15 @@ function totalDueOf(value: unknown): ElementValue | ConfirmedAbsent | null {
   return null;
 }
 
-function linesOf(value: unknown): { id: string; amount: string }[] | null {
+function linesOf(value: unknown): CountedLine[] | null {
   if (!Array.isArray(value)) return null;
-  const lines: { id: string; amount: string }[] = [];
+  const lines: CountedLine[] = [];
   for (const line of value) {
-    if (!isRecord(line) || typeof line.id !== "string" || typeof line.amount !== "string") return null;
-    lines.push({ id: line.id, amount: line.amount });
+    if (!isRecord(line)) return null;
+    const { id, charged_from, charged_to, rate, amount } = line;
+    if (typeof id !== "string" || typeof charged_from !== "string" || typeof charged_to !== "string") return null;
+    if (typeof rate !== "string" || typeof amount !== "string") return null;
+    lines.push({ id, charged_from, charged_to, rate, amount });
   }
   return lines;
 }

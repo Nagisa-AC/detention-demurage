@@ -4,7 +4,7 @@ import { Button, Chip, ListPanel, MoneyBars, PageTitle, Table, type ChipTone, ty
 import { formatMoney, type OverviewModel } from "./model";
 
 /**
- * P01. Every amount here is a total the portal server already built with money-v1's counted(). This file
+ * P01. Every amount here is a total the portal server already built with dd-core's counted(). This file
  * only formats them, and sizes the bars against the largest amount in the same currency.
  */
 export function OverviewView({ model }: { model: OverviewModel }) {

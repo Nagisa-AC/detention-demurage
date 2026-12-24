@@ -32,7 +32,7 @@ const { DisputeDraftPreviewView, amountText, evidenceLines, evidenceText, previe
 const BODY = "Hello,\n\nWe are writing about invoice EXL-1.\n\n1. Free time\nPlease review <this> & that.\n\nThank you.";
 
 function state(over: Partial<DraftState> = {}): DraftState {
-  return { invoiceId: "inv-1", invoiceNumber: "EXL-1", state: "available", reason: null, detail: null, versionId: "v-2", failure: null, newerTemplate: false, work: false, recipient: null, ...over };
+  return { invoiceId: "inv-1", invoiceNumber: "EXL-1", state: "available", reason: null, detail: null, versionId: "v-2", failure: null, newerTemplate: false, work: false, recipient: null, held: null, ...over };
 }
 
 function version(over: Partial<PreviewVersion> = {}): PreviewVersion {
@@ -67,6 +67,8 @@ function version(over: Partial<PreviewVersion> = {}): PreviewVersion {
     currency: "USD",
     amountState: "established",
     amountReason: null,
+    calculation: null,
+    differsFrom: null,
     authorizationRequired: true,
     findings: [
       { findingId: "f-3", findingStatusId: "s-3", position: 1, rule: "R3", status: "validated", amount: "500.00", currency: "USD", role: "counted" },
@@ -150,6 +152,21 @@ describe("Dispute email preview", () => {
     expect(html).toContain('href="/customers/c-1/findings/f-3"');
     expect(html).toContain('href="/customers/c-1/dispute-drafts"');
     expect(html).toContain('href="/review/inv-1"');
+  });
+
+  it("shows how the amount was made, and tells staff not to send an email whose amount differs from its findings", () => {
+    const parts = "500.00 free time + 300.00 already billed on invoice EXL-A";
+    const differs = version({ requestedAmount: "800.00", originalTotal: "800.00", calculation: parts, differsFrom: "750.00" });
+    const text = textOf(render(preview({ version: differs })));
+    expect(text).toContain(`How it was calculated ${parts}`);
+    expect(text).toContain("Do not send this email yet. It requests USD 800.00, but the findings it lists add up to USD 750.00, and the email does not explain the difference.");
+    // Nothing new is blocked: the page only warns. A draft that can't be used anyway has its own notice.
+    expect(text).toContain("Draft ready");
+    expect(textOf(render(preview({ version: differs, state: state({ state: "stale", reason: "inputs_changed", work: true }) })))).not.toContain("Do not send this email yet");
+    const same = textOf(render(preview({ version: version({ calculation: parts }) })));
+    expect(same).toContain(parts);
+    expect(same).not.toContain("Do not send this email yet");
+    expect(textOf(render(preview()))).not.toContain("How it was calculated");
   });
 
   it("says it is a draft and offers nothing to edit, approve or send", () => {

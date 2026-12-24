@@ -38,7 +38,7 @@ const securityHeaders = [
 const nextConfig: NextConfig = {
   agentRules: false,
   transpilePackages: ["portal", "ui", "dd-core"],
-  // dd-core (money-v1's counted(), run on the server for the Overview) imports its TypeScript sources with
+  // dd-core (its counted() runs on the server for the Overview) imports its TypeScript sources with
   // .js specifiers. Webpack honors this alias; dev and build already run with --webpack.
   experimental: {
     extensionAlias: {

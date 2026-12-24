@@ -115,6 +115,7 @@ describe("freeTime", () => {
           ],
           explain:
             "Availability 2026-02-10, 5 free days, last free day 2026-02-14. Charged through 2026-02-20 is 6 chargeable days, expected 1100.00 USD. Billed 1600.00 USD.",
+          day_amounts: owedDays(["0.00", "0.00", "150.00", "150.00", "150.00", "150.00", "250.00", "250.00"]),
         },
       ],
     });
@@ -148,6 +149,7 @@ describe("freeTime", () => {
           ],
           explain:
             "Availability 2026-02-10, 5 free days, last free day 2026-02-15. Charged through 2026-02-20 is 5 chargeable days, expected 850.00 USD. Billed 1600.00 USD.",
+          day_amounts: owedDays(["0.00", "0.00", "0.00", "150.00", "150.00", "150.00", "150.00", "250.00"]),
         },
       ],
     });
@@ -346,6 +348,7 @@ describe("freeTime from the free time printed on the invoice", () => {
             ],
             explain:
               "Based on the free time printed on the invoice, last free day 2026-02-14. No contract terms are on file. Charged through 2026-02-20 is 6 chargeable days, expected 1100.00 USD at the rate tiers printed on the invoice. Billed 1600.00 USD.",
+            day_amounts: owedDays(["0.00", "0.00", "150.00", "150.00", "150.00", "150.00", "250.00", "250.00"]),
           },
         ],
       });
@@ -700,6 +703,11 @@ describe("parseRateTiers", () => {
     }
   });
 });
+
+/** SYN-1004's billed days, February 13 to 20, with what is still owed for each. */
+function owedDays(amounts: readonly string[]): { day: string; amount: string }[] {
+  return amounts.map((amount, index) => ({ day: `2026-02-${13 + index}`, amount }));
+}
 
 function present(text: string): FreeInvoice["elements"]["free_time_end"] {
   return { state: "present", text, page: 1 };
