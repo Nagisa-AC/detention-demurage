@@ -1,0 +1,38 @@
+/* Closing a file: the decision summary and the form. Every color is a --tm-* variable from packages/ui/src/tokens.ts. */
+
+.summary { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; color: var(--tm-mute); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.summary p { margin: 0; }
+.summary a { color: var(--tm-ink); text-decoration: underline; text-underline-offset: 2px; }
+.summary a:focus-visible { outline: 2px solid var(--tm-focus); outline-offset: 2px; }
+.lead { color: var(--tm-ink); }
+.note { color: var(--tm-ink-2); }
+.undo { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 6px 0 0; padding: 0; }
+
+.page { display: flex; flex-direction: column; gap: 20px; }
+.file { color: var(--tm-mute); font-size: 13.5px; line-height: 1.5; }
+.file .name { font-family: ui-monospace, monospace; color: var(--tm-ink); }
+.choice { display: grid; gap: 20px; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); align-items: start; }
+.form { display: flex; flex-direction: column; gap: 12px; }
+.form p { margin: 0; color: var(--tm-mute); font-size: 13px; line-height: 1.5; }
+.form p strong { color: var(--tm-ink); font-weight: 600; }
+.fld { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.fld > label { color: var(--tm-ink-2); font-size: 12px; font-weight: 500; }
+.fld > textarea, .fld > input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid var(--tm-control-border);
+  border-radius: 6px;
+  background: var(--tm-panel);
+  color: var(--tm-ink);
+  font: inherit;
+  font-size: 13.5px;
+  line-height: 1.4;
+}
+.fld > textarea:focus-visible, .fld > input:focus-visible { outline: 2px solid var(--tm-focus); outline-offset: 1px; }
+.list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
+.list li { display: flex; gap: 10px; align-items: flex-start; font-size: 13.5px; color: var(--tm-ink); }
+.list input { margin-top: 3px; }
+.list .state { color: var(--tm-mute); font-size: 12.5px; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.status { color: var(--tm-warn-ink); font-size: 13px; }

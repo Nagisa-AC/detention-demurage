@@ -1,5 +1,6 @@
 import { NOT_EXPIRED_PROSPECT_SQL } from "./customer-label";
 import { rejectionLabel } from "./intake/reasons";
+import { FILE_NAME } from "./manual-entry";
 import type { ReviewSql } from "./review-data";
 
 /**
@@ -43,6 +44,7 @@ export type ReadRun = {
 
 export type ReadFailure = {
   customerId: string;
+  documentId: string;
   runId: string;
   stamp: string;
   /** A plain sentence. Never a raw worker code. */
@@ -57,12 +59,30 @@ export type ReadFailure = {
   retry: boolean;
 };
 
+/** A staff decision that closed a file: replaced by other files, or not audited. From FileClosure. */
+export type FileClosureView = {
+  id: string;
+  customerId: string;
+  documentId: string;
+  outcome: "replaced" | "not_audited";
+  /** What the customer sees. Only for not_audited. */
+  reason: string | null;
+  /** Staff only. Never leaves the staff pages. */
+  staffNote: string | null;
+  /** What the pages showed before closing, and show again after an undo. */
+  priorState: "failed" | "manual";
+  by: string;
+  at: string;
+  replacements: { documentId: string; fileName: string | null }[];
+};
+
 export type ReadStatus =
   | { kind: "reading"; failedTries: number }
   | { kind: "manual"; pageCount: number | null }
-  | { kind: "failed"; failure: ReadFailure };
+  | { kind: "failed"; failure: ReadFailure }
+  | { kind: "closed"; closure: FileClosureView };
 
-export type ReadFile = { customerId: string; prospect: boolean };
+export type ReadFile = { customerId: string; documentId: string; prospect: boolean };
 
 /** The file is the problem, so the same bytes fail the same way every time. */
 const NEEDS_NEW_FILE: Record<string, string> = {
@@ -82,8 +102,10 @@ const REFUSED: Record<string, string> = {
   page_set: "Read it again.",
 };
 
-const SAMPLE_NEXT = "A sample audit can't take a new copy of a file yet.";
-const NOT_CLEARED = "The new upload does not clear this file, and closing a failed file is not built yet.";
+/** What resolves a file that will not read: the choices the file's page offers (/reads/<document>). */
+export const RESOLVE_NEXT = "Mark it replaced by other files, or close it as not audited.";
+const SAMPLE_NEXT = `A sample audit can't take a new copy of a file. Mark it replaced by another file from the same request, or close it as not audited.`;
+const NOT_CLEARED = `The new upload does not clear this file by itself. ${RESOLVE_NEXT}`;
 
 /** The run that says where the file stands: one still waiting or being read, otherwise the last one to end. */
 export function currentRun(runs: readonly ReadRun[]): ReadRun | null {
@@ -112,7 +134,7 @@ export function readStatus(file: ReadFile, runs: readonly ReadRun[]): ReadStatus
 function failureOf(file: ReadFile, run: ReadRun): ReadFailure {
   const stored = failedReason(run.pageRecords);
   const code = run.stopped ? null : stored === "process PageLimitError" ? "too_many_pages" : stored;
-  const base = { customerId: file.customerId, runId: run.id, stamp: run.stamp, conflicts: [] };
+  const base = { customerId: file.customerId, documentId: file.documentId, runId: run.id, stamp: run.stamp, conflicts: [] };
   const replace = code === null ? undefined : NEEDS_NEW_FILE[code];
   if (code !== null && replace !== undefined) {
     return {
@@ -131,7 +153,7 @@ function failureOf(file: ReadFile, run: ReadRun): ReadFailure {
     reason: known ? sentence(rejectionLabel(code)) : run.stopped ? "The worker stopped during its last try." : failureSentence(code),
     note: code === "page_set" ? pageSetNote(run.pageRecords) : null,
     exhausted: run.attempts >= MAX_READ_TRIES,
-    next: refused ?? "Read it again. If it keeps failing, use the run ID to check the run.",
+    next: `${refused ?? "Read it again. If it keeps failing, use the run ID to check the run."} ${RESOLVE_NEXT}`,
     retry: true,
   };
 }
@@ -182,8 +204,9 @@ function pageSetNote(value: unknown): string {
 
 /**
  * The read status of every stored file with no invoice, by document: one customer's, one file's, or all.
- * An expired sample audit's files are always left out: nothing read from them, not even a conflicting
- * invoice number, is shown once the sample expired, whether or not the purge has run yet.
+ * A file staff closed (replaced or not audited) is "closed", whatever its runs say. An expired sample
+ * audit's files are always left out: nothing read from them, not even a conflicting invoice number, is
+ * shown once the sample expired, whether or not the purge has run yet.
  */
 export async function readFileStatuses(
   sql: ReviewSql,
@@ -214,7 +237,9 @@ export async function readFileStatuses(
     manual_pages: number[] | null;
     stamp: string;
   }>(
-    `SELECT r.id, r.document_id, r.finished_at, r.attempts, r.lease_token IS NOT NULL AS leased, ${STOPPED_SQL} AS stopped,
+    `SELECT r.id, r.document_id, r.finished_at, r.attempts, r.lease_token IS NOT NULL AS leased,
+            -- A run that crashed on its last try, or one that staff ended by closing its file (close_file).
+            (${STOPPED_SQL} OR EXISTS (SELECT 1 FROM "FileClosure" fc WHERE fc.ended_run_id = r.id)) AS stopped,
             r.page_records, manual_entry_pages(r.page_records) AS manual_pages,
             md5(concat_ws('|', manual_entry_run_stamp(r.id), r.leased_at::text)) AS stamp
      FROM "ProcessingRun" r
@@ -241,9 +266,15 @@ export async function readFileStatuses(
     });
     runs.set(row.document_id, list);
   }
+  const closures = await readClosures(sql, ids);
   const statuses = new Map<string, ReadStatus>();
   for (const row of files.rows) {
-    const status = readStatus({ customerId: row.customer_id, prospect: row.kind === "prospect" }, runs.get(row.id) ?? []);
+    const closure = closures.get(row.id);
+    if (closure !== undefined) {
+      statuses.set(row.id, { kind: "closed", closure });
+      continue;
+    }
+    const status = readStatus({ customerId: row.customer_id, documentId: row.id, prospect: row.kind === "prospect" }, runs.get(row.id) ?? []);
     if (status.kind === "failed") {
       status.failure.conflicts = conflicts.rows
         .filter((conflict) => conflict.processing_run_id === status.failure.runId)
@@ -252,6 +283,47 @@ export async function readFileStatuses(
     statuses.set(row.id, status);
   }
   return statuses;
+}
+
+/** The live closure of each of these files, with the files that replace it. */
+export async function readClosures(sql: ReviewSql, documentIds: readonly string[]): Promise<Map<string, FileClosureView>> {
+  if (documentIds.length === 0) return new Map();
+  const found = await sql.query<{
+    id: string;
+    customer_id: string;
+    document_id: string;
+    outcome: string;
+    reason: string | null;
+    staff_note: string | null;
+    prior_state: string;
+    closed_by_name: string;
+    closed_at: string | Date;
+    replacements: { document_id: string; file_name: string | null }[] | null;
+  }>(
+    `SELECT fc.id, fc.customer_id, fc.document_id, fc.outcome, fc.reason, fc.staff_note, fc.prior_state, fc.closed_by_name, fc.closed_at,
+            (SELECT jsonb_agg(jsonb_build_object('document_id', d.id, 'file_name', ${FILE_NAME}) ORDER BY d.received_at, d.id)
+             FROM "FileReplacement" fr JOIN "Document" d ON d.id = fr.replacement_document_id
+             WHERE fr.closure_id = fc.id) AS replacements
+     FROM "FileClosure" fc
+     WHERE fc.document_id = ANY($1::uuid[]) AND fc.undone_at IS NULL`,
+    [documentIds],
+  );
+  const closures = new Map<string, FileClosureView>();
+  for (const row of found.rows) {
+    closures.set(row.document_id, {
+      id: row.id,
+      customerId: row.customer_id,
+      documentId: row.document_id,
+      outcome: row.outcome === "replaced" ? "replaced" : "not_audited",
+      reason: row.reason,
+      staffNote: row.staff_note,
+      priorState: row.prior_state === "manual" ? "manual" : "failed",
+      by: row.closed_by_name,
+      at: instant(row.closed_at),
+      replacements: (row.replacements ?? []).map((item) => ({ documentId: item.document_id, fileName: item.file_name })),
+    });
+  }
+  return closures;
 }
 
 function instant(value: string | Date): string {

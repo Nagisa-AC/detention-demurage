@@ -13,6 +13,7 @@ import { StaffFrame } from "../../../../staff-frame";
 import { exportStatus, readSameRunExport } from "../../../../report/export";
 import { readPublishState } from "../../../../publish";
 import { readWaitingInvoices } from "../../../../waiting-invoices";
+import { readClosedFiles } from "../../../../file-closure";
 import { CustomerView } from "../customer-view";
 import { UploadForm } from "../upload-form";
 import { loadCustomerTrips } from "../../../../events";
@@ -37,6 +38,7 @@ export default async function CustomerPage({ params }: { params: Promise<{ custo
   const exported = await exportStatus(customer.id);
   const publication = await readPublishState(customer.id);
   const waiting = (await withReviewDb((sql) => readWaitingInvoices(sql, customer.id, formatSavedAt))) ?? [];
+  const closedFiles = (await withReviewDb((sql) => readClosedFiles(sql, { customerId: customer.id }))) ?? [];
   const duplicate = (await withReviewDb((sql) => readSameRunExport(sql, customer.id))) ?? null;
   const current = customer.versions[0];
   const config = current?.config ?? null;
@@ -63,6 +65,7 @@ export default async function CustomerPage({ params }: { params: Promise<{ custo
         board={board}
         recovered={recovered?.byCustomer.get(customer.id) ?? []}
         waiting={waiting}
+        closedFiles={closedFiles}
         exported={exported}
         publication={publication}
         duplicate={duplicate}

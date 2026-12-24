@@ -18,8 +18,15 @@ export type ExportGate = {
   unapproved: number;
   /** Set aside. Not counted as unapproved; listed under Not audited. */
   setAside: number;
-  pendingDocuments: number;
+  /** Stored files with no invoice that are not closed, by where their read stands (file_read_state). Each blocks. */
+  pendingFiles: { reading: number; manual: number; failed: number };
+  /** Files closed as not audited. Listed under Not audited, never counted. */
+  notAuditedFiles: number;
 };
+
+export const FILE_READING = "A file is still being read.";
+export const FILE_MANUAL = "A scanned file needs manual entry. Enter it, mark it replaced, or close it as not audited.";
+export const FILE_FAILED = "A file could not be read. Read it again, mark it replaced, or close it as not audited.";
 
 /** The first reason the export is refused, or null when it may run. */
 export function exportRefusal(gate: ExportGate): string | null {
@@ -35,6 +42,8 @@ export function exportRefusal(gate: ExportGate): string | null {
   if (gate.invoiceCount === 0) return "There are no invoices to report.";
   if (gate.unapproved > 0) return "An invoice is not approved.";
   if (gate.approved === 0) return "There are no approved invoices to report.";
-  if (gate.pendingDocuments > 0) return "An upload is waiting for review.";
+  if (gate.pendingFiles.failed > 0) return FILE_FAILED;
+  if (gate.pendingFiles.manual > 0) return FILE_MANUAL;
+  if (gate.pendingFiles.reading > 0) return FILE_READING;
   return null;
 }

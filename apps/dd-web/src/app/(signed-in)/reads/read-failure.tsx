@@ -4,7 +4,7 @@ import { useActionState } from "react";
 import { Button } from "ui";
 import type { ReadFailure } from "../../../read-status";
 import { readAgainAction, type ReadAgainState } from "./read-again-action";
-import { BLOCKS_REPORTS, TRIES_USED } from "./read-text";
+import { BLOCKS_REPORTS, RESOLVE_LINK, TRIES_USED } from "./read-text";
 import styles from "./read-failure.module.css";
 
 /** Why a file could not be read and what to do about it. Staff only: it shows the run id. */
@@ -22,7 +22,7 @@ export function ReadFailureDetail({ failure, open = true }: { failure: ReadFailu
       {open ? (
         <>
           <p>
-            <strong>Next:</strong> {failure.next}
+            <strong>Next:</strong> {failure.next} <a href={`/reads/${failure.documentId}`}>{RESOLVE_LINK}</a>
           </p>
           <p className={styles.blocks}>{BLOCKS_REPORTS}</p>
         </>

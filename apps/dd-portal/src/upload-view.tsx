@@ -20,18 +20,38 @@ export function toUploadRow(row: PortalUploadRow): UploadRow {
 
 export const COULD_NOT = "Couldn't process";
 export const REMOVED = "Removed";
+/** Staff left the file out of the audit with a reason, or other files stand in for it. The report lists the first kind. */
+export const NOT_AUDITED = "Not audited";
+export const REPLACED = "Replaced";
 export const REMOVE_NOTE = "You can remove a file until we start reading it. After that, email us and we'll remove it.";
-const TONES: Record<string, PillTone> = { Received: "good", "Being read": "neutral", "In review": "neutral", [COULD_NOT]: "bad", [REMOVED]: "neutral" };
+const TONES: Record<string, PillTone> = {
+  Received: "good",
+  "Being read": "neutral",
+  "In review": "neutral",
+  [COULD_NOT]: "bad",
+  [REMOVED]: "neutral",
+  [NOT_AUDITED]: "warn",
+  [REPLACED]: "neutral",
+};
 
-/** The status pill, and for a file we couldn't process, the plain reason under it. Never a worker error. */
+/**
+ * The status pill, and under it: for a file we couldn't process, the plain reason (never a worker error); for a
+ * file not audited, the reason staff wrote for the customer; for a replaced file, the replacing files by name when
+ * the customer uploaded them. Staff notes never reach this list.
+ */
 export function UploadStatus({ status, reason }: { status: string; reason: string | null }) {
   return (
     <span className="upload-status">
       <StatusPill tone={TONES[status] ?? "neutral"}>{status}</StatusPill>
       {status === COULD_NOT ? <span className="upload-refused">{refusalMessage(reason)}</span> : null}
+      {status === NOT_AUDITED ? <span className="upload-refused">{reason ?? NOT_AUDITED_FALLBACK}</span> : null}
+      {status === REPLACED ? <span className="upload-refused">{reason === null ? REPLACED_NOTE : `Replaced by ${reason}.`}</span> : null}
     </span>
   );
 }
+
+export const NOT_AUDITED_FALLBACK = "We could not audit this file. It is listed in your report under Not audited.";
+export const REPLACED_NOTE = "Another file stands in for this one, so it is not audited on its own.";
 
 // On a phone the table stacks: name, then status and date (globals.css, .upload-rows).
 // A removed upload stays listed, greyed out. Remove shows only while the database says the file is still removable.

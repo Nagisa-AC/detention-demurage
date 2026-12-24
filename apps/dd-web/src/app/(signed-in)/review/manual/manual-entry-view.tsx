@@ -9,8 +9,10 @@ import { PdfPane } from "../pdf-pane";
 import reviewStyles from "../review.module.css";
 import { chooseManualCarrier, saveManual, startManual } from "./actions";
 import styles from "./manual.module.css";
+import { RESOLVE_LINK } from "../../reads/read-text";
 
 const HINT = "Type each value as printed. Mark an element missing only after checking every page.";
+const CANNOT_TYPE = "Can't be typed, or covered by other files?";
 const NOT_PRINTED = "Not printed anywhere on this scan";
 const SUBTITLE = "no text layer, so the AI could not read it";
 
@@ -176,6 +178,9 @@ export function ManualStart({ source, initialPage = 1 }: { source: StartSource; 
             </Button>
           </div>
         </form>
+        <p className={reviewStyles.note}>
+          {CANNOT_TYPE} <a href={`/reads/${source.documentId}`}>{RESOLVE_LINK}</a>
+        </p>
       </Panel>
     </Frame>
   );

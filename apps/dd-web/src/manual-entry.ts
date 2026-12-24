@@ -82,12 +82,14 @@ export type ManualInvoice = {
   incomplete: boolean;
 };
 
-/** The file name a person uploaded, from the portal upload or the staff upload audit. Needs Document as `d`. */
+/** The file name a person uploaded: the portal upload, the staff upload audit, or the sample audit file. Needs Document as `d`. */
 export const FILE_NAME = `COALESCE(
   (SELECT u.file_name FROM "PortalUpload" u WHERE u.document_id = d.id AND u.customer_id = d.customer_id LIMIT 1),
   (SELECT e.payload->>'file_name' FROM "AuditEvent" e
    WHERE e.customer_id = d.customer_id AND e.action = 'upload_received' AND e.payload->>'document_id' = d.id::text
-   ORDER BY e.at, e.id LIMIT 1)
+   ORDER BY e.at, e.id LIMIT 1),
+  (SELECT f.file_name FROM "SampleIntake" si JOIN "SampleFile" f ON f.id = si.file_id
+   WHERE si.document_id = d.id AND si.customer_id = d.customer_id ORDER BY f.position LIMIT 1)
 )`;
 
 /** Reads one stored file for the entry page. Null when it does not exist. */
@@ -101,11 +103,13 @@ export async function readManualFile(sql: ReviewSql, documentId: string): Promis
     manual_invoice: string | null;
     has_invoice: boolean;
     active: boolean;
+    closed: boolean;
   }>(
     `SELECT d.customer_id, ${CUSTOMER_LABEL_SQL}, ${FILE_NAME} AS file_name, d.received_at,
             (SELECT m.invoice_id FROM "ManualEntry" m WHERE m.document_id = d.id) AS manual_invoice,
             EXISTS (SELECT 1 FROM "Invoice" i WHERE i.document_id = d.id) AS has_invoice,
-            EXISTS (SELECT 1 FROM "ProcessingRun" r WHERE r.document_id = d.id AND r.finished_at IS NULL) AS active
+            EXISTS (SELECT 1 FROM "ProcessingRun" r WHERE r.document_id = d.id AND r.finished_at IS NULL) AS active,
+            file_closure_id(d.id) IS NOT NULL AS closed
      FROM "Document" d
      JOIN "Customer" c ON c.id = d.customer_id
      WHERE d.id = $1::uuid AND ${NOT_EXPIRED_PROSPECT_SQL}`,
@@ -115,7 +119,8 @@ export async function readManualFile(sql: ReviewSql, documentId: string): Promis
   if (doc === undefined) return null;
   if (doc.manual_invoice !== null) return { kind: "started", invoiceId: doc.manual_invoice };
   const notEligible: ManualFile = { kind: "not_eligible", customer: doc.display_name, fileName: doc.file_name };
-  if (doc.has_invoice || doc.active) return notEligible;
+  // A file staff closed (replaced or not audited) is not entered until the closure is undone.
+  if (doc.has_invoice || doc.active || doc.closed) return notEligible;
   const runs = await sql.query<{ id: string; stamp: string; pages: number[] | null; invoice_id: string | null }>(
     `SELECT r.id, manual_entry_run_stamp(r.id) AS stamp, manual_entry_pages(r.page_records) AS pages, r.invoice_id
      FROM "ProcessingRun" r

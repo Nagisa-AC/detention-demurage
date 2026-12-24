@@ -8,6 +8,7 @@ import { realPdfLimits } from "dd-core";
 import { resolvePortalCustomer, withPortalUploads, type PortalAccount } from "portal";
 import { appDatabaseUrl, testDatabaseUrl } from "./guard";
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./test-role";
+import { closeFile, undoFileClosure } from "../file-closure";
 import { pgIntake } from "../intake/db";
 import { readUploadRefusals } from "../intake/refusals";
 import { claimPortalUpload, intakeNext, intakePortalUpload, type UploadObjects } from "../../../dd-worker/src/portal-intake";
@@ -328,6 +329,66 @@ describe("portal upload database", () => {
       expect(JSON.stringify(rows)).not.toContain(failure.runId);
       expect(JSON.stringify(rows)).not.toContain(failure.reason);
     }
+  });
+
+
+  it("shows Not audited with the customer's reason, and Replaced naming only files the customer uploaded; staff notes never appear", async () => {
+    const a = await customer("harbor_home", true, "sub-a");
+    const ADA = { name: "Ada", sub: "sub-ada" };
+    const ids = { unreadable: randomUUID(), split: randomUUID(), partOne: randomUUID(), again: randomUUID() };
+    const pdfs: Record<string, Uint8Array> = {};
+    const sameBytes = new TextEncoder().encode("%PDF-1.7 the same file twice");
+    for (const [name, id] of Object.entries(ids)) {
+      const bytes = name === "again" ? sameBytes : name === "unreadable" ? sameBytes : new TextEncoder().encode(`%PDF-1.7 ${name}`);
+      pdfs[`uploads/${a.id}/${id}.pdf`] = bytes;
+      await withPortalUploads(a.account, (uploads) => uploads.confirm({ uploadId: id, byteSize: bytes.byteLength, fileName: `${name}.pdf` }));
+    }
+    const objects = bucket(pdfs);
+    const outcomes: string[] = [];
+    for (let i = 0; i < 4; i += 1) outcomes.push(await runIntake(objects));
+    // The same bytes uploaded twice are one stored document.
+    expect(outcomes.sort()).toEqual(["accepted", "accepted", "accepted", "duplicate"]);
+    const docOf = async (id: string) => (await owner.query<{ d: string }>(`SELECT document_id AS d FROM "PortalUpload" WHERE id = $1`, [id])).rows[0]?.d ?? "";
+    expect(await docOf(ids.again)).toBe(await docOf(ids.unreadable));
+    // A staff upload, named only on the staff side.
+    const staffSha = "e".repeat(64);
+    const staffDoc = await pgIntake(app).saveAccepted({ customerId: a.id, sha256: staffSha, byteSize: 10, storageKey: `documents/${a.id}/${staffSha}.pdf`, actor: "Reviewer", fileName: "staff-copy.pdf" });
+    const fail = (doc: string) =>
+      owner.query(
+        `UPDATE "ProcessingRun" SET finished_at = now(), attempts = 3, lease_token = NULL, page_records = '[{"page":1,"status":"failed","reason":"download Error 503","ungrounded":[]}]' WHERE document_id = $1 AND kind = 'extract'`,
+        [doc],
+      );
+    await fail(await docOf(ids.unreadable));
+    await fail(await docOf(ids.split));
+    const list = async () => Object.fromEntries((await withPortalUploads(a.account, (uploads) => uploads.list())).map((row) => [row.file_name, [row.status, row.reason]]));
+    expect(await list()).toMatchObject({ "unreadable.pdf": ["Couldn't process", "failed"], "again.pdf": ["Couldn't process", "failed"], "split.pdf": ["Couldn't process", "failed"], "partOne.pdf": ["Received", null] });
+
+    const sql = { query: (text: string, params?: readonly unknown[]) => app.query(text, params as unknown[]) } as never;
+    const unreadable = await closeFile(sql, { customerId: a.id, documentId: await docOf(ids.unreadable), outcome: "not_audited", reason: "The pages are blank.", staffNote: "Staff: ask Dana for a rescan.", replacements: [], coversAll: false, reviewer: ADA });
+    expect(unreadable).toMatchObject({ ok: true });
+    const split = await closeFile(sql, { customerId: a.id, documentId: await docOf(ids.split), outcome: "replaced", reason: "", staffNote: "Staff: covered by partOne and our own copy.", replacements: [await docOf(ids.partOne), staffDoc.id], coversAll: true, reviewer: ADA });
+    expect(split).toMatchObject({ ok: true });
+    const rows = await withPortalUploads(a.account, (uploads) => uploads.list());
+    // Both uploads of the same bytes show the closure; the replaced file names the customer's own upload, never the staff copy.
+    expect(Object.fromEntries(rows.map((row) => [row.file_name, [row.status, row.reason]]))).toEqual({
+      "unreadable.pdf": ["Not audited", "The pages are blank."],
+      "again.pdf": ["Not audited", "The pages are blank."],
+      "split.pdf": ["Replaced", "partOne.pdf"],
+      "partOne.pdf": ["Received", null],
+    });
+    expect(JSON.stringify(rows)).not.toMatch(/Staff:|rescan|staff-copy/);
+    // The portal's own function has no path to the staff note, and the portal role cannot read the closure table directly.
+    await expect(portal.query(`SELECT staff_note FROM "FileClosure"`)).rejects.toThrow(/permission denied/);
+    // The report lists the shared document once.
+    const scope = (await owner.query<{ s: { closed: unknown[] } }>(`SELECT report_scope($1::uuid) AS s`, [a.id])).rows[0]?.s;
+    expect(scope?.closed).toHaveLength(2);
+    // Undo returns the customer's view to where it was.
+    expect(await undoFileClosure(sql, { customerId: a.id, documentId: await docOf(ids.unreadable), closureId: unreadable.ok ? unreadable.closureId : "", reviewer: ADA })).toEqual({ ok: true });
+    expect(await list()).toMatchObject({ "unreadable.pdf": ["Couldn't process", "failed"], "again.pdf": ["Couldn't process", "failed"], "split.pdf": ["Replaced", "partOne.pdf"] });
+    // A replacement the customer removed from their uploads is no longer named.
+    await withPortalUploads(a.account, (uploads) => uploads.remove(ids.partOne)).catch(() => undefined);
+    const after = await list();
+    expect(after["split.pdf"]).toEqual(["Replaced", after["partOne.pdf"]?.[0] === "Removed" ? null : "partOne.pdf"]);
   });
 
   it("records exactly one upload when the same id is confirmed at the same moment", async () => {
