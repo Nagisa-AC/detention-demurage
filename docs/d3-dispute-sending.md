@@ -219,6 +219,39 @@ their notices, and the staff Disputes page. **D3a-4b**: recovery resolution and 
   customer: the update, the requested action, how to send it (by email to the configured audits address, quoting
   the reference) and its due date. Internal notes, the sender, the subject and the
   saved email stay with staff. Correspondence history and customer uploads in the portal are D3b.
+- **Telling the customer is a choice, and then a preview** (follow-up to 4a, migration
+  `20270105120000_dispute_update_changes`). Staff notes on a bounce once went to a customer, because nothing showed
+  what would be sent. Now:
+  - The customer's fields sit behind an unticked box, "Also tell the customer", for every kind of email. The server
+    and `record_dispute_correspondence` refuse customer fields that arrive without it.
+  - "Review update" shows the portal's words (`updateView`, the same function the portal page renders from), the
+    notice email (`disputeUpdateNotice`, the same function delivery uses) and each address, or that there is no active
+    approver. The preview carries a signed token over all of it, the staff member and the version. A confirmation
+    without a token that still fits saves nothing and gets the new preview back. The database compares the approvers'
+    ids and addresses once more, under the customer's lock, in the transaction that saves. A preview that arrives after
+    staff changed the wording, the box or the email choice is dropped, and the confirmation sends exactly what was
+    previewed.
+  - Every check runs before the saved email is copied (`record_dispute_correspondence` with `p_check`). If the approvers
+    change during the copy or the save, nothing is recorded and the copy stays without a record. Its key is the file's
+    hash, so confirming the new preview uses the same copy.
+  - **An update can be corrected, withdrawn and written anew** on the email it belongs to, without recording the email
+    again (a second bounce record would block the address again). `DisputeUpdateChange` keeps every version, append-only;
+    version 0 is what was recorded with the email. `change_dispute_update` takes the version staff saw, so one of two
+    changes at once is told to reload. Corrections and withdrawals need a reason, for staff only. No change touches the
+    email record, the bounce, the address or the dispute.
+  - The portal gets the latest version only: "Corrected" with its date, or "Tidemark withdrew this update on" its date
+    and none of its words. A new update after a withdrawal has its own date and no label. A withdrawal cannot recall an
+    email that was delivered, and the form says so.
+  - **Notices belong to a version** (`DisputeNoticeRecipient.change_id`, null for version 0), and so do their claims,
+    results and resolutions. A notice for older words is closed and never sent; one whose try had no result reads "may
+    have been delivered". A try being sent now blocks the change until it has a result or 5 minutes pass, also when an
+    earlier try succeeded. A late result is saved for its own version and reopens nothing. `reached` says whether an email
+    about the notice went out or may have, counting every try, whatever the latest one's status is.
+  - Wording and reasons stay out of audit payloads and logs, and `dd_portal` cannot read earlier versions.
+  - From, Subject and the arrival day (New York, from the newest `Received` header, else `Date`) are read from the
+    chosen `.eml` in the browser as plain text. They never replace what staff typed. A value that cannot be read, or
+    more than one From address, is left empty. A report whose own status part says delivery failed brings a hint to
+    choose "Bounce".
 - **One dispute.** Correspondence, attempt and submission must belong to the same communication (composite
   keys and a guard trigger), not merely the same customer.
 - **Evidence** is the saved email (`.eml`) under `disputes/correspondence/<customer>/<sha256>.eml`, pinned by
@@ -873,8 +906,11 @@ link and no dispute content: approval requested (D3a-2, when a package is prepar
 `failed`, SES message id) written by `record_dispute_notice`; failures show on the staff home page with a
 Send again button. A customer notice may be retried, unlike a carrier email.
 
+Two more kinds tell approvers that an update they may have read changed: `update_corrected` and `update_withdrawn`
+(0b). Staff choose whether to send them. Like the others they carry a link and none of the words.
+
 **Not built: "dispute submitted".** It was planned for D3a-3 and was missed. Checked on 2026-12-24:
-`DisputeCustomerNotice.kind` allows only `approval_requested`, `carrier_response` and `action_required`, and
+`DisputeCustomerNotice.kind` has no value for it (it allows the approval request and the update notices), and
 nothing tells the customer that their approved email went out; they see it only when they open the portal. It
 is a separate change to close before launch (section 10), not part of D3a-4.
 
@@ -982,6 +1018,11 @@ Outlines only; each gets its own plan before code.
   open-part decisions, writers.
 
 - Follow-up to D3a-4a, `…_sent_disputes`: the read-only function `staff_sent_disputes`, granted to `dd_app` only.
+- Follow-up to D3a-4a, `…_dispute_update_changes`: `DisputeUpdateChange`, `DisputeNoticeRecipient.change_id`,
+  `change_dispute_update`, `staff_dispute_update_basis`; the update and notice functions of 4a replaced to work per
+  version. Existing rows are not rewritten. No Terraform. It works applied before or after
+  `20270103120000_money_v2`. `DISPUTE_FROM` must be the same on the staff and portal projects: the preview shows the
+  staff app's address, and the portal page shows its own.
 
 New tables with foreign keys to `Invoice` or `FindingStatus` join the fixture TRUNCATE lists and the boundary
 and design-gallery allowlists, as in D1a.
@@ -1033,7 +1074,8 @@ No worker change, so rollout steps 1 and 4 (stop and deploy the worker) do not a
 - D3a-3: from the migration on, the old app's "Mark sent" fails (revoked), which is the intent. The new app
   before the migration cannot send and says so.
 - D3a-4: additive. Old code ignores the new tables and functions; existing ledger and reply writers keep
-  working. An open-part decision raises `agreed_amount` in place, which old readers already read.
+  working. The customer update follow-up: from the migration to the merge the old app still records emails, and a
+  customer update it sends is refused, because it has no preview. An open-part decision raises `agreed_amount` in place, which old readers already read.
 
 Sizes, roughly: D3a-1 ~2,300 lines, D3a-2 ~3,300, D3a-3 ~2,900, D3a-4 ~1,800, about half of each in tests.
 Never merged by Claude; each waits for both reviews.

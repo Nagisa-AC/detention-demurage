@@ -109,8 +109,8 @@ describe("updates from Tidemark (D3a-4a)", () => {
       createElement(DisputeDetailView, {
         detail: detail({
           updates: [
-            { id: "22222222-2222-4222-8222-222222222222", at: "2026-12-21T15:00:00Z", update: "The carrier agreed to review the charges.", action: "Send us the gate receipt.", dueOn: "2027-01-10" },
-            { id: "33333333-3333-4333-8333-333333333333", at: "2026-12-20T15:00:00Z", update: "The carrier confirmed it received the dispute.", action: null, dueOn: null },
+            { id: "22222222-2222-4222-8222-222222222222", at: "2026-12-21T15:00:00Z", state: "current", changedAt: null, update: "The carrier agreed to review the charges.", action: "Send us the gate receipt.", dueOn: "2027-01-10" },
+            { id: "33333333-3333-4333-8333-333333333333", at: "2026-12-20T15:00:00Z", state: "current", changedAt: null, update: "The carrier confirmed it received the dispute.", action: null, dueOn: null },
           ],
         }),
         replyTo: REPLY_TO,
@@ -129,10 +129,19 @@ describe("updates from Tidemark (D3a-4a)", () => {
   });
 
   it("without a configured address it names no address, and still gives the reference", () => {
-    const updates = [{ id: "22222222-2222-4222-8222-222222222222", at: "2026-12-21T15:00:00Z", update: "The carrier wants a receipt.", action: "Send us the gate receipt.", dueOn: null }];
+    const updates: DisputePackageDetail["updates"] = [{ id: "22222222-2222-4222-8222-222222222222", at: "2026-12-21T15:00:00Z", state: "current", changedAt: null, update: "The carrier wants a receipt.", action: "Send us the gate receipt.", dueOn: null }];
     const html = renderToStaticMarkup(createElement(DisputeDetailView, { detail: detail({ updates }), replyTo: null }));
     expect(html.replace(/<[^>]+>/g, "")).toContain("How to send it: Email it to your Tidemark contact and quote the dispute reference TM-0123456789.");
     expect(html).not.toContain("mailto:");
+  });
+
+  it("marks a corrected update with its date, and a withdrawn one says so with no words of it", () => {
+    const text = (updates: DisputePackageDetail["updates"]) => renderToStaticMarkup(createElement(DisputeDetailView, { detail: detail({ updates }), replyTo: REPLY_TO })).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+    const corrected = text([{ id: "2", at: "2026-12-21T15:00:00Z", state: "corrected", changedAt: "2026-12-24T03:00:00Z", update: "The carrier did not get the email.", action: null, dueOn: null }]);
+    expect(corrected).toContain("Dec 21, 2026 · Corrected Dec 23, 2026 The carrier did not get the email.");
+    const withdrawn = text([{ id: "2", at: "2026-12-21T15:00:00Z", state: "withdrawn", changedAt: "2026-12-24T15:00:00Z", update: null, action: null, dueOn: null }]);
+    expect(withdrawn).toContain("Dec 21, 2026 Tidemark withdrew this update on Dec 24, 2026.");
+    expect(withdrawn).not.toMatch(/Corrected|What we need|Due by|How to send/);
   });
 
   it("shows no updates section before anything came back", () => {

@@ -13,6 +13,7 @@
     "./sample-mail": "./src/sample-mail.ts",
     "./dispute-mail": "./src/dispute-mail.ts",
     "./dispute-deadline": "./src/dispute-deadline.ts",
+    "./dispute-update": "./src/dispute-update.ts",
     "./dispute-store": "./src/dispute-store.ts",
     "./sample-limits": "./src/sample-limits.ts",
     "./sample-report": "./src/sample-report.ts"
