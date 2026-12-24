@@ -1068,7 +1068,7 @@ model FileClosure {
   staffNote     String?   @map("staff_note")
   /// failed or manual: what the staff pages showed before closing.
   priorState    String    @map("prior_state")
-  /// The crashed extract run this closure ended, if any.
+  /// The crashed extract run this closure ended, if any. Undo reopens it as it was.
   endedRunId    String?   @map("ended_run_id") @db.Uuid
   closedBySub   String    @map("closed_by_sub")
   closedByName  String    @map("closed_by_name")

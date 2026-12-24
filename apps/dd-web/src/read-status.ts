@@ -238,8 +238,7 @@ export async function readFileStatuses(
     stamp: string;
   }>(
     `SELECT r.id, r.document_id, r.finished_at, r.attempts, r.lease_token IS NOT NULL AS leased,
-            -- A run that crashed on its last try, or one that staff ended by closing its file (close_file).
-            (${STOPPED_SQL} OR EXISTS (SELECT 1 FROM "FileClosure" fc WHERE fc.ended_run_id = r.id)) AS stopped,
+            ${STOPPED_SQL} AS stopped,
             r.page_records, manual_entry_pages(r.page_records) AS manual_pages,
             md5(concat_ws('|', manual_entry_run_stamp(r.id), r.leased_at::text)) AS stamp
      FROM "ProcessingRun" r

@@ -10,7 +10,9 @@
 --   Not audited by file name with that reason. Its amount is unknown, never $0, and it never counts in any total.
 --
 -- A closure can be undone once. Undo returns the file to the state it was in (Could not be read, or Needs
--- manual entry) and starts nothing by itself. Undo never changes a report already issued; new reports are
+-- manual entry) and starts nothing by itself. A crashed run that the closure ended is reopened as it was: not
+-- finished, no tries left, no worker holding it. Nothing about a run is ever judged from an old closure, so a
+-- later "Read again" of the same run is an ordinary read. Undo never changes a report already issued; new reports are
 -- blocked again until the file is resolved.
 --
 -- What can be closed is decided here (file_read_state), on the same facts as the staff pages' readStatus()
@@ -442,8 +444,11 @@ END;
 $$;
 
 -- p_closure is the closure the reviewer saw. If it is no longer the live one (undone, or undone and closed
--- again), the undo is refused, so a stale tab cannot undo a newer decision. The file's runs stay as they are:
--- nothing is read again until someone asks.
+-- again), the undo is refused, so a stale tab cannot undo a newer decision.
+--
+-- The run this closure ended goes back to not finished, with its tries and records as they were. The run guard
+-- kept it unchanged while the file was closed. It has no tries left, so no worker claims it, and its lease stays
+-- cleared, so a slow worker is still refused: nothing is read again until someone asks.
 CREATE FUNCTION undo_file_closure(p_customer uuid, p_document uuid, p_closure uuid, p_sub text, p_name text) RETURNS void
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -451,6 +456,7 @@ SET search_path = pg_catalog, public
 AS $$
 DECLARE
   v_id uuid;
+  v_ended uuid;
   v_event uuid;
 BEGIN
   PERFORM review_reviewer(p_sub, p_name);
@@ -462,7 +468,7 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION 'That file was not found.';
   END IF;
-  SELECT id INTO v_id FROM "FileClosure"
+  SELECT id, ended_run_id INTO v_id, v_ended FROM "FileClosure"
   WHERE document_id = p_document AND customer_id = p_customer AND undone_at IS NULL
   FOR UPDATE;
   IF v_id IS NULL THEN
@@ -478,6 +484,8 @@ BEGIN
   UPDATE "FileClosure"
   SET undone_by_sub = btrim(p_sub), undone_by_name = btrim(p_name), undone_at = clock_timestamp(), undone_event_id = v_event
   WHERE id = v_id;
+  -- After the closure is undone, because the run guard refuses any change to a closed file's run.
+  UPDATE "ProcessingRun" SET finished_at = NULL WHERE id = v_ended;
 END;
 $$;
 

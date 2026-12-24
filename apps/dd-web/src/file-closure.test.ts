@@ -14,7 +14,7 @@ import { appDatabaseUrl, testDatabaseUrl } from "./db/guard";
 import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./db/test-role";
 import { closeFile, readCloseView, readClosedFiles, undoFileClosure, type CloseInput } from "./file-closure";
 import { readManualFile, startManualEntry } from "./manual-entry";
-import { readAgain, READ_AGAIN_NOT_FAILED } from "./read-again";
+import { readAgain, READ_AGAIN_BUSY, READ_AGAIN_NOT_FAILED, READ_AGAIN_QUEUED } from "./read-again";
 import { readFileStatuses, type ReadFailure, type ReadStatus } from "./read-status";
 import { readQueue, type ReviewSql } from "./review-data";
 import { insertSettingsVersion } from "./settings";
@@ -190,6 +190,97 @@ describe("closing a failed or scanned file", () => {
     // Read again works from the state the page shows now.
     expect(await readAgain(sqlOf(app), { customerId, runId: after.runId, stamp: after.stamp, reviewer: ADA })).toMatchObject({ ok: true });
     expect(await claimNext(pool, LEASE)).toMatchObject({ id: failure.runId, attempts: 1 });
+  });
+
+  it("treats a retry after close and undo as a normal read: being read, lease kept, and the invoice stored", async () => {
+    const doc = await upload("crashed.pdf");
+    const runId = await crashCloseUndoRetry(doc);
+    // Queued.
+    expect(await statusOf(doc)).toEqual({ kind: "reading", failedTries: 0 });
+    expect(await one(`SELECT file_read_state($1::uuid)`, doc)).toBe("reading");
+    const queuedStamp = await stampOf(runId);
+    expect(await readAgain(sqlOf(app), { customerId, runId, stamp: queuedStamp, reviewer: BEN })).toEqual({ ok: false, message: READ_AGAIN_BUSY });
+
+    // Being read, under a live lease.
+    const claimed = await claimNext(pool, LEASE);
+    if (claimed?.kind !== "extract") throw new Error("not claimed");
+    expect(claimed).toMatchObject({ id: runId, attempts: 1 });
+    expect(await statusOf(doc)).toEqual({ kind: "reading", failedTries: 0 });
+    expect(await one(`SELECT file_read_state($1::uuid)`, doc)).toBe("reading");
+    // A second Read again, even with the run's current stamp, does not take the lease from the worker. Nor does closing.
+    const lease = () => owner.query(`SELECT lease_token, leased_at, attempts, finished_at FROM "ProcessingRun" WHERE id = $1`, [runId]).then((result) => result.rows);
+    const held = await lease();
+    expect(held).toMatchObject([{ lease_token: claimed.leaseToken, attempts: 1, finished_at: null }]);
+    expect(await readAgain(sqlOf(app), { customerId, runId, stamp: await stampOf(runId), reviewer: BEN })).toEqual({ ok: false, message: READ_AGAIN_BUSY });
+    expect(await closeFile(sqlOf(app), notAudited(doc))).toEqual({ ok: false, message: "This file is still being read. Wait for the read to finish." });
+    expect(await lease()).toEqual(held);
+
+    // The worker finishes under that lease and its invoice is stored.
+    await finishRun(pool, claimed, readOf("clean"));
+    const stored = await owner.query(`SELECT r.finished_at IS NOT NULL AS ended, r.lease_token, i.document_id FROM "ProcessingRun" r JOIN "Invoice" i ON i.id = r.invoice_id WHERE r.id = $1`, [runId]);
+    expect(stored.rows).toEqual([{ ended: true, lease_token: null, document_id: doc }]);
+    expect(await statusOf(doc)).toBeUndefined();
+    expect(await one(`SELECT file_read_state($1::uuid)`, doc)).toBe("invoice");
+  });
+
+  it("shows a retry's own failure after close and undo, not the earlier crash", async () => {
+    const locked = await upload("locked.pdf");
+    await crashCloseUndoRetry(locked);
+    await work({ pages: [{ page: 1, status: "failed", reason: "encrypted", ungrounded: [] }] });
+    expect(await statusOf(locked)).toEqual({ kind: "reading", failedTries: 1 });
+    await work({ pages: [{ page: 1, status: "failed", reason: "encrypted", ungrounded: [] }] });
+    await work({ pages: [{ page: 1, status: "failed", reason: "encrypted", ungrounded: [] }] });
+    const failure = await failureOf(locked);
+    expect(failure).toMatchObject({ retry: false, exhausted: false });
+    expect(failure.reason).toMatch(/password/i);
+    expect(await one(`SELECT file_read_state($1::uuid)`, locked)).toBe("failed");
+
+    // A retry that finds a scan is a scan, on both sides.
+    const scan = await upload("scan.pdf");
+    await crashCloseUndoRetry(scan);
+    await work({ finish: "ok", pages: NO_TEXT });
+    expect(await statusOf(scan)).toEqual({ kind: "manual", pageCount: 1 });
+    expect(await one(`SELECT file_read_state($1::uuid)`, scan)).toBe("manual");
+
+    // A retry that crashes too is a crash of its own: it can be closed and undone again.
+    const again = await upload("again.pdf");
+    const runId = await crashCloseUndoRetry(again);
+    await crashOnLastTry(again);
+    expect(await failureOf(again)).toMatchObject({ runId, reason: "The worker stopped during its last try." });
+    const closed = await closeFile(sqlOf(app), notAudited(again));
+    expect(closed).toMatchObject({ ok: true });
+    expect(await undoFileClosure(sqlOf(app), { customerId, documentId: again, closureId: closed.ok ? closed.closureId : "", reviewer: ADA })).toEqual({ ok: true });
+    expect(await failureOf(again)).toMatchObject({ runId, reason: "The worker stopped during its last try.", retry: true });
+  });
+
+  it("returns a crash after an earlier try with a page without text to Could not be read, never to manual entry", async () => {
+    const doc = await upload("mixed.pdf");
+    const mixed = [{ page: 1, status: "failed" as const, reason: "process ModelOutputError", ungrounded: [] }, ...NO_TEXT.map((page) => ({ ...page, page: 2 }))];
+    await work({ pages: mixed });
+    await work({ pages: mixed });
+    const claimed = await crashOnLastTry(doc);
+    const before = await failureOf(doc);
+    expect(before.reason).toBe("The worker stopped during its last try.");
+    expect(await one(`SELECT file_read_state($1::uuid)`, doc)).toBe("failed");
+
+    const closed = await closeFile(sqlOf(app), notAudited(doc));
+    expect(closed).toMatchObject({ ok: true });
+    expect(await statusOf(doc)).toMatchObject({ kind: "closed", closure: { priorState: "failed" } });
+    expect(await undoFileClosure(sqlOf(app), { customerId, documentId: doc, closureId: closed.ok ? closed.closureId : "", reviewer: ADA })).toEqual({ ok: true });
+
+    // The same failure as before closing, on both sides, with the earlier tries' records kept.
+    const after = await failureOf(doc);
+    expect({ ...after, stamp: "" }).toEqual({ ...before, stamp: "" });
+    expect(await one(`SELECT file_read_state($1::uuid)`, doc)).toBe("failed");
+    expect((await owner.query(`SELECT finished_at, attempts, lease_token, leased_at, page_records FROM "ProcessingRun" WHERE document_id = $1`, [doc])).rows).toEqual([
+      { finished_at: null, attempts: 3, lease_token: null, leased_at: null, page_records: mixed },
+    ]);
+    expect((await readManualFile(sqlOf(app), doc))?.kind).toBe("not_eligible");
+    // The slow worker is still refused, and nothing reads the file until someone asks.
+    await expect(finishRun(pool, claimed, readOf("missing_elements"))).rejects.toThrow("The run lease was lost.");
+    expect(await claimNext(pool, LEASE)).toBeNull();
+    expect(await readAgain(sqlOf(app), { customerId, runId: after.runId, stamp: after.stamp, reviewer: ADA })).toMatchObject({ ok: true });
+    expect(await statusOf(doc)).toEqual({ kind: "reading", failedTries: 0 });
   });
 
   it("closes a scan that qualifies for manual entry, and refuses once manual entry has started", async () => {
@@ -404,6 +495,22 @@ describe("closing a failed or scanned file", () => {
     await owner.query(`UPDATE "ProcessingRun" SET leased_at = now() - interval '21 minutes' WHERE id = $1`, [claimed.id]);
     return claimed;
   }
+
+  /** A file whose read crashed, that staff closed, reopened and asked to read again. Returns its run, queued. */
+  async function crashCloseUndoRetry(doc: string): Promise<string> {
+    await crashOnLastTry(doc);
+    const closed = await closeFile(sqlOf(app), notAudited(doc));
+    if (!closed.ok) throw new Error(closed.message);
+    expect(await undoFileClosure(sqlOf(app), { customerId, documentId: doc, closureId: closed.closureId, reviewer: ADA })).toEqual({ ok: true });
+    const failure = await failureOf(doc);
+    expect(failure.reason).toBe("The worker stopped during its last try.");
+    expect(await readAgain(sqlOf(app), { customerId, runId: failure.runId, stamp: failure.stamp, reviewer: ADA })).toEqual({ ok: true, message: READ_AGAIN_QUEUED });
+    return failure.runId;
+  }
+
+  /** The stamp the pages compute for a run as it stands now (readFileStatuses). */
+  const stampOf = async (runId: string) =>
+    String(await one(`SELECT md5(concat_ws('|', manual_entry_run_stamp(id), leased_at::text)) FROM "ProcessingRun" WHERE id = $1::uuid`, runId));
 
   const notAudited = (doc: string): CloseInput => ({ customerId, documentId: doc, outcome: "not_audited", reason: "The file is unreadable.", staffNote: "", replacements: [], coversAll: false, reviewer: ADA });
   const replaced = (doc: string, replacements: string[]): CloseInput => ({ customerId, documentId: doc, outcome: "replaced", reason: "", staffNote: "", replacements, coversAll: true, reviewer: ADA });
