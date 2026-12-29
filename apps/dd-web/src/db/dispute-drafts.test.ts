@@ -157,7 +157,7 @@ import { allowDdAppLogin, queryIgnoringDuplicateRole } from "./test-role";
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const ADA = { name: "Ada", sub: "sub-ada" };
-/** The template this build writes with (v3 since the signature). draftStates() compares stored versions against it. */
+/** The template this build writes with. draftStates() compares stored versions against it. */
 const TEMPLATE = "dispute-email-v4";
 /** The charge of each of an invoice's two lines. Every world is all demurrage unless a test says otherwise. */
 const DEMURRAGE = ["demurrage", "demurrage"] as const;
@@ -2287,6 +2287,7 @@ describe("dispute drafts (D1a)", () => {
       account: PortalAccount;
     };
     type ReadyOptions = {
+      template?: string;
       contact?: "directory" | "portal" | "none" | "detention";
       element?: string;
       approve?: boolean;
@@ -2344,10 +2345,11 @@ describe("dispute drafts (D1a)", () => {
       });
     }
 
-    /** Writes the current draft with this build's template and the verified legal name, as the generator does. */
-    async function storeDraft(w: World, legal: { id: string; name: string } | null, options: { noTotal?: boolean } = {}): Promise<string> {
+    /** Writes the current draft with the selected template and the verified legal name, as the generator does. */
+    async function storeDraft(w: World, legal: { id: string; name: string } | null, options: { noTotal?: boolean; template?: string } = {}): Promise<string> {
       const current = await basis(w, inv(w, 0));
       const payload = await payloadFor(w, inv(w, 0), current, { original: "100.00", requested: "100.00" });
+      payload.template_version = options.template ?? TEMPLATE;
       payload.facts = { invoice_number: "SL-1", legal_name: legal };
       if (options.noTotal === true) {
         Object.assign(payload, { requested_amount: null, amount_state: "not_established", amount_reason: "printed_total_not_valid" });
@@ -2401,18 +2403,18 @@ describe("dispute drafts (D1a)", () => {
       const runId = await run(w, [{ invoiceId: inv(w, 0), statusId, amount: "100.00" }]);
       if (options.approve !== false) await approve(w, statusId, runId);
       const legal = { id: legalNameId, name: `Legal ${w.configId} LLC` };
-      const versionId = await storeDraft(w, legal, { noTotal: options.noTotal === true });
+      const versionId = await storeDraft(w, legal, { noTotal: options.noTotal === true, template: options.template ?? TEMPLATE });
       return { w, statusId, runId, versionId, legal, authorizationId: auth.id, sub, userId, approverId: approver.id, contactId, account: await accountFor(sub, w.customerId) };
     }
 
-    async function prepare(r: Ready, input: Partial<{ deadline: DeadlineInput; note: string; versionId: string; related: string[]; from: string | undefined }> = {}): Promise<PackageResult> {
+    async function prepare(r: Ready, input: Partial<{ template: string; deadline: DeadlineInput; note: string; versionId: string; related: string[]; from: string | undefined }> = {}): Promise<PackageResult> {
       return prepareDisputePackage(
         sqlOf(app),
         {
           customerId: r.w.customerId,
           invoiceId: inv(r.w, 0),
           versionId: input.versionId ?? r.versionId,
-          templateVersion: TEMPLATE,
+          templateVersion: input.template ?? TEMPLATE,
           relatedDocumentIds: input.related ?? [],
           deadline: input.deadline ?? NO_DEADLINE,
           note: input.note ?? "",
@@ -3499,8 +3501,9 @@ describe("dispute drafts (D1a)", () => {
 
       type SendReady = Ready & { packageId: string };
       /** A package ready to send: the carrier accepted Tidemark for the customer, the invoice is billed to the legal name, approved. */
-      async function sendReady(name: string, options: { represent?: boolean; billed?: string; approved?: boolean } = {}): Promise<SendReady> {
-        const r = await ready(name, { authSha: storedBytes(randomBytes(1200)) });
+      async function sendReady(name: string, options: { represent?: boolean; billed?: string; approved?: boolean; template?: string } = {}): Promise<SendReady> {
+        const template = options.template ?? TEMPLATE;
+        const r = await ready(name, { authSha: storedBytes(randomBytes(1200)), template });
         if (options.represent !== false) {
           const ev = await evidence(r.w, "general", SHA_C);
           const rep = await recordRepresentation(sqlOf(app), {
@@ -3516,7 +3519,7 @@ describe("dispute drafts (D1a)", () => {
           });
           if (!rep.ok) throw new Error(rep.message);
         }
-        const packageId = await prepared(r);
+        const packageId = await prepared(r, { template });
         if (options.approved !== false) await approveInPortal(r, packageId);
         // Preparing refuses a wrong billed party, so the gate's own check is reached by a change made after it.
         if (options.billed !== undefined) await billTo(r.w, options.billed);
@@ -4484,6 +4487,69 @@ describe("dispute drafts (D1a)", () => {
           expect(await listed(b.invoice)).toMatchObject({ email: "outcome unknown" });
         }, 60_000);
       });
+
+      // Write, prepare and approve with the actual previous version before switching the build.
+      const v3 = "dispute-email-v3";
+
+      it("v4 refuses an approved unsent v3 package and rewriting its draft lapses it", async () => {
+        const r = await sendReady("v3-approved", { template: v3 });
+        const before = await pkgRow(r.packageId);
+        expect(before.template_version).toBe(v3);
+        expect(await pkgState(r.packageId)).toMatchObject({ state: "approved" });
+        const s = ses();
+        expect(await send(r, s)).toEqual({
+          ok: false, message: "This email was written with another template version than this build. Reload after the deploy.",
+        });
+        expect(s.calls).toHaveLength(0);
+        expect(await attempts(r.packageId)).toHaveLength(0);
+        expect(await lapseOf(r.packageId)).toBeNull();
+        expect(await storeDraft(r.w, r.legal)).not.toBe(r.versionId);
+        expect(await lapseOf(r.packageId)).toEqual({ reason: "template_changed", detail: TEMPLATE });
+        expect(await pkgState(r.packageId)).toMatchObject({ state: "lapsed" });
+        expect(await pkgRow(r.packageId)).toEqual(before);
+      }, 120_000);
+
+      it("the customer's first v4 draft leaves a submitted v3 package and its send intact", async () => {
+        const r = await sendReady("v3-submitted", { template: v3 });
+        expect(await send(r, ses(), { template: v3 })).toMatchObject({ ok: true, state: "submitted" });
+        const before = await pkgRow(r.packageId);
+        expect(before.template_version).toBe(v3);
+        const sends = await attempts(r.packageId);
+        // Submitted invoices are frozen. A new draft on another invoice runs the customer-wide lapse check.
+        const other = inv(r.w, 1);
+        const s2 = await status(r.w, other, "ln_1");
+        await validate(r.w, s2);
+        await run(r.w, [
+          { invoiceId: inv(r.w, 0), statusId: r.statusId, amount: "100.00" },
+          { invoiceId: other, statusId: s2, amount: "100.00" },
+        ]);
+        const current = await basis(r.w, other);
+        const payload = await payloadFor(r.w, other, current, { original: "100.00", requested: "100.00" });
+        expect((await store(r.w, other, required(current.sha256), payload)).outcome).toBe("created");
+        expect(await lapseOf(r.packageId)).toBeNull();
+        expect(await pkgState(r.packageId)).toMatchObject({ state: "submitted" });
+        expect(await pkgRow(r.packageId)).toEqual(before);
+        expect(await attempts(r.packageId)).toEqual(sends);
+        expect(await historyCount(r.statusId)).toEqual({ submissions: 1, deliveries: 1 });
+      }, 120_000);
+
+      it("v4 allows confirmation of an uncertain v3 send but refuses a resend", async () => {
+        const r = await sendReady("v3-uncertain", { template: v3 });
+        expect(await send(r, ses("unknown"), { template: v3 })).toMatchObject({ ok: true, state: "outcome_unknown" });
+        const first = required((await attempts(r.packageId))[0]);
+        await age(first.id, "25 hours");
+        expect((await acknowledgeResendRisk(sqlOf(app), { customerId: r.w.customerId, attemptId: first.id, confirmed: true, staff: ADA })).ok).toBe(true);
+        expect(await prepareResendPackage(sqlOf(app), { customerId: r.w.customerId, attemptId: first.id, templateVersion: TEMPLATE, staff: ADA }, resendObjects)).toEqual({
+          ok: false,
+          message: "This email was written with another template version than this build. Reload after the deploy.",
+        });
+        await storeDraft(r.w, r.legal);
+        expect(await lapseOf(r.packageId)).toBeNull();
+        expect((await settleDisputeSend(sqlOf(app), { customerId: r.w.customerId, attemptId: first.id, basis: "only_attempt", messageId: "", foundIn: "bcc_copy", note: "", staff: ADA })).ok).toBe(true);
+        expect(await findingStatus(r.statusId)).toMatchObject({ status: "disputed" });
+        expect(await attempts(r.packageId)).toHaveLength(1);
+        expect(await historyCount(r.statusId)).toEqual({ submissions: 1, deliveries: 1 });
+      }, 120_000);
 
       it("never sends or resends a v2 package after a v3 draft, and keeps an uncertain v2 send confirmable", async () => {
         // Approved but unsent: refused by the template check, then lapsed once the draft is written again.

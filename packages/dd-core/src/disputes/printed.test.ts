@@ -5,6 +5,7 @@ import { addDays, dayCount } from "../normalize/dates.js";
 import { confirmedAbsentFromStore, type ConfirmedAbsent } from "../review.js";
 import { counted } from "../rules/counted.js";
 import { duplicates } from "../rules/duplicates.js";
+import { PRINTED_MISSING } from "../rules/printedFreeTime.js";
 import { freeTime } from "../rules/freeTime.js";
 import { requiredElements } from "../rules/requiredElements.js";
 import type { ElementValue, Finding } from "../schema.js";
@@ -70,6 +71,30 @@ const TIERS =
   'The invoice shows free time from February 10 through February 14, 2026. It charges demurrage for container SLLU0000048 for 8 days, February 13 through February 20, 2026, for USD 1,600.00. The charges for February 13 through February 14, 2026 (2 days) are within that free time. The invoice shows these rates: "150.00 USD per day for the first 4 charged days, then 250.00 USD per day". Applying those rates from February 15, 2026, the day after free time ends, gives 4 days at USD 150.00 and 2 days at USD 250.00, a total of USD 1,100.00. Please review the difference.';
 
 describe("the printed free-time email", () => {
+  it("sends conflicting rate text to review and refuses to draft even a previously valid billed-rate claim", () => {
+    // Six billed days, two free. Without the currency check, fallback would produce a USD 500 claim.
+    const sample: Spec = { ...syn1004({ rates: null }), lines: [{ from: "2026-02-13", to: "2026-02-18", rate: "250.00" }] };
+    const old = input(sample);
+    expect(ok(old).requested_amount).toBe("500.00");
+    for (const rates of [
+      "USD 250.00 EUR per day", "250.00 per day (EUR)", "Rates in EUR: 250.00 per day",
+      "USD 250.00 (EUR) per day", "250.00 per day in EUR", "CA$250 per day", "C$250 per day",
+      "HK$250 per day", "A$250 per day", "¥250 per day", "250 euros per day", "250 pounds per day",
+      "250 yen per day", "250 yuan per day", "250 pesos per day", "250 Canadian dollars per day",
+      "USD 250 per day for the first 4 days, then 300 per day (CAD)",
+    ]) {
+      const spec = { ...sample, elements: { ...sample.elements, rates } };
+      const result = freeTime({ ...ruleInvoice(spec), lines: freeLines(spec) }, [], "line", "day1");
+      expect(result, rates).toMatchObject({ outcome: "needs_info", printed: PRINTED_MISSING.currency });
+      expect(result, rates).not.toHaveProperty("findings");
+      expect(buildDisputeDraft({ ...old, invoice: draftInvoice(spec) }), rates).toMatchObject({ ok: false });
+    }
+    for (const rates of ["USD 250.00 per day", "$250 per day", "US$250 per day", "Try the top rate of $250 per day"]) {
+      const spec = { ...sample, elements: { ...sample.elements, rates } };
+      expect(draft(spec).requested_amount, rates).toBe("500.00");
+    }
+  });
+
   it("example 1: printed rate tiers, USD 500.00", () => {
     const payload = draft(syn1004());
     expect(payload.requested_amount).toBe("500.00");

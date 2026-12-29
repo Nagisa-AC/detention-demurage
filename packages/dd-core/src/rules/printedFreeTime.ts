@@ -5,6 +5,9 @@ import { addDays, dayCount, isUnreadable, parseDate } from "../normalize/dates.j
 import { forRules } from "../presence.js";
 import type { ConfirmedAbsent } from "../review.js";
 import { findingSchema, type DayAmount, type ElementValue, type Finding } from "../schema.js";
+import { rateCurrencyConflict } from "./rateCurrency.js";
+
+export { rateCurrencyConflict };
 
 /**
  * Why R3 could not use the free time printed on the invoice. Each is stored next to the contract reason
@@ -464,34 +467,6 @@ function moneyOf(text: string): Decimal | null {
   return new Decimal(`${match[1].replaceAll(",", "")}${match[2] ?? ""}`);
 }
 
-/** ISO 4217 codes. ALL is left out: "for all 5 days" is not Albanian money. */
-const CURRENCY_CODES = new Set(
-  (
-    "AED AFN AMD AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BRL BSD BTN BWP BYN BZD CAD CDF CHF CLP CNY COP CRC CUP CVE CZK "
-    + "DJF DKK DOP DZD EGP ERN ETB EUR FJD FKP GBP GEL GHS GIP GMD GNF GTQ GYD HKD HNL HTG HUF IDR ILS INR IQD IRR ISK JMD JOD JPY KES KGS "
-    + "KHR KMF KPW KRW KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MYR MZN NAD NGN NIO NOK NPR NZD "
-    + "OMR PAB PEN PGK PHP PKR PLN PYG QAR RMB RON RSD RUB RWF SAR SBD SCR SDG SEK SGD SHP SLE SOS SRD SSP STN SVC SYP SZL THB TJS TMT TND "
-    + "TOP TRY TTD TWD TZS UAH UGX USD UYU UZS VES VND VUV WST XAF XCD XOF XPF YER ZAR ZMW ZWL"
-  ).split(" "),
-);
-const DOLLARS = new Set(["USD", "CAD", "AUD", "NZD", "HKD", "SGD", "TWD", "MXN"]);
-
-/**
- * True when the printed rates name a currency other than the invoice's next to an amount: "USD 150.00 EUR per day"
- * or "150.00 EUR per day" on a USD invoice. A dollar sign fits any dollar currency; other symbols name their own.
- */
-export function rateCurrencyConflict(text: string, currency: string): boolean {
-  const value = text.toUpperCase();
-  const named = new Set<string>();
-  for (const match of value.matchAll(/(?<![A-Z])([A-Z]{3})\s*(?=[\d$€£])/g)) named.add(match[1] ?? "");
-  for (const match of value.matchAll(/(?<=[\d$€£])\s*([A-Z]{3})(?![A-Z])/g)) named.add(match[1] ?? "");
-  if ([...named].some((code) => CURRENCY_CODES.has(code) && code !== currency)) return true;
-  if (/€/.test(value) && currency !== "EUR") return true;
-  if (/£/.test(value) && currency !== "GBP") return true;
-  if (/US\$/.test(value) && currency !== "USD") return true;
-  return value.includes("$") && !DOLLARS.has(currency);
-}
-
 /**
  * The rate tiers the invoice prints, from chargeable day 1 with no gap and only the last open-ended.
  * Null when the text is anything else. Examples read:
@@ -499,7 +474,7 @@ export function rateCurrencyConflict(text: string, currency: string): boolean {
  * "USD 100.00 per day days 1-3; USD 200.00 per day day 4 onwards", "150.00 USD per day".
  */
 export function parseRateTiers(text: string, currency: string): RateTier[] | null {
-  const value = text.trim().toLowerCase().replace(/\s+/g, " ");
+  const value = text.trim().toLowerCase().replace(/\s+/g, " ").replace(/\bus\$/g, "$");
   if (value === "") return null;
   const segments = value
     .split(/;|,(?!\d)|\bthen\b/)

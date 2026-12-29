@@ -9,6 +9,7 @@ import { assignPresence } from "../presence.js";
 import { startReview } from "../review.js";
 import { catalogFromConfig, CONTRACT_MISSING } from "../contracts.js";
 import { freeTime, type FreeInvoice, type FreeLine } from "./freeTime.js";
+import { rateCurrencyRules } from "./rateCurrency.js";
 import { parseRateTiers, PRINTED_MISSING, rateCurrencyConflict } from "./printedFreeTime.js";
 import {
   fixtureTruthSchema,
@@ -720,6 +721,31 @@ describe("parseRateTiers", () => {
       expect(rateCurrencyConflict(text, "USD"), text).toBe(false);
     }
     expect(rateCurrencyConflict("$150.00 per day", "CAD")).toBe(false);
+  });
+
+  it("keeps words in prose separate from currencies and checks every tier", () => {
+    for (const text of [
+      "Try the top rate of $250 per day", "on TOP of the daily rate", "TRY $250 per day",
+      "a cup of tea", "pen and paper", "mad rush", "gel packs", "for all 5 days",
+      "$250 (top rate)", "rates in all tiers", "try 2 days at $250",
+      "a $250 per day rate", "USD 250 per day for the first 4 days, then US$300 per day",
+    ]) expect(rateCurrencyConflict(text, "USD"), text).toBe(false);
+    for (const code of ["TOP", "TRY", "CUP", "PEN", "MAD", "GEL"]) {
+      expect(rateCurrencyConflict(`250.00 per day (${code})`, "USD")).toBe(true);
+      expect(rateCurrencyConflict(`${code} 250 per day`, "USD")).toBe(true);
+    }
+    expect(rateCurrencyConflict("C$250 per day", "CAD")).toBe(false);
+    expect(rateCurrencyConflict("250 euros per day", "EUR")).toBe(false);
+    expect(rateCurrencyConflict("US$250 per day for the first 4 days, then HK$300 per day", "USD")).toBe(true);
+    expect(parseRateTiers("US$250 per day", "USD")).toEqual([{ from_day: 1, per_day: "250.00" }]);
+  });
+
+  it("keeps the read-only rollout query in sync with every currency rule", () => {
+    const sql = fs.readFileSync(path.join(repoRoot, "docs/queries/printed-free-time-v4.sql"), "utf8");
+    const values = rateCurrencyRules.map(([pattern, allowed]) =>
+      `    ('${pattern.source}', ${allowed === null ? "NULL" : `'${allowed}'`})`,
+    );
+    expect(sql).toContain(`  VALUES\n${values.join(",\n")}\n), latest_run AS (`);
   });
 
   it("refuses anything that does not print where each tier starts and ends", () => {

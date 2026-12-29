@@ -368,6 +368,29 @@ describe("dispute emails for printed free time (dispute-email-v4)", () => {
     expect(run.rows[0]?.text).toContain("the rates printed name another currency");
   });
 
+  it("the rollout finds currency conflicts without a printed finding and leaves ordinary prose alone", async () => {
+    const cases = [
+      ["SLLU0000011", "250.00 per day (EUR)"],
+      ["SLLU0000027", "HK$250 per day"],
+      ["SLLU0000032", "250 Canadian dollars per day"],
+      ["SLLU0000048", "¥250 per day"],
+      ["SLLU0000053", "Rates in QAR: 250"],
+      ["SLLU0000069", "Try the top rate of $250 per day"],
+      ["SLLU0000074", "US$250 per day"],
+    ] as const;
+    const w = await world(cases.map(([container_number, rates], i) => ({
+      ...SYN1004, number: `RATE-${i}`,
+      elements: { ...SYN1004.elements, rates, container_number },
+      lines: [{ from: "2026-02-13", to: "2026-02-18", days: 6, rate: "250.00", amount: "1500.00" }],
+    })));
+    const findings = (await check(w)).filter((f) => f.rule === "R3");
+    expect(findings.map((f) => f.invoice_id).sort()).toEqual(w.invoices.slice(5).sort());
+    const rows = (await affected()).filter((row) => row.customer_id === w.customerId);
+    expect(rows).toMatchObject(["RATE-0", "RATE-1", "RATE-2", "RATE-3", "RATE-4"].map((invoice_number) => ({
+      invoice_number, why: "rates name a currency", rule_version: null, finding_amount: null,
+    })));
+  });
+
   it("validating and new checks at the same moment never leave a two-conflict finding validated by the old checks", async () => {
     const w = await world([ONE_FLAG]);
     const old = required((await check(w))[0]);
