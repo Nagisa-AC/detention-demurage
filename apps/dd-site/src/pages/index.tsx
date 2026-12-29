@@ -1,81 +1,70 @@
-import type { FeatureId } from "../../features";
-import { ComingSoon, Eye, Pill, SitePage, sampleAuditLink, scope } from "../chrome";
-import s from "../site.module.css";
+import Head from "next/head";
+import { useRef } from "react";
+import { home } from "ui";
+import { SitePage, sampleAuditLink } from "../chrome";
+import { Hero } from "../home/Hero";
+import { Icon, type IconName } from "../home/icons";
+import { SamplePortal, type PortalHandle } from "../home/Portal";
+import { PriceSlider } from "../home/PriceSlider";
+import { Services } from "../home/Services";
+import { largeScreen, media, smallScreen } from "../home/use-hero-video";
+import { Walkthrough } from "../home/Walkthrough";
+import s from "../home/home.module.css";
 
-export const config = { unstable_runtimeJS: false };
+// The only page on the site that runs script in the browser: the sample portal, the walkthrough, the
+// slider and the video need it. Everything a visitor first sees is in the HTML before any script runs.
 
-const columns: { eyebrow: string; title: string; body: string; feature?: FeatureId; more?: string; forwarding?: boolean }[] = [
-  { eyebrow: "After it’s paid", title: "Recover", body: "We audit your invoices back to June 2022 and dispute every overcharge. You keep 75% of what comes back." },
-  { eyebrow: "When the bill arrives", title: "Check before pay", body: "Upload new invoices before accounts payable pays them. Within 2 business days we tell you what to pay and dispute the rest.", feature: "checkBeforePay", forwarding: true },
-  { eyebrow: "Before the charge", title: "Protect", body: "Alerts before free time runs out, and evidence saved as it happens. For customers who want fewer charges, not just refunds.", feature: "protect", more: "/protect" },
-];
+/** The home page's colors, from packages/ui tokens, as CSS variables. Only this page carries them. */
+const homeVars = `:root{${(Object.keys(home) as (keyof typeof home)[])
+  .map((key) => `--home-${key.replace(/[A-Z0-9]/g, (letter) => `-${letter.toLowerCase()}`)}:${home[key]}`)
+  .join(";")}}`;
 
-const stats = [
-  { value: "20", label: "items every D&D invoice must show" },
-  { value: "2022", label: "how far back we reach" },
-  { value: "0%", label: "fee unless money comes back" },
+const principles: { icon: IconName; title: string; body: string }[] = [
+  { icon: "FileSearch", title: "Trace every finding.", body: "See which invoice line we questioned, the record we used and how we calculated the difference." },
+  { icon: "Users", title: "Get a human review.", body: "A person checks each invoice. If a record is missing, we tell you what we still need to verify the charge." },
+  { icon: "ShieldCheck", title: "Keep control.", body: "You approve each dispute in the portal. If anything changes, we ask again. Refunds and credits go directly to you." },
 ];
 
 export default function Home() {
+  const sampleAudit = sampleAuditLink();
+  const portal = useRef<PortalHandle | null>(null);
   return (
     <SitePage path="/">
-      <section className={s.homeHero}>
-        <Eye tone="fog">Independent audit of container shipping charges</Eye>
-        <h1 className={s.homeTitle}>Pay what you owe.<br />Not a dollar more.</h1>
-        <p className={s.homeLede}>We check every demurrage and detention invoice against federal billing rules and your contract, recover what you were overbilled back to 2022, then check new bills before you pay them.</p>
-        <div className={s.ctaRow}>
-          <Pill href={sampleAuditLink()} tone="teal" size="lg">Get a free sample audit</Pill>
-          <Pill href="/how-it-works" tone="outline" size="lg">How it works</Pill>
-        </div>
-        <p className={s.homeNote}>No upfront fees. Pay only from money we recover or stop.</p>
-      </section>
-      <figure className={s.shot} style={{ marginBottom: 0 }}>
-        <img
-          src="/container-record.jpg"
-          width={1700}
-          height={1060}
-          alt="A container record in Tidemark: billed $3,580, should be $2,630, may not owe $950, with a timeline of what happened and every charge from the carrier, terminal and trucker."
-        />
-      </figure>
-      <div className={s.shotCaption}><Eye>One container · every charge · checked</Eye></div>
-      <section className={`${s.sec} ${s.white} ${s.three}`} aria-label="Recover, check before pay, protect">
-        {columns.map((column) => (
-          <div key={column.title} className={s.ruled} {...(column.feature ? scope(column.feature) : {})}>
-            <Eye tone="teal">{column.eyebrow}</Eye>
-            <h2 className={s.colTitle}>
-              {column.more ? <a href={column.more} className={s.titleLink}>{column.title}</a> : column.title}
-              {column.feature ? <ComingSoon feature={column.feature} /> : null}
-            </h2>
-            <p className={s.ink2}>{column.body}</p>
-            {column.forwarding ? (
-              <p className={s.soonLine} {...scope("forwardingInbox")}>Forward them by email <ComingSoon feature="forwardingInbox" /></p>
-            ) : null}
-            {column.more ? <p className={s.more}><a href={column.more}>See how {column.title} works →</a></p> : null}
-          </div>
-        ))}
-      </section>
-      <section className={`${s.sec} ${s.proof}`}>
-        <div>
-          <Eye>Proof, not promises</Eye>
-          <h2 className={s.h2} style={{ marginTop: 12 }}>Every finding cites the rule it breaks and the page it’s on.</h2>
-        </div>
-        <dl className={s.stats}>
-          {stats.map((stat) => (
-            <div key={stat.value} className={s.stat}>
-              <dt className={s.statNum}>{stat.value}</dt>
-              <dd className={s.statLabel} style={{ margin: 0 }}>{stat.label}</dd>
+      <Head>
+        {/* The ship still, fetched early: the small file on phones, the large one elsewhere. The CSS picks the same way. */}
+        <link rel="preload" as="image" href={`${media}/underway-small.webp`} media={smallScreen} fetchPriority="high" />
+        <link rel="preload" as="image" href={`${media}/underway.webp`} media={largeScreen} fetchPriority="high" />
+      </Head>
+      <style dangerouslySetInnerHTML={{ __html: homeVars }} />
+      <div className={s.home}>
+        <Hero sampleAuditHref={sampleAudit} portalAnchor="#portal" />
+        <SamplePortal sampleAuditHref={sampleAudit} handle={portal} />
+        <Walkthrough onReadDispute={() => portal.current?.dispatch({ type: "readDispute" })} />
+        <Services />
+        <section className={s.evidence} aria-labelledby="evidenceTitle">
+          <div className={s.inner}>
+            <div className={s.kicker}>Your records, your decisions</div>
+            <h2 id="evidenceTitle">You can check our work.</h2>
+            <div className={s.principles}>
+              {principles.map((item) => (
+                <div key={item.title}><span><Icon name={item.icon} size={22} /></span><h3>{item.title}</h3><p>{item.body}</p></div>
+              ))}
             </div>
-          ))}
-        </dl>
-      </section>
-      <section className={`${s.sec} ${s.band}`}>
-        <h2 className={s.bandTitle}>Send us 5–10 invoices. We’ll show you what you overpaid.</h2>
-        <p className={s.bandNote}>A person reviews every one. Results in 3 business days.</p>
-        <div style={{ marginTop: 22 }}>
-          <Pill href={sampleAuditLink()} tone="teal" size="lg">Get a free sample audit</Pill>
-        </div>
-        <p className={s.bandLink}><a href="/sample-result">See an example result.</a></p>
-      </section>
+          </div>
+        </section>
+        <PriceSlider />
+        <section className={s.closing} aria-labelledby="closingTitle">
+          <div className={s.inner}>
+            <div className={s.kicker}>Free sample audit</div>
+            <h2 id="closingTitle">Start with a few invoices.</h2>
+            <p>Send us 5–10 invoices. We’ll check each one and share the results within three business days.</p>
+            <div className={s.ctaRow}>
+              <a href={sampleAudit} className={`${s.pill} ${s.lg} ${s.teal}`}>Get a free sample audit</a>
+              <a href="/sample-result" className={`${s.pill} ${s.lg}`}>See an example result</a>
+            </div>
+          </div>
+        </section>
+      </div>
     </SitePage>
   );
 }
