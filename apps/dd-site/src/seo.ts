@@ -48,10 +48,20 @@ export function organizationJsonLd(siteUrl: string): string {
   });
 }
 
-/** Response headers. Previews always carry noindex. */
-export function siteHeaders(production: boolean): { key: string; value: string }[] {
+/** The home page's video and images. The folder name is the design version, so a changed file gets a new folder. */
+export const homeMedia = "/home/v7";
+
+/** Browsers may keep the home page's media for a year. See `homeMedia`. */
+export const mediaHeaders = [{ key: "Cache-Control", value: "public, max-age=31536000, immutable" }];
+
+/**
+ * Response headers. Previews always carry noindex.
+ * `devServer` is true only under `next dev`, which evaluates code as strings for source maps. The home
+ * page runs script, so the local dev server alone allows 'unsafe-eval'. No build that ships carries it.
+ */
+export function siteHeaders(production: boolean, devServer = false): { key: string; value: string }[] {
   const headers = [
-    { key: "Content-Security-Policy", value: "default-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'" },
+    { key: "Content-Security-Policy", value: `default-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'; script-src 'self'${devServer ? " 'unsafe-eval'" : ""}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'` },
     { key: "X-Content-Type-Options", value: "nosniff" },
     { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
     { key: "Strict-Transport-Security", value: "max-age=63072000; includeSubDomains" },

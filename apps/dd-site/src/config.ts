@@ -59,5 +59,7 @@ export function assertReleasable(env: Env): void {
 
 /** The config for the page being rendered. Pages render at build time, so this reads the build environment. */
 export function siteConfig(): SiteConfig {
-  return readConfig(process.env);
+  // Each variable is named in full: next.config.ts gives these four to the browser build (`env`), so the
+  // home page, which runs script, renders the same links there as in the built HTML.
+  return readConfig({ VERCEL_ENV: process.env.VERCEL_ENV, SITE_URL: process.env.SITE_URL, PORTAL_URL: process.env.PORTAL_URL, BOOK_CALL_URL: process.env.BOOK_CALL_URL, VERCEL_URL: process.env.VERCEL_URL });
 }
