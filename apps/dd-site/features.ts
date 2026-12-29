@@ -43,7 +43,7 @@ export const features = {
   },
   checkBeforePay: {
     feature: "Check before pay",
-    where: "/ (Check before pay column); /pricing (Recover list and example box)",
+    where: "/ (Check before pay row); /pricing (Recover list and example box)",
     placeholder: "text only",
     live: null,
     // Live as a manual service: the customer uploads through the portal, staff reply within 2 business days.
@@ -53,7 +53,7 @@ export const features = {
   },
   protect: {
     feature: "Protect",
-    where: "Main nav; / (Protect column); /pricing (Protect card); /protect",
+    where: "Main nav; / (Protect row); /pricing (Protect card); /protect",
     placeholder: "text only",
     live: null,
     on: false,
@@ -62,7 +62,7 @@ export const features = {
   },
   forwardingInbox: {
     feature: "Forwarding inbox",
-    where: "/how-it-works (step 01); / (Check before pay column)",
+    where: "/how-it-works (step 01)",
     placeholder: "text only",
     live: null,
     on: false,

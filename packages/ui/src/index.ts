@@ -36,4 +36,4 @@ export { Tabs, type TabItem, type TabsProps } from "./tabs";
 export { Tidemark } from "./tidemark";
 export { Timeline, type TimelineItem } from "./timeline";
 export { themeCss } from "./theme-css";
-export { darkPairs, internalDark, pairs, portalDark, portalPairs, site, sitePairs, staffPairs, themes, type ThemeName, type ThemeTokens } from "./tokens";
+export { darkPairs, home, homePairs, internalDark, pairs, portalDark, portalPairs, site, sitePairs, staffPairs, themes, type ThemeName, type ThemeTokens } from "./tokens";

@@ -7,7 +7,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { features, legalPages, sampleAuditHref, type Feature } from "../features";
 import { assertReleasable, releaseProblems, staffHosts } from "./config";
 import { availabilityProblems } from "./release";
-import { robotsTxt, routes, siteHeaders, sitemapXml } from "./seo";
+import { mediaHeaders, robotsTxt, routes, siteHeaders, sitemapXml } from "./seo";
 
 // next/head renders nothing outside Next. Render its tags inline so the tests can read them.
 vi.mock("next/head", () => ({ default: ({ children }: { children: ReactNode }) => createElement("head-tags", null, children) }));
@@ -34,8 +34,9 @@ beforeAll(async () => {
   vi.stubEnv("BOOK_CALL_URL", bookCallUrl);
   vi.stubEnv("VERCEL_ENV", "preview");
   for (const route of routes) {
-    const page = (await import(`./pages/${pageFiles[route.path]}.tsx`)) as { default: () => ReactNode; config: unknown };
-    expect(page.config, route.path).toEqual({ unstable_runtimeJS: false });
+    const page = (await import(`./pages/${pageFiles[route.path]}.tsx`)) as { default: () => ReactNode; config?: unknown };
+    // The home page is the one page that runs script in the browser. Every other page ships none.
+    expect(page.config, route.path).toEqual(route.path === "/" ? undefined : { unstable_runtimeJS: false });
     html.set(route.path, renderToStaticMarkup(createElement(page.default)));
   }
   vi.unstubAllEnvs();
@@ -106,20 +107,28 @@ describe("trust sections", () => {
     expect(text(html.get("/invoice-handling") ?? "")).not.toMatch(/bank-grade|certif|SOC ?2|ISO ?27001|HIPAA|GDPR/i);
   });
 
-  it("links See an example result. from the home page and /sample-audit", () => {
-    for (const route of ["/", "/sample-audit"]) expect(html.get(route), route).toMatch(/<a href="\/sample-result">See an example result\.<\/a>/);
+  it("links See an example result from the home page and /sample-audit", () => {
+    // The home page's link is a button in the closing section, so it has no full stop.
+    expect(html.get("/")).toMatch(/<a href="\/sample-result" class="[^"]*">See an example result<\/a>/);
+    expect(html.get("/sample-audit")).toMatch(/<a href="\/sample-result">See an example result\.<\/a>/);
   });
 });
 
 describe("links", () => {
-  const publicFiles = readdirSync(path.join(root, "public")).map((file) => `/${file}`);
+  // Every file under public/, folders included: the home page's media sits in public/home/v7.
+  const walkPublic = (folder: string): string[] => readdirSync(path.join(root, "public", folder)).flatMap((file) => (statSync(path.join(root, "public", folder, file)).isDirectory() ? walkPublic(`${folder}/${file}`) : [`${folder}/${file}`]));
+  const publicFiles = walkPublic("");
   const paths = new Set<string>([...routes.map((route) => route.path), ...publicFiles]);
 
   it("resolves every internal link and form action", () => {
     const broken: string[] = [];
     for (const [route, markup] of html) {
       for (const target of [...attributes(markup, "href"), ...attributes(markup, "action"), ...attributes(markup, "src")]) {
-        if (target === "#main") continue;
+        // A link within the page must point at an id that page has.
+        if (target.startsWith("#")) {
+          if (!markup.includes(` id="${target.slice(1)}"`)) broken.push(`${route} -> ${target}`);
+          continue;
+        }
         if (target.startsWith("http") || target.startsWith("mailto:")) continue;
         // next/image serves public files through the optimizer: /_next/image?url=%2Ffile.jpg&w=...
         const file = target.startsWith("/_next/image?") ? decodeURIComponent(new URLSearchParams(target.split("?")[1]?.replaceAll("&amp;", "&")).get("url") ?? "") : target;
@@ -224,7 +233,7 @@ describe("features that are off", () => {
     const all = [...html.values()].join("");
     expect(attributes(all, "href")).not.toContain(`${portalUrl}/sample-audit`);
     // /sample-result was the upload placeholder before E2. It is now an illustrative example, linked only as one.
-    expect(all.match(/<a [^>]*href="\/sample-result"[^>]*>[^<]*<\/a>/g)).toEqual(["<a href=\"/sample-result\">See an example result.</a>", "<a href=\"/sample-result\">See an example result.</a>"]);
+    expect(all.match(/<a [^>]*href="\/sample-result"[^>]*>[^<]*<\/a>/g)?.map((link) => link.replace(/ class="[^"]*"/, ""))).toEqual(["<a href=\"/sample-result\">See an example result</a>", "<a href=\"/sample-result\">See an example result.</a>"]);
     expect(attributes(all, "action")).toEqual([]);
     // Every Free sample audit button stays on this site's page.
     expect(html.get("/")).toMatch(/<a href="\/sample-audit" class="[^"]*">Get a free sample audit<\/a>/);
@@ -321,7 +330,7 @@ describe("badge and sample data", () => {
 
   it("puts Protect in the nav with a badge and links the home Protect column to /protect", () => {
     for (const markup of html.values()) expect(markup).toMatch(/<a href="\/protect"[^>]*data-feature="protect"[^>]*>Protect<span[^>]*data-coming-soon/);
-    expect(html.get("/")).toContain('<a href="/protect">See how Protect works →</a>');
+    expect(html.get("/")).toMatch(/<a class="[^"]*" href="\/protect">Learn about Protect<\/a>/);
     expect(html.get("/pricing")).toContain('<a href="/protect">See how Protect works →</a>');
   });
 
@@ -336,7 +345,7 @@ describe("badge and sample data", () => {
     const all = [...html.values()].join("");
     expect(all).not.toMatch(/ten invoices/i);
     expect(html.get("/")).toContain("Send us 5–10 invoices.");
-    expect(html.get("/")).toContain("Results in 3 business days.");
+    expect(html.get("/")).toContain("We’ll check each one and share the results within three business days.");
     expect(html.get("/sample-audit")).toContain("Send us 5–10 invoices.");
   });
 
@@ -354,8 +363,9 @@ describe("badge and sample data", () => {
       const badges = [...markup.matchAll(/data-feature="(\w+)"[^>]*>(?:(?!data-feature=)[\s\S])*?data-coming-soon/g)].map((match) => match[1]);
       expect(badges, route).not.toContain("checkBeforePay");
     }
-    expect(html.get("/")).toContain("Within 2 business days we tell you what to pay and dispute the rest.");
-    expect(html.get("/")).toMatch(/data-feature="forwardingInbox"[^>]*>Forward them by email <span[^>]*data-coming-soon/);
+    expect(html.get("/")).toContain("Upload a new invoice. Within two business days, we’ll show your accounts payable team which charges look right and which ones to question.");
+    // The home page no longer has a forwarding line. /how-it-works still shows it, with its badge.
+    expect(html.get("/")).not.toMatch(/forward/i);
     expect(html.get("/how-it-works")).toMatch(/data-feature="forwardingInbox"[^>]*>Forward them by email <span[^>]*data-coming-soon/);
     expect(html.get("/pricing")).toContain("You pay $1,100, we dispute $500.");
     expect(html.get("/pricing")).toContain("If a carrier requires payment to release a container, you pay and we dispute it after.");
@@ -377,7 +387,18 @@ describe("indexing", () => {
     vi.stubEnv("VERCEL_ENV", "preview");
     const headers = await siteConfig("phase-development-server").headers?.();
     vi.unstubAllEnvs();
-    expect(headers).toEqual([{ source: "/:path*", headers: siteHeaders(false) }]);
+    // The local dev server alone allows 'unsafe-eval', which `next dev` needs to run the home page's script.
+    expect(headers).toEqual([{ source: "/:path*", headers: siteHeaders(false, true) }, { source: "/home/v7/:file*", headers: mediaHeaders }]);
+    vi.stubEnv("VERCEL_ENV", "preview");
+    vi.stubEnv("PORTAL_URL", portalUrl);
+    vi.stubEnv("BOOK_CALL_URL", bookCallUrl);
+    const built = await siteConfig("phase-production-server").headers?.();
+    vi.unstubAllEnvs();
+    expect(built?.[0]).toEqual({ source: "/:path*", headers: siteHeaders(false) });
+    const policy = "default-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'";
+    for (const production of [true, false]) expect(siteHeaders(production).find((header) => header.key === "Content-Security-Policy")?.value).toBe(policy);
+    expect(siteHeaders(false, true).find((header) => header.key === "Content-Security-Policy")?.value).toBe(policy.replace("script-src 'self'", "script-src 'self' 'unsafe-eval'"));
+    expect(mediaHeaders).toEqual([{ key: "Cache-Control", value: "public, max-age=31536000, immutable" }]);
   });
 
   it("closes robots.txt on previews and lists the sitemap in production", () => {

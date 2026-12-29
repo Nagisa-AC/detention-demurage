@@ -2,9 +2,9 @@ import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { NextConfig } from "next";
-import { PHASE_PRODUCTION_BUILD } from "next/constants.js";
+import { PHASE_DEVELOPMENT_SERVER, PHASE_PRODUCTION_BUILD } from "next/constants.js";
 import { assertReleasable, readConfig } from "./src/config";
-import { robotsTxt, siteHeaders, sitemapXml } from "./src/seo";
+import { homeMedia, mediaHeaders, robotsTxt, siteHeaders, sitemapXml } from "./src/seo";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -23,8 +23,14 @@ export default function siteConfig(phase: string): NextConfig {
     poweredByHeader: false,
     // The About photo: AVIF or WebP, about 1600px wide at most, smaller for phones.
     images: { formats: ["image/avif", "image/webp"], deviceSizes: [480, 828, 1200, 1600], imageSizes: [320, 640] },
+    // The home page runs script in the browser. It reads these there through siteConfig(), so they are the
+    // same values the built HTML used. All four are public: they are the links the pages already show.
+    env: { VERCEL_ENV: process.env.VERCEL_ENV ?? "", SITE_URL: site.siteUrl, PORTAL_URL: site.portalUrl, BOOK_CALL_URL: site.bookCallUrl },
     async headers() {
-      return [{ source: "/:path*", headers: siteHeaders(site.production) }];
+      return [
+        { source: "/:path*", headers: siteHeaders(site.production, phase === PHASE_DEVELOPMENT_SERVER) },
+        { source: `${homeMedia}/:file*`, headers: mediaHeaders },
+      ];
     },
   };
 }
