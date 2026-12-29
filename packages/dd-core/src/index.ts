@@ -127,7 +127,7 @@ export type { LateConfig, LateInvoice, LateResult } from "./rules/lateIssuance.j
 
 export { contractVersionUsed, freeTime } from "./rules/freeTime.js";
 export type { FreeInvoice, FreeLine, FreeResult } from "./rules/freeTime.js";
-export { PRINTED_BASIS_OPENING, PRINTED_MISSING, parseRateTiers } from "./rules/printedFreeTime.js";
+export { PRINTED_BASIS_OPENING, PRINTED_MISSING, PRINTED_RULE_VERSION, parseRateTiers } from "./rules/printedFreeTime.js";
 export type { PrintedMethod, PrintedMissing, RateTier } from "./rules/printedFreeTime.js";
 
 export { arithmetic } from "./rules/arithmetic.js";
@@ -251,7 +251,7 @@ export type {
   UnresolvedFragment,
 } from "./schema.js";
 
-export { buildDisputeDraft, dateText as disputeDateText, disputeAmounts, informationState, moneyText as disputeMoneyText } from "./disputes/draft.js";
+export { buildDisputeDraft, dateText as disputeDateText, disputeAmounts, informationState, moneyText as disputeMoneyText, printedFindingProblem } from "./disputes/draft.js";
 export type {
   DisputeAmounts,
   DisputeDraftFailure,

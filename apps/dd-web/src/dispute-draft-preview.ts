@@ -2,6 +2,7 @@ import { dayAmountsFromStore, type CountedParts } from "dd-core";
 import { calculationText, deadlineOf, type Deadline } from "./amount-holds";
 import { recipientOptions, routingCandidate, routingOf, type ContactRouting, type RecipientOptions, type RoutingCandidate } from "./contact-routing";
 import { draftStates, DRAFT_WRITER, type DraftState, type DraftWriter } from "./dispute-drafts";
+import { printedProblems } from "./printed-finding";
 import { readPrepareProblems, readStaffPackages, type PrepareProblems, type StaffPackages } from "./dispute-packages";
 import type { ReviewSql } from "./review-data";
 
@@ -27,6 +28,8 @@ export type PreviewFinding = {
   currency: string;
   /** whole_invoice (R1, R2), counted (R3 to R5) or manual_not_combined. */
   role: string;
+  /** The finding rests on the free time the invoice prints, with no contract on file. Staff only. */
+  printedFreeTime: boolean;
 };
 
 export type PreviewEvidence = {
@@ -96,8 +99,6 @@ export type PreviewVersion = {
   amountReason: string | null;
   /** How the requested amount was put together. Null when no amount is requested, or on a draft from before money-v2. */
   calculation: string | null;
-  /** The listed R3 to R5 findings added up, when that is not the requested amount. The email does not explain it. */
-  differsFrom: string | null;
   /** True when the draft records that an authorization is needed before submission and holds no document. */
   authorizationRequired: boolean;
   findings: PreviewFinding[];
@@ -109,7 +110,18 @@ export type PreviewHistory = { number: number; createdAt: string; trigger: strin
 
 export type PreviewEvent = { outcome: string; reason: string; detail: string | null; trigger: string; at: string };
 
-export type PreviewExcluded = { findingId: string; reason: string };
+export type PreviewExcluded = {
+  findingId: string;
+  reason: string;
+  rule: string;
+  amount: string | null;
+  currency: string;
+  /** Why no email can be written for it, when that is what keeps it out. */
+  problem: string | null;
+};
+
+/** A validated or approved finding no email can be written for. It holds back the whole draft until staff act. */
+export type PreviewBlocking = { findingId: string; rule: string; kind: "conflicts" | "stale"; text: string };
 
 export type DraftPreview = {
   customerId: string;
@@ -125,6 +137,8 @@ export type DraftPreview = {
   events: PreviewEvent[];
   /** Findings of the latest checks left out of a draft, with the reason. */
   excluded: PreviewExcluded[];
+  /** Findings the draft would hold and can't be written for. Empty when the draft can be written. */
+  blocking: PreviewBlocking[];
   /** Customer approval packages for this invoice and the current recipient choice (D3a-2), read in the same snapshot. */
   packages: StaffPackages;
   /** Who may be chosen as the latest version's recipient now, bounces included. Null without a version. */
@@ -203,7 +217,18 @@ async function readSnapshot(sql: ReviewSql, customerId: string, invoiceId: strin
   );
   // The findings the latest checks hold for this invoice that a draft leaves out. Read from the same rule
   // every other reader uses; nothing is decided here.
-  const basis = await sql.query<{ excluded: unknown }>(`SELECT dispute_draft_basis($1::uuid, $2::uuid)->'excluded' AS excluded`, [customerId, invoiceId]);
+  const basis = await sql.query<{ excluded: unknown; included: unknown }>(
+    `SELECT b->'excluded' AS excluded, b->'basis'->'findings' AS included FROM dispute_draft_basis($1::uuid, $2::uuid) AS b`,
+    [customerId, invoiceId],
+  );
+  const listed = [...list(basis.rows[0]?.excluded), ...list(basis.rows[0]?.included)];
+  const facts = await sql.query<{ id: string; rule: string; amount: string | null; currency: string }>(
+    `SELECT id, rule, disputable_amount::text AS amount, currency::text AS currency FROM "Finding" WHERE customer_id = $1 AND id = ANY($2::uuid[])`,
+    [customerId, listed.flatMap((item) => text(item, "finding_id") ?? [])],
+  );
+  const problems = await printedProblems(sql, customerId, invoiceId);
+  const factOf = (item: unknown) => facts.rows.find((row) => row.id === text(item, "finding_id"));
+  const problemOf = (item: unknown) => problems.get(text(item, "finding_status_id") ?? "");
 
   const latest = versions.rows[0];
   const packages = await readStaffPackages(sql, customerId, invoiceId);
@@ -223,9 +248,15 @@ async function readSnapshot(sql: ReviewSql, customerId: string, invoiceId: strin
     })),
     events: events.rows.map((row) => ({ outcome: row.outcome, reason: row.reason_code, detail: row.detail, trigger: row.trigger, at: row.at })),
     excluded: list(basis.rows[0]?.excluded).flatMap((item) => {
-      const findingId = text(item, "finding_id");
+      const fact = factOf(item);
       const reason = text(item, "reason");
-      return findingId === null || reason === null ? [] : [{ findingId, reason }];
+      if (fact === undefined || reason === null) return [];
+      return [{ findingId: fact.id, reason, rule: fact.rule, amount: fact.amount, currency: fact.currency, problem: problemOf(item)?.text ?? null }];
+    }),
+    blocking: list(basis.rows[0]?.included).flatMap((item) => {
+      const fact = factOf(item);
+      const problem = problemOf(item);
+      return fact === undefined || problem === undefined ? [] : [{ findingId: fact.id, rule: fact.rule, ...problem }];
     }),
     packages,
     recipientOptions: latest === undefined ? null : recipientOptions(latest.contact, packages.blockedAddresses),
@@ -243,10 +274,13 @@ async function readVersion(sql: ReviewSql, customerId: string, row: VersionRow):
     original_amount: string | null;
     currency: string;
     amount_role: string;
+    free_time_basis: string | null;
   }>(
-    `SELECT finding_id, finding_status_id, position, rule, status_at_generation, original_amount::text AS original_amount,
-            currency::text AS currency, amount_role
-     FROM "DisputeDraftFinding" WHERE customer_id = $1 AND version_id = $2 ORDER BY position`,
+    `SELECT d.finding_id, d.finding_status_id, d.position, d.rule, d.status_at_generation, d.original_amount::text AS original_amount,
+            d.currency::text AS currency, d.amount_role, f.free_time_basis
+     FROM "DisputeDraftFinding" d
+     LEFT JOIN "Finding" f ON f.id = d.finding_id AND f.customer_id = d.customer_id
+     WHERE d.customer_id = $1 AND d.version_id = $2 ORDER BY d.position`,
     [customerId, row.id],
   );
   const evidence = await sql.query<{
@@ -296,7 +330,7 @@ async function readVersion(sql: ReviewSql, customerId: string, row: VersionRow):
     currency: row.requested_currency,
     amountState: row.amount_state,
     amountReason: row.amount_reason,
-    ...calculationOf(row, [...new Set(evidence.rows.flatMap((item) => (item.kind === "related_invoice" && item.invoice_number !== null ? [item.invoice_number] : [])))]),
+    calculation: calculationOf(row, [...new Set(evidence.rows.flatMap((item) => (item.kind === "related_invoice" && item.invoice_number !== null ? [item.invoice_number] : [])))]),
     authorizationRequired: authorization === true,
     findings: findings.rows.map((finding) => ({
       findingId: finding.finding_id,
@@ -307,6 +341,7 @@ async function readVersion(sql: ReviewSql, customerId: string, row: VersionRow):
       amount: finding.original_amount,
       currency: finding.currency,
       role: finding.amount_role,
+      printedFreeTime: finding.free_time_basis === "printed",
     })),
     evidence: evidence.rows.map((item) => ({
       findingStatusId: item.finding_status_id,
@@ -365,10 +400,9 @@ function candidateOf(item: unknown): PreviewCandidate {
 }
 
 /** The calculation the draft was stored with. It is shown to staff and is never part of the email. */
-function calculationOf(row: VersionRow, earlier: readonly string[]): Pick<PreviewVersion, "calculation" | "differsFrom"> {
+function calculationOf(row: VersionRow, earlier: readonly string[]): string | null {
   const stored = field(row.facts, "calculation");
-  const added = text(stored, "findings_added_up");
-  if (row.requested_amount === null || added === null) return { calculation: null, differsFrom: null };
+  if (row.requested_amount === null || text(stored, "findings_added_up") === null) return null;
   const parts: CountedParts = {
     free_time: text(stored, "free_time"),
     overlap_days: dayAmountsFromStore(field(stored, "overlap_days")) ?? [],
@@ -376,10 +410,7 @@ function calculationOf(row: VersionRow, earlier: readonly string[]): Pick<Previe
     used_line_findings: field(stored, "used_line_findings") === true,
     total_mismatch: text(stored, "total_mismatch") ?? "0.00",
   };
-  return {
-    calculation: calculationText(parts, row.requested_amount, earlier),
-    differsFrom: field(stored, "differs_from_findings") === false ? null : added,
-  };
+  return calculationText(parts, row.requested_amount, earlier);
 }
 
 function field(value: unknown, key: string): unknown {

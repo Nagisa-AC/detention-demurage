@@ -5,6 +5,9 @@ import { addDays, dayCount, isUnreadable, parseDate } from "../normalize/dates.j
 import { forRules } from "../presence.js";
 import type { ConfirmedAbsent } from "../review.js";
 import { findingSchema, type DayAmount, type ElementValue, type Finding } from "../schema.js";
+import { rateCurrencyConflict } from "./rateCurrency.js";
+
+export { rateCurrencyConflict };
 
 /**
  * Why R3 could not use the free time printed on the invoice. Each is stored next to the contract reason
@@ -17,12 +20,16 @@ export const PRINTED_MISSING = {
   charged: "the dates charged do not match the charge lines",
   lines: "a charge line's days and rate do not match its amount",
   rates: "the rates printed do not match the rates billed",
+  currency: "the rates printed name another currency",
   early: "the free time printed starts before the container was available",
   before: "the invoice charges days before its printed free time starts",
   dayZero: "the invoice charges the printed free time's start, which may be day 0 rather than a free day",
 } as const;
 
 export type PrintedMissing = (typeof PRINTED_MISSING)[keyof typeof PRINTED_MISSING];
+
+/** The version stored on an R3 finding priced from printed free time. A contract finding has its own (freeTime.ts). */
+export const PRINTED_RULE_VERSION = 4;
 
 /** Contract reasons that let R3 fall back to the printed free time. Any other contract question stays open. */
 export type FallbackReason = typeof CONTRACT_MISSING.noContract | typeof CONTRACT_MISSING.uncovered;
@@ -47,13 +54,22 @@ export type PrintedLine = {
   rate_page: number | undefined;
 };
 
-export type PrintedInput = {
-  invoice_number: string;
+/** The elements the calculation reads, and nothing else. */
+export type PrintedElementKey = "free_time_start" | "free_time_end" | "free_time_days" | "charged_dates" | "rates";
+
+/** What the calculation reads. The rule and the dispute email both pass the reviewed invoice. */
+export type PrintedFacts = {
   currency: string;
-  elements: Record<ElementKey, ElementValue | ConfirmedAbsent>;
+  elements: Record<PrintedElementKey, ElementValue | ConfirmedAbsent>;
   /** Contiguous, one container, demurrage only, ordered by start. */
-  lines: readonly PrintedLine[];
+  lines: readonly Pick<PrintedLine, "charged_from" | "charged_to" | "amount" | "days" | "rate">[];
   availability: string;
+};
+
+export type PrintedInput = Omit<PrintedFacts, "elements" | "lines"> & {
+  invoice_number: string;
+  elements: Record<ElementKey, ElementValue | ConfirmedAbsent>;
+  lines: readonly PrintedLine[];
   availabilityPage: number;
   citation: string;
   citationPage: number;
@@ -71,17 +87,53 @@ export type RateTier = { from_day: number; to_day?: number; per_day: string };
 const moneyText = /^\d+\.\d{2}$/;
 const isoDate = /^\d{4}-\d{2}-\d{2}$/;
 
+/** One day and its rate. */
+export type PrintedDay = { day: string; rate: string };
+
+/** The day-by-day result, from the reviewed invoice alone. */
+export type PrintedFigures = {
+  /** The printed free time as read. */
+  printed: Printed;
+  method: PrintedMethod;
+  first: string;
+  last: string;
+  billedDays: number;
+  billed: Decimal;
+  /** What is left of the billed amount. */
+  expected: Decimal;
+  /** The charged days inside printed free time, at the rate billed for them. */
+  free: PrintedDay[];
+  /** The other charged days, at the rate used: the printed tier's, or the billed one. */
+  kept: PrintedDay[];
+  /** Every billed day and what is still owed for it. They add up to `expected`. */
+  owed: DayAmount[];
+  /** Days charged before the printed start. */
+  before: { from: string; to: string } | null;
+  /** The charged printed start that may be day 0. */
+  dayZero: string | null;
+  early: { start: string; availability: string } | null;
+  /** Every open question about the printed dates, most important first. */
+  flags: PrintedMissing[];
+  /** The finding's own fixed formats. */
+  expectedText: string;
+  actualText: string;
+  disputable: string;
+};
+
 /**
- * R3 without contract terms. The carrier's own printed free time is the only basis:
+ * The one calculation behind a printed free-time finding. The rule stores its result, and the dispute email and the
+ * staff checks run it again on the reviewed invoice, so they can't drift apart.
+ *
+ * The carrier's own printed free time is the only basis:
  * a day charged on or before the printed last free day is inside the carrier's stated free time.
  * The day after that is chargeable day 1, so no Day 0 / Day 1 convention is assumed.
  * Rate tiers are re-applied only when the invoice prints them; otherwise only the days inside
  * printed free time are removed, at the rate billed for them. Tier boundaries are never read from the lines.
  */
-export function printedFreeTime(input: PrintedInput): PrintedResult {
-  const stop = (printed: PrintedMissing): PrintedResult => ({ outcome: "needs_info", missing: input.contractMissing, printed });
+export function printedFigures(input: PrintedFacts): PrintedFigures | { missing: PrintedMissing } {
+  const stop = (missing: PrintedMissing) => ({ missing });
   const printed = readPrinted(input);
-  if ("missing" in printed) return stop(printed.missing);
+  if ("missing" in printed) return printed;
   const first = input.lines[0];
   const last = input.lines[input.lines.length - 1];
   if (first === undefined || last === undefined) return stop(PRINTED_MISSING.lines);
@@ -90,10 +142,10 @@ export function printedFreeTime(input: PrintedInput): PrintedResult {
   // ending on the printed last free day. A charge before that window cannot be placed reliably.
   if (printed.floor !== undefined && first.charged_from < printed.floor) return stop(PRINTED_MISSING.conflict);
 
-  const charged = printedChargedDates(input.elements);
+  const charged = printedChargedDates(input.elements.charged_dates);
   if (charged !== null && (charged.from !== first.charged_from || charged.to !== last.charged_to)) return stop(PRINTED_MISSING.charged);
 
-  const rated: { line: PrintedLine; rate: Decimal }[] = [];
+  const rated: { line: PrintedFacts["lines"][number]; rate: Decimal }[] = [];
   for (const line of input.lines) {
     const rate = lineRate(line);
     if (rate === null) return stop(PRINTED_MISSING.lines);
@@ -112,37 +164,35 @@ export function printedFreeTime(input: PrintedInput): PrintedResult {
   // A printed window one day longer than its stated free days may count its start as day 0. A charge on that
   // start day is flagged and kept as billed: only the clearly free days after it are counted.
   const dayZero = printed.dayZero && start !== undefined && first.charged_from <= start && start <= last.charged_to ? start : null;
-  const tiers = early !== null || before !== null || dayZero !== null ? null : printed.tiers;
+  const flags = [
+    ...(before === null ? [] : [PRINTED_MISSING.before]),
+    ...(dayZero === null ? [] : [PRINTED_MISSING.dayZero]),
+    ...(early === null ? [] : [PRINTED_MISSING.early]),
+  ];
+  const tiers = flags.length > 0 ? null : printed.tiers;
   if (tiers !== null && rated.some(({ rate }) => !tiers.some((tier) => new Decimal(tier.per_day).equals(rate)))) {
     return stop(PRINTED_MISSING.rates);
   }
-  const method: PrintedMethod = tiers === null ? "billed" : "tiers";
 
   let billed = new Decimal("0");
   let expected = new Decimal("0");
-  let chargeable = 0;
-  let inside = 0;
-  // Every billed day and what is still owed for it. They add up to `expected`.
+  const free: PrintedDay[] = [];
+  const kept: PrintedDay[] = [];
   const owed: DayAmount[] = [];
   for (const { line, rate } of rated) {
     billed = billed.plus(line.amount);
     let cursor = line.charged_from;
     while (cursor <= line.charged_to) {
       const insideWindow = cursor <= printed.end && (start === undefined || cursor >= start) && cursor !== dayZero;
-      if (!insideWindow) {
-        chargeable += 1;
-        if (tiers === null) {
-          expected = expected.plus(rate);
-          owed.push({ day: cursor, amount: rate.toFixed(2) });
-        } else {
-          const perDay = tierRate(dayCount(printed.end, cursor, "day0"), tiers);
-          if (perDay === null) return stop(PRINTED_MISSING.rates);
-          expected = expected.plus(new Decimal(perDay));
-          owed.push({ day: cursor, amount: new Decimal(perDay).toFixed(2) });
-        }
-      } else {
-        inside += 1;
+      if (insideWindow) {
+        free.push({ day: cursor, rate: rate.toFixed(2) });
         owed.push({ day: cursor, amount: "0.00" });
+      } else {
+        const perDay = tiers === null ? rate.toFixed(2) : tierRate(dayCount(printed.end, cursor, "day0"), tiers);
+        if (perDay === null) return stop(PRINTED_MISSING.rates);
+        expected = expected.plus(perDay);
+        kept.push({ day: cursor, rate: perDay });
+        owed.push({ day: cursor, amount: perDay });
       }
       const next = addDays(cursor, 1);
       if (next <= cursor) return stop(PRINTED_MISSING.lines);
@@ -150,25 +200,50 @@ export function printedFreeTime(input: PrintedInput): PrintedResult {
     }
   }
 
-  const flagged = before !== null
-    ? PRINTED_MISSING.before
-    : dayZero !== null
-    ? PRINTED_MISSING.dayZero
-    : early !== null
-    ? PRINTED_MISSING.early
-    : undefined;
+  const billedDays = dayCount(first.charged_from, last.charged_to, "day1");
+  const money = expected.toFixed(2);
+  return {
+    printed,
+    method: tiers === null ? "billed" : "tiers",
+    first: first.charged_from,
+    last: last.charged_to,
+    billedDays,
+    billed,
+    expected,
+    free,
+    kept,
+    owed,
+    before,
+    dayZero,
+    early,
+    flags,
+    // With an unresolved day 0, charges before the printed start, or a start before availability, the kept
+    // balance is not called chargeable: some of it may still be free.
+    expectedText: flags.length === 0
+      ? `${count(kept.length, "chargeable day", "chargeable days")}, ${money} ${input.currency} (after the last free day printed, ${printed.end})`
+      : `${money} ${input.currency} remaining after identified overcharges (last free day printed ${printed.end}${unresolvedNote(before, dayZero, early)})`,
+    actualText: `billed ${count(billedDays, "day", "days")}, ${billed.toFixed(2)} ${input.currency}`,
+    disputable: billed.minus(expected).toFixed(2),
+  };
+}
+
+/** R3 without contract terms, from printedFigures(). */
+export function printedFreeTime(input: PrintedInput): PrintedResult {
+  const stop = (printed: PrintedMissing): PrintedResult => ({ outcome: "needs_info", missing: input.contractMissing, printed });
+  const figures = printedFigures(input);
+  if ("missing" in figures) return stop(figures.missing);
+  const { printed, method, before, dayZero, early } = figures;
+  const flagged = figures.flags[0];
   const flag = flagged === undefined ? {} : { flag: flagged };
   // No billed day inside printed free time: nothing here is a free-time charge. A difference from the printed
   // rate tiers alone is not reported as one, and a flagged mismatch is reported for review with no amount.
-  if (inside === 0) return flagged === undefined ? { outcome: "none", method } : stop(flagged);
-  if (!billed.greaterThan(expected)) return { outcome: "none", method, ...flag };
+  if (figures.free.length === 0) return flagged === undefined ? { outcome: "none", method } : stop(flagged);
+  if (!figures.billed.greaterThan(figures.expected)) return { outcome: "none", method, ...flag };
 
-  const expectedText = expected.toFixed(2);
-  const billedText = billed.toFixed(2);
-  const disputable = billed.minus(expected).toFixed(2);
-  if (!moneyText.test(expectedText) || !moneyText.test(billedText) || !moneyText.test(disputable)) return stop(PRINTED_MISSING.lines);
-  const billedDays = dayCount(first.charged_from, last.charged_to, "day1");
-  const currency = input.currency;
+  const expectedText = figures.expected.toFixed(2);
+  const billedText = figures.billed.toFixed(2);
+  if (!moneyText.test(expectedText) || !moneyText.test(billedText) || !moneyText.test(figures.disputable)) return stop(PRINTED_MISSING.lines);
+  const start = printed.start;
 
   return {
     outcome: "finding",
@@ -177,35 +252,31 @@ export function printedFreeTime(input: PrintedInput): PrintedResult {
     findings: [
       findingSchema.parse({
         rule: "R3",
-        rule_version: 3,
+        rule_version: PRINTED_RULE_VERSION,
         ground: "billing_error",
         citations: [input.citation],
         invoice_id: input.invoice_number,
         line_ids: input.lines.map((line) => line.id),
-        // With an unresolved day 0, charges before the printed start, or a start before availability, the kept
-        // balance is not called chargeable: some of it may still be free.
-        expected: dayZero === null && before === null && early === null
-          ? `${count(chargeable, "chargeable day", "chargeable days")}, ${expectedText} ${currency} (after the last free day printed, ${printed.end})`
-          : `${expectedText} ${currency} remaining after identified overcharges (last free day printed ${printed.end}${unresolvedNote(before, dayZero, early)})`,
-        actual: `billed ${count(billedDays, "day", "days")}, ${billedText} ${currency}`,
-        disputable_amount: disputable,
-        currency,
+        expected: figures.expectedText,
+        actual: figures.actualText,
+        disputable_amount: figures.disputable,
+        currency: input.currency,
         evidence: evidence(input, printed, method, early !== null),
         explain: printedExplain({
           end: printed.end,
           contractMissing: input.contractMissing,
-          lastTo: last.charged_to,
-          chargeable,
+          lastTo: figures.last,
+          chargeable: figures.kept.length,
           expected: expectedText,
           billed: billedText,
-          currency,
+          currency: input.currency,
           method,
           early,
           before: before === null || start === undefined ? null : { ...before, start },
           dayZero: dayZero === null || printed.days === undefined ? null : { start: dayZero, days: printed.days },
         }),
         convention: input.convention,
-        day_amounts: owed,
+        day_amounts: figures.owed,
       }),
     ],
   };
@@ -272,7 +343,7 @@ function unresolvedNote(
   return notes.map((note) => `; ${note}`).join("");
 }
 
-type Printed = {
+export type Printed = {
   end: string;
   endPage: number;
   start: string | undefined;
@@ -284,10 +355,12 @@ type Printed = {
   /** Start to end, counting both, is one day more than the printed days: the start may be day 0. */
   dayZero: boolean;
   tiers: RateTier[] | null;
+  /** The rates text as printed. Quoted only when `tiers` was used. */
+  ratesText: string | undefined;
   ratesPage: number | undefined;
 };
 
-function readPrinted(input: PrintedInput): Printed | { missing: PrintedMissing } {
+function readPrinted(input: PrintedFacts): Printed | { missing: PrintedMissing } {
   const endView = forRules(input.elements.free_time_end);
   if (endView.state !== "present") return { missing: PRINTED_MISSING.none };
   const end = dateOf(endView.value, endView.text);
@@ -333,6 +406,8 @@ function readPrinted(input: PrintedInput): Printed | { missing: PrintedMissing }
   }
 
   const ratesView = forRules(input.elements.rates);
+  // Never priced at the billed rates instead: which currency the rates are in is a person's question.
+  if (ratesView.state === "present" && rateCurrencyConflict(ratesView.text, input.currency)) return { missing: PRINTED_MISSING.currency };
   const tiers = ratesView.state === "present" ? parseRateTiers(ratesView.text, input.currency) : null;
   return {
     end,
@@ -343,6 +418,7 @@ function readPrinted(input: PrintedInput): Printed | { missing: PrintedMissing }
     days,
     dayZero,
     tiers,
+    ratesText: ratesView.state === "present" ? ratesView.text : undefined,
     ratesPage: ratesView.state === "present" ? ratesView.page : undefined,
   };
 }
@@ -362,8 +438,8 @@ export function freeDays(text: string): number | "business" | null {
 }
 
 /** The printed "dates charged" as one range. Null when the text is not a plain two-date range: nothing is compared then. */
-function printedChargedDates(elements: Record<ElementKey, ElementValue | ConfirmedAbsent>): { from: string; to: string } | null {
-  const view = forRules(elements.charged_dates);
+function printedChargedDates(element: ElementValue | ConfirmedAbsent): { from: string; to: string } | null {
+  const view = forRules(element);
   if (view.state !== "present") return null;
   const parts = view.text.trim().split(/\s+(?:through|thru|to|until|-|–)\s+/i);
   if (parts.length !== 2) return null;
@@ -374,7 +450,7 @@ function printedChargedDates(elements: Record<ElementKey, ElementValue | Confirm
 }
 
 /** The line's per-day rate, when its printed days match its dates and days × rate is its amount. */
-function lineRate(line: PrintedLine): Decimal | null {
+function lineRate(line: Pick<PrintedLine, "charged_from" | "charged_to" | "amount" | "days" | "rate">): Decimal | null {
   if (line.days === undefined || line.rate === undefined) return null;
   if (!/^\d+$/.test(line.days.trim())) return null;
   const days = Number(line.days.trim());
@@ -398,7 +474,7 @@ function moneyOf(text: string): Decimal | null {
  * "USD 100.00 per day days 1-3; USD 200.00 per day day 4 onwards", "150.00 USD per day".
  */
 export function parseRateTiers(text: string, currency: string): RateTier[] | null {
-  const value = text.trim().toLowerCase().replace(/\s+/g, " ");
+  const value = text.trim().toLowerCase().replace(/\s+/g, " ").replace(/\bus\$/g, "$");
   if (value === "") return null;
   const segments = value
     .split(/;|,(?!\d)|\bthen\b/)
@@ -409,8 +485,8 @@ export function parseRateTiers(text: string, currency: string): RateTier[] | nul
   for (const [index, segment] of segments.entries()) {
     const match = /^(?:(usd|[a-z]{3})\s*|\$)?(\d{1,3}(?:,\d{3})*|\d+)(?:\.(\d{2}))?\s*(?:(usd|[a-z]{3})\s*)?(?:per|\/|a) ?day\b\s*(.*)$/.exec(segment);
     if (match?.[2] === undefined) return null;
-    const named = match[1] ?? match[4];
-    if (named !== undefined && named.toUpperCase() !== currency) return null;
+    // Both labels count: "USD 150.00 EUR per day" is not a USD rate.
+    if ([match[1], match[4]].some((named) => named !== undefined && named.toUpperCase() !== currency)) return null;
     if (segment.startsWith("$") && currency !== "USD") return null;
     const perDay = new Decimal(`${match[2].replaceAll(",", "")}.${match[3] ?? "00"}`).toFixed(2);
     const range = rangeOf((match[5] ?? "").trim(), next);

@@ -16,6 +16,7 @@ import {
 } from "dd-core";
 import { readAuthorization, type AuthorizationView } from "./finding-status";
 import { recoveredState, type RecoveredState } from "./recovered-state";
+import { printedProblems, type PrintedProblem } from "./printed-finding";
 import { calculationText, loadRunHolds, type HeldAmount } from "./amount-holds";
 import { initials } from "./initials";
 import { loadLiveLinks } from "./reissue";
@@ -150,6 +151,8 @@ export type FindingDetail = {
   findingStatusId: string | null;
   /** The status's authorization, compared against the latest finished run only. */
   authorization: AuthorizationView | null;
+  /** Why the latest checks' finding can't go in a dispute email. Only for printed free time. */
+  printedProblem?: PrintedProblem | null;
   /**
    * What Approve finding can approve from this run: one entry per convention that has a finding for this status,
    * picked the way set_finding_authorization picks it. This page's convention comes first.
@@ -376,6 +379,8 @@ export async function loadFindingDetail(sql: ReviewSql, customerId: string, find
     findingStatusId: row.finding_status_id,
     authorization:
       row.finding_status_id === null ? null : await readAuthorization(sql, customerId, row.finding_status_id),
+    printedProblem:
+      row.finding_status_id === null ? null : ((await printedProblems(sql, customerId, row.invoice_id)).get(row.finding_status_id) ?? null),
     approveChoices:
       row.finding_status_id === null
         ? []

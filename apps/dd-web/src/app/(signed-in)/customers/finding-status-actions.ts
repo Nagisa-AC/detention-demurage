@@ -5,7 +5,7 @@ import { FindingStatusError, newYorkDate } from "dd-core";
 import { normalizeAmount } from "../../../amount-input";
 import { parseDelivery } from "../../../delivery-input";
 import { scheduleDisputeDrafts } from "../../../dispute-drafts-hook";
-import { reauthorizeFinding, recordDelivery, recordLedgerEntry, recordedReplyRef, transitionFinding } from "../../../finding-status";
+import { reauthorizeFinding, recordDelivery, recordLedgerEntry, recordedReplyRef, setFindingBack, transitionFinding } from "../../../finding-status";
 import { withReviewDb } from "../../../review-data";
 import { ReviewerRequired, SIGN_IN_AGAIN, requireSession, reviewerOf, type Reviewer } from "../../../session";
 
@@ -180,6 +180,24 @@ export async function dropFindingAction(
     }),
     { findingStatusId, actor: reviewer.name },
   );
+}
+
+/** Set a validated or approved finding back to Identified, when its printed free time conflicts in more than one way. */
+export async function setFindingBackAction(
+  _previous: FindingStatusFormState,
+  formData: FormData,
+): Promise<FindingStatusFormState> {
+  const reviewer = await reviewerFor("/customers/finding/set-back");
+  if (reviewer === null) return { message: SIGN_IN_AGAIN };
+  const ids = statusIds(formData);
+  const runId = text(formData, "runId");
+  if (ids === null || !UUID.test(runId)) return { message: NOT_SAVED };
+  const reason = text(formData, "reason").trim();
+  if (reason === "") return { message: "Setting a finding back needs a reason." };
+  return save(ids.customerId, (sql) => setFindingBack(sql, { ...ids, runId, reviewer, reason }), {
+    findingStatusId: ids.findingStatusId,
+    actor: reviewer.name,
+  });
 }
 
 const MONEY_KINDS = ["refund_confirmed", "credit_issued", "prepayment_reduction_confirmed"] as const;

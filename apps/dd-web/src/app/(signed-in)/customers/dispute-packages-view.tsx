@@ -6,7 +6,7 @@ import type { PackageStateName, StaffAttempt, StaffPackage } from "../../../disp
 import { cutoffBasis, mustBeSentBy, sendByText } from "portal/dispute-deadline";
 import { formatSavedAt } from "../../../settings";
 import { FollowUp, PackageCorrespondence } from "./dispute-correspondence-view";
-import { amountText } from "./dispute-draft-preview-view";
+import { amountText, excludedText } from "./dispute-draft-preview-view";
 import {
   AcknowledgeResendForm,
   PrepareForm,
@@ -62,6 +62,9 @@ const LAPSES: Readonly<Record<string, string>> = {
   template_changed: "Tidemark's email wording changed, so this version can't be sent. Prepare a new package for the customer to approve.",
   dispute_withdrawn: "The customer withdrew the dispute. Nothing more is sent to the carrier.",
 };
+
+/** Staff only, and not a block. It never goes in the email or the portal. */
+export const PRINTED_REMINDER = "No contract is on file for these dates. Ask the customer if one applies before you send this.";
 
 const DEADLINES: Readonly<Record<string, string>> = {
   printed_open: "Printed on the invoice",
@@ -315,6 +318,42 @@ function BouncedRecipient({ preview }: { preview: DraftPreview }) {
  * email with frozen attachment copies, and see what the customer did. Staff cannot approve. Sending (D3a-3): an
  * approved package is sent once through SES; an uncertain send is settled from the audits@ copy.
  */
+/** What staff need to know before they prepare or send. Nothing here is a block, and none of it is in the email. */
+function BeforePrepare({ preview }: { preview: DraftPreview }) {
+  // Dropped and already sent findings are settled: leaving them out is not a choice made here.
+  const leftOut = preview.excluded.filter((item) => item.reason !== "status_dropped" && item.reason !== "already_sent");
+  const printed = preview.version?.findings.some((item) => item.printedFreeTime) === true;
+  return (
+    <>
+      {leftOut.length === 0 ? null : (
+        <div className={styles.pad}>
+          <Notice tone="warn" title={leftOut.length === 1 ? "1 finding is left out of this email." : `${leftOut.length} findings are left out of this email.`}>
+            Only one initial dispute can be sent per invoice, so a finding left out now can&apos;t be sent on its own later.
+            <ul className={styles.rows}>
+              {leftOut.map((item) => (
+                <li key={item.findingId}>
+                  <a href={`/customers/${preview.customerId}/findings/${item.findingId}`}>
+                    {item.rule} · {amountText(item.amount, item.currency)}
+                  </a>{" "}
+                  <span>
+                    {excludedText(item.reason)}
+                    {item.problem === null ? "" : ` ${item.problem}`}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </Notice>
+        </div>
+      )}
+      {printed ? (
+        <div className={styles.pad}>
+          <Notice tone="info" title={PRINTED_REMINDER} />
+        </div>
+      ) : null}
+    </>
+  );
+}
+
 export function DisputePackagesSection({ preview, current }: { preview: DraftPreview; current: boolean }) {
   const { customerId, invoiceId, version, packages, prepareProblems } = preview;
   const open = packages.packages.find((item) => item.state === "awaiting_approval" || item.state === "approved" || item.state === "on_hold");
@@ -359,6 +398,7 @@ export function DisputePackagesSection({ preview, current }: { preview: DraftPre
       {current && version !== null && recipient?.kind === "missing" ? (
         <p className={styles.text}>No dispute contact on file fits this invoice. Add and verify one on Dispute contacts before preparing a package.</p>
       ) : null}
+      {current && version !== null && !sendStarted && !withdrawn ? <BeforePrepare preview={preview} /> : null}
       {problems.map((problem) => (
         <div key={problem} className={styles.pad}>
           <Notice tone="warn" title={problem} />

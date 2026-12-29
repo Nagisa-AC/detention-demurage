@@ -321,6 +321,9 @@ describe("sample report fixes", () => {
     expect(notCheckedReason("R3", "needs_info", "no contract version covers this free-time period", PRINTED_MISSING.conflict)).toBe(
       "the contract terms on file do not cover these dates, and the free time printed on the invoice does not add up",
     );
+    expect(notCheckedReason("R3", "needs_info", "no contract for this biller", PRINTED_MISSING.currency)).toBe(
+      "no contract terms on file, and the rates printed name another currency",
+    );
     expect(notCheckedReason("R3", "needs_info", "no contract for this biller", "anything else")).toBe("no contract terms on file");
   });
 

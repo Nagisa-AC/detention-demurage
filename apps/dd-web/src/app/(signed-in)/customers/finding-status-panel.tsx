@@ -14,6 +14,7 @@ import {
   RecordMoneyForm,
   RecordReplyForm,
   ReverseEntryForm,
+  SetBackForm,
   ValidateFindingForm,
 } from "./finding-status-forms";
 
@@ -42,7 +43,11 @@ export function StatusPanel({ customerId, finding }: { customerId: string; findi
   const amount = (value: string | null, currency?: string) =>
     value === null ? "no amount" : `${formatAmount(value)} ${currency ?? authorized?.currency ?? finding.currency}`;
   // Sending happens only through a dispute email the customer approved (D3a-3), on the invoice's Dispute email page.
-  const sendHere = view.state === "current" && status === "approved";
+  // Printed free time no email can be written for: the reason replaces the step it would refuse. A finding that is
+  // gone from the checks already says so, and can be dropped.
+  const problem = view.state === "not_found" ? null : (finding.printedProblem ?? null);
+  const setBack = problem?.kind === "conflicts" && (status === "validated" || status === "approved");
+  const sendHere = view.state === "current" && status === "approved" && problem === null;
   const sends = view.sends.map((send) => ({
     id: send.id,
     label: `${amount(send.amount, send.currency)}, sent ${formatSavedAt(send.at)} by ${send.byName}`,
@@ -79,13 +84,15 @@ export function StatusPanel({ customerId, finding }: { customerId: string; findi
       {status === "accepted" || status === "realized" || view.ledger.length > 0 ? (
         <MoneyReceived ids={ids} status={status} reply={view.reply} ledger={view.ledger} />
       ) : null}
-      {status === "identified" ? <ValidateFindingForm {...ids} /> : null}
-      {status === "validated" ? <ApproveFindingForm {...ids} runId={finding.runId} choices={finding.approveChoices} /> : null}
+      {problem === null || !["identified", "validated", "approved"].includes(status) ? null : <p className="why-body">{problemText(problem, status)}</p>}
+      {setBack && view.latestRunId !== null ? <SetBackForm {...ids} runId={view.latestRunId} /> : null}
+      {status === "identified" && problem === null ? <ValidateFindingForm {...ids} /> : null}
+      {status === "validated" && problem === null ? <ApproveFindingForm {...ids} runId={finding.runId} choices={finding.approveChoices} /> : null}
       {sendHere ? (
         <p className="why-body">To send, prepare the invoice's dispute email for the customer's approval. It is sent from the Dispute email page.</p>
       ) : null}
       {status === "disputed" && sends.length > 0 ? <RecordReplyForm {...ids} sends={sends} replies={replies} /> : null}
-      {view.state === "changed" && view.latestRunId !== null && ["approved", "disputed", "rejected"].includes(status) ? (
+      {view.state === "changed" && problem === null && view.latestRunId !== null && ["approved", "disputed", "rejected"].includes(status) ? (
         <ReauthorizeForm customerId={customerId} findingStatusId={findingStatusId} runId={view.latestRunId} />
       ) : null}
       {view.state === "not_found" && status === "approved" ? (
@@ -93,6 +100,12 @@ export function StatusPanel({ customerId, finding }: { customerId: string; findi
       ) : null}
     </section>
   );
+}
+
+function problemText(problem: NonNullable<FindingDetail["printedProblem"]>, status: string): string {
+  if (problem.kind === "stale") return problem.text;
+  if (status === "identified") return `${problem.text} It can't be validated or go in a dispute email. It stays Identified, and its amount is not requested.`;
+  return `${problem.text} It can't go in a dispute email, and it can hold back the invoice's other findings. Set it back to Identified to leave it out.`;
 }
 
 /**
