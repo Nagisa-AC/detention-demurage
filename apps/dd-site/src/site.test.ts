@@ -367,6 +367,46 @@ describe("features that are off", () => {
   });
 });
 
+describe("cropped photos", () => {
+  // Each photo fills a box of another shape (object-fit: cover), so it is drawn wider than the box whenever the
+  // box is the squarer one. `sizes` must name that drawn width, or the browser loads a file too small and stretches it.
+  const drawn = (box: { width: number; height: number }, photo: { width: number; height: number }) => Math.max(box.width, (box.height * photo.width) / photo.height);
+  const sizesOf = (file: string) => /sizes="([^"]+)"/.exec(readFileSync(path.join(root, "src", file), "utf8"))?.[1] ?? "";
+  /** The width a browser takes from `sizes` at a viewport width. Handles max-width queries, px, vw and calc(100vw - Npx). */
+  const chosen = (sizes: string, viewport: number) => {
+    for (const part of sizes.split(",").map((item) => item.trim())) {
+      const query = /^\(max-width: (\d+)px\) (.+)$/.exec(part);
+      if (query && viewport > Number(query[1])) continue;
+      const value = query ? (query[2] ?? "") : part;
+      const minus = /^calc\(100vw - (\d+)px\)$/.exec(value);
+      return minus ? viewport - Number(minus[1]) : value === "100vw" ? viewport : Number(value.replace("px", ""));
+    }
+    throw new Error(`No size for ${viewport}`);
+  };
+
+  it("asks for the home port photo at the width it is drawn, on every screen", () => {
+    const sizes = sizesOf("home/Services.tsx");
+    // The box, measured in the browser: beside the text from 861px, above it below that.
+    const boxes = [[320, 288, 262], [390, 348, 320], [430, 388, 340], [680, 638, 340], [760, 718, 340], [761, 685, 320], [860, 784, 320], [861, 395, 530], [1024, 477, 530], [1440, 555, 530], [2560, 555, 530]] as const;
+    for (const [viewport, width, height] of boxes) expect(chosen(sizes, viewport), `${viewport}px`).toBeGreaterThanOrEqual(Math.floor(drawn({ width, height }, { width: 1774, height: 887 })));
+  });
+
+  it("asks for the About photo at the width it is drawn, on every screen", () => {
+    const sizes = sizesOf("pages/about.tsx");
+    const boxes = [[320, 288, 260], [390, 348, 260], [476, 434, 260], [760, 718, 296], [768, 692, 300], [1024, 948, 399], [1440, 1140, 510]] as const;
+    for (const [viewport, width, height] of boxes) expect(chosen(sizes, viewport), `${viewport}px`).toBeGreaterThanOrEqual(Math.floor(drawn({ width, height }, { width: 1747, height: 1047 })));
+  });
+
+  it("can serve both photos at their full width for high-resolution screens", async () => {
+    const { default: siteConfig } = await import("../next.config");
+    vi.stubEnv("PORTAL_URL", portalUrl);
+    vi.stubEnv("BOOK_CALL_URL", bookCallUrl);
+    const sizes = siteConfig("phase-production-server").images?.deviceSizes ?? [];
+    vi.unstubAllEnvs();
+    expect(Math.max(...sizes)).toBeGreaterThanOrEqual(1774);
+  });
+});
+
 describe("services that can be switched off", () => {
   const render = async () => {
     vi.stubEnv("PORTAL_URL", portalUrl);
