@@ -536,13 +536,15 @@ describe("dispute emails for printed free time (dispute-email-v4)", () => {
 
   /** What a send needs beyond the finding: legal name, authorization, approver, contact and the carrier's acceptance. */
   async function representation(w: World): Promise<void> {
+    // In force whatever the year: January 5 of last year through December 31 of next year.
+    const year = new Date().getUTCFullYear();
     const legal = await recordLegalName(sqlOf(app), { customerId: w.customerId, replaces: null, legalName: LEGAL, aliases: "", source: "State registry entry", staff: ADA });
     if (!legal.ok) throw new Error(legal.message);
     const authSha = storedBytes(randomBytes(64));
     const authorization = await recordAuthorization(sqlOf(app), {
       customerId: w.customerId,
       file: { key: `authorizations/${w.customerId}/${authSha}.pdf`, versionId: "v-1", sha256: authSha, byteSize: 64, contentType: "application/pdf" },
-      fields: { replaces: null, legalNameId: legal.id, signedOn: "2026-01-02", validFrom: "2026-01-05", validUntil: "2027-06-30", covers: ["sample_line"], signerName: "Grace Hopper", signerTitle: "Controller" },
+      fields: { replaces: null, legalNameId: legal.id, signedOn: `${year - 1}-01-02`, validFrom: `${year - 1}-01-05`, validUntil: `${year + 1}-12-31`, covers: ["sample_line"], signerName: "Grace Hopper", signerTitle: "Controller" },
       staff: ADA,
     });
     if (!authorization.ok) throw new Error(authorization.message);
