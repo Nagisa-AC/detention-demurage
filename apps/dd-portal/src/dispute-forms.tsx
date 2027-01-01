@@ -20,8 +20,8 @@ function Hidden({ packageId, sha }: { packageId: string; sha: string }) {
   );
 }
 
-/** Approve, Request changes and Decline, while the email waits for approval. Each names the exact email shown. */
-export function DecisionForms({ packageId, sha, carrier }: { packageId: string; sha: string; carrier: string }) {
+/** Approve, Request changes and Decline, while the email waits for approval. Each names the exact email shown. A late request needs a second box. */
+export function DecisionForms({ packageId, sha, carrier, late }: { packageId: string; sha: string; carrier: string; late: boolean }) {
   const [approved, approve, approving] = useActionState(approveDispute, initial);
   const [changed, change, changing] = useActionState(requestDisputeChanges, initial);
   const [declined, decline, declining] = useActionState(declineDispute, initial);
@@ -30,7 +30,9 @@ export function DecisionForms({ packageId, sha, carrier }: { packageId: string; 
     <div className="stack">
       <form action={approve} className="box box-body stack dispute-box">
         <Hidden packageId={packageId} sha={sha} />
+        {late ? <Field kind="checkbox" name="late" value="yes" required label="I understand that the carrier's dispute window has passed and the carrier may refuse this request." /> : null}
         <Field kind="checkbox" name="confirm" value="yes" required label={`I approve Tidemark sending this email to ${carrier === "" ? "the carrier" : carrier} on our behalf.`} />
+        {late ? <p className="lede">Your approval lasts 30 days, or until your authorization ends if that is sooner.</p> : null}
         <div>
           <Button type="submit" variant="primary" disabled={busy}>
             Approve

@@ -380,6 +380,9 @@ export type DeadlineState = "none" | "open" | "close" | "passed";
 /** The dispute one row is about. */
 export type DisputeRowRef = { customerId: string; customer: string; invoiceId: string; invoiceNumber: string; carrier: string };
 
+/** late: a late request. It has no cutoff, so a reader must check late before it says that no deadline was found. */
+export type RowDeadline = { cutoffAt: string | null; deadlineState: DeadlineState; late: boolean; lastDay: string | null };
+
 export type FollowUpRow = DisputeRowRef & {
   type: "next_action" | "bounce";
   id: string;
@@ -387,9 +390,7 @@ export type FollowUpRow = DisputeRowRef & {
   /** What to do, or the address that bounced. */
   text: string;
   addressBlocked: boolean;
-  cutoffAt: string | null;
-  deadlineState: DeadlineState;
-};
+} & RowDeadline;
 
 export type UncertainRow = DisputeRowRef & {
   id: string;
@@ -398,9 +399,7 @@ export type UncertainRow = DisputeRowRef & {
   startedAt: string;
   /** Another send already confirmed the dispute. */
   confirmed: boolean;
-  cutoffAt: string | null;
-  deadlineState: DeadlineState;
-};
+} & RowDeadline;
 
 export type NoticeRow = DisputeRowRef & {
   /** A failed approval notice, or the approval notice try that has no result. Both null for a customer update's recipient. */
@@ -492,9 +491,9 @@ function refOf(row: unknown): DisputeRowRef {
   };
 }
 
-function deadlineOf(row: unknown): { cutoffAt: string | null; deadlineState: DeadlineState } {
+function deadlineOf(row: unknown): RowDeadline {
   const state = text(row, "deadline_state");
-  return { cutoffAt: text(row, "cutoff_at"), deadlineState: state === "open" || state === "close" || state === "passed" ? state : "none" };
+  return { cutoffAt: text(row, "cutoff_at"), deadlineState: state === "open" || state === "close" || state === "passed" ? state : "none", late: field(row, "late") === true, lastDay: text(row, "last_day") };
 }
 
 /** The stored email of one row, at the version it pins. Null when it is not this customer's. */

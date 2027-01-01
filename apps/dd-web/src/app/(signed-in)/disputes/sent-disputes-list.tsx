@@ -77,6 +77,7 @@ function SentRow({ row, named }: { row: SentDispute; named: boolean }) {
         </a>
         <span className={styles.mute}>{row.carrier}</span>
         <StatusPill tone={status.tone}>{status.label}</StatusPill>
+        {row.late ? <StatusPill tone="warn">Late request</StatusPill> : null}
       </p>
       <p>
         {row.reference}, to {row.recipientEmail}. First send {formatDeadlineDay(row.sentOn)}.

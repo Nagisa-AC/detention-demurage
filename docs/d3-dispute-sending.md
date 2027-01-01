@@ -18,6 +18,8 @@ the background.
 
 0. Revision 3: what changed, and where I disagree
 0a. Amendments of 2026-12-21: recovery, fees, and work after authorization ends
+0b. D3a-4 as built: the two-PR split and the owner's decisions of 2026-12-21
+0c. Amendment of 2027-01-01: late requests
 1. What the repository says today
 2. Revision 2 review findings
 3. D3a design
@@ -288,6 +290,16 @@ amount; more than one open-part decision per finding is allowed while part stays
 agreed amounts are kept, the original reply stays as recorded, and a remaining balance is never closed silently
 (tests: accept part, accept more, reject the rest).
 
+## 0c. Amendment of 2027-01-01: late requests
+
+The owner reversed decision 3 (section 9). A dispute whose window has passed can be sent, but only as a **late
+request**: staff record it as late, the customer approves it as late, and the email says the time frame has passed.
+The rules are in 3.3, 3.5, 3.6 and 3.12. A late request is a first package (`kind = 'initial'`), not a resend.
+
+Limits found while building it: the "Dispute window open" label in the findings table is the legal time limit, not the
+carrier's window, and is unchanged. The portal's invoice pages, Overview and the audit reports do not say that a
+dispute was sent late.
+
 ---
 
 ## 1. What the repository says today
@@ -436,8 +448,8 @@ In D3a it is refused with "This carrier takes disputes through its portal". Manu
 ### P0-5 Deadlines and authorization expiry: agree, with how the decision is recorded
 
 There is no stored carrier deadline. `dispute_deadline()` gives printed text at best. So each package carries
-a staff deadline decision (3.6). A confirmed missed deadline blocks sending in D3a with no override. Whether a
-late dispute is ever sent is an open decision (section 9).
+a staff deadline decision (3.6). A confirmed missed deadline blocked sending in D3a with no override. Since
+2027-01-01 it can be sent as a late request (0c, section 9).
 
 ### P1-6 The complete gate: agree, with one disagreement on authorization
 
@@ -600,6 +612,20 @@ legal name id, the authorization id, and the deadline decision. It never include
 (`linkFinding` upserts by identity), and a `FindingAuthorization` id changes only on reauthorization, so a new
 run that finds the same claims gives identical material.
 
+**Late requests.** Only a late request's material has the policy `dispute-material-v3`, and its body holds the late
+paragraph after the opening and before "We reviewed the invoice …":
+
+- Printed on the invoice: "Your time frame for disputing this invoice has passed. Based on the time frame printed on the
+  invoice, the last day was March 5, 2025. We ask you to review the charges anyway."
+- Any other source: "Your time frame for disputing this invoice has passed. The last day was March 5, 2025. We ask you to
+  review the charges anyway."
+
+The paragraph has its own version, `late-request-v1` (`LATE_REQUEST_TEXT` in dd-core, `dispute_late_text()` in the
+database, compared by a test). It is never in a draft, so `dispute-email-v4` is unchanged and no draft or open package
+goes out of date. The material's deadline decision holds the last day, its source, and when the window closed. Three
+things are staff only and are in no material, audit event, portal reader or email: the source's details, why the request
+is worth sending, and how staff checked an invoice with no date.
+
 **Approval and other customer actions.** Each is an append-only row naming the package and the
 `material_sha256` the portal rendered (refused on mismatch), the portal user, the Cognito sub and the email at
 that moment: **`DisputePackageApproval`**, **`DisputePackageChangeRequest`** (with the customer's note),
@@ -657,7 +683,11 @@ A page per package, "Dispute ready for your approval", for active approvers. It 
 (with the reference), recipient, requested amount or "No dollar amount is requested", the deadline decision,
 the legal name used, and each attachment with a **Preview** link. Four actions:
 
-- **Approve**, with the checkbox "I approve Tidemark sending this email to {{carrier}} on our behalf."
+- **Approve**, with the checkbox "I approve Tidemark sending this email to {{carrier}} on our behalf." A late request
+  says it is late in the list and the title, warns above the email that the window has passed and the carrier may refuse,
+  and has a second checkbox, "I understand that the carrier's dispute window has passed and the carrier may refuse this
+  request." `portal_approve_dispute_package` refuses a late request without it, so an older portal page cannot approve
+  one, and the approval stores it (`late_acknowledged`).
 - **Request changes**, with a required note.
 - **Decline**, with an optional reason.
 - **Withdraw**, after approval, before or after sending.
@@ -705,7 +735,7 @@ Two check functions, both run inside `begin_dispute_send` under the locks in 3.5
 | `CarrierRepresentation` current for customer, biller and channel; evidence scope fits the requirement | ✓ | | new |
 | Recipient current, channel `email`, recipient not bounced (3.9) | ✓ | | `dispute_recipient_state()`, contact rows |
 | Attachment copies: version ids and hashes recorded; the app re-reads each pinned version before step 2 and passes the hashes, which must match | ✓ | | new |
-| Deadline decision present, not `missed`, cutoff not passed | ✓ | | new (below) |
+| Deadline decision present: a normal dispute before its cutoff, or a late request after the window closed and approved with the late box | ✓ | | new (below) |
 | Package approved by an active approver; not lapsed, expired, withdrawn, declined or changes-requested | ✓ | | `dispute_package_state()` |
 | No authorization hold | ✓ | | 3.10 |
 | No template downgrade: the package's template is the newest any draft version of this customer used | ✓ | | new, closes D1 gate item 5 |
@@ -717,15 +747,26 @@ Two check functions, both run inside `begin_dispute_send` under the locks in 3.5
 **Deadline decision.** Staff record it with the package (part of the material):
 
 - `kind`: `printed_open`, `conflicting_resolved` (staff name the source they followed and why),
-  `no_deadline_found` (with the sources checked), or `missed`.
+  `no_deadline_found` (with the sources checked), or `late_request`.
 - For `printed_open` and `conflicting_resolved`: `last_day` (a valid date, not before the invoice date, not more
   than two years ahead), `time_zone` (an IANA zone the carrier states, or null), and the derived `cutoff_at`:
   end of `last_day` in the stated zone, or, when no zone is stated, the start of `last_day` in New York
   (section 0). The function computes `cutoff_at`; staff never type it.
-- The gate refuses `missed`, and refuses `printed_open` or `conflicting_resolved` once the check time is at or
-  after `cutoff_at`.
-  Late disputes are blocked (section 9), so there is no override.
-- `no_deadline_found` has no cutoff; the package still expires after 30 days.
+- The gate refuses `printed_open` or `conflicting_resolved` once the check time is at or after `cutoff_at`. There is no
+  override, and the package never becomes late by itself: staff prepare a late request and the customer approves again.
+- `no_deadline_found` has no cutoff; the package still expires after 30 days. When the invoice prints a time frame,
+  staff tick that it gives no last day, so a passed deadline is not recorded as none.
+- `late_request`: the missed `last_day`, its source (`invoice`, `carrier_terms`, `carrier_told_us` or `other`) with
+  details, why it is worth sending, and `deadline_closed_at`, when the window had certainly closed: the end of the last
+  day in the stated zone, or noon UTC the day after when no zone is stated. Nothing late is prepared or sent before it.
+  Between the normal cutoff and that moment neither can be sent unless staff enter the carrier's zone.
+  `deadline_cutoff_at` stays empty: the missed deadline is stored apart from the approval's expiry, which is 30 days or
+  the end of the authorization.
+- A late request is refused when its last day is less than 30 days after the invoice date, for ocean carrier, NVOCC and
+  marine terminal invoices dated May 28, 2024 or later (46 CFR 541.3 and 541.8): that date is more likely wrong than
+  missed. When the invoice has no date, staff tick "This invoice has no date, so I checked another way that the dispute
+  window has passed" and say how. The gate reads both rules again.
+- An uncertain send of a normal dispute is not followed by a late request: the one-send rule (3.7) is unchanged.
 
 **Which clock.** `now()` is the start of the transaction, and `begin_dispute_send` can wait on locks. So every
 time-based check in the gate (deadline cutoff, authorization dates, package expiry and approval age) uses one
@@ -924,6 +965,9 @@ Send again button. A customer notice may be retried, unlike a carrier email.
 Two more kinds tell approvers that an update they may have read changed: `update_corrected` and `update_withdrawn`
 (0b). Staff choose whether to send them. Like the others they carry a link and none of the words.
 
+The approval request for a late request (0c) has its own words: subject "A late dispute request is ready for your
+approval", and it says that the carrier's dispute window has passed, so the carrier may refuse it.
+
 **Not built: "dispute submitted".** It was planned for D3a-3 and was missed. Checked on 2026-12-24:
 `DisputeCustomerNotice.kind` has no value for it (it allows the approval request and the update notices), and
 nothing tells the customer that their approved email went out; they see it only when they open the portal. It
@@ -1038,6 +1082,10 @@ Outlines only; each gets its own plan before code.
   version. Existing rows are not rewritten. No Terraform. It works applied before or after
   `20270103120000_money_v2`. `DISPUTE_FROM` must be the same on the staff and portal projects: the preview shows the
   staff app's address, and the portal page shows its own.
+- Late requests (0c), `20270107120000_late_dispute_requests`: late columns on `DisputePackage` with their checks,
+  `DisputePackageApproval.late_acknowledged`, a fifth argument on `portal_approve_dispute_package`, and the prepare,
+  resend, send gate and reader functions replaced. Existing rows and hashes are unchanged, and no draft or package
+  lapses. No Terraform, worker deploy or reconcile. Run `docs/queries/late-requests-no-deadline.sql` first.
 
 New tables with foreign keys to `Invoice` or `FindingStatus` join the fixture TRUNCATE lists and the boundary
 and design-gallery allowlists, as in D1a.
@@ -1144,7 +1192,12 @@ Database tests run against Postgres in CI (local runs as in the project's notes)
 - Gate: one test per table row in 3.6, each with only that condition failing; follow-up checks do not refuse an
   already-sent finding, initial checks do.
 - Deadline: `printed_open` and `conflicting_resolved` refused at and after `cutoff_at`; stated zone versus the
-  New York start-of-day default; invalid or out-of-range dates refused; `missed` refused.
+  New York start-of-day default; invalid or out-of-range dates refused.
+- Late requests: each missing fact refused by the form, the function and the table; the closing time in winter and
+  summer and in zones east and west; day 29 and day 30 on both sides of May 28, 2024; the missing invoice date; the same
+  words in dd-core and the database; approval refused without the late box, the old four-argument call included; a
+  normal approval that crosses its cutoff sends nothing and a late request needs a new one; every other gate check still
+  refuses; staff reasons absent from the portal, the email and the audit log.
 - Two concurrent `begin_dispute_send`: exactly one succeeds. Withdrawal racing the send: one of the two
   outcomes, never neither.
 - Resend: refused before 24 hours, without acknowledgment, without the customer's approval of the resend
@@ -1195,7 +1248,9 @@ Database tests run against Postgres in CI (local runs as in the project's notes)
 1. Customer emails on: approval requested, dispute submitted, substantive carrier response, action required,
    recovery confirmed (3.12).
 2. Carrier authorization requests are sent by hand from audits@.
-3. Late disputes are blocked. No override.
+3. Late disputes are sent only as late requests: recorded as late, approved as late by the customer, and worded as late.
+   A normal dispute is never sent after its cutoff. (Decided 2027-01-01. Until then: "Late disputes are blocked. No
+   override.")
 4. A withdrawal notice to the carrier after sending is sent by hand, when the customer asks and Tidemark is
    still authorized.
 5. The sender is `audits@tidemarkaudit.com`.
@@ -1265,6 +1320,8 @@ First dispute:
 
 - [ ] Every finding approved and current; draft current on `dispute-email-v4`
 - [ ] Deadline decision recorded, cutoff not near
+- [ ] Before the first late request: the last day and its source checked against the document itself, and the late
+      request read on the package page and in the portal before it is sent
 - [ ] Package prepared; approver previewed the attachments and approved
 - [ ] Dry run on a staging copy to the SES mailbox simulator, including one forced `outcome_unknown` settled by
       finding the reference in audits@

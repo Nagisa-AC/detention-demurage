@@ -1,7 +1,7 @@
 import type { DisputePackageDetail, DisputePackageList, DisputePackageSummary, DisputeSendState, DisputeUpdate } from "portal";
-import { cutoffBasis, mustBeSentBy } from "portal/dispute-deadline";
+import { cutoffBasis, formatLongDay, lateDeadlineText, mustBeSentBy } from "portal/dispute-deadline";
 import { updateView } from "portal/dispute-update";
-import { PageTitle } from "ui";
+import { Notice, PageTitle } from "ui";
 import { DecisionForms, WithdrawForm } from "./dispute-forms";
 import { attachmentHref, PACKAGE_STATE_LABELS, ROLE_LABELS } from "./disputes";
 import { formatMoney } from "./model";
@@ -14,10 +14,17 @@ const DEADLINES: Readonly<Record<string, string>> = {
 
 /** "Must be sent by Jan 6, 2027, 11:59 PM ET. As printed on the invoice. Last day to dispute: Jan 7, 2027. …" */
 function deadlineText(detail: DisputePackageDetail): string {
+  if (detail.late) return lateDeadlineText(detail.deadline.lastDay ?? "", detail.deadline.source);
   const kind = DEADLINES[detail.deadline.kind] ?? detail.deadline.kind;
   const by = mustBeSentBy(detail.deadline);
   if (by === null) return `${kind}.`;
   return [`${by}.`, `${kind}.`, cutoffBasis(detail.deadline)].filter((part) => part !== null).join(" ");
+}
+
+/** An email that was not sent before its deadline. It ended then, and not because 30 days or the authorization ran out. */
+function missedDeadline(detail: DisputePackageDetail): boolean {
+  const { cutoffAt } = detail.deadline;
+  return detail.state.state === "expired" && cutoffAt !== null && detail.state.expiresAt !== null && Date.parse(cutoffAt) === Date.parse(detail.state.expiresAt);
 }
 
 function amount(item: DisputePackageSummary): string {
@@ -51,6 +58,7 @@ export function DisputeListView({ list }: { list: DisputePackageList }) {
                 <strong>Invoice {item.invoiceNumber}</strong> · {item.carrier}
               </a>
               <span>
+                {item.late ? "Late request · " : ""}
                 {stateText(item)} · {amount(item)} · {item.reference}
               </span>
             </li>
@@ -148,8 +156,15 @@ export function DisputeDetailView({ detail, replyTo }: { detail: DisputePackageD
         <span aria-hidden="true">← </span>
         All disputes
       </a>
-      <PageTitle eyebrow={`Dispute · ${stateText(detail)}`} title={waiting ? "Dispute ready for your approval" : `Invoice ${detail.invoiceNumber}`} meta={detail.reference} />
+      <PageTitle eyebrow={`${detail.late ? "Late request" : "Dispute"} · ${stateText(detail)}`} title={waiting ? (detail.late ? "Late request ready for your approval" : "Dispute ready for your approval") : `Invoice ${detail.invoiceNumber}`} meta={detail.reference} />
       <Updates updates={detail.updates} reference={detail.reference} replyTo={replyTo} />
+      {detail.late ? (
+        <Notice tone="warn">
+          The carrier&apos;s dispute window has passed. The last day to dispute this invoice was {formatLongDay(detail.deadline.lastDay ?? "")}. This email asks the carrier to review the charges anyway. The
+          carrier may refuse because the request is late.
+        </Notice>
+      ) : null}
+      {missedDeadline(detail) ? <p className="lede">This email was not sent before its deadline, so it can no longer be sent. Tidemark may ask you to approve a late request instead.</p> : null}
       <div className="box box-body stack dispute-box">
         <p>
           <strong>To:</strong> {detail.recipientEmail}
@@ -194,7 +209,7 @@ export function DisputeDetailView({ detail, replyTo }: { detail: DisputePackageD
             : "Approval withdrawn."}
         </p>
       )}
-      {waiting ? <DecisionForms packageId={detail.id} sha={detail.materialSha256} carrier={detail.carrier} /> : null}
+      {waiting ? <DecisionForms packageId={detail.id} sha={detail.materialSha256} carrier={detail.carrier} late={detail.late} /> : null}
       {withdrawable ? <WithdrawForm packageId={detail.id} sha={detail.materialSha256} effect={withdrawing(detail)} /> : null}
     </div>
   );

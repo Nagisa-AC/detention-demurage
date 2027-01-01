@@ -148,7 +148,10 @@ export type StaffPackage = {
   requestedAmount: string | null;
   currency: string;
   amountState: string;
-  deadline: { kind: string; lastDay: string | null; timeZone: string | null; cutoffAt: string | null; note: string | null };
+  /** source: for a late request, where the missed last day comes from. */
+  deadline: { kind: string; lastDay: string | null; timeZone: string | null; cutoffAt: string | null; source: string | null; note: string | null };
+  /** A late request's staff-only facts: never in the portal, the email or the audit log. Null for a normal dispute. */
+  late: { reason: string; noInvoiceDateCheck: string | null } | null;
   legalName: string;
   staffNote: string | null;
   attachments: { id: string; role: string; filename: string; bytes: number }[];
@@ -179,6 +182,8 @@ export type StaffPackages = {
   followUp: StaffFollowUp | null;
   /** Addresses in the latest draft's contact that a bounce blocks for this customer, lower case. */
   blockedAddresses: string[];
+  /** The invoice has no date on file, so a late request needs staff to say how they checked that the window has passed. */
+  invoiceUndated: boolean;
 };
 
 /**
@@ -198,7 +203,16 @@ export type PrepareProblems = {
 
 export type PackageResult = { ok: true; id: string } | { ok: false; message: string };
 
-export type DeadlineInput = { kind: string; lastDay: string; timeZone: string; note: string };
+export type DeadlineInput = {
+  kind: string;
+  lastDay: string;
+  timeZone: string;
+  note: string;
+  /** For a late request. noInvoiceDate: staff ticked that they checked an invoice with no date another way. */
+  late?: { source: string; reason: string; noInvoiceDate: boolean; noInvoiceDateCheck: string };
+  /** With "No deadline found": staff ticked that the time frame printed on the invoice gives no last day. */
+  printedGivesNoDay?: boolean;
+};
 
 /** Copies one stored file into a package. The copy must not exist yet; returns its version id and SHA-256. */
 export type PackageObjects = {
@@ -217,7 +231,8 @@ type Source = {
 };
 
 const CHANGED = "This changed since you opened it. Reload.";
-const DEADLINE_KINDS: ReadonlySet<string> = new Set(["printed_open", "conflicting_resolved", "no_deadline_found", "missed"]);
+const DEADLINE_KINDS: ReadonlySet<string> = new Set(["printed_open", "conflicting_resolved", "no_deadline_found", "late_request"]);
+const LATE_SOURCES: ReadonlySet<string> = new Set(["invoice", "carrier_terms", "carrier_told_us", "other"]);
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 const ZONE = /^[A-Za-z_]+(\/[A-Za-z0-9_+-]+)+$/;
 
@@ -239,6 +254,7 @@ export function parseStaffPackages(value: unknown): StaffPackages {
   const selectionId = text(raw, "id");
   return {
     followUp: followUpOf(field(value, "follow_up")),
+    invoiceUndated: field(value, "invoice_undated") === true,
     blockedAddresses: list(field(value, "blocked_addresses")).filter((item): item is string => typeof item === "string"),
     selection:
       selectionId === null
@@ -291,8 +307,10 @@ function packageOf(item: unknown): StaffPackage | null {
       lastDay: text(deadline, "last_day"),
       timeZone: text(deadline, "time_zone"),
       cutoffAt: text(deadline, "cutoff_at"),
+      source: text(deadline, "source"),
       note: text(item, "deadline_note"),
     },
+    late: text(deadline, "kind") === "late_request" ? { reason: text(item, "late_reason") ?? "", noInvoiceDateCheck: text(item, "no_invoice_date_check") } : null,
     legalName: text(item, "legal_name") ?? "",
     staffNote: text(item, "staff_note"),
     attachments: list(field(item, "attachments")).flatMap((row) => {
@@ -479,18 +497,30 @@ export function packageCopyKey(customerId: string, packageId: string, role: stri
 /** Plain checks before anything is copied, so a form mistake leaves no copy behind. Null when fine. */
 export function deadlineProblem(deadline: DeadlineInput): string | null {
   if (!DEADLINE_KINDS.has(deadline.kind)) return "Choose what the deadline is.";
-  if (deadline.kind === "missed") return "The dispute window has passed. Late disputes are not sent.";
   const note = oneLine(deadline.note);
   if (deadline.kind !== "printed_open" && (note.length < 3 || note.length > 1000)) {
-    return "Say which sources you checked and what you followed, 3 to 1,000 characters.";
+    return deadline.kind === "late_request"
+      ? "Say where the last day comes from, 3 to 1,000 characters."
+      : "Say which sources you checked and what you followed, 3 to 1,000 characters.";
   }
   if (note.length > 1000) return "Keep the deadline note to 1,000 characters.";
-  if (deadline.kind === "printed_open" || deadline.kind === "conflicting_resolved") {
+  if (deadline.kind !== "no_deadline_found") {
     if (!ISO_DAY.test(deadline.lastDay)) return "Enter the last day to dispute as a date.";
     const zone = deadline.timeZone.trim();
     if (zone !== "" && !ZONE.test(zone)) return "Enter the time zone the carrier states, such as America/Los_Angeles, or leave it empty.";
   }
+  if (deadline.kind === "late_request") {
+    const { late } = deadline;
+    if (late === undefined || !LATE_SOURCES.has(late.source)) return "Choose where the last day comes from.";
+    if (!fits(late.reason)) return "Say why this is worth sending late, 3 to 1,000 characters.";
+    if (late.noInvoiceDate && !fits(late.noInvoiceDateCheck)) return "Say how you checked that the dispute window has passed, 3 to 1,000 characters.";
+  }
   return null;
+}
+
+function fits(value: string): boolean {
+  const line = oneLine(value);
+  return line.length >= 3 && line.length <= 1000;
 }
 
 /**
@@ -572,6 +602,15 @@ export async function prepareDisputePackage(
           last_day: input.deadline.lastDay === "" ? null : input.deadline.lastDay,
           time_zone: input.deadline.timeZone.trim() === "" ? null : input.deadline.timeZone.trim(),
           note: oneLine(input.deadline.note) === "" ? null : oneLine(input.deadline.note),
+          ...(input.deadline.kind === "no_deadline_found" && input.deadline.printedGivesNoDay === true ? { printed_gives_no_day: true } : {}),
+          ...(input.deadline.kind !== "late_request" || input.deadline.late === undefined
+            ? {}
+            : {
+                source: input.deadline.late.source,
+                late_reason: oneLine(input.deadline.late.reason),
+                no_invoice_date: input.deadline.late.noInvoiceDate,
+                no_invoice_date_check: oneLine(input.deadline.late.noInvoiceDateCheck),
+              }),
         }),
         JSON.stringify(attachments),
         note === "" ? null : note,
@@ -682,7 +721,7 @@ export async function sendApprovalNotices(
       result.skipped.push((text(claimed, "status") ?? "inactive") as RecipientStatus | "closed");
       continue;
     }
-    const outcome = await sendNotice(input, (origin) => approvalRequestedNotice(origin, input.packageId, email, sendByText(text(claimed, "cutoff_at"))));
+    const outcome = await sendNotice(input, (origin) => approvalRequestedNotice(origin, input.packageId, email, sendByText(text(claimed, "cutoff_at")), field(claimed, "late") === true));
     if (outcome.state !== "uncertain") await recordNotice(sql, "record_dispute_approval_notice", input, claimId, email, outcome);
     result[outcome.state] += 1;
   }

@@ -48,6 +48,13 @@ export async function preparePackageAction(_previous: PackageFormState, formData
           lastDay: text(formData, "lastDay"),
           timeZone: text(formData, "timeZone"),
           note: text(formData, "deadlineNote"),
+          printedGivesNoDay: text(formData, "printedGivesNoDay") === "yes",
+          late: {
+            source: text(formData, "lateSource"),
+            reason: text(formData, "lateReason"),
+            noInvoiceDate: text(formData, "noInvoiceDate") === "yes",
+            noInvoiceDateCheck: text(formData, "noInvoiceDateCheck"),
+          },
         },
         note: text(formData, "note"),
         from: process.env.DISPUTE_FROM,

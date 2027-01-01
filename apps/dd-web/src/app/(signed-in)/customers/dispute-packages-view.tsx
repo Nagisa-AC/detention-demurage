@@ -1,9 +1,9 @@
 import { FactList, ListPanel, Notice, StatusPill, type PillTone } from "ui";
 import { candidateLimits } from "../../../contact-routing";
-import type { DraftPreview } from "../../../dispute-draft-preview";
+import type { DraftPreview, PreviewDeadline } from "../../../dispute-draft-preview";
 import { recipientText } from "../../../dispute-correspondence";
 import type { PackageStateName, StaffAttempt, StaffPackage } from "../../../dispute-packages";
-import { cutoffBasis, mustBeSentBy, sendByText } from "portal/dispute-deadline";
+import { cutoffBasis, formatDeadlineDay, mustBeSentBy, sendByText } from "portal/dispute-deadline";
 import { formatSavedAt } from "../../../settings";
 import { FollowUp, PackageCorrespondence } from "./dispute-correspondence-view";
 import { amountText, excludedText } from "./dispute-draft-preview-view";
@@ -72,6 +72,13 @@ const DEADLINES: Readonly<Record<string, string>> = {
   no_deadline_found: "No deadline found",
 };
 
+const LATE_SOURCES: Readonly<Record<string, string>> = {
+  invoice: "Printed on the invoice",
+  carrier_terms: "The carrier's tariff or terms",
+  carrier_told_us: "The carrier told us",
+  other: "Another source",
+};
+
 const ROLES: Readonly<Record<string, string>> = { invoice: "Invoice", related_invoice: "Related invoice", authorization: "Authorization" };
 
 /** A resend package whose one send was made: the database allows one resend attempt per uncertain send. */
@@ -120,6 +127,7 @@ function bouncedSteps(item: StaffPackage): string {
 }
 
 function deadlineText(item: StaffPackage): string {
+  if (item.late !== null) return `Late request. The last day to dispute was ${formatDeadlineDay(item.deadline.lastDay ?? "")}.`;
   const kind = DEADLINES[item.deadline.kind] ?? item.deadline.kind;
   const by = mustBeSentBy(item.deadline);
   if (by === null) return `${kind}.`;
@@ -190,6 +198,12 @@ function Package({ customerId, invoiceId, item, withdrawn }: { customerId: strin
     <li>
       <strong>
         {item.reference} <StatusPill tone={state.tone}>{state.label}</StatusPill>
+        {item.late === null ? null : (
+          <>
+            {" "}
+            <StatusPill tone="warn">Late request</StatusPill>
+          </>
+        )}
       </strong>
       <span>
         Prepared by {item.preparedBy}, {formatSavedAt(item.preparedAt)}
@@ -201,7 +215,14 @@ function Package({ customerId, invoiceId, item, withdrawn }: { customerId: strin
           { label: "Requested", value: item.amountState === "established" ? amountText(item.requestedAmount, item.currency) : "No dollar amount (review only)" },
           { label: "Legal name", value: <span className={styles.wrap}>{item.legalName}</span> },
           { label: "Deadline", value: <span className={styles.wrap}>{deadlineText(item)}</span> },
-          ...(item.deadline.note === null ? [] : [{ label: "Deadline sources", value: <span className={styles.wrap}>{item.deadline.note}</span> }]),
+          ...(item.late === null
+            ? []
+            : [
+                { label: "Last day from", value: LATE_SOURCES[item.deadline.source ?? ""] ?? "Another source" },
+                { label: "Why it is worth sending (staff only)", value: <span className={styles.wrap}>{item.late.reason}</span> },
+                ...(item.late.noInvoiceDateCheck === null ? [] : [{ label: "No invoice date, checked by (staff only)", value: <span className={styles.wrap}>{item.late.noInvoiceDateCheck}</span> }]),
+              ]),
+          ...(item.deadline.note === null ? [] : [{ label: item.late === null ? "Deadline sources" : "Source details (staff only)", value: <span className={styles.wrap}>{item.deadline.note}</span> }]),
           ...(item.staffNote === null ? [] : [{ label: "Staff note", value: <span className={styles.wrap}>{item.staffNote}</span> }]),
           { label: "Attachments", value: <span className={styles.wrap}>{item.attachments.map((file) => `${ROLES[file.role] ?? file.role}: ${file.filename}`).join(", ")}</span> },
         ]}
@@ -354,6 +375,12 @@ function BeforePrepare({ preview }: { preview: DraftPreview }) {
   );
 }
 
+/** The invoice's own words on when to dispute, or null when none are on file. */
+function printedTimeFrame(deadline: PreviewDeadline): string | null {
+  if (deadline.state === "printed") return `"${deadline.text ?? ""}"`;
+  return deadline.state === "conflicting" ? deadline.values.map((value) => `"${value}"`).join(" and ") : null;
+}
+
 export function DisputePackagesSection({ preview, current }: { preview: DraftPreview; current: boolean }) {
   const { customerId, invoiceId, version, packages, prepareProblems } = preview;
   const open = packages.packages.find((item) => item.state === "awaiting_approval" || item.state === "approved" || item.state === "on_hold");
@@ -411,7 +438,7 @@ export function DisputePackagesSection({ preview, current }: { preview: DraftPre
               <strong>An email to {replaces.recipientEmail} bounced.</strong> Preparing again ends package {replaces.reference} and asks the customer to approve the email to {toChoose ? selection?.email : version.contact.recipientEmail}.
             </p>
           )}
-          <PrepareForm customerId={customerId} invoiceId={invoiceId} versionId={version.id} related={related} afterDecline={afterDecline} />
+          <PrepareForm customerId={customerId} invoiceId={invoiceId} versionId={version.id} related={related} afterDecline={afterDecline} printedTimeFrame={printedTimeFrame(version.deadline)} invoiceUndated={packages.invoiceUndated} />
         </div>
       ) : null}
       {!current && !sendStarted ? <p className={styles.text}>A package can be prepared only from a current draft.</p> : null}

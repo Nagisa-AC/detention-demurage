@@ -573,7 +573,7 @@ describe("dispute emails for printed free time (dispute-email-v4)", () => {
       sqlOf(app),
       {
         customerId: w.customerId, invoiceId: inv(w, index), versionId: version.id, templateVersion: DISPUTE_TEMPLATE_VERSION, relatedDocumentIds: [],
-        deadline: { kind: "no_deadline_found", lastDay: "", timeZone: "", note: "Checked the invoice." }, note: "", from: FROM, staff: ADA,
+        deadline: { kind: "no_deadline_found", lastDay: "", timeZone: "", note: "Checked the invoice.", printedGivesNoDay: true }, note: "", from: FROM, staff: ADA,
       },
       {
         copy: async ({ sourceKey }) => {
@@ -594,7 +594,7 @@ describe("dispute emails for printed free time (dispute-email-v4)", () => {
     const sha = required((await owner.query<{ sha: string }>(`SELECT material_sha256 AS sha FROM "DisputePackage" WHERE id = $1`, [packageId])).rows[0]).sha;
     const portal = await withPortalDisputes(account, async (d) => {
       const detail = JSON.stringify(required(await d.get(packageId)));
-      await d.approve(packageId, sha, true);
+      await d.approve(packageId, sha, true, false);
       return detail;
     }, "write");
     const calls: CarrierEmail[] = [];

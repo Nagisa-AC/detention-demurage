@@ -73,13 +73,13 @@ describe("saved emails as evidence (D3a-4a)", () => {
 
   it("reads the Disputes page's lists and ignores rows it cannot place", () => {
     const lists = parseDisputeLists({
-      follow_ups: [{ type: "bounce", id: "b1", customer_id: CUSTOMER, customer: "Acme", invoice_id: "i1", invoice_number: "SL-1", carrier: "Line", due_on: "2026-12-20", text: "x@y.test", address_blocked: true, cutoff_at: null, deadline_state: "none" }],
+      follow_ups: [{ type: "bounce", id: "b1", customer_id: CUSTOMER, customer: "Acme", invoice_id: "i1", invoice_number: "SL-1", carrier: "Line", due_on: "2026-12-20", text: "x@y.test", address_blocked: true, cutoff_at: null, deadline_state: "none", late: true, last_day: "2025-03-05" }],
       uncertain: [{ id: "a1", customer_id: CUSTOMER, reference: "TM-1", recipient_email: "x@y.test", started_at: "2026-12-21T00:00:00Z", confirmed: false, cutoff_at: "2027-01-01T05:00:00Z", deadline_state: "close" }],
       notices: [{ notice_id: null, recipient_id: "r1", status: "nobody", addable: [{ portal_user_id: "u9", email: "new@acme.test" }], kind: "carrier_response", correspondence_id: "c1", package_id: PACKAGE, portal_user_id: null, email: null, error: null, at: "2026-12-21T00:00:00Z", can_send: false, customer_id: CUSTOMER }],
       authorizations: [{ customer_id: CUSTOMER, customer: "Acme", state: "current", valid_until: "2027-01-05", open_disputes: 2 }],
     });
-    expect(lists.followUps).toEqual([expect.objectContaining({ type: "bounce", id: "b1", addressBlocked: true, deadlineState: "none", cutoffAt: null })]);
-    expect(lists.uncertain).toEqual([expect.objectContaining({ id: "a1", deadlineState: "close", confirmed: false })]);
+    expect(lists.followUps).toEqual([expect.objectContaining({ type: "bounce", id: "b1", addressBlocked: true, deadlineState: "none", cutoffAt: null, late: true, lastDay: "2025-03-05" })]);
+    expect(lists.uncertain).toEqual([expect.objectContaining({ id: "a1", deadlineState: "close", confirmed: false, late: false, lastDay: null })]);
     expect(lists.notices).toEqual([expect.objectContaining({ noticeId: null, recipientId: "r1", status: "nobody", addable: [{ portalUserId: "u9", email: "new@acme.test" }], correspondenceId: "c1", canSend: false, email: null })]);
     expect(lists.authorizations).toEqual([{ customerId: CUSTOMER, customer: "Acme", state: "current", validUntil: "2027-01-05", openDisputes: 2 }]);
     expect(parseDisputeLists(undefined)).toEqual({ followUps: [], uncertain: [], notices: [], authorizations: [] });
