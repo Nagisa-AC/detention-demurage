@@ -486,15 +486,17 @@ describe("sample audit processing database (E3a)", () => {
     const staff = { name: "Ada", sub: "sub-ada" };
     const name = await recordLegalName(sqlOf(app), { customerId: customer, replaces: null, legalName: "Sample Co LLC", aliases: "", source: "State registry entry", staff });
     if (!name.ok) throw new Error(name.message);
+    // In force whatever the year: January 5 of last year through December 31 of next year.
+    const year = new Date().getUTCFullYear();
     const signed = await recordSignedAuthorization(sqlOf(app), {
       customerId: customer,
       file: { key: `authorizations/${customer}/${"a".repeat(64)}.pdf`, versionId: "v-1", sha256: "a".repeat(64), byteSize: 1200, contentType: "application/pdf" },
       fields: {
         replaces: null,
         legalNameId: name.id,
-        signedOn: "2026-01-02",
-        validFrom: "2026-01-05",
-        validUntil: "2030-12-31",
+        signedOn: `${year - 1}-01-02`,
+        validFrom: `${year - 1}-01-05`,
+        validUntil: `${year + 1}-12-31`,
         covers: ["sample_line", "cobalt_line"],
         signerName: "Grace Hopper",
         signerTitle: "Controller",

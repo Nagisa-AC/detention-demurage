@@ -750,13 +750,15 @@ describe("sample audit conversion (E3b-1b)", () => {
   // ---------------------------------------------------------------------------------------------------------------
 
   async function authorize(customer: string): Promise<string> {
+    // In force whatever the year: January 5 of last year through December 31 of next year.
+    const year = new Date().getUTCFullYear();
     const name = await recordLegalName(sqlOf(app), { customerId: customer, replaces: null, legalName: "Acme Imports LLC", aliases: "", source: "State registry entry", staff: ADA });
     if (!name.ok) throw new Error(name.message);
     const sha = "a".repeat(64);
     const saved = await recordAuthorization(sqlOf(app), {
       customerId: customer,
       file: { key: `authorizations/${customer}/${sha}.pdf`, versionId: "v-1", sha256: sha, byteSize: 1200, contentType: "application/pdf" },
-      fields: { replaces: null, legalNameId: name.id, signedOn: "2026-12-01", validFrom: "2026-12-01", validUntil: "2027-12-31", covers: ["sample_line"], signerName: "Grace Hopper", signerTitle: "Controller" },
+      fields: { replaces: null, legalNameId: name.id, signedOn: `${year - 1}-01-02`, validFrom: `${year - 1}-01-05`, validUntil: `${year + 1}-12-31`, covers: ["sample_line"], signerName: "Grace Hopper", signerTitle: "Controller" },
       staff: ADA,
     });
     if (!saved.ok) throw new Error(saved.message);

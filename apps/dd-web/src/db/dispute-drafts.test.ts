@@ -159,6 +159,34 @@ const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../.
 const ADA = { name: "Ada", sub: "sub-ada" };
 /** The template this build writes with. draftStates() compares stored versions against it. */
 const TEMPLATE = "dispute-email-v4";
+/**
+ * Dates the database compares with today are worked out from the current New York year, so these tests keep passing
+ * in later years. An authorization runs from January 5 of last year through December 31 of next year.
+ */
+const THIS_YEAR = Number(new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" }).slice(0, 4));
+const SIGNED_ON = `${THIS_YEAR - 1}-01-02`;
+const VALID_FROM = `${THIS_YEAR - 1}-01-05`;
+const VALID_UNTIL = `${THIS_YEAR + 1}-12-31`;
+/** A moment inside that time, whatever today is. */
+const WHILE_VALID = `${THIS_YEAR}-06-01T12:00:00Z`;
+/** Due dates a customer is given. The database refuses one in the past. */
+const DUE_ON = `${THIS_YEAR + 1}-03-01`;
+const DUE_ON_TEXT = `Mar 1, ${THIS_YEAR + 1}`;
+const OTHER_DUE_ON = `${THIS_YEAR + 1}-03-02`;
+const EARLIER_DUE_ON = `${THIS_YEAR + 1}-02-01`;
+
+/** The next calendar day. */
+const nextDay = (day: string) => new Date(Date.parse(`${day}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+
+/** Midnight at the start of a day in a U.S. time zone, in winter or summer time. */
+function startOfDay(day: string, timeZone: string): Date {
+  for (let hour = 4; hour <= 8; hour += 1) {
+    const at = new Date(`${day}T0${hour}:00:00Z`);
+    if (at.toLocaleString("sv-SE", { timeZone }) === `${day} 00:00:00`) return at;
+  }
+  throw new Error(`No midnight found for ${day} in ${timeZone}`);
+}
+
 /** The charge of each of an invoice's two lines. Every world is all demurrage unless a test says otherwise. */
 const DEMURRAGE = ["demurrage", "demurrage"] as const;
 const TABLES = [
@@ -1946,11 +1974,11 @@ describe("dispute drafts (D1a)", () => {
       const w = await world("rep-state");
       expect(await customerState(w)).toBe("none");
       const { authorizationId } = await authorized(w);
-      // Valid 2026-01-05 through 2026-12-31, New York days. 05:00Z on Jan 5 is midnight in New York (EST).
-      expect(await stateAt(authorizationId, "2026-01-05T04:59:59Z")).toBe("not_yet_valid");
-      expect(await stateAt(authorizationId, "2026-01-05T05:00:00Z")).toBe("current");
-      expect(await stateAt(authorizationId, "2027-01-01T04:59:59Z")).toBe("current");
-      expect(await stateAt(authorizationId, "2027-01-01T05:00:00Z")).toBe("expired");
+      // Valid January 5 through December 31, New York days. 05:00Z on both edges is midnight in New York (EST).
+      expect(await stateAt(authorizationId, `${VALID_FROM}T04:59:59Z`)).toBe("not_yet_valid");
+      expect(await stateAt(authorizationId, `${VALID_FROM}T05:00:00Z`)).toBe("current");
+      expect(await stateAt(authorizationId, `${nextDay(VALID_UNTIL)}T04:59:59Z`)).toBe("current");
+      expect(await stateAt(authorizationId, `${nextDay(VALID_UNTIL)}T05:00:00Z`)).toBe("expired");
       await expect(app.query(`SELECT dispute_authorization_state($1, NULL)`, [authorizationId])).rejects.toThrow(/needs a moment/);
       const revoked = await revokeAuthorization(sqlOf(app), { customerId: w.customerId, authorizationId, reason: "Customer withdrew it", staff: ADA });
       expect(revoked.ok).toBe(true);
@@ -1976,7 +2004,7 @@ describe("dispute drafts (D1a)", () => {
       const renamed = await legalName(w, "Renamed Holdings LLC", legalNameId);
       // Not revoked or deleted, but nothing may be sent under it.
       expect(await customerState(w)).toBe("legal_name_changed");
-      expect(await stateAt(authorizationId, "2026-06-01T12:00:00Z")).toBe("legal_name_changed");
+      expect(await stateAt(authorizationId, WHILE_VALID)).toBe("legal_name_changed");
       const user = await portalUser(w, `rep-id-${seq}`);
       expect(await addApprover(sqlOf(app), { customerId: w.customerId, portalUserId: user, authorizationId, staff: ADA })).toMatchObject({
         ok: false, message: "Approvers can be added only under an authorization that is in force.",
@@ -1986,7 +2014,7 @@ describe("dispute drafts (D1a)", () => {
       const renewed = await authorize(w, renamed, { replaces: authorizationId, sha: SHA_B });
       expect(renewed.ok).toBe(true);
       expect(await customerState(w)).toBe("current");
-      expect(await stateAt(authorizationId, "2026-06-01T12:00:00Z")).toBe("superseded");
+      expect(await stateAt(authorizationId, WHILE_VALID)).toBe("superseded");
     });
 
     it("checks the authorization's file, dates and carriers", async () => {
@@ -2119,16 +2147,16 @@ describe("dispute drafts (D1a)", () => {
         const found = required(row.rows[0]?.v.approvers.find((item) => item.id === (added.ok ? added.id : "")));
         return { named: found.named, active: found.active, inactive_reason: found.inactive_reason };
       };
-      // Valid 2026-01-05 through 2026-12-31, New York days.
+      // Valid January 5 through December 31, New York days.
       // current
-      expect(await activeAt("2026-06-01T12:00:00Z")).toBe(true);
-      expect(await approverAt("2026-06-01T12:00:00Z")).toEqual({ named: true, active: true, inactive_reason: null });
+      expect(await activeAt(WHILE_VALID)).toBe(true);
+      expect(await approverAt(WHILE_VALID)).toEqual({ named: true, active: true, inactive_reason: null });
       // not yet valid
-      expect(await activeAt("2026-01-05T04:59:59Z")).toBe(false);
-      expect(await approverAt("2026-01-05T04:59:59Z")).toEqual({ named: true, active: false, inactive_reason: "not_yet_valid" });
+      expect(await activeAt(`${VALID_FROM}T04:59:59Z`)).toBe(false);
+      expect(await approverAt(`${VALID_FROM}T04:59:59Z`)).toEqual({ named: true, active: false, inactive_reason: "not_yet_valid" });
       // expired
-      expect(await activeAt("2027-01-01T05:00:00Z")).toBe(false);
-      expect(await approverAt("2027-01-01T05:00:00Z")).toEqual({ named: true, active: false, inactive_reason: "expired" });
+      expect(await activeAt(`${nextDay(VALID_UNTIL)}T05:00:00Z`)).toBe(false);
+      expect(await approverAt(`${nextDay(VALID_UNTIL)}T05:00:00Z`)).toEqual({ named: true, active: false, inactive_reason: "expired" });
       // The page reads now: the approver is listed as named, not active, with the reason.
       const view = required(await readRepresentation(sqlOf(app), w.customerId));
       expect(view.approvers.find((row) => row.portal_user_id === user)).toMatchObject({ named: true, active: true, inactive_reason: null });
@@ -2153,7 +2181,7 @@ describe("dispute drafts (D1a)", () => {
       const named = await addApprover(sqlOf(app), { customerId: r.customerId, portalUserId: renamedUser, authorizationId: auth.authorizationId, staff: ADA });
       expect(named.ok).toBe(true);
       const renamedActive = async () =>
-        (await app.query<{ a: boolean }>(`SELECT dispute_approver_active($1, $2, '2026-06-01T12:00:00Z') AS a`, [r.customerId, renamedUser])).rows[0]?.a;
+        (await app.query<{ a: boolean }>(`SELECT dispute_approver_active($1, $2, $3::timestamptz) AS a`, [r.customerId, renamedUser, WHILE_VALID])).rows[0]?.a;
       expect(await renamedActive()).toBe(true);
       await legalName(r, "Renamed Approvers LLC", auth.legalNameId);
       expect(await renamedActive()).toBe(false);
@@ -2369,7 +2397,7 @@ describe("dispute drafts (D1a)", () => {
     async function ready(name: string, options: ReadyOptions = {}): Promise<Ready> {
       const w = await world(name);
       const legalNameId = await legalName(w, `Legal ${w.configId} LLC`);
-      const auth = await authorize(w, legalNameId, { until: options.until ?? "2027-06-30", ...(options.authSha === undefined ? {} : { sha: options.authSha }) });
+      const auth = await authorize(w, legalNameId, { ...(options.until === undefined ? {} : { until: options.until }), ...(options.authSha === undefined ? {} : { sha: options.authSha }) });
       if (!auth.ok) throw new Error(auth.message);
       await billTo(w, options.billed ?? `LEGAL ${w.configId} LLC`);
       const sub = `sub-approver-${w.configId}`;
@@ -2988,7 +3016,7 @@ describe("dispute drafts (D1a)", () => {
       // The authorization is superseded, or revoked.
       const f = await ready("lapse-authorization");
       const fi = await prepared(f);
-      const renewed = await authorize(f.w, f.legal.id, { replaces: f.authorizationId, sha: SHA_B, until: "2027-06-30" });
+      const renewed = await authorize(f.w, f.legal.id, { replaces: f.authorizationId, sha: SHA_B });
       expect(renewed.ok).toBe(true);
       expect(await lapseOf(fi)).toEqual({ reason: "authorization_changed", detail: "authorization recorded" });
       const g = await ready("lapse-revoked");
@@ -3060,7 +3088,7 @@ describe("dispute drafts (D1a)", () => {
       const soon = new Date(Date.now() + 5 * 86_400_000).toISOString().slice(0, 10);
       const a = await ready("pkg-expiry-auth", { until: soon });
       const ai = await prepared(a);
-      const end = new Date(`${soon}T00:00:00-05:00`).getTime() + 86_400_000;
+      const end = startOfDay(nextDay(soon), "America/New_York").getTime();
       expect((await pkgState(ai)).expires_at).toBe(await asTimestamptz(new Date(end).toISOString()));
       expect((await pkgState(ai, new Date(end - 1000).toISOString())).state).toBe("awaiting_approval");
       expect((await pkgState(ai, new Date(end).toISOString())).state).toBe("expired");
@@ -3069,14 +3097,14 @@ describe("dispute drafts (D1a)", () => {
       const d = await ready("pkg-expiry-deadline");
       const last = new Date(Date.now() + 10 * 86_400_000).toISOString().slice(0, 10);
       const di = await prepared(d, { deadline: { kind: "printed_open", lastDay: last, timeZone: "", note: "" } });
-      const cutoff = new Date(`${last}T00:00:00-05:00`).toISOString();
+      const cutoff = startOfDay(last, "America/New_York").toISOString();
       expect(await pkgRow(di)).toMatchObject({ deadline_kind: "printed_open" });
       expect((await pkgState(di, new Date(new Date(cutoff).getTime() - 1000).toISOString())).state).toBe("awaiting_approval");
       expect((await pkgState(di, cutoff)).state).toBe("expired");
       // With the carrier's zone, the end of that day there.
       const z = await ready("pkg-expiry-zone");
       const zi = await prepared(z, { deadline: { kind: "printed_open", lastDay: last, timeZone: "America/Los_Angeles", note: "" } });
-      const zoned = new Date(`${last}T00:00:00-08:00`).getTime() + 86_400_000;
+      const zoned = startOfDay(nextDay(last), "America/Los_Angeles").getTime();
       expect((await pkgState(zi, new Date(zoned - 1000).toISOString())).state).toBe("awaiting_approval");
       expect((await pkgState(zi, new Date(zoned).toISOString())).state).toBe("expired");
     });
@@ -4991,7 +5019,7 @@ describe("dispute drafts (D1a)", () => {
             attemptId: r.attempt.id,
             customerUpdate: "The carrier agreed to review the charges.",
             customerAction: "Send us the gate receipt for the container.",
-            customerDueOn: "2027-03-01",
+            customerDueOn: DUE_ON,
           });
           if (!saved.ok) throw new Error(saved.message);
           expect(await auditCount(r.w, "dispute_correspondence_recorded")).toBe(before + 1);
@@ -5006,7 +5034,7 @@ describe("dispute drafts (D1a)", () => {
           expect(notice.to).toBe(`${r.sub}@example.com`);
           expect(notice.subject).toBe("A dispute needs something from you");
           expect(notice.text).toContain(`https://portal.tidemark.test/disputes/${r.packageId}`);
-          expect(notice.text).toContain("by Mar 1, 2027");
+          expect(notice.text).toContain(`by ${DUE_ON_TEXT}`);
           for (const secret of ["SL-1", "gate receipt", "example-line", "100", "review the charges"]) expect(notice.text.replace(r.packageId, "")).not.toContain(secret);
           // Everyone told: nothing more goes out, and nothing more is recorded.
           expect(await tell(r, saved.id, box)).toEqual({ sent: 0, failed: 0, uncertain: 0, skipped: [] });
@@ -5015,7 +5043,7 @@ describe("dispute drafts (D1a)", () => {
 
           // The portal page: the update, the action and the due date; not the summary, sender, subject or file.
           const detail = required(await asPortal(r.account, (d) => d.get(r.packageId)));
-          expect(detail.updates).toEqual([{ id: saved.id, at: expect.any(String), state: "current", changedAt: null, update: "The carrier agreed to review the charges.", action: "Send us the gate receipt for the container.", dueOn: "2027-03-01" }]);
+          expect(detail.updates).toEqual([{ id: saved.id, at: expect.any(String), state: "current", changedAt: null, update: "The carrier agreed to review the charges.", action: "Send us the gate receipt for the container.", dueOn: DUE_ON }]);
           const json = JSON.stringify(detail);
           for (const internal of ["claims@example-line.test", "RE: Invoice SL-1 dispute", "answer within 30 days", "disputes/correspondence", "eml-"]) expect(json).not.toContain(internal);
 
@@ -6249,7 +6277,7 @@ describe("dispute drafts (D1a)", () => {
           it("customer fields without the box are refused by the server and by the database, the old app's call too; a bounce without an update sends nothing", async () => {
             const r = await submitted("tell-box");
             const none = async () => expect(await correspondenceRows(r.packageId)).toHaveLength(0);
-            for (const over of [{ customerUpdate: "bounce" }, { customerAction: "not sure" }, { customerDueOn: "2027-03-01" }]) {
+            for (const over of [{ customerUpdate: "bounce" }, { customerAction: "not sure" }, { customerDueOn: DUE_ON }]) {
               expect(await record(r, { ...over, tellCustomer: false })).toEqual({ ok: false, message: NOT_TICKED });
             }
             // The app before this change: 15 arguments and no word about a preview.
@@ -6271,12 +6299,12 @@ describe("dispute drafts (D1a)", () => {
 
           it("nothing is recorded without the token of the preview staff saw: none, a forged one, someone else's, other words, or other approvers", async () => {
             const r = await submitted("tell-confirm");
-            const words = { customerUpdate: "The carrier will answer in 30 days.", customerAction: "Send us the gate receipt.", customerDueOn: "2027-03-01" };
+            const words = { customerUpdate: "The carrier will answer in 30 days.", customerAction: "Send us the gate receipt.", customerDueOn: DUE_ON };
             const seen = await previewUpdate(sqlOf(app), recordedUpdate(r.w.customerId, fields(r, words)), ADA, UPDATE_ENV);
             if (!seen.ok) throw new Error(seen.message);
             // The preview is what delivery uses: the portal's words, the email, and the addresses.
             const link = `https://portal.tidemark.test/disputes/${r.packageId}`;
-            const sent = disputeUpdateNotice("https://portal.tidemark.test", r.packageId, mail(r), "action_required", "2027-03-01");
+            const sent = disputeUpdateNotice("https://portal.tidemark.test", r.packageId, mail(r), "action_required", DUE_ON);
             expect(seen.preview.recipients).toEqual([{ portalUserId: r.userId, email: mail(r) }]);
             expect(seen.preview.email).toEqual({ subject: sent.subject, text: sent.text });
             expect(seen.preview.email?.text).toContain(link);
@@ -6284,7 +6312,7 @@ describe("dispute drafts (D1a)", () => {
               "The carrier will answer in 30 days.",
               "What we need from you: Send us the gate receipt.",
               "How to send it: Email it to audits@tidemark.test",
-              "Due by: Mar 1, 2027",
+              `Due by: ${DUE_ON_TEXT}`,
             ]);
             expect(await correspondenceRows(r.packageId)).toHaveLength(0);
             expect(await auditCount(r.w, "dispute_notice_claimed")).toBe(0);
@@ -6295,7 +6323,7 @@ describe("dispute drafts (D1a)", () => {
             const refused = { ok: false, message: REVIEW_AGAIN, preview: expect.objectContaining({ token: seen.preview.token }) };
             expect(await go("")).toEqual(refused);
             expect(await go("x".repeat(seen.preview.token.length))).toEqual(refused);
-            for (const over of [{ customerUpdate: "Other words." }, { customerAction: "Another request." }, { customerDueOn: "2027-03-02" }]) expect(await go(seen.preview.token, over)).toMatchObject({ ok: false, message: REVIEW_AGAIN });
+            for (const over of [{ customerUpdate: "Other words." }, { customerAction: "Another request." }, { customerDueOn: OTHER_DUE_ON }]) expect(await go(seen.preview.token, over)).toMatchObject({ ok: false, message: REVIEW_AGAIN });
             expect(await go(seen.preview.token, {}, LIN)).toMatchObject({ ok: false, message: REVIEW_AGAIN });
             // An approver joined since: the new list comes back, and only its token records.
             const later = await anotherApprover(r, `later-${r.w.configId}`);
@@ -6399,7 +6427,7 @@ describe("dispute drafts (D1a)", () => {
             const id = await saved(r, {});
             expect(await onPortal(r)).toEqual([]);
             expect(await change(r, id, "corrected", { update: "Words." })).toEqual({ ok: false, message: "This email has no customer update to change. Reload." });
-            const words = { update: "The carrier asks for the gate receipt.", action: "Send us the gate receipt.", dueOn: "2027-03-01" };
+            const words = { update: "The carrier asks for the gate receipt.", action: "Send us the gate receipt.", dueOn: DUE_ON };
             expect(await change(r, id, "written", { ...words, notify: false })).toEqual({ ok: true, existing: false });
             const box = notices();
             expect(await tell(r, id, box)).toEqual({ sent: 0, failed: 0, uncertain: 0, skipped: [] });
@@ -6419,10 +6447,10 @@ describe("dispute drafts (D1a)", () => {
 
           it("corrections: the portal has only the latest words with their date; the approvers are told, or not, as staff choose", async () => {
             const r = await submitted("tell-correct");
-            const id = await saved(r, { customerUpdate: "The carrier needs 30 days.", customerAction: "Send the first form.", customerDueOn: "2027-02-01" });
+            const id = await saved(r, { customerUpdate: "The carrier needs 30 days.", customerAction: "Send the first form.", customerDueOn: EARLIER_DUE_ON });
             const box = notices();
             await tell(r, id, box);
-            const quiet = { update: "The carrier needs 45 days.", action: "Send the first form.", dueOn: "2027-02-01", notify: false };
+            const quiet = { update: "The carrier needs 45 days.", action: "Send the first form.", dueOn: EARLIER_DUE_ON, notify: false };
             const preview = await review(r, id, "corrected", quiet);
             expect(preview).toMatchObject({ notify: false, recipients: [], email: null });
             expect(await change(r, id, "corrected", quiet, preview.token)).toEqual({ ok: true, existing: false });
@@ -6432,16 +6460,16 @@ describe("dispute drafts (D1a)", () => {
             expect(first).toMatchObject({ state: "corrected", update: quiet.update, action: "Send the first form." });
             expect(updateView(first, "TM-1", null).corrected).toMatch(/^Corrected /);
             // Again, with an email, which carries the due date and no words.
-            expect(await change(r, id, "corrected", { update: "The carrier needs 60 days.", action: "Send the second form.", dueOn: "2027-03-01", version: 1 })).toEqual({ ok: true, existing: false });
+            expect(await change(r, id, "corrected", { update: "The carrier needs 60 days.", action: "Send the second form.", dueOn: DUE_ON, version: 1 })).toEqual({ ok: true, existing: false });
             expect((await listed(r)).map((n) => [n.kind, n.version, n.status])).toEqual([["update_corrected", 2, "not_sent"]]);
             expect(await tell(r, id, box)).toMatchObject({ sent: 1 });
             const notice = required(box.sent[1]);
             expect(notice.subject).toBe("A correction to an update on your dispute");
-            expect(notice.text).toContain("by Mar 1, 2027");
+            expect(notice.text).toContain(`by ${DUE_ON_TEXT}`);
             expect(notice.text).not.toMatch(/60 days|second form|by mistake/);
             const updates = await onPortal(r);
             expect(updates).toHaveLength(1);
-            expect(updates[0]).toMatchObject({ state: "corrected", at: first.at, update: "The carrier needs 60 days.", action: "Send the second form.", dueOn: "2027-03-01" });
+            expect(updates[0]).toMatchObject({ state: "corrected", at: first.at, update: "The carrier needs 60 days.", action: "Send the second form.", dueOn: DUE_ON });
             const panel = await staffPanel(r, r.packageId);
             for (const words of ["30 days", "45 days", "60 days", "Staff chose not to email the approvers."]) expect(panel.text).toContain(words);
             expect((await recipients(r, id)).map((x) => [x.version, x.status])).toEqual([[2, "sent"], [0, "sent"]]);
@@ -7122,9 +7150,9 @@ describe("dispute drafts (D1a)", () => {
       fields: {
         replaces: options.replaces ?? null,
         legalNameId,
-        signedOn: options.signedOn ?? "2026-01-02",
-        validFrom: options.from ?? "2026-01-05",
-        validUntil: options.until ?? "2026-12-31",
+        signedOn: options.signedOn ?? SIGNED_ON,
+        validFrom: options.from ?? VALID_FROM,
+        validUntil: options.until ?? VALID_UNTIL,
         covers: options.covers ?? ["sample_line"],
         signerName: "Grace Hopper",
         signerTitle: "Controller",
