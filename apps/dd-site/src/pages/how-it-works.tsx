@@ -1,4 +1,5 @@
 import { useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { features } from "../../features";
 import { SitePage } from "../chrome";
 import { useWalk } from "../how/use-walk";
 import { cx, Finish, Ledger, Pill, useEnhanced } from "../inner/parts";
@@ -21,7 +22,7 @@ const steps = [
 const answers = [
   { name: "Credit", title: "A $1,000 credit", body: "Norhaven Line issues Harbor Home Goods a final, unconditional credit it can use.", recovered: true },
   { name: "Refund", title: "A $1,000 refund", body: "Norhaven Line refunds $1,000 directly to Harbor Home Goods.", recovered: true },
-  { name: "No", title: "The carrier says no.", body: "We show you the carrier's answer and your options. Where needed, we file a charge complaint with the Federal Maritime Commission (FMC).", recovered: false },
+  { name: "No", title: "The carrier says no.", body: "We show you the carrier’s answer and your options.", ifWeFileComplaints: " Where needed, we file a charge complaint with the Federal Maritime Commission (FMC).", recovered: false },
 ] as const;
 
 export default function HowItWorks() {
@@ -59,7 +60,7 @@ export default function HowItWorks() {
           <section {...stage(0)}>
             <div className={s.caption}>
               <h2 tabIndex={-1} id="title0">You send the invoice.</h2>
-              <p>Upload the PDF in your portal, or email it to <a href={`mailto:${inbox}`}>{inbox}</a>. Add these if you have them.</p>
+              <p>Upload the PDF in your portal{features.forwardingInbox.on ? <>, or email it to <a href={`mailto:${inbox}`}>{inbox}</a></> : null}. Add these if you have them.</p>
               <ul className={s.files}><li>Gate receipt</li><li>Contract</li></ul>
             </div>
             <div className={s.specimen}><SampleInvoice /></div>
@@ -106,7 +107,7 @@ export default function HowItWorks() {
                   {answers.map((item, index) => <button key={item.name} type="button" aria-pressed={index === answer} onClick={() => setAnswer(index)}>{item.name}</button>)}
                 </div>
                 <div aria-live="polite">
-                  {answers.map((item, index) => <div key={item.name} className={s.response} hidden={enhanced && index !== answer}><h3>{item.title}</h3><p>{item.body}</p></div>)}
+                  {answers.map((item, index) => <div key={item.name} className={s.response} hidden={enhanced && index !== answer}><h3>{item.title}</h3><p>{item.body}{"ifWeFileComplaints" in item && features.fmcComplaints.on ? item.ifWeFileComplaints : null}</p></div>)}
                 </div>
               </article>
             </div>

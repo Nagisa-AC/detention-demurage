@@ -14,8 +14,8 @@ import s from "../protect/protect.module.css";
  */
 const alerts = [
   { icon: <path d="M12 5v9m0 4v.3" strokeWidth="2.5" />, title: "Free time ends Monday", when: "Sat Dec 5, 9:02 AM", body: "TSTU3001009 has no pickup booked. Demurrage starts Tuesday at $250/day." },
-  { icon: <path d="M5 4h10l4 4v12H5zM14 4v5h5M9 12h5m-5 4h4" />, title: "Evidence saved", when: "Sun Dec 6, 2:15 PM", body: "The terminal's pickup status is saved with the time." },
-  { icon: <path d="m5 12 4.4 4.5L19 7" />, title: "Picked up in free time", when: "Mon Dec 7, 8:32 AM", body: "Empty return due Dec 12. We'll remind you the day before." },
+  { icon: <path d="M5 4h10l4 4v12H5zM14 4v5h5M9 12h5m-5 4h4" />, title: "Evidence saved", when: "Sun Dec 6, 2:15 PM", body: "The terminal’s pickup status is saved with the time." },
+  { icon: <path d="m5 12 4.4 4.5L19 7" />, title: "Picked up in free time", when: "Mon Dec 7, 8:32 AM", body: "Empty return due Dec 12. We’ll remind you the day before." },
 ];
 
 const days = [
@@ -104,7 +104,7 @@ export default function Protect() {
           <div className={block}>
             <div className={s.consoleIntro}>
               <div><Kicker className={s.kicker}>Live tracking · Example</Kicker><h2>Which containers need you?</h2></div>
-              <p>Updates come in as carriers and terminals report them. Open a row to see holds, when they clear and what another day could cost.</p>
+              <p>Updates will come in as carriers and terminals report them. Open a row to see holds, when they clear and what another day could cost.</p>
             </div>
             <div className={s.portConsole}>
               <div className={s.consoleBar}><span className={s.portMark}><Logo variant="on-dark" /></span><span>Protect</span><span>Harbor Home Goods</span></div>

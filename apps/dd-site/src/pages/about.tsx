@@ -20,7 +20,8 @@ export default function About() {
         </div>
       </section>
       <div className={cx(s.wrap, s.aboutbody)}>
-        <Image src="/about-ship.jpg" alt="A container ship loaded with containers at sea." width={1747} height={1047} loading="eager" sizes="(max-width: 760px) calc(100vw - 42px), (max-width: 1232px) calc(100vw - 76px), 1140px" />
+        {/* On phones the box is 260px tall and narrower than the photo at that height, so `sizes` starts with the drawn width (434px). */}
+        <Image src="/about-ship.jpg" alt="A container ship loaded with containers at sea." width={1747} height={1047} loading="eager" sizes="(max-width: 476px) 434px, (max-width: 760px) calc(100vw - 42px), (max-width: 1232px) calc(100vw - 76px), 1140px" />
         <section className={cx(s.split, s.block)}>
           <h2>Why we started</h2>
           <p>In 2022, Congress changed how carriers must bill container charges. Importers can challenge bills that break the rules. We started Tidemark to check those charges against the rules and your contract.</p>

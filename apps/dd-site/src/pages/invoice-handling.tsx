@@ -1,3 +1,4 @@
+import { fmcSharing } from "../../features";
 import { SitePage } from "../chrome";
 import { cx, Intro } from "../inner/parts";
 import { deletionPolicy } from "../inner/deletion";
@@ -7,7 +8,7 @@ export const config = { unstable_runtimeJS: false };
 
 const practices = [
   { term: "Use", detail: "We use your invoices only to prepare your sample audit or, if you’re a customer, to audit your charges and dispute the ones you don’t owe." },
-  { term: "Sharing", detail: "We never sell your invoices. We share them only with the carrier, when we dispute a charge on a customer’s behalf, and with the providers that run Tidemark for us: Amazon Web Services stores the files, Neon hosts our database, Vercel runs our websites, and Anthropic’s AI model reads the invoice pages." },
+  { term: "Sharing", detail: `We never sell your invoices. ${fmcSharing} We also use providers that run Tidemark for us: Amazon Web Services stores the files, Neon hosts our database, Vercel runs our websites, Google hosts our email, and Anthropic’s AI model reads the invoice pages.` },
   { term: "Storage", detail: "Invoice files are stored on Amazon Web Services (AWS), encrypted at rest. If you email us an invoice, it also stays in our Google mailbox." },
   { term: "Access", detail: "Only people on the Tidemark team can open the files you send. Customers can also see their own audit results in their account." },
   { term: "Deletion", detail: deletionPolicy },

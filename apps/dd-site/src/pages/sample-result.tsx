@@ -44,7 +44,7 @@ export default function SampleResult() {
           ))}
           {clearInvoices.map((item) => <div key={item.id} className={cx(s.reportrow, s.clear)}><Row {...item} reason="No issues" flagged="—" /></div>)}
         </section>
-        <p className={s.aside}>“May not owe” means a finding we&apos;d dispute. The carrier decides whether to refund or waive it.</p>
+        <p className={s.aside}>“May not owe” means a finding we’d dispute. The carrier decides whether to refund or waive it.</p>
       </div>
       <Finish>
         <h2>Have a bill you’d like to check?</h2>

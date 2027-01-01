@@ -1,3 +1,4 @@
+import { features, type FeatureId } from "../../features";
 import { siteConfig } from "../config";
 import { ComingSoon, SitePage, sampleAuditLink, scope } from "../chrome";
 import { PriceSlider } from "../home/PriceSlider";
@@ -6,10 +7,11 @@ import s from "../inner/inner.module.css";
 
 // Runs script in the browser for the slider. Without it, the slider and Reset are hidden and the example stays.
 
-const recover = [
+/** What Recover includes. A line with a `feature` shows only while that service is on. */
+const recover: (string | { text: string; feature: FeatureId })[] = [
   "Audit of D&D invoices back to June 2022",
   "Disputes sent and followed up for you",
-  "FMC complaints when a carrier refuses",
+  { text: "FMC complaints when a carrier refuses", feature: "fmcComplaints" },
   "Report for every finding: the math, the rule, the page",
 ];
 
@@ -25,8 +27,8 @@ const protect = [
 const questions = [
   { ask: "What if I have to pay to get my container?", answer: "If a carrier requires payment to release a container, you pay and we dispute it after." },
   { ask: "Who gets the refund or credit?", answer: "Refunds and credits go directly to you." },
-  { ask: "What does Recover include?", answer: "We check past invoices back to June 2022 and new invoices before you pay. We show you the math, the rule and the invoice page. We send the disputes you approve and follow up with the carrier. We file FMC complaints when a carrier refuses." },
-  { ask: "Do I pay if the carrier says no?", answer: "No. If the charge stands, there's no fee." },
+  { ask: "What does Recover include?", answer: "We check past invoices back to June 2022 and new invoices before you pay. We show you the math, the rule and the invoice page. We send the disputes you approve and follow up with the carrier.", ifWeFileComplaints: " We file FMC complaints when a carrier refuses." },
+  { ask: "Do I pay if the carrier says no?", answer: "No. If the charge stands, there’s no fee." },
 ];
 
 export default function Pricing() {
@@ -45,7 +47,7 @@ export default function Pricing() {
           <p className={s.planNote}>For importers who want their money back and every new bill checked.</p>
           <div className={s.planList}>
             <ul role="list">
-              {recover.map((item) => <li key={item}>{item}</li>)}
+              {recover.map((item) => (typeof item === "string" ? <li key={item}>{item}</li> : features[item.feature].on ? <li key={item.text}>{item.text}</li> : null))}
               <li {...scope("checkBeforePay")}>Every new invoice checked before you pay it<ComingSoon feature="checkBeforePay" /></li>
             </ul>
             <p>If a carrier requires payment to release a container, you pay and we dispute it after.</p>
@@ -83,7 +85,7 @@ export default function Pricing() {
           <p>If we recover or stop nothing, you pay nothing.</p>
         </div>
         <div className={s.faq}>
-          {questions.map((item) => <details key={item.ask}><summary>{item.ask}</summary><p>{item.answer}</p></details>)}
+          {questions.map((item) => <details key={item.ask}><summary>{item.ask}</summary><p>{item.answer}{"ifWeFileComplaints" in item && features.fmcComplaints.on ? item.ifWeFileComplaints : null}</p></details>)}
         </div>
       </section>
       <Finish>

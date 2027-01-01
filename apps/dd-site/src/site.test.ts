@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { features, legalPages, sampleAuditHref, type Feature } from "../features";
 import { assertReleasable, releaseProblems, staffHosts } from "./config";
-import { availabilityProblems } from "./release";
+import { availabilityProblems, blindSpots } from "./release";
 import { mediaHeaders, robotsTxt, routes, siteHeaders, sitemapXml } from "./seo";
 
 // next/head renders nothing outside Next. Render its tags inline so the tests can read them.
@@ -102,9 +102,26 @@ describe("trust sections", () => {
 
   it("uses the privacy page's deletion wording word for word", () => {
     const deletion =
-      "We delete sample audit files, and the data we read from them, after 30 days unless you become a customer. To recognize repeat requests, we keep your company name, contact name, email address and file names for 12 months.";
+      "We delete sample audit files, and the data we read from them, after 30 days unless you become a customer. That includes sample invoices you emailed us. To recognize repeat requests, we keep your company name, contact name, email address and file names for 12 months.";
     expect(text(html.get("/privacy") ?? "")).toContain(deletion);
     expect(text(html.get("/invoice-handling") ?? "")).toContain(deletion);
+  });
+
+  it("names who we share invoices with, and keeps the mailbox sentence", () => {
+    const page = text(html.get("/invoice-handling") ?? "");
+    expect(page).toContain(
+      "We never sell your invoices. We share them with the carrier when we dispute a charge for a customer, and with the Federal Maritime Commission (FMC) when we file a complaint for a customer. We also use providers that run Tidemark for us: Amazon Web Services stores the files, Neon hosts our database, Vercel runs our websites, Google hosts our email, and Anthropic’s AI model reads the invoice pages.",
+    );
+    expect(page).toContain("If you email us an invoice, it also stays in our Google mailbox.");
+  });
+
+  it("uses curly apostrophes in everything a visitor can read", () => {
+    // React writes a straight apostrophe in text as &#x27;. Attributes (alt text, labels, descriptions) count too.
+    for (const [route, markup] of html) {
+      expect(markup.replace(/<(style|script)[\s\S]*?<\/\1>/g, ""), route).not.toMatch(/&#x27;|&apos;|&#39;/);
+      for (const value of markup.match(/\s(?:alt|aria-label|title|content|placeholder)="[^"]*"/g) ?? []) expect(value, route).not.toContain("'");
+    }
+    for (const route of routes) expect(`${route.title} ${route.description}`).not.toContain("'");
   });
 
   it("makes no certification or bank-grade claims", () => {
@@ -347,6 +364,93 @@ describe("features that are off", () => {
     vi.unstubAllEnvs();
     expect(markup).not.toContain("data-coming-soon");
     expect(availabilityProblems([{ route: "/pricing", html: markup }], features, bookCallUrl)).toEqual([]);
+  });
+});
+
+describe("services that can be switched off", () => {
+  const render = async () => {
+    vi.stubEnv("PORTAL_URL", portalUrl);
+    vi.stubEnv("BOOK_CALL_URL", bookCallUrl);
+    const pages: { route: string; html: string }[] = [];
+    for (const route of routes) {
+      const page = (await import(`./pages/${pageFiles[route.path]}.tsx`)) as { default: () => ReactNode };
+      pages.push({ route: route.path, html: renderToStaticMarkup(createElement(page.default)) });
+    }
+    vi.unstubAllEnvs();
+    return pages;
+  };
+  const text = (pages: { route: string; html: string }[], route: string) => (/<main[\s\S]*<\/main>/.exec(pages.find((page) => page.route === route)?.html ?? "")?.[0] ?? "").replace(/<[^>]+>/g, "");
+  const sharing = "We share them with the carrier when we dispute a charge for a customer, and with the Federal Maritime Commission (FMC) when we file a complaint for a customer.";
+
+  afterEach(() => {
+    restoreFeatures();
+  });
+
+  it("ships both on, with the approved wording, and the check would catch each if it were switched off", async () => {
+    expect([features.forwardingInbox.on, features.fmcComplaints.on]).toEqual([true, true]);
+    const pages = await render();
+    expect(text(pages, "/how-it-works")).toContain("Upload the PDF in your portal, or email it to audits@tidemarkaudit.com. Add these if you have them.");
+    expect(text(pages, "/how-it-works")).toContain("We show you the carrier’s answer and your options. Where needed, we file a charge complaint with the Federal Maritime Commission (FMC).");
+    expect(text(pages, "/pricing")).toContain("FMC complaints when a carrier refuses");
+    expect(text(pages, "/pricing")).toContain("We send the disputes you approve and follow up with the carrier. We file FMC complaints when a carrier refuses.");
+    expect(availabilityProblems(pages, features, bookCallUrl)).toEqual([]);
+    expect(blindSpots(pages, features, bookCallUrl)).toEqual([]);
+    // The same pages with a switch off fail, naming the claim.
+    (features.forwardingInbox as Feature).on = false;
+    expect(availabilityProblems(pages, features, bookCallUrl)).toEqual([
+      '/how-it-works: "email it to audits@" (forwardingInbox) appears without a Coming soon badge.',
+      '/how-it-works: "email it to" (forwardingInbox) appears without a Coming soon badge.',
+    ]);
+    (features.forwardingInbox as Feature).on = true;
+    (features.fmcComplaints as Feature).on = false;
+    expect(availabilityProblems(pages, features, bookCallUrl)).toEqual([
+      '/how-it-works: "file a charge complaint" (fmcComplaints) appears without a Coming soon badge.',
+      '/how-it-works: "complaint with the Federal Maritime Commission" (fmcComplaints) appears without a Coming soon badge.',
+      '/pricing: "FMC complaints" (fmcComplaints) appears without a Coming soon badge.',
+      '/pricing: "file FMC complaints" (fmcComplaints) appears without a Coming soon badge.',
+    ]);
+  });
+
+  it("does not invite emailed invoices while the forwarding inbox is off", async () => {
+    (features.forwardingInbox as Feature).on = false;
+    const pages = await render();
+    expect(text(pages, "/how-it-works")).toContain("Upload the PDF in your portal. Add these if you have them.");
+    expect(pages.find((page) => page.route === "/how-it-works")?.html).not.toMatch(/mailto:|audits@/);
+    expect(text(pages, "/how-it-works")).toContain("Where needed, we file a charge complaint");
+    // What happens to an invoice someone did email is a fact, not an invitation. So is the team's address on About.
+    expect(text(pages, "/invoice-handling")).toContain("If you email us an invoice, it also stays in our Google mailbox.");
+    expect(text(pages, "/about")).toContain("audits@tidemarkaudit.com");
+    expect(availabilityProblems(pages, features, bookCallUrl)).toEqual([]);
+  });
+
+  it("says nowhere that we file FMC complaints while that is off, and keeps the legal facts and the sharing sentence", async () => {
+    (features.fmcComplaints as Feature).on = false;
+    const pages = await render();
+    expect(text(pages, "/how-it-works")).toMatch(/The carrier says no\.We show you the carrier’s answer and your options\.(?! Where)/);
+    expect(text(pages, "/pricing")).toContain("Disputes sent and followed up for youReport for every finding");
+    expect(text(pages, "/pricing")).toMatch(/We send the disputes you approve and follow up with the carrier\.(?! We file)/);
+    for (const page of pages) {
+      if (page.route === "/the-rules" || page.route === "/invoice-handling") continue;
+      expect(text(pages, page.route), page.route).not.toMatch(/FMC|Federal Maritime|complaint/i);
+    }
+    expect(text(pages, "/the-rules")).toContain("Charge complaints against carriers have no time limit for charges on or after June 16, 2022, though the FMC can decline.");
+    expect(text(pages, "/invoice-handling")).toContain(sharing);
+    expect(text(pages, "/how-it-works")).toContain("or email it to audits@tidemarkaudit.com.");
+    expect(availabilityProblems(pages, features, bookCallUrl)).toEqual([]);
+  });
+
+  it("passes with both off, and allows the sharing sentence only as written and only on its page", async () => {
+    (features.forwardingInbox as Feature).on = false;
+    (features.fmcComplaints as Feature).on = false;
+    expect(availabilityProblems(await render(), features, bookCallUrl)).toEqual([]);
+    const body = (words: string) => `<html><head><title>x</title></head><body><p>${words}</p></body></html>`;
+    const check = (route: string, words: string) => availabilityProblems([{ route, html: body(words) }], features, bookCallUrl);
+    expect(check("/invoice-handling", sharing)).toEqual([]);
+    expect(check("/pricing", sharing)).not.toEqual([]);
+    expect(check("/invoice-handling", `${sharing} We file complaints for you.`)).toEqual(['/invoice-handling: "file complaints" (fmcComplaints) appears without a Coming soon badge.']);
+    for (const claim of ["We’ll file a complaint with the FMC.", "FMC complaint included.", "Filing a charge complaint is free.", "We take complaints to the Federal Maritime Commission."]) expect(check("/x", claim), claim).not.toEqual([]);
+    for (const invite of ["Email your invoices to us.", "Send them to audits@tidemarkaudit.com.", "Just email us your PDFs.", "Forward invoices by email."]) expect(check("/x", invite), invite).not.toEqual([]);
+    for (const fine of ["If you email us an invoice, it also stays in our Google mailbox.", "That includes sample invoices you emailed us.", "An email before time runs out.", "Charge complaints against carriers have no time limit, though the FMC can decline."]) expect(check("/x", fine), fine).toEqual([]);
   });
 });
 
