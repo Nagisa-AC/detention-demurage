@@ -1,6 +1,6 @@
 import Head from "next/head";
 import type { ReactNode } from "react";
-import { Eyebrow, Logo } from "ui";
+import { Logo } from "ui";
 import { features, sampleAuditHref, type FeatureId } from "../features";
 import { siteConfig } from "./config";
 import { organizationJsonLd, routeFor, type RoutePath } from "./seo";
@@ -15,6 +15,17 @@ const nav: { href: RoutePath; label: string; feature?: FeatureId }[] = [
   { href: "/about", label: "About" },
 ];
 
+/** The Menu button lists every page, at every screen size. Page not found is not a page to visit, so it is not here. */
+const menuLinks: typeof nav = [
+  ...nav,
+  { href: "/", label: "Home" },
+  { href: "/sample-result", label: "Sample result" },
+  { href: "/sample-audit", label: "Free sample audit" },
+  { href: "/book-a-call", label: "Book a call" },
+  { href: "/invoice-handling", label: "How we handle your invoices" },
+  { href: "/privacy", label: "Privacy" },
+];
+
 const footerLinks: { href: RoutePath; label: string }[] = [
   { href: "/how-it-works", label: "How it works" },
   { href: "/what-we-audit", label: "What we audit" },
@@ -23,8 +34,8 @@ const footerLinks: { href: RoutePath; label: string }[] = [
   { href: "/privacy", label: "Privacy" },
 ];
 
-/** One public page: head tags, the navy header, the page, and the footer. */
-export function SitePage({ path, children }: { path: RoutePath; children: ReactNode }) {
+/** One public page: head tags, the navy header, the page, and the footer. `className` styles the page's <main>. */
+export function SitePage({ path, className, children }: { path: RoutePath; className?: string | undefined; children: ReactNode }) {
   const route = routeFor(path);
   const config = siteConfig();
   const url = `${config.siteUrl}${path === "/" ? "/" : path}`;
@@ -47,36 +58,55 @@ export function SitePage({ path, children }: { path: RoutePath; children: ReactN
         <meta name="twitter:card" content="summary_large_image" />
         {path === "/" ? <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: organizationJsonLd(config.siteUrl) }} /> : null}
       </Head>
+      <Frame current={path} className={className}>{children}</Frame>
+    </>
+  );
+}
+
+/** Page not found: the same header and footer, never indexed, and with no address of its own. */
+export function NotFoundPage({ className, children }: { className?: string | undefined; children: ReactNode }) {
+  return (
+    <>
+      <Head><title>Page not found · Tidemark</title><meta name="robots" content="noindex" /></Head>
+      <Frame current={null} className={className}>{children}</Frame>
+    </>
+  );
+}
+
+function Frame({ current, className, children }: { current: RoutePath | null; className?: string | undefined; children: ReactNode }) {
+  return (
+    <>
       <a className={s.skip} href="#main">Skip to content</a>
-      <SiteHeader current={path} />
-      <main id="main">{children}</main>
+      <SiteHeader current={current} />
+      <main id="main" className={className}>{children}</main>
       <SiteFooter />
     </>
   );
 }
 
-function SiteHeader({ current }: { current: RoutePath }) {
+function SiteHeader({ current }: { current: RoutePath | null }) {
   const { portalUrl } = siteConfig();
-  const links = nav.map((item) => (
-    <a key={item.href} href={item.href} aria-current={item.href === current ? "page" : undefined} {...(item.feature ? scope(item.feature) : {})}>
+  const link = (item: (typeof nav)[number]) => (
+    <a key={item.href} href={item.href === "/sample-audit" ? sampleAuditHref(portalUrl) : item.href} aria-current={item.href === current ? "page" : undefined} {...(item.feature ? scope(item.feature) : {})}>
       {item.label}
       {item.feature ? <ComingSoon feature={item.feature} onNavy small /> : null}
     </a>
-  ));
+  );
   return (
     <header className={s.header}>
       <a href="/" className={s.home} aria-label="Tidemark home">
         <Logo variant="on-dark" />
       </a>
       <nav className={s.nav} aria-label="Main">
-        {links}
+        {nav.map(link)}
       </nav>
       <a className={s.signIn} href={portalUrl}>Sign in</a>
       <a className={s.headerCta} href={sampleAuditHref(portalUrl)}>Free sample audit</a>
-      <details className={s.menu}>
+      {/* Opens and closes without script. public/menu.js adds Escape, clicking outside and moving focus away. */}
+      <details className={s.menu} data-menu="">
         <summary>Menu</summary>
-        <nav aria-label="Main, small screens">
-          {links}
+        <nav aria-label="All pages">
+          {menuLinks.map(link)}
           <a href={portalUrl}>Sign in</a>
         </nav>
       </details>
@@ -96,28 +126,6 @@ function SiteFooter() {
       </nav>
       <span className={s.disclaimer}>Not a law firm. Reports are not legal advice.</span>
     </footer>
-  );
-}
-
-/** Pill links drawn on the site. `teal` is the drawn primary call to action. */
-export function Pill({ href, tone, size = "md", children }: { href: string; tone: "teal" | "navy" | "outline" | "ghost"; size?: "md" | "tall" | "lg" | "block"; children: ReactNode }) {
-  return <a href={href} className={`${s.pill} ${s[tone]} ${s[size]}`}>{children}</a>;
-}
-
-/** Small caps above a heading. Teal uses the kit's Eyebrow; mute and fog are the drawn grays. */
-export function Eye({ tone = "mute", children }: { tone?: "mute" | "teal" | "fog"; children: ReactNode }) {
-  if (tone === "teal") return <Eyebrow>{children}</Eyebrow>;
-  return <p className={`${s.eye} ${s[`eye_${tone}`]}`}>{children}</p>;
-}
-
-/** Page hero used by the inner pages: an eyebrow, an h1 and a lede, on navy or cream. */
-export function Hero({ eyebrow, title, lede, dark }: { eyebrow: string; title: string; lede: string; dark: boolean }) {
-  return (
-    <section className={`${s.hero} ${dark ? s.heroDark : s.heroLight}`}>
-      <Eye tone={dark ? "fog" : "mute"}>{eyebrow}</Eye>
-      <h1 className={s.heroTitle}>{title}</h1>
-      <p className={s.heroLede}>{lede}</p>
-    </section>
   );
 }
 

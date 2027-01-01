@@ -31,7 +31,7 @@ export type Feature = {
 export const features = {
   sampleAudit: {
     feature: "Free sample audit upload",
-    where: "/sample-audit: the button to the upload page; every Free sample audit button",
+    where: "/sample-audit: its badges, its first sentence and its button; every Free sample audit button and menu link",
     placeholder: "text only",
     // A path on the customer portal, which hosts the upload page: PORTAL_URL + this. See sampleAuditHref.
     live: "/sample-audit",
@@ -43,7 +43,7 @@ export const features = {
   },
   checkBeforePay: {
     feature: "Check before pay",
-    where: "/ (Check before pay row); /pricing (Recover list and example box)",
+    where: "/ (Check before pay row); /pricing (Recover list, example box and questions)",
     placeholder: "text only",
     live: null,
     // Live as a manual service: the customer uploads through the portal, staff reply within 2 business days.
@@ -53,7 +53,7 @@ export const features = {
   },
   protect: {
     feature: "Protect",
-    where: "Main nav; / (Protect row); /pricing (Protect card); /protect",
+    where: "Main nav and Menu; / (Protect row); /pricing (Protect card); /protect",
     placeholder: "text only",
     live: null,
     on: false,
@@ -62,16 +62,18 @@ export const features = {
   },
   forwardingInbox: {
     feature: "Forwarding inbox",
-    where: "/how-it-works (step 01)",
+    where: "/how-it-works (step 1: email the invoice to audits@tidemarkaudit.com)",
     placeholder: "text only",
     live: null,
-    on: false,
+    // On as a manual service: staff read the audits@ mailbox and upload each invoice by hand. Nothing
+    // about it is automatic, so the site must not say that it is.
+    on: true,
     mentions: [/forward (them|invoices|new invoices) by email/i, /forwarding inbox/i],
     readMore: [],
   },
   fmcComplaints: {
     feature: "FMC complaints",
-    where: "/how-it-works (step 04); /pricing (Recover list)",
+    where: "/how-it-works (step 4, the carrier says no); /pricing (Recover list and questions)",
     placeholder: "text only",
     live: null,
     // The FMC wording is intentional: staff file a charge complaint when a carrier refuses.

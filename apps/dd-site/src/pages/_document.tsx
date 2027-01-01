@@ -1,11 +1,11 @@
 import { Head, Html, Main, NextScript } from "next/document";
-import { site, themeCss, themes } from "ui";
+import { home, page, site, themeCss, themes } from "ui";
 
-/** The kit's light portal theme plus the site colors, as CSS variables. Light only. */
-const siteVars = (Object.keys(site) as (keyof typeof site)[])
-  .map((key) => `--site-${key.replace(/[A-Z0-9]/g, (letter) => `-${letter.toLowerCase()}`)}:${site[key]}`)
-  .join(";");
-const themeStyles = `${themeCss(":root", themes.portal)}:root{${siteVars}}`;
+const vars = (group: string, tokens: Record<string, string>) =>
+  Object.entries(tokens).map(([key, value]) => `--${group}-${key.replace(/[A-Z0-9]/g, (letter) => `-${letter.toLowerCase()}`)}:${value}`).join(";");
+
+/** The kit's light portal theme plus the site's colors, as CSS variables. Light only. */
+const themeStyles = `${themeCss(":root", themes.portal)}:root{${vars("site", site)};${vars("home", home)};${vars("page", page)}}`;
 
 export default function Document() {
   return (
@@ -13,6 +13,8 @@ export default function Document() {
       <Head>
         <style dangerouslySetInnerHTML={{ __html: themeStyles }} />
         <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+        {/* Closes the Menu. The only script on pages that set `unstable_runtimeJS: false`. */}
+        <script src="/menu.js" defer />
       </Head>
       <body>
         <Main />

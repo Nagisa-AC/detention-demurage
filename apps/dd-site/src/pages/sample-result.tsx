@@ -1,56 +1,67 @@
-import { siteConfig } from "../config";
-import { Eye, Pill, SitePage } from "../chrome";
-import s from "../site.module.css";
+import { useEffect } from "react";
+import { SitePage } from "../chrome";
+import { Chart } from "../home/Chart";
+import { cx, Finish, Kicker, Ledger, Pill } from "../inner/parts";
+import { clearInvoices, findings, openFinding } from "../inner/sample-result";
+import s from "../inner/inner.module.css";
 
-export const config = { unstable_runtimeJS: false };
-
-/** Sample content as drawn. The real result is a placeholder: see `features.sampleResult`. */
-const rows = [
-  { invoice: "SL-88213", carrier: "Sample Line", finding: "Charged during free time", billed: "$1,600", owed: "$500" },
-  { invoice: "CB-55102", carrier: "Cobalt Line", finding: "Required information missing", billed: "$900", owed: "$900" },
-  { invoice: "SL-88240", carrier: "Sample Line", finding: "Days billed twice", billed: "$1,250", owed: "$500" },
-  { invoice: "NB-30911", carrier: "Northbay Line", finding: "No issues", billed: "$525", owed: null },
-  { invoice: "SL-88301", carrier: "Sample Line", finding: "No issues", billed: "$750", owed: null },
-  { invoice: "SL-88377", carrier: "Sample Line", finding: "Invoice issued 41 days late", billed: "$600", owed: "$600" },
-];
+// Runs script in the browser for one thing: a link such as /sample-result#cb-2207 opens that finding.
+// Each finding is a <details>, so it opens and closes without script.
 
 export default function SampleResult() {
+  useEffect(() => {
+    const open = () => openFinding(document, window.location.hash);
+    open();
+    window.addEventListener("hashchange", open);
+    return () => window.removeEventListener("hashchange", open);
+  }, []);
   return (
-    <SitePage path="/sample-result">
-      <div className={s.wrap} style={{ maxWidth: 1050, paddingTop: 44 }}>
-        <Eye>Sample audit · Harbor Home Goods · reviewed by Ibrahim Kebbeh</Eye>
-        <h1 className={`${s.pageTitle} ${s.t46}`} style={{ margin: "10px 0" }}>
-          In 6 invoices, you may not owe <span className={s.money}>$2,500</span> of <span>$5,625</span>.
-        </h1>
-        <p className={s.illustrative}>Illustrative example: sample data, not a real customer.</p>
-        <p className={s.ink2}>That’s 44% of what was billed, across 4 of 6 invoices. Your full history since June 2022 likely holds more.</p>
-        <div className={s.card} style={{ margin: "22px 0" }}>
-          <table className={s.table}>
-            <thead>
-              <tr><th scope="col">Invoice</th><th scope="col">Carrier</th><th scope="col">Finding</th><th scope="col" className={s.r}>Billed</th><th scope="col" className={s.r}>May not owe</th></tr>
-            </thead>
-            <tbody>
-              {rows.map((row) => (
-                <tr key={row.invoice}>
-                  <td className={s.code}>{row.invoice}</td>
-                  <td>{row.carrier}</td>
-                  <td>{row.finding}</td>
-                  <td className={s.r} data-label="Billed">{row.billed}</td>
-                  <td className={`${s.r} ${row.owed ? s.owed : s.dash}`} data-label="May not owe">{row.owed ?? <span aria-label="None">—</span>}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+    <SitePage path="/sample-result" className={s.tm}>
+      <section className={cx(s.reportlead, s.ink)}>
+        <Chart />
+        <div className={s.wrap}>
+          <Kicker>Sample audit · Harbor Home Goods</Kicker>
+          <h1>You may not owe <em>$4,100</em> <br />of the $9,720 billed.</h1>
+          <p>8 invoices reviewed. We found charges to question on 4.</p>
         </div>
-        <div className={s.dark}>
-          <div style={{ flex: 1 }}>
-            <h2 className={s.serif} style={{ fontSize: 24, fontWeight: 400 }}>Recover this, and check the rest of your history.</h2>
-            <p style={{ color: "var(--site-on-navy)", marginTop: 6 }}>25% of what comes back. Nothing if it doesn’t.</p>
-          </div>
-          <Pill href={siteConfig().bookCallUrl} tone="teal" size="tall">Book a 20-minute call</Pill>
-        </div>
-        <p className={s.sub} style={{ marginTop: 12 }}>“May not owe” means a finding we’d dispute. The carrier decides whether to refund or waive it.</p>
+      </section>
+      <div className={cx(s.wrap, s.reportbody)}>
+        <section className={s.report} aria-label="Invoice findings">
+          <div className={s.mast}><span>Illustrative example</span><span>Reviewed by Tidemark</span></div>
+          <div className={cx(s.reportrow, s.columnheads)} aria-hidden="true"><span>Invoice</span><span>Finding</span><span>Billed</span><span>May not owe</span></div>
+          {findings.map((item, index) => (
+            <details key={item.id} className={s.issue} id={item.id.toLowerCase()} open={index === 0}>
+              <summary className={s.reportrow}><Row {...item} /></summary>
+              <div className={s.breakdown}>
+                <div>
+                  <p className={s.ref}>Container {item.container}</p>
+                  <p><strong>{item.math}</strong></p>
+                  <p>{item.why}</p>
+                </div>
+                <Ledger className={s.arithmetic} rows={[...item.steps, ["May not owe", item.flagged]]} />
+              </div>
+            </details>
+          ))}
+          {clearInvoices.map((item) => <div key={item.id} className={cx(s.reportrow, s.clear)}><Row {...item} reason="No issues" flagged="—" /></div>)}
+        </section>
+        <p className={s.aside}>“May not owe” means a finding we&apos;d dispute. The carrier decides whether to refund or waive it.</p>
       </div>
+      <Finish>
+        <h2>Have a bill you’d like to check?</h2>
+        <p>Bring one invoice to a 20-minute call.</p>
+        <Pill href="/book-a-call">Book a call</Pill>
+      </Finish>
     </SitePage>
+  );
+}
+
+function Row({ id, from, reason, billed, flagged }: { id: string; from: string; reason: string; billed: string; flagged: string }) {
+  return (
+    <>
+      <span className={s.company}><b>{id}</b><span>{from}</span></span>
+      <span className={s.reason}>{reason}</span>
+      <span className={s.amt}><span>Billed </span>{billed}</span>
+      <span className={s.flag}><span>May not owe </span>{flagged}</span>
+    </>
   );
 }

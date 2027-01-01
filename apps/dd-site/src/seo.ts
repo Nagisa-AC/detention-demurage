@@ -56,8 +56,8 @@ export const mediaHeaders = [{ key: "Cache-Control", value: "public, max-age=315
 
 /**
  * Response headers. Previews always carry noindex.
- * `devServer` is true only under `next dev`, which evaluates code as strings for source maps. The home
- * page runs script, so the local dev server alone allows 'unsafe-eval'. No build that ships carries it.
+ * `devServer` is true only under `next dev`, which evaluates code as strings for source maps. Some
+ * pages run script, so the local dev server alone allows 'unsafe-eval'. No build that ships carries it.
  */
 export function siteHeaders(production: boolean, devServer = false): { key: string; value: string }[] {
   const headers = [

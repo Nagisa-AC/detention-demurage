@@ -176,6 +176,8 @@ describe("home page HTML, before any script runs", () => {
   afterEach(() => {
     for (const [id, entry] of Object.entries(features) as [string, Feature][]) entry.on = shipped[id] ?? false;
   });
+  // Off here whatever features.ts ships, so turning it on needs no change to these tests.
+  (features.sampleAudit as Feature).on = false;
   const shipped = Object.fromEntries(Object.entries(features).map(([id, entry]: [string, Feature]) => [id, entry.on]));
 
   it("holds the headline, the copy and the first view of the sample portal", async () => {
@@ -227,11 +229,11 @@ describe("home page HTML, before any script runs", () => {
   it("sends every sample audit link through sampleAuditLink, the one inside the portal too", async () => {
     const upload = (href: string) => renderToStaticMarkup(createElement(Portal.Provider, { value: { approved: none, dispatch: () => {}, sampleAuditHref: href } }, createElement(Upload)));
     const off = await renderHome();
-    expect(off.match(/href="\/sample-audit"/g)).toHaveLength(3); // header, hero, closing
+    expect(off.match(/href="\/sample-audit"/g)).toHaveLength(4); // header button, Menu, hero, closing
     expect(upload("/sample-audit")).toMatch(/<a href="\/sample-audit" class="[^"]*mainBtn[^"]*">Get a free sample audit<\/a>/);
     (features.sampleAudit as Feature).on = true;
     const on = await renderHome({ PORTAL_URL: "https://portal.example.com/" });
-    expect(on.match(/href="https:\/\/portal\.example\.com\/sample-audit"/g)).toHaveLength(3);
+    expect(on.match(/href="https:\/\/portal\.example\.com\/sample-audit"/g)).toHaveLength(4);
     expect(on).not.toContain('href="/sample-audit"');
   });
 

@@ -1,26 +1,30 @@
 import { legalPages } from "../../features";
-import { Hero, SitePage } from "../chrome";
-import s from "../site.module.css";
+import { SitePage } from "../chrome";
+import { cx, Intro } from "../inner/parts";
+import { deletionPolicy } from "../inner/deletion";
+import s from "../inner/inner.module.css";
 
 export const config = { unstable_runtimeJS: false };
 
-/** Shown under the hero. Review status and date: see `legalPages.privacy` in features.ts. */
+/** Shown under the opening. Review status and date: see `legalPages.privacy` in features.ts. */
 export const reviewStatus = legalPages.privacy.status;
 
 export default function Privacy() {
   return (
-    <SitePage path="/privacy">
-      <Hero dark={false} eyebrow="Privacy" title="How we handle what you send us." lede="What this site collects, and what we do with the invoices you send." />
-      <section className={`${s.sec} ${s.white}`}>
-        <div className={s.prose}>
-          <p className={s.sub}>{reviewStatus}</p>
-          <p>This site sets no cookies and runs no analytics or advertising scripts.</p>
-          <p>If you send us invoices for a free sample audit, we use them only to prepare your sample audit. We delete sample audit files, and the data we read from them, after 30 days unless you become a customer. To recognize repeat requests, we keep your company name, contact name, email address and file names for 12 months.</p>
-          <p>We never sell your information or your invoices.</p>
-          <p className={s.links}>Read <a href="/invoice-handling">how we handle your invoices</a>.</p>
-          <p>Questions about privacy: use the contact link on Book a call.</p>
-        </div>
-      </section>
+    <SitePage path="/privacy" className={cx(s.tm, s.privacy)}>
+      <Intro kicker="Privacy" title="How we handle what you send us.">What this site collects, and what we do with the invoices you send.</Intro>
+      <div className={cx(s.wrap, s.policy)}>
+        <section>
+          <div>
+            <p>{reviewStatus}</p>
+            <p>This site sets no cookies and runs no analytics or advertising scripts.</p>
+            <p>If you send us invoices for a free sample audit, we use them only to prepare your sample audit. {deletionPolicy}</p>
+            <p>We never sell your information or your invoices.</p>
+            <p>Read <a href="/invoice-handling">how we handle your invoices</a>.</p>
+            <p>Questions about privacy: use the contact link on <a href="/book-a-call">Book a call</a>.</p>
+          </div>
+        </section>
+      </div>
     </SitePage>
   );
 }

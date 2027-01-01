@@ -788,3 +788,14 @@
 /* Added for this site. The service rows are native disclosures, so the Protect row needs no button. */
 .offer summary{list-style:none;cursor:pointer}
 .offer summary::-webkit-details-marker{display:none}
+
+/* The calculator on /pricing. The plain .pricing rules above still draw the home page's. */
+.pricing.onPricing h2{font-size:clamp(3rem,4.8vw,4.625rem)}
+.pricing.onPricing .priceGrid{gap:var(--gap)}
+.pricing.onPricing .kicker{color:var(--home-keep-ink)}
+.pricing.onPricing .calculator{min-width:0}
+.pricing.onPricing :is(.amountLine,.moneySplit,.calcFoot){flex-wrap:wrap}
+.pricing.onPricing.still :is(.calcFoot,.limits,input){display:none}
+@media(max-width:760px){
+  .pricing.onPricing h2{font-size:clamp(2.25rem,9.7vw,3.2rem)}
+}

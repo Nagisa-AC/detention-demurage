@@ -1,14 +1,18 @@
-import Head from "next/head";
-import { Hero } from "../chrome";
+import { NotFoundPage } from "../chrome";
+import { cx, Finish, Kicker, Pill } from "../inner/parts";
+import s from "../inner/inner.module.css";
 
 export const config = { unstable_runtimeJS: false };
 
 export default function NotFound() {
   return (
-    <>
-      <Head><title>Page not found · Tidemark</title><meta name="robots" content="noindex" /></Head>
-      <Hero dark={false} eyebrow="Not found" title="We can’t find that page." lede="The page may have moved." />
-      <p style={{ padding: "0 72px 80px" }}><a href="/" style={{ textDecoration: "underline" }}>Go to the home page</a></p>
-    </>
+    <NotFoundPage className={cx(s.tm, s.notFound)}>
+      <Finish>
+        <Kicker>Not found</Kicker>
+        <h1>We can’t find that page.</h1>
+        <p>The page may have moved.</p>
+        <Pill href="/">Go to the home page</Pill>
+      </Finish>
+    </NotFoundPage>
   );
 }

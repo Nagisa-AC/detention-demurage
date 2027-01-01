@@ -1,6 +1,6 @@
 import s from "./home.module.css";
 
-/** Fine sounding lines, loosely spaced around a shallow bank. Decoration behind the walkthrough card and pricing. */
+/** Fine sounding lines, loosely spaced around a shallow bank. Decoration behind the walkthrough card, pricing and the inner pages' navy bands. */
 const lines = Array.from({ length: 31 }, (_, index) => {
   const h = index * 12;
   return `M -90 ${75 + h} C 190 ${290 + h}, 480 ${-190 + h * 1.2}, 710 ${55 + h * 0.75} S 1230 ${185 + h}, 1600 ${-230 + h * 1.5}`;
