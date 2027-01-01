@@ -8,8 +8,16 @@ import type { Needle } from "./wording.js";
  */
 export type Match = { line: PrintedLine; from: number; to: number; needle: Needle; sure: boolean };
 
-/** `others` are the same invoice's other pages in the picture. They can settle how the invoice writes its dates. */
-export function findOnPage(lines: readonly PrintedLine[], needles: readonly Needle[], others: readonly (readonly PrintedLine[])[] = []): Match[] {
+/**
+ * `others` are the same invoice's other pages in the picture. They can settle how the invoice writes its dates.
+ * `charges` are amounts known to be charges on this page: each is found however it is printed, $250 beside $250.00 too.
+ */
+export function findOnPage(
+  lines: readonly PrintedLine[],
+  needles: readonly Needle[],
+  others: readonly (readonly PrintedLine[])[] = [],
+  charges: readonly string[] = [],
+): Match[] {
   const all = [lines, ...others].flat();
   const matches: Match[] = [];
   const seen = new Set<string>();
@@ -17,7 +25,7 @@ export function findOnPage(lines: readonly PrintedLine[], needles: readonly Need
     const key = `${needle.kind}:${needle.value}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    if (needle.kind === "amount") matches.push(...findAmount(lines, needle, all));
+    if (needle.kind === "amount") matches.push(...findAmount(lines, needle, all, charges.includes(needle.value)));
     else if (needle.kind === "date") matches.push(...findDate(lines, needle, all));
     else matches.push(...findText(lines, needle));
   }
@@ -45,12 +53,12 @@ const CURRENCIES = new Set(Intl.supportedValuesOf("currency"));
 
 type Printed = { line: PrintedLine; from: number; to: number; digits: string; cents: boolean };
 
-/** "3450.00" is found as 3450.00 or 3,450.00, and as 3,450 or $3,450 only when the invoice does not print it with cents. */
-function findAmount(lines: readonly PrintedLine[], needle: Needle, all: readonly PrintedLine[]): Match[] {
+/** "3450.00" is found as 3450.00 or 3,450.00, and as 3,450 or $3,450 only when the invoice does not print it with cents, or it is a charge. */
+function findAmount(lines: readonly PrintedLine[], needle: Needle, all: readonly PrintedLine[], charge: boolean): Match[] {
   const [whole, cents] = needle.value.split(".");
   if (whole === undefined || cents?.length !== 2) return [];
   const exact = (item: Printed) => item.cents && item.digits === `${whole}.${cents}`;
-  const noCents = cents === "00" && !amountsIn(all).some(exact);
+  const noCents = cents === "00" && (charge || !amountsIn(all).some(exact));
   return amountsIn(lines)
     .filter((item) => exact(item) || (noCents && !item.cents && item.digits === whole))
     .map(({ line, from, to }) => ({ line, from, to, needle, sure: true }));
@@ -76,6 +84,36 @@ function amountsIn(lines: readonly PrintedLine[]): Printed[] {
     }
   }
   return found;
+}
+
+/**
+ * Where every required amount is printed, or null when one of them can't be told apart. It is certain only when the page
+ * prints the number exactly as often as it is required, counting every number that could be it, and it is not also a daily
+ * rate: 2 x $250.00 may stand in for a $250 charge printed somewhere else.
+ */
+export function certainCharges(lines: readonly PrintedLine[], required: readonly string[], rates: readonly string[]): Match[] | null {
+  const found: Match[] = [];
+  for (const value of new Set(required)) {
+    const printed = numbersIn(lines).filter((item) => item.value === value);
+    if (rates.includes(value) || printed.length !== required.filter((item) => item === value).length) return null;
+    found.push(...printed.map(({ line, from, to }) => ({ line, from, to, needle: { kind: "amount" as const, value }, sure: false })));
+  }
+  return found;
+}
+
+/** Every number on the page with two decimals, read each way an amount can be written: 250, $250.00, 1,250.00 and 1.250,00. */
+function numbersIn(lines: readonly PrintedLine[]): { line: PrintedLine; from: number; to: number; value: string }[] {
+  return lines.flatMap((line) =>
+    [...line.text.matchAll(/\d(?:[\d.,]*\d)?/g)].flatMap((match) => {
+      const text = match[0];
+      const plain = /^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(text)
+        ? text.replaceAll(",", "")
+        : /^(?:\d+|\d{1,3}(?:\.\d{3})+)(?:,\d{1,2})?$/.test(text) ? text.replaceAll(".", "").replace(",", ".") : null;
+      if (plain === null) return [];
+      const [whole = "", cents = ""] = plain.split(".");
+      return [{ line, from: match.index, to: match.index + text.length, value: `${whole}.${cents.padEnd(2, "0")}` }];
+    }),
+  );
 }
 
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];

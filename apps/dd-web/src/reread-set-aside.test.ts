@@ -582,7 +582,8 @@ describe("re-read and set aside", () => {
       const header = parseCsv(puts.csv)[1] ?? [];
       expect(header.at(-1)).toBe("note");
       const row = lines.find((line) => line.includes("Not audited")) ?? "";
-      expect(row).toBe(`${await numberOf(unreadable)},,,Not audited,,,,,,"Reason recorded: =HYPERLINK(""http://x"")"`);
+      // An audited invoice in this report prints the same number, so the row names its company too.
+      expect(row).toBe(`${await numberOf(unreadable)},Sample Line Logistics,,Not audited,,,,,,"Reason recorded: =HYPERLINK(""http://x"")"`);
       // The set-aside invoice's PDF was never downloaded.
       expect(puts.downloads).toEqual(2);
     });

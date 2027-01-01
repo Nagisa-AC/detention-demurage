@@ -194,8 +194,8 @@ function Front({ model }: { model: ReportBuild }) {
           <View style={styles.cellMoney}><Text style={[styles.th, { textAlign: "right" }]}>{model.balanceHeader}</Text></View>
           <View style={styles.cellDispute}><Text style={[styles.th, { textAlign: "right" }]}>{model.amountLabel}</Text></View>
         </View>
-        {model.rows.map((row) => (
-          <View key={row.invoice} style={styles.row}>
+        {model.rows.map((row, index) => (
+          <View key={index} style={styles.row}>
             <Text style={styles.cellInv}>{row.invoice}</Text>
             <View style={styles.cellFind}>
               <Text style={styles.cellTitle}>{row.title}</Text>
@@ -233,52 +233,54 @@ function Front({ model }: { model: ReportBuild }) {
           </View>
         )}
       </Page>
-      <Page size="LETTER" style={styles.page}>
-        <Head model={model} />
-        <Text style={styles.h2}>Findings in detail</Text>
-        {model.cards.map((card) => (
-          <View key={card.number} style={styles.card} wrap={card.calc.length > LONG_CARD}>
-            <View style={styles.cardHead}>
-              <Text style={styles.cardNo}>{card.number}</Text>
-              <Text style={styles.cardInv}>{card.invoice}</Text>
-              <Text style={styles.cardTitle}>{card.title}</Text>
-              <Pill amount={card.amount} amber={card.amber} />
-            </View>
-            <View style={styles.cardBody}>
-              <View style={styles.cardCol}>
-                <Text style={styles.body}>{card.body}</Text>
-                {card.oldNotice === null ? null : <Text style={styles.oldNotice}>{card.oldNotice}</Text>}
-                <Text style={styles.ref}>{card.exhibitRef}</Text>
+      {model.cards.length === 0 ? null : (
+        <Page size="LETTER" style={styles.page}>
+          <Head model={model} />
+          <Text style={styles.h2}>Findings in detail</Text>
+          {model.cards.map((card) => (
+            <View key={card.number} style={styles.card} wrap={card.calc.length > LONG_CARD}>
+              <View style={styles.cardHead}>
+                <Text style={styles.cardNo}>{card.number}</Text>
+                <Text style={styles.cardInv}>{card.invoice}</Text>
+                <Text style={styles.cardTitle}>{card.title}</Text>
+                <Pill amount={card.amount} amber={card.amber} />
               </View>
-              <View style={styles.cardColRight}>
-                <View style={styles.money}>
-                  <View style={styles.moneyCell}>
-                    <Text style={styles.label}>Billed</Text>
-                    <Text style={styles.moneyStrike}>{card.billed}</Text>
-                  </View>
-                  <View style={[styles.moneyCell, styles.moneyBorder]}>
-                    <Text style={styles.label}>{card.correctLabel}</Text>
-                    <Text style={styles.moneyValue}>{card.correct}</Text>
-                  </View>
-                  <View style={[styles.moneyCell, styles.moneyBorder]}>
-                    <Text style={styles.label}>{model.amountLabel}</Text>
-                    <Text style={styles.moneyValue}>{card.dispute}</Text>
-                  </View>
+              <View style={styles.cardBody}>
+                <View style={styles.cardCol}>
+                  <Text style={styles.body}>{card.body}</Text>
+                  {card.oldNotice === null ? null : <Text style={styles.oldNotice}>{card.oldNotice}</Text>}
+                  <Text style={styles.ref}>{card.exhibitRef}</Text>
                 </View>
-                {card.calc.map((line, index) => (
-                  <View key={`${card.number}-${line.label}`} style={index === card.calc.length - 1 ? [styles.calcRow, styles.calcRule] : styles.calcRow}>
-                    <Text style={styles.calcLabel}>{line.label}</Text>
-                    {line.tag ? <Text style={styles.tag}>{line.value}</Text> : <Text style={styles.calcValue}>{line.value}</Text>}
+                <View style={styles.cardColRight}>
+                  <View style={styles.money}>
+                    <View style={styles.moneyCell}>
+                      <Text style={styles.label}>Billed</Text>
+                      <Text style={styles.moneyStrike}>{card.billed}</Text>
+                    </View>
+                    <View style={[styles.moneyCell, styles.moneyBorder]}>
+                      <Text style={styles.label}>{card.correctLabel}</Text>
+                      <Text style={styles.moneyValue}>{card.correct}</Text>
+                    </View>
+                    <View style={[styles.moneyCell, styles.moneyBorder]}>
+                      <Text style={styles.label}>{model.amountLabel}</Text>
+                      <Text style={styles.moneyValue}>{card.dispute}</Text>
+                    </View>
                   </View>
-                ))}
+                  {card.calc.map((line, index) => (
+                    <View key={index} style={index === card.calc.length - 1 ? [styles.calcRow, styles.calcRule] : styles.calcRow}>
+                      <Text style={styles.calcLabel}>{line.label}</Text>
+                      {line.tag ? <Text style={styles.tag}>{line.value}</Text> : <Text style={styles.calcValue}>{line.value}</Text>}
+                    </View>
+                  ))}
+                </View>
               </View>
             </View>
-          </View>
-        ))}
-        <Text style={styles.notes}>
-          {model.footnotes.map((note) => `${note.n}. ${note.text}`).join("    ")}
-        </Text>
-      </Page>
+          ))}
+          <Text style={styles.notes}>
+            {model.footnotes.map((note) => `${note.n}. ${note.text}`).join("    ")}
+          </Text>
+        </Page>
+      )}
     </Document>
   );
 }
@@ -295,8 +297,8 @@ function Scope({ model }: { model: ReportBuild }) {
           <Text style={[styles.th, { width: 70, textAlign: "right" }]}>Billed</Text>
           <Text style={[styles.th, { flex: 1, paddingLeft: 12 }]}>Result</Text>
         </View>
-        {model.scope.map((row) => (
-          <View key={row.invoice} style={styles.scopeRow}>
+        {model.scope.map((row, index) => (
+          <View key={index} style={styles.scopeRow}>
             <Text style={[styles.mono, { width: 80 }]}>{row.invoice}</Text>
             <Text style={{ width: 80, fontSize: 8.5 }}>{row.date}</Text>
             <Text style={{ width: 70, textAlign: "right", fontSize: 8.5 }}>{row.billed}</Text>
@@ -324,8 +326,8 @@ function Scope({ model }: { model: ReportBuild }) {
           <View>
             <Text style={styles.h3}>{model.notAuditedTitle}</Text>
             <Text style={styles.body}>{model.notAuditedNote}</Text>
-            {model.notAudited.map((row) => (
-              <View key={`${row.file === true ? "file" : "invoice"}-${row.invoice}`} style={styles.scopeRow}>
+            {model.notAudited.map((row, index) => (
+              <View key={index} style={styles.scopeRow}>
                 <Text style={[styles.mono, { width: row.file === true ? 160 : 80 }]}>{notAuditedLabel(row)}</Text>
                 <Text style={{ flex: 1, paddingLeft: 12, fontSize: 8.5 }}>Reason recorded: {row.reason}</Text>
               </View>

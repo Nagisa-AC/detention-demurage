@@ -1,5 +1,5 @@
 import { degrees, PDFDocument, StandardFonts, rgb, type PDFEmbeddedPage, type PDFFont } from "pdf-lib";
-import { findOnPage, type Match } from "./find.js";
+import { certainCharges, findOnPage, type Match } from "./find.js";
 import type { ExhibitClip, ReportBuild } from "./model.js";
 import { printedLines, type PrintedLine } from "./page-text.js";
 import { missingFileCaption, missingPageNote, type Needle } from "./wording.js";
@@ -44,9 +44,10 @@ export async function clipInvoicePage(
   pageNumber: number,
   needles: readonly Needle[],
   required: ExhibitClip["required"] = [],
+  rates: readonly string[] = [],
 ): Promise<Clip | null> {
   const page = await readPage(pdf, pageNumber);
-  return page === null ? null : clipOf(page, pageNumber, needles, required, []);
+  return page === null ? null : clipOf(page, pageNumber, needles, required, rates, []);
 }
 
 /** One-page PDF of the clip, with the blue outline, for tests. */
@@ -68,8 +69,8 @@ async function picturesOf(pdf: PDFDocument, sources: readonly ExhibitClip[]): Pr
   for (const [index, source] of sources.entries()) {
     const page = pages[index];
     if (page === undefined || page === null) continue;
-    const others = sources.flatMap((other, at) => (at !== index && other.invoiceNumber === source.invoiceNumber ? [pages[at]?.lines ?? []] : []));
-    const clip = clipOf(page, source.page, source.needles, source.required, others);
+    const others = sources.flatMap((other, at) => (at !== index && other.invoiceId === source.invoiceId ? [pages[at]?.lines ?? []] : []));
+    const clip = clipOf(page, source.page, source.needles, source.required, source.rates, others);
     pictures.push({ page: await embedClip(pdf, source.pdf, clip), clip });
   }
   return pictures;
@@ -112,10 +113,12 @@ export async function renderExhibits(model: Pick<ReportBuild, "exhibits" | "exhi
     const captionText = pictures.length === 0
       ? missingFileCaption()
       : pictures.length < exhibit.clips.length ? `${exhibit.caption} ${missingPageNote()}` : exhibit.caption;
-    const whoWidth = mono.widthOfTextAtSize(exhibit.who, 8);
+    // Invoice numbers with a company name wrap too, so they never run under the caption.
+    const whoLines = wrap(drawable(exhibit.who, mono), mono, 8, 190);
+    const whoWidth = Math.max(...whoLines.map((who) => mono.widthOfTextAtSize(who, 8)));
     const captionWidth = Math.max(120, contentWidth - 96 - whoWidth);
-    const captionLines = wrap(captionText, regular, 8, captionWidth);
-    const headerH = Math.max(26, 8 + captionLines.length * 11 + 8);
+    const captionLines = wrap(drawable(captionText, regular), regular, 8, captionWidth);
+    const headerH = Math.max(26, 8 + Math.max(captionLines.length, whoLines.length) * 11 + 8);
     // A picture is never taller than the space a page has for it. The first exhibit shares its page with the heading.
     const room = (first ? cursor : PAGE_HEIGHT - MARGIN_TOP - HEAD_HEIGHT) - headerH - 20 - MARGIN_BOTTOM;
     first = false;
@@ -143,7 +146,7 @@ export async function renderExhibits(model: Pick<ReportBuild, "exhibits" | "exhi
       });
       const headerTextY = cursor - 16;
       page.drawText(`EXHIBIT ${exhibit.letter}`, { x: MARGIN_X + 8, y: headerTextY, size: 7, font: mono, color: mute });
-      page.drawText(exhibit.who, { x: MARGIN_X + 78, y: headerTextY, size: 8, font: mono, color: ink });
+      whoLines.forEach((who, index) => page.drawText(who, { x: MARGIN_X + 78, y: headerTextY - index * 11, size: 8, font: mono, color: ink }));
       let captionY = headerTextY;
       for (const caption of captionLines) {
         page.drawText(caption, { x: MARGIN_X + 86 + whoWidth, y: captionY, size: 8, font: regular, color: mute });
@@ -241,24 +244,18 @@ function clipOf(
   pageNumber: number,
   needles: readonly Needle[],
   required: ExhibitClip["required"],
+  rates: readonly string[],
   others: readonly (readonly PrintedLine[])[],
 ): Clip {
-  const matches = findOnPage(page.lines, needles, others);
+  const matches = findOnPage(page.lines, needles, others, required ?? []);
   const boxes = matches.filter((match) => match.sure).map(hitOf);
   const whole: Clip = { page: pageNumber, whole: true, left: page.left, bottom: page.bottom, right: page.right, top: page.top, turn: page.turn, boxes };
-  if (matches.length === 0 || page.turn !== 0 || required === null || !hasAll(matches, required)) return whole;
-  const areas = matches.map(hitOf);
+  const charges = required === null ? null : certainCharges(page.lines, required, rates);
+  if (matches.length === 0 || page.turn !== 0 || charges === null) return whole;
+  const areas = [...matches, ...charges].map(hitOf);
   const bottom = Math.max(page.bottom, Math.min(...areas.map((area) => area.y)) - CLIP_MARGIN);
   const top = Math.min(page.top, Math.max(...areas.map((area) => area.y + area.h)) + CLIP_MARGIN);
   return top - bottom < 1 ? whole : { ...whole, whole: false, bottom, top };
-}
-
-/** Every required amount is found at least as often as it is printed on the page. */
-function hasAll(matches: readonly Match[], required: readonly string[]): boolean {
-  return [...new Set(required)].every((amount) => {
-    const found = matches.filter((match) => match.needle.kind === "amount" && match.needle.value === amount).length;
-    return found >= required.filter((item) => item === amount).length;
-  });
 }
 
 /** The box around a match, with a little space on each side. */
@@ -267,6 +264,12 @@ function hitOf(match: Match): Hit {
   const x = Math.min(...chars.map((char) => char.x0)) - 1;
   const y = Math.min(...chars.map((char) => char.y0)) - 1;
   return { x, y, w: Math.max(...chars.map((char) => char.x1)) + 1 - x, h: Math.max(...chars.map((char) => char.y1)) + 1 - y };
+}
+
+/** A company name can hold a letter the built-in fonts don't have. It prints as "?" instead of stopping the report. */
+function drawable(text: string, font: PDFFont): string {
+  const known = new Set(font.getCharacterSet());
+  return Array.from(text, (char) => (known.has(char.codePointAt(0) ?? 0) ? char : "?")).join("");
 }
 
 function wrap(text: string, font: PDFFont, size: number, width: number): string[] {

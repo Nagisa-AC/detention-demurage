@@ -135,6 +135,42 @@ describe("invoice pictures", () => {
     expect(unknown.clip?.whole).toBe(true);
   });
 
+  it("shows the whole page when a required charge could be a daily rate or is printed more than once", async () => {
+    // The owner's page. $250.00 is the rate on the second line and $250 is the charge on the third.
+    const page: Cell[] = [
+      { text: "Total due $850.00", x: 50, y: 720 },
+      { text: "2 x $250.00 = $500.00", x: 50, y: 660 },
+      { text: "1 x $250 = $250", x: 50, y: 120 },
+    ];
+    const needles = ["850.00", "500.00", "250.00"].map(amount);
+    const required = ["500.00", "250.00", "850.00"];
+    const { pdf } = await drawInvoice([page]);
+    expect(await clipInvoicePage(pdf, 1, needles, required, ["250.00", "250.00"])).toMatchObject({ whole: true, bottom: 0, top: 792 });
+    // The same page when the rate was not read: $250 is printed more often than it is charged.
+    expect(await clipInvoicePage(pdf, 1, needles, required, [])).toMatchObject({ whole: true });
+    // The finished picture holds the last line.
+    const bytes = (await renderExhibits({
+      exhibits: [{ letter: "A", who: "INV-1", caption: "The total.", clips: [{ invoiceId: "inv-1", pdf, page: 1, needles, required, rates: ["250.00", "250.00"] }] }],
+      exhibitIntro: "Intro.", firmName: "Tidemark", customerName: "Acme", reportNumber: "TMR-2026-001",
+    })) ?? new Uint8Array();
+    expect((await printedLines(bytes, 1)).map((line) => line.text.replaceAll("\t", " ")).join(" ")).toContain("1 x $250 = $250");
+  });
+
+  it("crops the page only to a part that holds every required charge, marked or not", async () => {
+    const page: Cell[] = [
+      { text: "Invoice INV-1", x: 50, y: 740 },
+      { text: "3 x $200.00 = $600.00", x: 50, y: 500 },
+      { text: "1 x $75.00 = 75", x: 50, y: 380 },
+      { text: "Total due $675.00", x: 50, y: 340 },
+    ];
+    const { clip } = await clipOf(page, [amount("675.00")], ["600.00", "675.00"]);
+    expect(clip?.whole).toBe(false);
+    expect(clip?.top).toBeGreaterThan(508);
+    expect(clip?.bottom).toBeLessThan(340);
+    // Only what was looked for is marked.
+    expect(clip?.boxes).toHaveLength(1);
+  });
+
   it("shows a page stored sideways whole, with the marks on it, and no picture for a page that is not there", async () => {
     const { pdf } = await drawInvoice([[{ text: "Total 3450.00", x: 50, y: 600 }]], { rotate: 90 });
     expect(await clipInvoicePage(pdf, 1, [amount("3450.00")])).toMatchObject({ whole: true, turn: 90, boxes: [{}] });
@@ -149,7 +185,7 @@ describe("invoice pictures", () => {
         letter: "A",
         who: "SYN-1",
         caption: "The total.",
-        clips: pages.map((item) => ({ invoiceNumber: "SYN-1", ...item, needles: [amount("3450.00")], required: [] })),
+        clips: pages.map((item) => ({ invoiceId: "inv-1", ...item, needles: [amount("3450.00")], required: [], rates: [] })),
       }],
       exhibitIntro: "Intro.",
       firmName: "Tidemark",

@@ -10,8 +10,8 @@ const ONE: SampleSummary = {
   report: "TMR-2026-001",
   invoices: 2,
   withFindings: 1,
-  money: [{ over: "$500.00", billed: "$3,900.00" }],
-  findings: [{ invoice: "SYN-1005", title: "Math errors on a line and the total", amount: "$500.00", notice: null }],
+  money: [{ currency: "USD", over: "$500.00", billed: "$3,900.00", problem: false }],
+  findings: [{ invoice: "SYN-1005", title: "Math errors on a line and the total", detail: null, amount: "$500.00", why: null, notice: null }],
   skipped: false,
   notAudited: null,
 };
@@ -36,7 +36,7 @@ describe("the sample report page's result", () => {
   });
 
   it("says there is nothing to recover only when every check ran", () => {
-    const none = { ...ONE, withFindings: 0, findings: [], money: [{ over: null, billed: "$3,900.00" }] };
+    const none = { ...ONE, withFindings: 0, findings: [], money: [{ currency: "USD", over: null, billed: "$3,900.00", problem: false }] };
     expect(words(none)).toContain("We found no overcharges on the 2 invoices we checked.");
     expect(words({ ...none, invoices: 1 })).toContain("We found no overcharges on the invoice we checked.");
     const skipped = words({ ...none, skipped: true });
@@ -46,21 +46,62 @@ describe("the sample report page's result", () => {
   });
 
   it("names a finding that has no amount, alone and beside one that has", () => {
-    const open = { invoice: "SYN-1001", title: "Finding identified, amount unconfirmed", amount: null, notice: NOTICE };
-    const alone = words({ ...ONE, withFindings: 0, findings: [open], money: [{ over: null, billed: "$3,900.00" }] });
+    const open = { invoice: "SYN-1001", title: "Finding identified, amount unconfirmed", detail: null, amount: null, why: "amount" as const, notice: NOTICE };
+    const alone = words({ ...ONE, withFindings: 0, findings: [open], money: [{ currency: "USD", over: null, billed: "$3,900.00", problem: true }] });
     expect(alone).toContain("We found a problem on 1 invoice, but could not confirm an amount.");
     expect(alone).toContain(`SYN-1001: Finding identified, amount unconfirmed ${NOTICE}`);
     expect(alone).not.toMatch(/may not owe|get this back|no overcharge/);
     const beside = words({ ...ONE, findings: [...ONE.findings, open] });
-    expect(beside).toContain("1 of 2 invoices has a finding. We found a problem on 1 more, but could not confirm an amount.");
+    expect(beside).toContain("1 of 2 invoices has a finding with an amount. We found a problem on 1 more invoice, but could not confirm an amount.");
+  });
+
+  const limited = { invoice: "SYN-1004", title: "Problem found: free time. We can't pursue it, because the time limit has passed.", detail: null, amount: null, why: "limit" as const, notice: null };
+  const counted = { ...limited, title: "Problem found: free time. The amount depends on how free days are counted, so it is not counted here.", why: "days" as const };
+
+  it("never says no overcharge was found when a problem was left out", () => {
+    const USD = { currency: "USD", over: null, billed: "$1,600.00", problem: true };
+    const none = { ...ONE, invoices: 1, withFindings: 0, money: [USD] };
+    expect(words({ ...none, findings: [limited] })).toContain("We found a problem on 1 invoice, but can't pursue it because of a time limit. SYN-1004: Problem found: free time.");
+    expect(words({ ...none, findings: [counted] })).toContain("On 1 invoice, the amount depends on how free days are counted.");
+    expect(words({ ...none, findings: [{ ...limited, title: "Problem found: free time.", why: "other" as const }] })).toContain("We found a problem on 1 invoice that this report does not count.");
+    for (const finding of [limited, counted]) expect(words({ ...none, findings: [finding] })).not.toMatch(/no (?:confirmed )?overcharge|may not owe/);
+    // Beside an amount, in the same currency and in another.
+    const both = words({ ...ONE, findings: [...ONE.findings, limited], money: [{ ...ONE.money[0]!, problem: true }] });
+    expect(both).toContain("1 of 2 invoices has a finding with an amount. We found a problem on 1 more invoice, but can't pursue it because of a time limit.");
+    const other = words({ ...ONE, findings: [...ONE.findings, limited], money: [...ONE.money, { currency: "EUR", over: null, billed: "EUR 450.00", problem: true }] });
+    expect(other).toContain("We found a problem but counted no amount in the EUR 450.00 billed.");
+    expect(other).not.toContain("no confirmed overcharge");
+  });
+
+  it("does not say what was billed in a currency where an invoice shows no total", () => {
+    const text = words({ ...ONE, money: [{ currency: "USD", over: "$500.00", billed: null, problem: false }, { currency: "EUR", over: null, billed: null, problem: false }] });
+    expect(text).toContain("You may not owe $500.00. We found no confirmed overcharge on the EUR invoices.");
+    expect(text).not.toMatch(/billed|0\.00 of|\$0\.00/);
+  });
+
+  it("names each part of an amount, and lists two invoices with the same number apart", () => {
+    const text = words({
+      ...ONE,
+      withFindings: 2,
+      findings: [
+        { ...ONE.findings[0]!, invoice: "INV-7 (Cobalt Line)", title: "Charges during free time and a math error on the total", detail: "Free time $300.00, math error on the total $100.00", amount: "$400.00" },
+        { ...ONE.findings[0]!, invoice: "INV-7 (Sample Line)", amount: "$100.00" },
+      ],
+    });
+    expect(text).toContain("INV-7 (Cobalt Line): Charges during free time and a math error on the total $400.00 Free time $300.00, math error on the total $100.00");
+    expect(text).toContain("INV-7 (Sample Line): Math errors on a line and the total $100.00");
   });
 
   it("gives each currency its own sentence and never adds them", () => {
     const text = words({
       ...ONE,
       withFindings: 2,
-      money: [{ over: "$500.00", billed: "$3,450.00" }, { over: "EUR 1,100.00", billed: "EUR 1,100.00" }, { over: null, billed: "CAD 300.00" }],
-      findings: [...ONE.findings, { invoice: "SYN-1003", title: "Invoice issued after the 30-day limit", amount: "EUR 1,100.00", notice: null }],
+      money: [
+        { currency: "USD", over: "$500.00", billed: "$3,450.00", problem: false },
+        { currency: "EUR", over: "EUR 1,100.00", billed: "EUR 1,100.00", problem: false },
+        { currency: "CAD", over: null, billed: "CAD 300.00", problem: false },
+      ],
+      findings: [...ONE.findings, { invoice: "SYN-1003", title: "Invoice issued after the 30-day limit", detail: null, amount: "EUR 1,100.00", why: null, notice: null }],
       invoices: 3,
     });
     expect(text).toContain("You may not owe $500.00 of the $3,450.00 billed. You may not owe EUR 1,100.00 of the EUR 1,100.00 billed. We found no confirmed overcharge in the CAD 300.00 billed.");

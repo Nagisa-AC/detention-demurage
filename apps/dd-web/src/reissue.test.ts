@@ -301,8 +301,11 @@ describe("reissue links", () => {
     expectNoRunKeys(await shownText(after.id), [original.invoiceId, reissue.invoiceId, quiet.invoiceId]);
     const linkedReport = await prepareReport(sqlOf(app), world.customerId, { rulesRunId: after.id, firmVersion: 1, actor: "Ada" }, async () => new Uint8Array());
     const linkedBuild = buildReport({ ...linkedReport.build, reportNumber: "DD-2026-0002" });
+    // The report joins on the internal ids. What it prints, in the PDF, the CSV and the sample page, never has one.
+    const linkedSample = buildReport({ ...linkedReport.build, reportNumber: "DD-2026-0002", sample: true });
+    const { exhibits, ...printedParts } = linkedBuild;
     expectNoRunKeys(
-      [linkedBuild.csv, JSON.stringify(linkedReport.build.day0.findings), JSON.stringify(linkedReport.build.day1.findings), JSON.stringify(linkedReport.build.day0.invoices), JSON.stringify(linkedReport.build.day1.invoices)].join("\n"),
+      [linkedBuild.csv, JSON.stringify(printedParts), JSON.stringify(exhibits.map((item) => [item.letter, item.who, item.caption])), JSON.stringify(linkedSample.summary)].join("\n"),
       [original.invoiceId, reissue.invoiceId, quiet.invoiceId],
     );
 
@@ -643,6 +646,73 @@ describe("reissue links", () => {
     expect(marked.summary.unpaid_decision_ids).toEqual([live.rows[0]?.id]);
     expect(marked.expired.length).toBeGreaterThan(0);
     expect(marked.expired.every((finding) => finding.defense_only === true)).toBe(true);
+  }, 60_000);
+
+  it("keeps two companies' invoices with the same number apart in the report, each with its own finding, currency and PDF", async () => {
+    const world = await seedCustomer("shared-number");
+    await seedSettings(world.customerId);
+    await seedFirm();
+    const sample = await fixtureInvoice(world, "late_37", { number: "INV-7" });
+    const cobalt = await fixtureInvoice(world, "duplicate_a", { number: "INV-7", party: "cobalt_line", name: "Cobalt Line", currency: "EUR" });
+    const reportNow = async () => {
+      await runCustomerChecks(sqlOf(app), world.customerId);
+      const run = await latestSummary(world.customerId);
+      const pdfOf = async (key: string) => new TextEncoder().encode(key);
+      const prepared = await prepareReport(sqlOf(app), world.customerId, { rulesRunId: run.id, firmVersion: 1, actor: "Ada" }, pdfOf);
+      return buildReport({ ...prepared.build, reportNumber: "DD-2026-0003", sample: true });
+    };
+    const files = (report: Awaited<ReturnType<typeof reportNow>>) =>
+      report.exhibits.map((item) => [item.who.split(" · ")[0], ...new Set(item.clips.map((clip) => new TextDecoder().decode(clip.pdf)))]);
+
+    // Only Sample Line's invoice has a finding.
+    const one = await reportNow();
+    expect(one.rows.map((row) => [row.invoice, row.billed, row.dispute])).toEqual([["INV-7 (Sample Line Logistics)", "$1,100.00", "$1,100.00"]]);
+    expect(one.scope.map((row) => [row.invoice, row.billed, row.result.startsWith("Finding")])).toEqual([["INV-7 (Cobalt Line)", "EUR 2,000.00", false], ["INV-7 (Sample Line Logistics)", "$1,100.00", true]]);
+    expect(files(one)).toEqual([["INV-7 (Sample Line Logistics)", `documents/${sample.invoiceId}.pdf`]]);
+    expect(one.summary).toMatchObject({ money: [{ currency: "USD", over: "$1,100.00" }, { currency: "EUR", over: null, billed: "EUR 2,000.00" }], findings: [{ invoice: "INV-7 (Sample Line Logistics)", amount: "$1,100.00" }] });
+
+    // A third invoice with the number, from Cobalt Line too, with errors of its own.
+    const second = await fixtureInvoice(world, "arithmetic", { number: "INV-8", party: "cobalt_line", name: "Cobalt Line", currency: "EUR" });
+    await owner.query(`UPDATE "Invoice" SET invoice_number = CASE WHEN id = $1 THEN 'INV-7' ELSE 'INV-6' END WHERE id IN ($1, $2)`, [second.invoiceId, cobalt.invoiceId]);
+    await reapprove(world.customerId, second.invoiceId);
+    await reapprove(world.customerId, cobalt.invoiceId);
+    const both = await reportNow();
+    expect(both.rows.map((row) => [row.invoice, row.billed, row.dispute])).toEqual([
+      ["INV-7 (Sample Line Logistics)", "$1,100.00", "$1,100.00"],
+      ["INV-7 (Cobalt Line)", "EUR 3,450.00", "EUR 500.00"],
+    ]);
+    expect(files(both)).toEqual([
+      ["INV-7 (Cobalt Line)", `documents/${second.invoiceId}.pdf`],
+      ["INV-7 (Sample Line Logistics)", `documents/${sample.invoiceId}.pdf`],
+    ]);
+    expect(both.summary?.findings.map((finding) => [finding.invoice, finding.amount])).toEqual([["INV-7 (Sample Line Logistics)", "$1,100.00"], ["INV-7 (Cobalt Line)", "EUR 500.00"]]);
+    const rows = both.csv.split("\n").slice(2).filter((row) => row !== "").map((row) => row.split(",").slice(0, 2).join(" "));
+    expect([...new Set(rows)]).toEqual(["INV-7 Cobalt Line", "INV-7 Sample Line Logistics"]);
+  }, 60_000);
+
+  it("reads a missing total as not shown, a printed one in full, and a passed time limit as a problem found", async () => {
+    const world = await seedCustomer("missing-total");
+    await seedSettings(world.customerId);
+    await seedFirm();
+    const missing = await fixtureInvoice(world, "duplicate_a");
+    const old = await fixtureInvoice(world, "arithmetic");
+    await owner.query(`UPDATE "ElementValue" SET state = 'confirmed_absent', text = NULL, value = NULL, page = NULL, since_revision = since_revision + 1 WHERE invoice_id = $1 AND element_key = 'total_due'`, [missing.invoiceId]);
+    await owner.query(`UPDATE "ElementValue" SET text = '$3,450.00', value = NULL, since_revision = since_revision + 1 WHERE invoice_id = $1 AND element_key = 'total_due'`, [old.invoiceId]);
+    await owner.query(
+      `UPDATE "ChargeLine" SET charged_from = charged_from - INTERVAL '6 years', charged_to = charged_to - INTERVAL '6 years', since_revision = since_revision + 1 WHERE invoice_id = $1`,
+      [old.invoiceId],
+    );
+    await reapprove(world.customerId, missing.invoiceId);
+    await reapprove(world.customerId, old.invoiceId);
+    await runCustomerChecks(sqlOf(app), world.customerId);
+    const run = await latestSummary(world.customerId);
+    const prepared = await prepareReport(sqlOf(app), world.customerId, { rulesRunId: run.id, firmVersion: 1, actor: "Ada" }, async () => new Uint8Array());
+    expect(prepared.build.invoices.map((invoice) => [invoice.number, invoice.billed])).toEqual([["SYN-1005", "3450.00"], ["SYN-1006", null]]);
+    const built = buildReport({ ...prepared.build, reportNumber: "DD-2026-0004", sample: true });
+    expect(built.scope.map((row) => [row.invoice, row.billed])).toEqual([["SYN-1005", "$3,450.00"], ["SYN-1006", "Not shown"]]);
+    expect(built.scope[0]?.result).toMatch(/^Problem found: .*math errors.*\. We can't pursue it, because the time limit has passed\./);
+    expect(built.summary).toMatchObject({ withFindings: 0, money: [{ currency: "USD", over: null, billed: null, problem: true }] });
+    expect(built.headline.every((total) => total.amount === "0.00")).toBe(true);
   }, 60_000);
 
   it("refuses a later run that changes the claim on the same finding", async () => {
@@ -1034,7 +1104,8 @@ async function plainInvoice(world: World, number: string, approved: boolean, par
   return invoiceId;
 }
 
-async function fixtureInvoice(world: World, id: FixtureId): Promise<{ invoiceId: string; number: string }> {
+/** `as` stores the same invoice under another number, company or currency, with its own PDF key. */
+async function fixtureInvoice(world: World, id: FixtureId, as: { number?: string; party?: string; name?: string; currency?: string } = {}): Promise<{ invoiceId: string; number: string }> {
   const hash = createHash("sha256").update(`${world.customerId}:${id}:${Date.now()}:${Math.random()}`).digest("hex");
   const truth = truthOf(id);
   const pages = pagesFromFixture(id);
@@ -1043,6 +1114,8 @@ async function fixtureInvoice(world: World, id: FixtureId): Promise<{ invoiceId:
     `INSERT INTO "Document" (customer_id, sha256, byte_size) VALUES ($1, $2, 128) RETURNING id`,
     [world.customerId, hash],
   );
+  const currency = as.currency ?? read.currency;
+  const number = as.number ?? truth.invoice_number;
   const invoice = await owner.query<{ id: string }>(
     `INSERT INTO "Invoice" (
        customer_id, document_id, invoice_number, billing_party, billed_party, currency, page_count, biller_id, unresolved
@@ -1051,21 +1124,32 @@ async function fixtureInvoice(world: World, id: FixtureId): Promise<{ invoiceId:
     [
       world.customerId,
       required(document.rows[0]?.id),
-      truth.invoice_number,
-      read.billingParty,
+      number,
+      as.name ?? read.billingParty,
       read.billedParty,
-      read.currency,
+      currency,
       read.pageCount,
-      world.billerId,
+      world.billers.get(as.party ?? "sample_line"),
       JSON.stringify(read.unresolved),
     ],
   );
   const invoiceId = required(invoice.rows[0]?.id);
+  if (as.number !== undefined) await owner.query(`UPDATE "Document" SET storage_key = $2 WHERE id = $1`, [required(document.rows[0]?.id), `documents/${invoiceId}.pdf`]);
   for (const element of read.elements) {
     await owner.query(
       `INSERT INTO "ElementValue" (customer_id, invoice_id, element_key, state, text, value, page, grounded)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-      [world.customerId, invoiceId, element.key, element.state, element.text, element.value, element.page, element.grounded],
+      [
+        world.customerId,
+        invoiceId,
+        element.key,
+        element.state,
+        // The printed currency goes with the invoice's.
+        as.currency === undefined ? element.text : element.text?.replaceAll(read.currency, as.currency),
+        element.value,
+        element.page,
+        element.grounded,
+      ],
     );
   }
   for (const line of read.lines) {
@@ -1088,7 +1172,7 @@ async function fixtureInvoice(world: World, id: FixtureId): Promise<{ invoiceId:
         line.days,
         line.rate,
         line.amount,
-        read.currency,
+        currency,
         line.containerPage,
         line.fromPage,
         line.toPage,
@@ -1098,7 +1182,7 @@ async function fixtureInvoice(world: World, id: FixtureId): Promise<{ invoiceId:
       ],
     );
   }
-  for (const decision of decisionsFor(id, hash)) {
+  for (const decision of decisionsFor(id, hash, as.party)) {
     if (decision.review_policy === "review-v1") await insertCountingApproval(world.customerId, decision);
     else {
       await app.query(
@@ -1107,7 +1191,7 @@ async function fixtureInvoice(world: World, id: FixtureId): Promise<{ invoiceId:
       );
     }
   }
-  return { invoiceId, number: truth.invoice_number };
+  return { invoiceId, number };
 }
 
 async function seedSettings(customerId: string): Promise<void> {
@@ -1132,7 +1216,7 @@ async function seedFirm(): Promise<void> {
   );
 }
 
-function decisionsFor(id: FixtureId, hash: string): SavedDecision[] {
+function decisionsFor(id: FixtureId, hash: string, party = "sample_line"): SavedDecision[] {
   const truth = truthOf(id);
   const pages = pagesFromFixture(id);
   const stitched = stitch([...pages]);
@@ -1151,7 +1235,7 @@ function decisionsFor(id: FixtureId, hash: string): SavedDecision[] {
   }
   session.approveLines();
   return session.finish().decisions.map((decision) =>
-    decision.outcome === "approved" ? { ...decision, party_id: "sample_line", settings_version: 1, review_policy: "review-v1" } : decision,
+    decision.outcome === "approved" ? { ...decision, party_id: party, settings_version: 1, review_policy: "review-v1" } : decision,
   );
 }
 

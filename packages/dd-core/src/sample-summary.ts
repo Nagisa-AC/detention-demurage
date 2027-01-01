@@ -8,11 +8,31 @@
 
 export const SAMPLE_SUMMARY_KEY = "TidemarkSummary";
 
-/** One currency of the report. Amounts are as printed: "$500.00", "EUR 500.00". `over` is null when nothing was found in it. */
-export type SampleSummaryMoney = { over: string | null; billed: string };
+/**
+ * One currency of the report. Amounts are as printed: "$500.00", "EUR 500.00". `over` is null when no amount is counted
+ * in it, `billed` when an invoice in it shows no total. `problem` is true when a finding without an amount is in it.
+ */
+export type SampleSummaryMoney = { currency: string; over: string | null; billed: string | null; problem: boolean };
 
-/** One line per invoice with a finding. `amount` is null when the amount could not be confirmed. */
-export type SampleSummaryFinding = { invoice: string; title: string; amount: string | null; notice: string | null };
+/**
+ * Why a finding has no amount: it could not be confirmed, a time limit, how free days are counted, or its invoice is
+ * not pursued or was replaced.
+ */
+const WHY = ["amount", "limit", "days", "other"] as const;
+export type SampleSummaryWhy = (typeof WHY)[number];
+
+/**
+ * One line per invoice with a finding. `amount` is null exactly when `why` says why. `detail` names each part of an
+ * amount that has more than one.
+ */
+export type SampleSummaryFinding = {
+  invoice: string;
+  title: string;
+  detail: string | null;
+  amount: string | null;
+  why: SampleSummaryWhy | null;
+  notice: string | null;
+};
 
 export type SampleSummary = {
   version: 1;
@@ -29,7 +49,7 @@ export type SampleSummary = {
 };
 
 const MAX_ITEMS = 500;
-const MAX_TEXT = 400;
+const MAX_TEXT = 600;
 /** Hex characters. 500 findings stay well under it. */
 const MAX_HEX = 2_000_000;
 const PRINTED = /^(\$|[A-Z]{3} )(\d{1,3}(?:,\d{3})*)\.(\d{2})$/;
@@ -84,31 +104,34 @@ function checked(value: unknown): SampleSummary | null {
   const over = new Map<string, bigint>();
   const currencies = new Set<string>();
   for (const item of value.money as unknown[]) {
-    if (!isRecord(item)) return null;
-    const billed = printed(item.billed);
+    if (!isRecord(item) || typeof item.currency !== "string" || !/^[A-Z]{3}$/.test(item.currency) || typeof item.problem !== "boolean") return null;
+    const { currency } = item;
+    const billed = item.billed === null ? null : printed(item.billed);
     const found = item.over === null ? null : printed(item.over);
-    if (billed === null || currencies.has(billed.currency)) return null;
-    currencies.add(billed.currency);
+    if (currencies.has(currency) || (item.billed !== null && billed?.currency !== currency)) return null;
+    currencies.add(currency);
     if (item.over !== null) {
       // An overcharge is above zero and never more than what was billed.
-      if (found === null || found.currency !== billed.currency || found.cents <= 0n || found.cents > billed.cents) return null;
+      if (found === null || found.currency !== currency || found.cents <= 0n || (billed !== null && found.cents > billed.cents)) return null;
       over.set(found.currency, found.cents);
     }
-    money.push({ over: item.over as string | null, billed: item.billed as string });
+    money.push({ currency, over: item.over as string | null, billed: item.billed as string | null, problem: item.problem });
   }
 
   const findings: SampleSummaryFinding[] = [];
   const sums = new Map<string, bigint>();
   let counted = 0;
   for (const item of value.findings as unknown[]) {
-    if (!isRecord(item) || !isText(item.invoice) || !isText(item.title) || !(item.notice === null || isText(item.notice))) return null;
+    if (!isRecord(item) || !isText(item.invoice) || !isText(item.title) || !(item.notice === null || isText(item.notice)) || !(item.detail === null || isText(item.detail))) return null;
+    const why = item.why === null ? null : WHY.find((known) => known === item.why);
+    if (why === undefined || (why === null) !== (item.amount !== null)) return null;
     if (item.amount !== null) {
       const amount = printed(item.amount);
       if (amount === null || amount.cents <= 0n) return null;
       sums.set(amount.currency, (sums.get(amount.currency) ?? 0n) + amount.cents);
       counted += 1;
     }
-    findings.push({ invoice: item.invoice, title: item.title, amount: item.amount as string | null, notice: item.notice });
+    findings.push({ invoice: item.invoice, title: item.title, detail: item.detail, amount: item.amount as string | null, why, notice: item.notice });
   }
   // The lines must add up to the totals, currency by currency, and to the number of invoices with findings.
   if (counted !== withFindings || findings.length > invoices || sums.size !== over.size) return null;
@@ -119,7 +142,7 @@ function checked(value: unknown): SampleSummary | null {
 function printed(value: unknown): { currency: string; cents: bigint } | null {
   const match = typeof value === "string" && value.length <= 40 ? PRINTED.exec(value) : null;
   if (match?.[1] === undefined || match[2] === undefined || match[3] === undefined) return null;
-  return { currency: match[1].trim(), cents: BigInt(`${match[2].replaceAll(",", "")}${match[3]}`) };
+  return { currency: match[1] === "$" ? "USD" : match[1].trim(), cents: BigInt(`${match[2].replaceAll(",", "")}${match[3]}`) };
 }
 
 function isText(value: unknown): value is string {

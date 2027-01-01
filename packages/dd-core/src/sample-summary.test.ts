@@ -6,11 +6,14 @@ const GOOD: SampleSummary = {
   report: "TMR-2026-001",
   invoices: 3,
   withFindings: 2,
-  money: [{ over: "$500.00", billed: "$3,900.00" }, { over: "EUR 1,100.00", billed: "EUR 1,100.00" }],
+  money: [
+    { currency: "USD", over: "$500.00", billed: "$3,900.00", problem: true },
+    { currency: "EUR", over: "EUR 1,100.00", billed: "EUR 1,100.00", problem: false },
+  ],
   findings: [
-    { invoice: "SYN-1005", title: "Math errors on a line and the total", amount: "$500.00", notice: null },
-    { invoice: "SYN-1003", title: "Invoice issued after the 30-day limit", amount: "EUR 1,100.00", notice: "Old." },
-    { invoice: "SYN-1001", title: "Finding identified, amount unconfirmed", amount: null, notice: null },
+    { invoice: "SYN-1005", title: "Math errors on a line and the total", detail: null, amount: "$500.00", why: null, notice: null },
+    { invoice: "SYN-1003", title: "Invoice issued after the 30-day limit", detail: "Issued late", amount: "EUR 1,100.00", why: null, notice: "Old." },
+    { invoice: "SYN-1001", title: "Finding identified, amount unconfirmed", detail: null, amount: null, why: "amount", notice: null },
   ],
   skipped: false,
   notAudited: null,
@@ -42,20 +45,30 @@ describe("the sample report's own result", () => {
     expect(readSampleSummary(new TextEncoder().encode("%PDF-1.7 nothing here"), GOOD.report)).toBeNull();
   });
 
+  it("keeps a total that is not shown apart from zero, and takes an amount beside it", () => {
+    const unknown: SampleSummary = { ...GOOD, money: [{ currency: "USD", over: "$500.00", billed: null, problem: true }, { currency: "EUR", over: "EUR 1,100.00", billed: null, problem: false }] };
+    expect(decodeSampleSummary(encodeSampleSummary(unknown) ?? "")).toEqual(unknown);
+  });
+
   it("gives nothing when its numbers do not agree with each other, and is never written that way", () => {
     const bad: unknown[] = [
       { ...GOOD, version: 2 },
-      { ...GOOD, money: [{ over: "$600.00", billed: "$3,900.00" }, GOOD.money[1]] },
-      { ...GOOD, money: [{ over: "$500.00", billed: "$400.00" }, GOOD.money[1]] },
-      { ...GOOD, money: [{ over: null, billed: "$3,900.00" }, GOOD.money[1]] },
+      { ...GOOD, money: [{ ...GOOD.money[0], over: "$600.00" }, GOOD.money[1]] },
+      { ...GOOD, money: [{ ...GOOD.money[0], billed: "$400.00" }, GOOD.money[1]] },
+      { ...GOOD, money: [{ ...GOOD.money[0], over: null }, GOOD.money[1]] },
+      { ...GOOD, money: [{ ...GOOD.money[0], currency: "EUR" }, GOOD.money[1]] },
+      { ...GOOD, money: [{ over: "$500.00", billed: "$3,900.00" }, GOOD.money[1]] },
+      { ...GOOD, findings: GOOD.findings.map((finding) => ({ ...finding, why: null })) },
+      { ...GOOD, findings: GOOD.findings.map((finding) => ({ ...finding, why: "limit" })) },
+      { ...GOOD, findings: GOOD.findings.map((finding) => (finding.why === null ? finding : { ...finding, why: "later" })) },
       { ...GOOD, money: [GOOD.money[0], GOOD.money[0]] },
-      { ...GOOD, money: [{ over: "EUR 500.00", billed: "$3,900.00" }, GOOD.money[1]] },
-      { ...GOOD, money: [{ over: "500.00", billed: "3900.00" }, GOOD.money[1]] },
+      { ...GOOD, money: [{ ...GOOD.money[0], over: "EUR 500.00" }, GOOD.money[1]] },
+      { ...GOOD, money: [{ ...GOOD.money[0], over: "500.00", billed: "3900.00" }, GOOD.money[1]] },
       { ...GOOD, money: "$500.00" },
       { ...GOOD, withFindings: 3 },
       { ...GOOD, invoices: 2 },
       { ...GOOD, invoices: 2.5 },
-      { ...GOOD, findings: [{ invoice: "", title: "x", amount: null, notice: null }] },
+      { ...GOOD, findings: [{ invoice: "", title: "x", detail: null, amount: null, why: "amount", notice: null }] },
       { ...GOOD, skipped: "no" },
       null,
       [],
