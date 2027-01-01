@@ -6,7 +6,8 @@
     ".": "./src/index.ts",
     "./config-write": "./src/config-write.ts",
     "./time-limits": "./src/rules/timeLimits.ts",
-    "./placeholder-address": "./src/placeholder-address.ts"
+    "./placeholder-address": "./src/placeholder-address.ts",
+    "./sample-summary": "./src/sample-summary.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"

@@ -131,6 +131,12 @@ describe("the private sample report route", () => {
     expect(await two.json()).toEqual({ error: SAMPLE_REPORT_REFUSED });
     const limited = await openSampleReport(post({ token: TOKEN }), harness({ outcome: "limited" }).deps);
     expect(limited.status).toBe(429);
+    // No refusal names the company, the report or an amount, in its body or its headers.
+    for (const answer of [refused, missing, harness({ outcome: "limited" })]) {
+      const response = await openSampleReport(post({ token: TOKEN }), answer.deps);
+      const all = `${JSON.stringify([...response.headers])} ${await response.text()}`;
+      for (const secret of ["Acme", "TMR-", "$", "x-report-company", "content-disposition"]) expect(all).not.toContain(secret);
+    }
     expect(await limited.json()).toEqual({ error: SAMPLE_REPORT_LIMITED });
   });
 

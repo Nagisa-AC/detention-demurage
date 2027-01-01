@@ -415,9 +415,10 @@ async function loadInvoices(sql: Sql, customerId: string): Promise<LoadedInvoice
     days: number;
     rate: string;
     amount: string;
+    amount_page: number | null;
   }>(
     `SELECT invoice_id, line_id, container, charged_from::text AS charged_from, charged_to::text AS charged_to,
-            days, rate::text AS rate, amount::text AS amount
+            days, rate::text AS rate, amount::text AS amount, amount_page
      FROM "ChargeLine" WHERE customer_id = $1::uuid AND retired = false
      ORDER BY invoice_id, line_id`,
     [customerId],
@@ -450,6 +451,7 @@ async function loadInvoices(sql: Sql, customerId: string): Promise<LoadedInvoice
         days: line.days,
         rate: twoDecimals(line.rate),
         amount: twoDecimals(line.amount),
+        page: line.amount_page,
       })),
     };
   });

@@ -26,14 +26,16 @@ import {
   type RunReport,
   type StitchedInvoice,
 } from "dd-core";
+import { decodeSampleSummary, encodeSampleSummary, readSampleSummary } from "dd-core/sample-summary";
 import { describe, expect, it } from "vitest";
 import { renderReport } from "./assemble.js";
 import { renderFront, renderScope } from "./pdf.js";
+import { drawInvoice } from "./drawn-invoice.testing.js";
 import { clipInvoicePage, renderClip } from "./exhibits.js";
-import { sumAmounts } from "./format.js";
+import { moneyInText, sumAmounts } from "./format.js";
 import { runOutcomes } from "./load.js";
 import { REPORT_FAILURES, ReportJobError } from "./reasons.js";
-import { cardCopy, citationFootnote, dateSpan, notCheckedReason, PRINTED_METHOD, reviewedParagraph } from "./wording.js";
+import { cardCopy, citationFootnote, dateSpan, notCheckedReason, oldInvoiceNotice, PRINTED_METHOD, reviewedParagraph, type Needle } from "./wording.js";
 import { buildReport, csvCell, csvInvoiceTotals, NOT_AUDITED_TITLE, notAuditedSummary, parseCsv, type ConventionSource, type ReportOutcome, type SourceInvoice } from "./model.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
@@ -62,7 +64,7 @@ describe("report export", () => {
     expect(model.headline).toEqual([{ currency: "USD", amount: "3000.00" }]);
     expect(model.other).toEqual([{ currency: "USD", amount: "3250.00" }]);
     expect(model.rows.map((row) => row.invoice)).toEqual(["SYN-1003", "SYN-1007", "SYN-1004", "SYN-1005", "SYN-1002"]);
-    expect(model.rows.map((row) => row.dispute)).toEqual(["1,100.00", "600.00", "500.00", "500.00", "300.00"]);
+    expect(model.rows.map((row) => row.dispute)).toEqual(["$1,100.00", "$600.00", "$500.00", "$500.00", "$300.00"]);
     expect(model.rows.find((row) => row.invoice === "SYN-1004")?.amber).toBe(true);
     // SYN-1001's free time falls outside the contract's February 2026 dates, so its free-time check used the
     // free time printed on the invoice instead, and found nothing charged inside it.
@@ -76,17 +78,17 @@ describe("report export", () => {
     expect(model.csv.match(/SYN-1005/g)?.length).toBe(2);
 
     const late = fs.readFileSync(path.join(fixtureDir, "late_37.pdf"));
-    const lateClip = await renderClip(new Uint8Array(late), 1, ["2026-04-08", "2026-03-02"]);
+    const lateClip = await renderClip(new Uint8Array(late), 1, [needle("date", "2026-04-08"), needle("date", "2026-03-02")]);
     expect(lateClip).not.toBeNull();
     const lateText = await pdfText(lateClip ?? new Uint8Array());
     expect(lateText).toContain("2026-04-08");
     expect(lateText).toContain("2026-03-02");
     expect(lateText).not.toContain("SYN-1002");
-    const bounds = await clipInvoicePage(new Uint8Array(late), 1, ["2026-04-08", "2026-03-02"]);
+    const bounds = await clipInvoicePage(new Uint8Array(late), 1, [needle("date", "2026-04-08"), needle("date", "2026-03-02")]);
     expect(bounds?.page).toBe(1);
     expect(bounds?.left).toBe(0);
     expect(bounds?.right).toBe(612);
-    expect(bounds?.pageWidth).toBe(612);
+    expect(bounds?.whole).toBe(false);
     const lateHeight = (bounds?.top ?? 0) - (bounds?.bottom ?? 0);
     expect(lateHeight).toBeGreaterThan(200);
     expect(lateHeight).toBeLessThan(700);
@@ -94,15 +96,15 @@ describe("report export", () => {
     expect(chargeRow).toHaveLength(1);
     expect(chargeRow[0]?.x).toBeGreaterThan(280);
     const missingPdf = new Uint8Array(fs.readFileSync(path.join(fixtureDir, "missing_elements.pdf")));
-    const missingBounds = await clipInvoicePage(missingPdf, 1, ["Allowed free time", "Free-time start", "rules compliance", "no contribution"]);
-    expect(missingBounds?.pageWidth).toBe(bounds?.pageWidth);
+    const missingBounds = await clipInvoicePage(missingPdf, 1, ["Allowed free time", "Free-time start", "rules compliance", "no contribution"].map((value) => needle("text", value)));
+    expect([missingBounds?.left, missingBounds?.right]).toEqual([bounds?.left, bounds?.right]);
     expect((missingBounds?.top ?? 0) - (missingBounds?.bottom ?? 0)).toBeLessThan(80);
 
     expect(model.footnotes.map((note) => note.text)).toContain("46 CFR 541.6(b)(4), (b)(5), (e)(1), (e)(2)");
     const missingCard = model.cards.find((card) => card.invoice === "SYN-1002");
     expect(missingCard?.body.split("This one omits")[0]?.match(/[⁰¹²³⁴⁵⁶⁷⁸⁹]+/g)).toHaveLength(1);
-    expect(model.stats[0]?.note).toBe("Day 1 count · day 0 gives 3,250.00");
-    expect(model.total?.label).toBe("Billed 7,450.00 → correct 4,450.00");
+    expect(model.stats[0]?.note).toBe("$3,250.00 if free days are counted the other way (see Scope)");
+    expect(model.totals[0]?.label).toBe("Billed $7,450.00 → correct $4,450.00");
 
     const exhibit = model.exhibits.find((item) => item.who.startsWith("SYN-1003"));
     expect(exhibit?.clips.map((clip) => clip.page)).toEqual([1]);
@@ -112,13 +114,13 @@ describe("report export", () => {
     const second = await renderReport(model);
     expect(Buffer.from(second).equals(Buffer.from(first))).toBe(true);
     const text = await pdfText(first);
-    expect(text).toContain("3,000.00");
-    expect(text).toContain("3,250.00");
+    expect(text).toContain("$3,000.00");
+    expect(text).toContain("$3,250.00");
     expect(text).toContain("TMR-2026-001");
     expect(text).toContain("Ibrahim Kebbeh");
     expect(text).toContain("20-item rules, invoice dated on or after May 28, 2024");
     expect(text).toContain("Invoice issued after the 30-day limit");
-    expect(text).toContain("Billed 7,450.00 → correct 4,450.00");
+    expect(text).toContain("Billed $7,450.00 → correct $4,450.00");
     expect(text).toContain("46 CFR 541.6(b)(4), (b)(5), (e)(1), (e)(2)");
     const peakKb = process.resourceUsage().maxRSS;
     expect(peakKb, `peak rss ${peakKb} KiB`).toBeLessThan(512 * 1024);
@@ -129,13 +131,13 @@ describe("report export", () => {
     const model = harborReport(["clean", "missing_elements", "late_37"]);
     expect(model.headline).toEqual([{ currency: "USD", amount: "1400.00" }]);
     expect(model.other).toEqual([{ currency: "USD", amount: "1400.00" }]);
-    expect(model.stats[0]?.note).toBe("Both counts give the same total");
-    expect(model.total?.label).toBe("Billed 1,400.00 → correct 0.00");
+    expect(model.stats[0]?.note).toBe("");
+    expect(model.totals[0]?.label).toBe("Billed $1,400.00 → correct $0.00");
     const pdf = await renderReport(model);
     fs.writeFileSync("/tmp/live-style-report.pdf", pdf);
     const text = await pdfText(pdf);
     expect(text).toContain("Both counts give the same total");
-    expect(text).toContain("Billed 1,400.00 → correct 0.00");
+    expect(text).toContain("Billed $1,400.00 → correct $0.00");
     expect(text).not.toContain("day 0 gives");
   }, 60_000);
 
@@ -170,7 +172,7 @@ describe("report export", () => {
       invoices: [sourceInvoice(entry.invoice, entry.truth.billing_party)],
     });
     const shown = JSON.stringify(model.cards) + JSON.stringify(model.exhibits);
-    expect(shown).toContain("150.00");
+    expect(shown).toContain("$150.00");
     expect(shown).not.toContain("400.00");
 
     const fallback = buildReport({
@@ -192,7 +194,7 @@ describe("report export", () => {
       invoices: [sourceInvoice(entry.invoice, entry.truth.billing_party)],
     });
     const latest = JSON.stringify(fallback.cards) + JSON.stringify(fallback.exhibits);
-    expect(latest).toContain("150.00");
+    expect(latest).toContain("$150.00");
     expect(latest).not.toContain("400.00");
 
     const unrecorded = buildReport({
@@ -238,7 +240,7 @@ describe("report export", () => {
         number: "SYN-1",
         carrier: "Sample",
         container: "SLLU0000048",
-        billed: "100.00",
+        billed: "$100.00",
         currency: "USD",
         invoiceDate: "2026-02-25",
         partyId: "sample_line",
@@ -286,7 +288,7 @@ describe("sample report fixes", () => {
     expect(skipped.scope).toEqual([expect.objectContaining({ invoice: "SYN-1001", result: NOT_COVERED })]);
     expect(skipped.scope[0]?.result).not.toContain("No findings");
     expect(skipped.method).not.toContain("free time");
-    expect(skipped.method).toContain("The invoices were checked for the information the federal billing rules require, invoice timing, arithmetic, and days billed twice.");
+    expect(skipped.method).toContain("The invoices were checked for the information the federal billing rules require, invoice timing, math errors, and days billed twice.");
     expect(skipped.method).toContain("marked Not checked above");
     const text = squash(await pdfText(await renderReport(skipped)));
     expect(text).toContain(NOT_COVERED);
@@ -303,7 +305,7 @@ describe("sample report fixes", () => {
   it("keeps the full Method sentence when every check ran on every invoice", () => {
     const model = harborReport(["free_time_overbill"]);
     expect(model.method).toBe(
-      "Each invoice was checked for the information the federal billing rules require, invoice timing, charges during free time, arithmetic, and days billed twice. Every value used was read from the invoice and confirmed by a reviewer against the page before any check ran.",
+      "Each invoice was checked for the information the federal billing rules require, invoice timing, charges during free time, math errors, and days billed twice. Every value used was read from the invoice and confirmed by a reviewer against the page before any check ran.",
     );
     expect(model.scope.map((row) => row.result)).toEqual(["Finding 01"]);
   });
@@ -331,13 +333,13 @@ describe("sample report fixes", () => {
     // SYN-1004 charged from its printed start Feb 10 with 4 free days printed for Feb 10 to 14: Feb 10 may be day 0.
     // Feb 11 to 14 are clearly free (700.00); Feb 10 stays in the balance, flagged. Amounts are the round 3 ones.
     const model = harborReport(["free_time_overbill", "clean"], {}, [], [], { noContract: true, dayZero: ["SYN-1004"] });
-    expect(model.rows.map((row) => [row.invoice, row.billed, row.correct, row.dispute])).toEqual([["SYN-1004", "1,600.00", "900.00", "700.00"]]);
+    expect(model.rows.map((row) => [row.invoice, row.billed, row.correct, row.dispute])).toEqual([["SYN-1004", "$1,600.00", "$900.00", "$700.00"]]);
     expect(model.balanceHeader).toBe("Billed → remaining");
-    expect(model.total?.label).toBe("Billed 1,600.00 → remaining after identified overcharges 900.00");
+    expect(model.totals[0]?.label).toBe("Billed $1,600.00 → remaining after identified overcharges $900.00");
     const card = model.cards.find((item) => item.invoice === "SYN-1004");
     expect(card?.correctLabel).toBe("Remaining after identified overcharges");
     expect(card?.calc.map((item) => item.label)).toEqual(["Billed Feb 10–17 · 8 days", "Remaining after identified overcharges · billed rates", "Overcharge"]);
-    expect(card?.body).toContain("Only the days charged inside that free time are removed, at the rates billed for them. 900.00 remains after identified overcharges.");
+    expect(card?.body).toContain("Only the days charged inside that free time are removed, at the rates billed for them. $900.00 remains after identified overcharges.");
     expect(card?.body).toContain(
       "The printed free time starts February 10, 2026, one day more than its 4 free days, so that day may be day 0. The invoice charges it. That charge is flagged for review: no amount is based on it yet, and it may warrant additional recovery once verified.",
     );
@@ -348,8 +350,8 @@ describe("sample report fixes", () => {
     const text = squash(await pdfText(await renderReport(model)));
     // Table headings and card labels print in capitals.
     expect(text).toContain("BILLED → REMAINING");
-    expect(text).toContain("REMAINING AFTER IDENTIFIED OVERCHARGES 900.00");
-    expect(text).toContain("Billed 1,600.00 → remaining after identified overcharges 900.00");
+    expect(text).toContain("REMAINING AFTER IDENTIFIED OVERCHARGES $900.00");
+    expect(text).toContain("Billed $1,600.00 → remaining after identified overcharges $900.00");
     expect(text).toContain("may warrant additional recovery once verified");
     expect(text).not.toMatch(/\bcorrect\b/i);
     expect(text).not.toMatch(/chargeable/i);
@@ -357,7 +359,7 @@ describe("sample report fixes", () => {
     // The same invoice without the day 0 charge keeps "correct".
     const plain = harborReport(["free_time_overbill", "clean"], {}, [], [], { noContract: true });
     expect(plain.balanceHeader).toBe("Billed → correct");
-    expect(plain.total?.label).toBe("Billed 1,600.00 → correct 1,100.00");
+    expect(plain.totals[0]?.label).toBe("Billed $1,600.00 → correct $1,100.00");
     expect(plain.cards.find((item) => item.invoice === "SYN-1004")?.correctLabel).toBe("Correct");
   }, 60_000);
 
@@ -366,10 +368,10 @@ describe("sample report fixes", () => {
     // SYN-1004 prints its rate tiers, so both counts give 500.00 and the day count makes no difference.
     expect(model.headline).toEqual([{ currency: "USD", amount: "500.00" }]);
     expect(model.other).toEqual([{ currency: "USD", amount: "500.00" }]);
-    expect(model.rows.map((row) => [row.invoice, row.dispute, row.amber])).toEqual([["SYN-1004", "500.00", false]]);
+    expect(model.rows.map((row) => [row.invoice, row.dispute, row.amber])).toEqual([["SYN-1004", "$500.00", false]]);
     const card = model.cards.find((item) => item.invoice === "SYN-1004");
     expect(card?.body).toContain(
-      "Based on the free time printed on the invoice, free time ends February 14, 2026, yet charges begin February 13, 2026. No contract terms were on file. Only February 15, 2026 to February 20 are chargeable, at the rate tiers printed on the invoice, expected 1,100.00.",
+      "Based on the free time printed on the invoice, free time ends February 14, 2026, yet charges begin February 13, 2026. No contract terms were on file. Only February 15, 2026 to February 20 are chargeable, at the rate tiers printed on the invoice, expected $1,100.00.",
     );
     expect(card?.calc.map((item) => item.label)).toContain("Correct Feb 15–20 · printed rate tiers");
     expect(card?.body).not.toContain("terms used aren't recorded");
@@ -406,9 +408,9 @@ describe("sample report fixes", () => {
       evidence: [],
       freeTimeBasis: "printed" as const,
     };
-    const copy = cardCopy([finding], lines, [{ fromDay: 1, perDay: "999.00" }], () => "", true);
+    const copy = cardCopy([finding], lines, [{ fromDay: 1, perDay: "999.00" }], () => "", "USD", true);
     expect(copy.body).toBe(
-      "Based on the free time printed on the invoice, free time ends February 14, 2026, yet charges begin February 13, 2026. No contract terms were on file. Only the days charged inside that free time are removed, at the rates billed for them. 1,300.00 remains after identified overcharges. The printed free time starts February 8, 2026, before the container was available on February 10, 2026. That start date is flagged for review: some of the days charged after the printed free time may also be free once it is verified.",
+      "Based on the free time printed on the invoice, free time ends February 14, 2026, yet charges begin February 13, 2026. No contract terms were on file. Only the days charged inside that free time are removed, at the rates billed for them. $1,300.00 remains after identified overcharges. The printed free time starts February 8, 2026, before the container was available on February 10, 2026. That start date is flagged for review: some of the days charged after the printed free time may also be free once it is verified.",
     );
     expect(copy.calc.map((item) => item.label)).toContain("Remaining after identified overcharges · billed rates");
     for (const words of [/\bcorrect\b/i, /chargeable/i]) {
@@ -422,14 +424,14 @@ describe("sample report fixes", () => {
       noContract: true,
       printedWindow: { "SYN-1004": { start: "2026-02-08", days: "7 days" } },
     });
-    expect(model.rows.map((row) => [row.invoice, row.billed, row.correct, row.dispute])).toEqual([["SYN-1004", "1,600.00", "1,300.00", "300.00"]]);
+    expect(model.rows.map((row) => [row.invoice, row.billed, row.correct, row.dispute])).toEqual([["SYN-1004", "$1,600.00", "$1,300.00", "$300.00"]]);
     expect(model.balanceHeader).toBe("Billed → remaining");
-    expect(model.total?.label).toBe("Billed 1,600.00 → remaining after identified overcharges 1,300.00");
+    expect(model.totals[0]?.label).toBe("Billed $1,600.00 → remaining after identified overcharges $1,300.00");
     const card = model.cards.find((item) => item.invoice === "SYN-1004");
     expect(card?.correctLabel).toBe("Remaining after identified overcharges");
     const text = squash(await pdfText(await renderReport(model)));
     expect(text).toContain("BILLED → REMAINING");
-    expect(text).toContain("REMAINING AFTER IDENTIFIED OVERCHARGES 1,300.00");
+    expect(text).toContain("REMAINING AFTER IDENTIFIED OVERCHARGES $1,300.00");
     expect(text).toContain("may also be free once it is verified");
     expect(text).not.toMatch(/\bcorrect\b/i);
     expect(text).not.toMatch(/chargeable/i);
@@ -445,24 +447,24 @@ describe("sample report fixes", () => {
     const cases: { name: string; window: PrintedWindow; row: string[]; says: string[] }[] = [
       {
         name: "early and day 0", window: { start: "2026-02-08", days: "6 days", chargedFrom: "2026-02-08" },
-        row: ["1,600.00", "400.00", "1,200.00"], says: [dayZero("February 8, 2026", 6), `${early("February 8, 2026")}${later}`],
+        row: ["$1,600.00", "$400.00", "$1,200.00"], says: [dayZero("February 8, 2026", 6), `${early("February 8, 2026")}${later}`],
       },
       {
         name: "early and before", window: { start: "2026-02-09", days: "6 days", chargedFrom: "2026-02-08" },
-        row: ["1,600.00", "400.00", "1,200.00"], says: [before("February 8, 2026", "February 9, 2026"), `${early("February 9, 2026")}${later}`],
+        row: ["$1,600.00", "$400.00", "$1,200.00"], says: [before("February 8, 2026", "February 9, 2026"), `${early("February 9, 2026")}${later}`],
       },
       {
         name: "all three", window: { start: "2026-02-09", days: "5 days", chargedFrom: "2026-02-08" },
-        row: ["1,600.00", "550.00", "1,050.00"],
+        row: ["$1,600.00", "$550.00", "$1,050.00"],
         says: [before("February 8, 2026", "February 9, 2026"), dayZero("February 9, 2026", 5), `${early("February 9, 2026")}${later}`],
       },
       {
         name: "before and day 0, not early", window: { start: "2026-02-10", days: "4 days", chargedFrom: "2026-02-09" },
-        row: ["1,600.00", "800.00", "800.00"], says: [before("February 9, 2026", "February 10, 2026"), dayZero("February 10, 2026", 4)],
+        row: ["$1,600.00", "$800.00", "$800.00"], says: [before("February 9, 2026", "February 10, 2026"), dayZero("February 10, 2026", 4)],
       },
       {
         name: "early, nothing charged after the end", window: { start: "2026-02-07", days: "8 days", chargedFrom: "2026-02-07" },
-        row: ["1,600.00", "0.00", "1,600.00"], says: [`${early("February 7, 2026")}.`],
+        row: ["$1,600.00", "$0.00", "$1,600.00"], says: [`${early("February 7, 2026")}.`],
       },
     ];
     for (const { name, window, row, says } of cases) {
@@ -496,9 +498,9 @@ describe("sample report fixes", () => {
         "Based on the free time printed on the invoice, last free day 2026-02-14. No contract terms are on file. Charged through 2026-02-20, 1450.00 USD remains after the identified overcharges, removing only the days charged inside the printed free time, at the rates billed for them. Billed 1600.00 USD. The invoice charges 2026-02-13 to 2026-02-13, before its printed free time starts on 2026-02-14. That charge is flagged for review: no amount is based on it yet, and it may warrant additional recovery once verified.",
       evidence: [],
       freeTimeBasis: "printed",
-    }], lines, [], () => "");
+    }], lines, [], () => "", "USD");
     expect(copy.body).toContain(
-      "Only the days charged inside that free time are removed, at the rates billed for them. 1,450.00 remains after identified overcharges. The invoice charges February 13, 2026, before its printed free time starts on February 14, 2026. That charge is flagged for review: no amount is based on it yet, and it may warrant additional recovery once verified.",
+      "Only the days charged inside that free time are removed, at the rates billed for them. $1,450.00 remains after identified overcharges. The invoice charges February 13, 2026, before its printed free time starts on February 14, 2026. That charge is flagged for review: no amount is based on it yet, and it may warrant additional recovery once verified.",
     );
     // The kept days are not one range after printed free time, so the table names no range, and Feb 13 stays in
     // the balance pending review, so it is not called correct.
@@ -511,13 +513,13 @@ describe("sample report fixes", () => {
     // The same case from a real rules run, through the report and the PDF: SYN-1004 printing free time Feb 14
     // only (start Feb 14, 1 day), with Feb 13 charged. Same amounts as the engine test.
     const model = harborReport(["free_time_overbill", "clean"], {}, [], [], { noContract: true, printedStartFeb14: ["SYN-1004"] });
-    expect(model.rows.map((row) => [row.invoice, row.billed, row.correct, row.dispute])).toEqual([["SYN-1004", "1,600.00", "1,450.00", "150.00"]]);
+    expect(model.rows.map((row) => [row.invoice, row.billed, row.correct, row.dispute])).toEqual([["SYN-1004", "$1,600.00", "$1,450.00", "$150.00"]]);
     expect(model.balanceHeader).toBe("Billed → remaining");
-    expect(model.total?.label).toBe("Billed 1,600.00 → remaining after identified overcharges 1,450.00");
+    expect(model.totals[0]?.label).toBe("Billed $1,600.00 → remaining after identified overcharges $1,450.00");
     expect(model.cards.find((item) => item.invoice === "SYN-1004")?.correctLabel).toBe("Remaining after identified overcharges");
     const text = squash(await pdfText(await renderReport(model)));
     expect(text).toContain("BILLED → REMAINING");
-    expect(text).toContain("REMAINING AFTER IDENTIFIED OVERCHARGES 1,450.00");
+    expect(text).toContain("REMAINING AFTER IDENTIFIED OVERCHARGES $1,450.00");
     expect(text).toContain("may warrant additional recovery once verified");
     expect(text).not.toMatch(/\bcorrect\b/i);
     expect(text).not.toMatch(/chargeable/i);
@@ -540,10 +542,10 @@ describe("sample report fixes", () => {
         "Based on the free time printed on the invoice, last free day 2026-02-14. No contract terms are on file. Charged through 2026-02-17, 900.00 USD remains after the identified overcharges, removing only the days charged inside the printed free time, at the rates billed for them. Billed 1600.00 USD. The printed free time starts 2026-02-10, one day more than its 4 free days, so that day may be day 0. The invoice charges it. That charge is flagged for review: no amount is based on it yet, and it may warrant additional recovery once verified.",
       evidence: [],
       freeTimeBasis: "printed",
-    }], lines, [], () => "");
+    }], lines, [], () => "", "USD");
     expect(copy.title).toBe("Charges during free time");
     expect(copy.body).toBe(
-      "Based on the free time printed on the invoice, free time ends February 14, 2026, yet charges begin February 10, 2026. No contract terms were on file. Only the days charged inside that free time are removed, at the rates billed for them. 900.00 remains after identified overcharges. The printed free time starts February 10, 2026, one day more than its 4 free days, so that day may be day 0. The invoice charges it. That charge is flagged for review: no amount is based on it yet, and it may warrant additional recovery once verified.",
+      "Based on the free time printed on the invoice, free time ends February 14, 2026, yet charges begin February 10, 2026. No contract terms were on file. Only the days charged inside that free time are removed, at the rates billed for them. $900.00 remains after identified overcharges. The printed free time starts February 10, 2026, one day more than its 4 free days, so that day may be day 0. The invoice charges it. That charge is flagged for review: no amount is based on it yet, and it may warrant additional recovery once verified.",
     );
     // The kept days (Feb 10 and Feb 15 to 17) are not one range, so the table names none, and the balance still
     // holds the possible day 0 charge, so it is not called correct.
@@ -566,14 +568,14 @@ describe("sample report fixes", () => {
         "Based on the free time printed on the invoice, last free day 2026-02-14. No contract terms are on file. Charged through 2026-02-14 is 0 chargeable days, expected 0.00 USD at the rate tiers printed on the invoice. Billed 300.00 USD.",
       evidence: [],
       freeTimeBasis: "printed",
-    }], lines, [], () => "");
+    }], lines, [], () => "", "USD");
     expect(printed.body).toBe(
       "Based on the free time printed on the invoice, free time ends February 14, 2026, yet charges begin February 13, 2026. No contract terms were on file. None of the charged days is chargeable.",
     );
     expect(printed.calc.map((item) => [item.label, item.value])).toEqual([
-      ["Billed Feb 13–14 · 2 days", "300.00"],
-      ["Correct · no chargeable days", "0.00"],
-      ["Overcharge", "300.00"],
+      ["Billed Feb 13–14 · 2 days", "$300.00"],
+      ["Correct · no chargeable days", "$0.00"],
+      ["Overcharge", "$300.00"],
     ]);
     // The contract wording too.
     const contract = cardCopy([{
@@ -585,7 +587,7 @@ describe("sample report fixes", () => {
       amount: "300.00",
       explain: "Availability 2026-02-10, 5 free days, last free day 2026-02-14. Charged through 2026-02-14 is 0 chargeable days, expected 0.00 USD. Billed 300.00 USD.",
       evidence: [],
-    }], lines, [{ fromDay: 1, toDay: 4, perDay: "150.00" }, { fromDay: 5, perDay: "250.00" }], () => "");
+    }], lines, [{ fromDay: 1, toDay: 4, perDay: "150.00" }, { fromDay: 5, perDay: "250.00" }], () => "", "USD");
     expect(contract.body).toBe("The invoice states free time ending February 14, 2026, yet charges begin February 13, 2026. None of the charged days is chargeable.");
     expect(contract.calc.map((item) => item.label)).toContain("Correct · no chargeable days");
     for (const copy of [printed, contract]) {
@@ -656,10 +658,10 @@ describe("sample report fixes", () => {
       const plain = harborReport(["free_time_overbill", "clean"], {}, [], [], printedBusinessDays);
       const unconfirmed = harborReport(["free_time_overbill", "clean"], {}, [{ invoice: "SYN-1001", rule, outcome: "needs_info", missing }], [], printedBusinessDays);
       const row = unconfirmed.scope.find((item) => item.invoice === "SYN-1001");
-      expect(row?.result).toBe(`Finding identified, amount unconfirmed · ${NOT_COVERED}`);
+      expect(row?.result).toBe(`Finding identified, amount unconfirmed · ${oldInvoiceNotice()} · ${NOT_COVERED}`);
       expect(row?.result).not.toContain("No findings");
       // Nothing is counted for it: totals, findings rows, the CSV and the letter's figures are the same.
-      expect(unconfirmed.total).toEqual(plain.total);
+      expect(unconfirmed.totals).toEqual(plain.totals);
       expect(unconfirmed.rows).toEqual(plain.rows);
       expect(unconfirmed.stats).toEqual(plain.stats);
       expect(unconfirmed.csv).toBe(plain.csv);
@@ -671,8 +673,8 @@ describe("sample report fixes", () => {
         { invoice: "SYN-1001", rule, outcome: "needs_info", missing },
         { invoice: "SYN-1001", rule: "R3", outcome: "none" },
       ]);
-      expect(alone.scope.map((item) => item.result)).toEqual(["Finding identified, amount unconfirmed"]);
-      expect(alone.total).toBeNull();
+      expect(alone.scope.map((item) => item.result)).toEqual([`Finding identified, amount unconfirmed · ${oldInvoiceNotice()}`]);
+      expect(alone.totals).toEqual([]);
       expect(alone.rows).toEqual([]);
       expect(alone.emptyFindings).toBe("No findings with an established amount. Scope lists the rest.");
       const text = squash(await pdfText(await renderReport(alone)));
@@ -688,11 +690,11 @@ describe("sample report fixes", () => {
     // February only, so R3 is still skipped for date coverage.
     const model = harborReport(["clean", "free_time_overbill"], {}, [], ["SYN-1001"], { printedBusinessDays: ["SYN-1001"] });
     const row = model.scope.find((item) => item.invoice === "SYN-1001");
-    expect(row?.result).toContain("Finding identified, amount unconfirmed · Not checked:");
+    expect(row?.result).toContain(`Finding identified, amount unconfirmed · ${oldInvoiceNotice()} · Not checked:`);
     expect(row?.result).toContain("free time (the contract terms on file do not cover these dates, and free time is printed in business days)");
     expect(row?.result).not.toContain("No findings");
     // Nothing is counted for SYN-1001: the total is SYN-1004's finding alone.
-    expect(model.total?.dispute).toBe("500.00");
+    expect(model.totals[0]?.dispute).toBe("$500.00");
     expect(model.rows.map((item) => item.invoice)).toEqual(["SYN-1004"]);
     // And the plain real run of the full set still marks both date-coverage skips.
     const full = harborReport(undefined, {}, [], [], { printedBusinessDays: ["SYN-1001", "SYN-1006"] });
@@ -777,22 +779,22 @@ describe("sample report fixes", () => {
 
   it("explains free time and days already billed in one card that adds up to the invoice's amount", async () => {
     const model = harborReport(["clean", "free_time_overbill"], {}, [], [], { billedBefore: { from: "2026-02-19", to: "2026-02-20" } });
-    expect(model.rows.map((item) => [item.invoice, item.dispute])).toEqual([["SYN-1004", "1,000.00"]]);
-    expect(model.letter[1]).toContain("The largest item is 1,000.00 on SYN-1004, for charges during free time and days already billed on SYN-1001.");
+    expect(model.rows.map((item) => [item.invoice, item.dispute])).toEqual([["SYN-1004", "$1,000.00"]]);
+    expect(model.letter[1]).toContain("The largest item is $1,000.00 on SYN-1004, for charges during free time and days already billed on SYN-1001.");
     const card = model.cards.find((item) => item.invoice === "SYN-1004");
     expect(card?.title).toBe("Charges during free time and days already billed");
-    expect(card?.body).toContain("Two days from February 19, 2026 to February 20, 2026 were also already billed on SYN-1001. The free-time correction still leaves 500.00 charged for those days, so it is added.");
+    expect(card?.body).toContain("Two days from February 19, 2026 to February 20, 2026 were also already billed on SYN-1001. The free-time correction still leaves $500.00 charged for those days, so it is added.");
     expect(card?.calc.slice(-2).map((item) => [item.label, item.value])).toEqual([
-      ["Still charged on days already billed on SYN-1001", "500.00"],
-      ["Amount for this invoice", "1,000.00"],
+      ["Still charged on days already billed on SYN-1001", "$500.00"],
+      ["Amount for this invoice", "$1,000.00"],
     ]);
     const text = squash(await pdfText(await renderFront(model)));
-    expect(text).toContain("1,000.00");
+    expect(text).toContain("$1,000.00");
     expect(text).not.toContain("NaN");
 
     // Days billed twice that are free anyway add nothing: the card reads as a free-time card.
     const shared = harborReport(["clean", "free_time_overbill"], {}, [], [], { billedBefore: { from: "2026-02-13", to: "2026-02-14" } });
-    expect(shared.rows.map((item) => [item.invoice, item.dispute])).toEqual([["SYN-1004", "500.00"]]);
+    expect(shared.rows.map((item) => [item.invoice, item.dispute])).toEqual([["SYN-1004", "$500.00"]]);
     expect(shared.cards[0]?.body).not.toContain("already billed");
   }, 60_000);
 
@@ -812,7 +814,7 @@ describe("sample report fixes", () => {
       expect(line).toContain(reason.slice(0, 20));
       expect(line).not.toContain("0.00,0.00");
       const text = squash(await pdfText(await renderScope(model)));
-      expect(text).toContain(`Amount held. ${reason}`);
+      expect(text).toContain(`Amount held. ${moneyInText(reason)}`);
     }
   }, 60_000);
 
@@ -827,9 +829,9 @@ describe("sample report fixes", () => {
       [],
       { printedTotal: "1500.00" },
     );
-    expect(model.rows.map((item) => [item.invoice, item.dispute])).toEqual([["SYN-1007", "600.00"]]);
+    expect(model.rows.map((item) => [item.invoice, item.dispute])).toEqual([["SYN-1007", "$600.00"]]);
     // The files change no amount, and the held invoice is still audited: it stays in the counts.
-    expect([model.stats, model.callout, model.rows, model.total, model.scope]).toEqual([held.stats, held.callout, held.rows, held.total, held.scope]);
+    expect([model.stats, model.callout, model.rows, model.totals, model.scope]).toEqual([held.stats, held.callout, held.rows, held.totals, held.scope]);
     expect(model.notAuditedSummary).toContain("1 invoice and 1 file were not audited.");
     const [, header, ...rows] = parseCsv(model.csv);
     expect(rows.every((row) => row.length === header?.length)).toBe(true);
@@ -842,7 +844,7 @@ describe("sample report fixes", () => {
     ]);
     expect(rows.slice(1).map((row) => row.at(-1))).toEqual([short, "Reason recorded: Pages are cut off", "Reason recorded: Too faint to read."]);
     const text = squash(await pdfText(await renderReport(model)));
-    expect(text).toContain(`Amount held. ${short}`);
+    expect(text).toContain(`Amount held. ${moneyInText(short)}`);
     expect(text).toContain("File: scan.pdf");
     expect(text).toContain("Reason recorded: Too faint to read.");
   }, 60_000);
@@ -862,16 +864,161 @@ describe("sample report fixes", () => {
 
   it("names the invoice that carries the largest item first", () => {
     const duplicate = harborReport(["duplicate_a", "duplicate_b"]);
-    expect(duplicate.letter[1]).toContain("The largest item is 600.00 on SYN-1007 for days already billed on SYN-1006.");
+    expect(duplicate.letter[1]).toContain("The largest item is $600.00 on SYN-1007 for days already billed on SYN-1006.");
     const late = harborReport();
     expect(late.letter[1]).toContain("The largest item is SYN-1003, issued 37 days after the charges ended, beyond the 30 days the rules allow.");
     const free = harborReport(["free_time_overbill"]);
-    expect(free.letter[1]).toContain("The largest item is 500.00 on SYN-1004 charged during free time.");
+    expect(free.letter[1]).toContain("The largest item is $500.00 on SYN-1004 charged during free time.");
   });
 });
 
 // 18:35 UTC on November 18, 2026 is 1:35 PM Eastern (EST).
 const COVERAGE = "Covers invoices approved as of November 18, 2026, 1:35 PM ET. Invoices received after that will be in a later report.";
+
+describe("plain words before real prospects", () => {
+  const FEE = (rate: string) => `Our fee is ${rate} of what we recover or stop. You pay only for a refund, a final and unconditional credit you can use, or a reduction or waiver of an unpaid charge.`;
+
+  it("names a refund, a credit, and a reduction or waiver in the fee, at the customer's own percentage, in both reports", async () => {
+    for (const sample of [true, false]) {
+      for (const rate of ["25%", "17.5%"]) {
+        const model = harborReport(["arithmetic"], { sample, feeLabel: rate });
+        expect(model.steps[2]).toBe(`We report each outcome. ${FEE(rate)}`);
+        expect(model.callout.find((tile) => tile.label === "Our fee")).toMatchObject({ value: rate, unit: "of what we recover or stop" });
+        const text = squash(await pdfText(await renderReport(model)));
+        expect(text).toContain(FEE(rate));
+        expect(text).toContain("If we recover or stop nothing, there is no fee.");
+        expect(text).toContain("We follow up until the carrier answers.");
+        for (const gone of ["refunded or credited", "If nothing is recovered", "days to respond", "You confirm by email", "rithmetic", "do not support"]) {
+          expect(text, gone).not.toContain(gone);
+        }
+      }
+    }
+  }, 60_000);
+
+  it("tells a customer each dispute is emailed when ready and approved in the portal, and a prospect to reply", () => {
+    const letter = harborReport(["arithmetic"]).letter.join(" ");
+    expect(letter).toContain("We'll email you when each dispute is ready. You review and approve it in the customer portal before we send anything.");
+    expect(letter).not.toContain("reply to this letter");
+    expect(harborReport(["arithmetic"], { sample: true }).letter.join(" ")).toContain("reply to this letter and we will send our service agreement");
+  });
+
+  it("says an invoice is more than 30 days old from day 31, counted to the Eastern day the report was requested", () => {
+    const notice = "This invoice is more than 30 days old. The carrier's dispute window may have passed, and the carrier may refuse to review it.";
+    // SYN-1005 is dated April 25, 2026. May 25 is day 30. 03:59Z on May 26 is still May 25 in New York.
+    const at = (coveredAt: string) => harborReport(["arithmetic"], { coveredAt, finishedAt: coveredAt }).cards[0]?.oldNotice;
+    expect(at("2026-05-25T16:00:00.000Z")).toBeNull();
+    expect(at("2026-05-26T03:59:00.000Z")).toBeNull();
+    expect(at("2026-05-26T04:01:00.000Z")).toBe(notice);
+    // An invoice with no readable date is never called old.
+    const undated = { ...sourceInvoice(load("arithmetic").invoice, "Sample Line Logistics"), invoiceDate: null };
+    expect(harborReport(["arithmetic"], { invoices: [undated] }).cards[0]?.oldNotice).toBeNull();
+  });
+
+  it("shows every charge line and the total when the total is wrong on two lines, as on SYN-1005", async () => {
+    const clip = harborReport(["arithmetic"]).exhibits[0]?.clips[0];
+    expect(clip?.required).toEqual(["1750.00", "1450.00", "3450.00"]);
+    const shown = clip === undefined ? null : await clipInvoicePage(clip.pdf, clip.page, clip.needles, clip.required);
+    expect(shown?.whole).toBe(false);
+    const words = await pdfText((await renderClip(clip?.pdf ?? new Uint8Array(), 1, clip?.needles ?? [])) ?? new Uint8Array());
+    for (const value of ["1750.00", "1450.00", "3450.00"]) expect(words).toContain(value);
+    // The picture reaches below the last line of the table and above the printed total.
+    const ys = shown?.boxes.map((box) => box.y) ?? [];
+    expect(shown?.bottom).toBeLessThan(Math.min(...ys));
+    expect(shown?.top).toBeGreaterThan(Math.max(...ys) + 8);
+  });
+
+  it("shows every one of 70 charge lines across two pages and the total, each number whole, from a real rules run", async () => {
+    const amounts = Array.from({ length: 70 }, (_, at) => ({ amount: `${100 + at}.00`, page: at < 35 ? 1 : 2 }));
+    const sum = amounts.reduce((total, line) => total + Number(line.amount), 0);
+    const rows = (page: number) => amounts.filter((line) => line.page === page).flatMap((line, at) => [
+      { text: `Line for WWW Mill ${line.amount.slice(0, 3)}`, x: 50, y: 720 - at * 20 },
+      { text: `$${line.amount}`, x: 480, y: 720 - at * 20 },
+    ]);
+    const total = `${sum + 500}.00`;
+    const shownTotal = `$${total.replace(/^(\d)(\d{3})/, "$1,$2")}`;
+    const { pdf, drawn } = await drawInvoice([rows(1), [...rows(2), { text: shownTotal, x: 470, y: 20 }]]);
+    const model = harborReport(["arithmetic"], {}, [], [], { charges: { amounts, total, totalPage: 2, pdf } });
+    expect(model.rows.map((row) => [row.invoice, row.dispute])).toEqual([["SYN-1005", "$500.00"]]);
+    const clips = model.exhibits[0]?.clips ?? [];
+    expect(clips.map((clip) => [clip.page, clip.required?.length])).toEqual([[1, 35], [2, 36]]);
+    expect(model.exhibits[0]?.who).toBe("SYN-1005 · p.1, 2");
+    for (const clip of clips) {
+      const shown = await clipInvoicePage(clip.pdf, clip.page, clip.needles, clip.required);
+      const numbers = drawn.filter((item) => item.page === clip.page && item.text.startsWith("$"));
+      expect(shown?.boxes).toHaveLength(numbers.length);
+      for (const number of numbers) {
+        const box = shown?.boxes.find((item) => item.y < number.y && item.y + item.h > number.y);
+        expect(box?.x, number.text).toBeLessThanOrEqual(number.x0);
+        expect((box?.x ?? 0) + (box?.w ?? 0), number.text).toBeGreaterThanOrEqual(number.x1);
+        expect(number.y).toBeGreaterThan(shown?.bottom ?? Infinity);
+      }
+    }
+    // Every line is in the finished report too, and its card's many rows lose none of them.
+    const text = await pdfText(await renderReport(model));
+    for (const line of amounts) expect(text.split(`$${line.amount}`).length, line.amount).toBeGreaterThan(2);
+  }, 60_000);
+
+  it("keeps two currencies apart everywhere: totals, tiles, letter and the sample page's result", async () => {
+    const model = harborReport(["late_37", "arithmetic", "clean"], { sample: true }, [], [], { currency: { "SYN-1003": "EUR" } });
+    expect(model.headline).toEqual(expect.arrayContaining([{ currency: "EUR", amount: "1100.00" }, { currency: "USD", amount: "500.00" }]));
+    // US dollars first, whatever the size.
+    expect(model.rows.map((row) => [row.invoice, row.dispute])).toEqual([["SYN-1005", "$500.00"], ["SYN-1003", "EUR 1,100.00"]]);
+    expect(model.totals.map((total) => [total.label, total.dispute])).toEqual([
+      ["Billed $3,450.00 → correct $2,950.00", "$500.00"],
+      ["Billed EUR 1,100.00 → correct EUR 0.00", "EUR 1,100.00"],
+    ]);
+    expect(model.callout[0]?.value).toBe("$500.00\nEUR 1,100.00");
+    expect(model.letter.join(" ")).not.toContain("largest item");
+    expect(model.summary?.money).toEqual([{ over: "$500.00", billed: "$3,900.00" }, { over: "EUR 1,100.00", billed: "EUR 1,100.00" }]);
+    const text = squash(await pdfText(await renderReport(model)));
+    // Never one sum of both.
+    for (const wrong of ["1,600.00", "4,550.00", "5,000.00"]) expect(text).not.toContain(wrong);
+  }, 60_000);
+
+  it("carries a sample report's result in its PDF, only text printed in that report, and none in a customer's", async () => {
+    const model = harborReport(["clean", "arithmetic", "free_time_overbill"], { sample: true });
+    const pdf = await renderReport(model);
+    const summary = readSampleSummary(pdf, "TMR-2026-001");
+    expect(summary).toEqual(model.summary);
+    expect(summary).toMatchObject({ invoices: 3, withFindings: 2, money: [{ over: "$1,000.00", billed: "$5,500.00" }] });
+    const text = squash(await pdfText(pdf));
+    for (const money of summary?.money ?? []) {
+      expect(text).toContain(money.over);
+      expect(text).toContain(`${money.billed} billed`);
+    }
+    for (const finding of summary?.findings ?? []) {
+      for (const value of [finding.invoice, finding.title, finding.amount, finding.notice]) expect(text).toContain(value);
+    }
+    // Another report's number, or a customer's report, gives none.
+    expect(readSampleSummary(pdf, "TMR-2026-002")).toBeNull();
+    const customer = harborReport(["clean", "arithmetic"]);
+    expect(customer.summary).toBeNull();
+    expect(Buffer.from(await renderReport(customer)).toString("latin1")).not.toContain("TidemarkSummary");
+  }, 60_000);
+
+  it("carries no finding, and a finding with no amount, as they are printed", async () => {
+    const none = harborReport(["clean"], { sample: true }, [{ invoice: "SYN-1001", rule: "R3", outcome: "none" }]);
+    expect(readSampleSummary(await renderReport(none), "TMR-2026-001")).toMatchObject({
+      invoices: 1, withFindings: 0, money: [{ over: null, billed: "$450.00" }], findings: [], skipped: false,
+    });
+    const open = harborReport(["clean"], { sample: true }, [], ["SYN-1001"], { printedBusinessDays: ["SYN-1001"] });
+    expect(open.summary?.findings).toEqual([{ invoice: "SYN-1001", title: "Finding identified, amount unconfirmed", amount: null, notice: oldInvoiceNotice() }]);
+    const held = harborReport(["free_time_overbill"], { sample: true }, [], [], { printedTotal: "1500.00" });
+    const heldPdf = await renderReport(held);
+    const read = readSampleSummary(heldPdf, "TMR-2026-001");
+    expect(read?.findings[0]?.title).toBe("Amount held");
+    // Every title is printed in its own report.
+    expect(squash(await pdfText(heldPdf))).toContain("Amount held");
+    expect(squash(await pdfText(await renderReport(open)))).toContain("Finding identified, amount unconfirmed");
+    expect(read).toMatchObject({ withFindings: 0, money: [{ over: null, billed: "$1,500.00" }], findings: [{ invoice: "SYN-1004", amount: null }] });
+    expect(encodeSampleSummary(read ?? never())).not.toBeNull();
+    expect(decodeSampleSummary(encodeSampleSummary(read ?? never()) ?? "")).toEqual(read);
+  }, 60_000);
+});
+
+function never(): never {
+  throw new Error("no summary");
+}
 
 describe("not audited", () => {
   const base = {
@@ -893,7 +1040,7 @@ describe("not audited", () => {
       number: "SYN-1",
       carrier: "Sample",
       container: "SLLU0000048",
-      billed: "100.00",
+      billed: "$100.00",
       currency: "USD",
       invoiceDate: "2026-02-25",
       partyId: "sample_line",
@@ -1051,8 +1198,8 @@ function storedConvention(): ConventionSource {
     rule: "R3",
     citations: [timeLimit === "open" ? "OPEN-CITE" : "EXPIRED-CITE"],
     lineIds: ["ln_1"],
-    expected: "0.00",
-    actual: "10.00",
+    expected: "$0.00",
+    actual: "$10.00",
     amount: "10.00",
     explain,
     evidence: [{ page: 1, field: "amount" }],
@@ -1102,6 +1249,10 @@ function harborReport(
     lineOver?: boolean;
     /** SYN-1004 given to runRules with this printed total. */
     printedTotal?: string;
+    /** SYN-1005 given to runRules with these charge lines, on these pages, and this printed total. `pdf` is its file. */
+    charges?: { amounts: readonly { amount: string; page: number }[]; total: string; totalPage: number; pdf: Uint8Array };
+    /** Invoices given to runRules in another currency. */
+    currency?: Readonly<Record<string, string>>;
   } = {},
 ) {
   const loadedConfig = recordedCarriers(loadCustomerConfig(harborPath));
@@ -1169,6 +1320,28 @@ function harborReport(
     if (invoice.invoice_number === "SYN-1004" && extra.printedTotal !== undefined) {
       invoice = { ...invoice, elements: { ...invoice.elements, total_due: printed(invoice.elements.total_due, extra.printedTotal) } };
     }
+    if (invoice.invoice_number === "SYN-1005" && extra.charges !== undefined) {
+      const [line] = invoice.lines;
+      if (line === undefined) throw new Error("the fixture has a line");
+      const due = invoice.elements.total_due;
+      if (due.state !== "present") throw new Error("the fixture prints its total");
+      invoice = {
+        ...invoice,
+        lines: extra.charges.amounts.map(({ amount, page }, at) => ({
+          ...line,
+          id: `ln_${at + 1}`,
+          charged_from: addDays(line.charged_from, at),
+          charged_to: addDays(line.charged_from, at),
+          days: "1",
+          rate: amount,
+          amount,
+          amount_page: page,
+        })),
+        elements: { ...invoice.elements, total_due: { ...due, text: extra.charges.total, value: extra.charges.total, page: extra.charges.totalPage } },
+      };
+    }
+    const currency = extra.currency?.[invoice.invoice_number];
+    if (currency !== undefined) invoice = { ...invoice, currency };
     if (extra.dayZero?.includes(invoice.invoice_number) === true) {
       const lines = invoice.lines.map((line) => ({ ...line, charged_from: addDays(line.charged_from, -3), charged_to: addDays(line.charged_to, -3) }));
       const days = invoice.elements.free_time_days;
@@ -1215,7 +1388,10 @@ function harborReport(
     rates,
     day0: withOutcomes(convention(day0), stored),
     day1: withOutcomes(convention(day1), stored),
-    invoices: loaded.map((entry) => sourceInvoice(reviewed(entry), entry.truth.billing_party)),
+    invoices: loaded.map((entry) => {
+      const source = sourceInvoice(reviewed(entry), entry.truth.billing_party);
+      return source.number === "SYN-1005" && extra.charges !== undefined ? { ...source, pdf: extra.charges.pdf } : source;
+    }),
     ...overrides,
   });
 }
@@ -1302,6 +1478,7 @@ function sourceInvoice(invoice: RunInvoice, carrier: string): SourceInvoice {
       days: Number(line.days),
       rate: line.rate,
       amount: line.amount,
+      page: line.amount_page,
     })),
   };
 }
@@ -1413,6 +1590,10 @@ function pagesFromTruth(truth: FixtureTruth): PageExtraction[] {
 }
 
 /** PDF text with runs of spaces collapsed: monospaced tags come out of the extractor with wide gaps. */
+function needle(kind: Needle["kind"], value: string): Needle {
+  return { kind, value };
+}
+
 function squash(text: string): string {
   return text.replace(/\s+/g, " ");
 }

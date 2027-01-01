@@ -1,11 +1,13 @@
 "use client";
 
+import { readSampleSummary, type SampleSummary } from "dd-core/sample-summary";
 import { useEffect, useState } from "react";
-import { ButtonLink, Notice } from "ui";
+import { Notice } from "ui";
+import { SampleReportResult } from "./sample-report-result";
 
 type View =
   | { state: "loading" }
-  | { state: "ready"; company: string; file: string; url: string }
+  | { state: "ready"; company: string; file: string; url: string; summary: SampleSummary | null }
   | { state: "refused"; message: string };
 
 const REFUSED = "This link has expired or was replaced. Ask us for a new one.";
@@ -38,9 +40,12 @@ export function SampleReportView() {
         const company = decodeURIComponent(response.headers.get("x-report-company") ?? "");
         const disposition = response.headers.get("content-disposition") ?? "";
         const file = /filename="([^"]+)"/.exec(disposition)?.[1] ?? "sample-audit-report.pdf";
-        const blob = await response.blob();
-        url = URL.createObjectURL(new Blob([blob], { type: "application/pdf" }));
-        if (live) setView({ state: "ready", company, file, url });
+        const bytes = await response.arrayBuffer();
+        url = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
+        // The result shown is the one inside this PDF, so the page and the PDF are always the same report. An older
+        // report has none, and the page then offers the PDF alone.
+        const summary = readSampleSummary(new Uint8Array(bytes), file.replace(/\.pdf$/, ""));
+        if (live) setView({ state: "ready", company, file, url, summary });
       } catch {
         if (live) setView({ state: "refused", message: "The report could not be loaded. Check your connection and reload the page." });
       }
@@ -65,22 +70,5 @@ export function SampleReportView() {
       </div>
     );
   }
-  return (
-    <div className="sample-card">
-      <p className="sample-done-title">{view.company}</p>
-      <p className="sample-done-text">
-        The amounts in this report are potential overcharges. Nothing has been disputed with a carrier and nothing has
-        been recovered.
-      </p>
-      <div className="sample-foot">
-        <ButtonLink className="sample-button" variant="primary" href={view.url} target="_blank" rel="noopener">
-          Open the report
-        </ButtonLink>
-        <ButtonLink className="sample-button" variant="secondary" href={view.url} download={view.file}>
-          Save the PDF
-        </ButtonLink>
-      </div>
-      <p className="sample-note">This link is private. Please do not forward it.</p>
-    </div>
-  );
+  return <SampleReportResult company={view.company} file={view.file} url={view.url} summary={view.summary} />;
 }

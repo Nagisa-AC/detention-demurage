@@ -1,10 +1,10 @@
-/** Amount display for the report. The same shapes the web uses on the findings page. */
+/** Amount display for the report. */
 
 const RULE_LABELS: Record<string, string> = {
   R1: "Missing info",
   R2: "Late invoice",
   R3: "Free time",
-  R4: "Arithmetic",
+  R4: "Math errors",
   R5: "Duplicate",
   manual: "Manual",
 };
@@ -21,6 +21,18 @@ export function formatAmount(amount: string): string {
   const frac = (match[3] ?? "00").slice(0, 2).padEnd(2, "0");
   const withCommas = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
   return `${sign}${withCommas}.${frac}`;
+}
+
+/** An amount with its currency: "$1,500.00" for US dollars, "EUR 1,500.00" for any other. Accepts grouped digits. */
+export function formatMoney(amount: string, currency: string): string {
+  const text = formatAmount(amount.replaceAll(",", ""));
+  if (currency !== "USD") return currency === "" ? text : `${currency} ${text}`;
+  return text.startsWith("-") ? `-$${text.slice(1)}` : `$${text}`;
+}
+
+/** A sentence from the rules engine with its amounts ("1500.00 USD") shown the way the report shows them. */
+export function moneyInText(text: string): string {
+  return text.replace(/(?<![\d.])(\d+\.\d{2}) ([A-Z]{3})\b/g, (_match, amount: string, currency: string) => formatMoney(amount, currency));
 }
 
 export function sumAmounts(amounts: readonly string[]): string | null {

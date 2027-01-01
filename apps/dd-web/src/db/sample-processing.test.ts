@@ -16,6 +16,7 @@ import { loadFindingDetail, readFindingsBoard } from "../findings-data";
 import { transitionFinding } from "../finding-status";
 import { readManualFile } from "../manual-entry";
 import { readInvoice, readQueue, recordApproval, recordBillingParty } from "../review-data";
+import { readSampleSummary } from "dd-core/sample-summary";
 import { runCustomerChecks } from "../rules-run";
 import { readAgain } from "../read-again";
 import { readSampleReads } from "../sample-reads";
@@ -1336,7 +1337,7 @@ describe("sample audit processing database (E3a)", () => {
     const pdf = built.puts.find((put) => put.type === "application/pdf")?.body ?? new Uint8Array();
     const text = (await pdfText(pdf)).replace(/\s+/g, " ");
     // Labels print in capitals.
-    expect(text).toContain("POTENTIAL OVERCHARGE 300.00 USD");
+    expect(text).toContain("POTENTIAL OVERCHARGE $300.00");
     expect(text).toContain("POTENTIAL OVERCHARGE SYN-1002 Required information missing");
     expect(text).toContain("Nothing has been disputed with the carrier and nothing has been recovered.");
     expect(text).toContain("Re: Sample demurrage and detention audit");
@@ -1526,6 +1527,46 @@ describe("sample audit processing database (E3a)", () => {
     await expectCode(app.query(`SELECT * FROM "SampleReportLink"`), "42501");
     await expectCode(app.query(`SELECT * FROM "SampleReportOpen"`), "42501");
     await expectCode(app.query(`SELECT portal_sample_report_open($1::bytea, $2)`, [hashOf(token), "a".repeat(64)]), "42501");
+  }, 60_000);
+
+  it("the page and its PDF show the same run's amounts, also after new checks run, and a refused link gets none of it", async () => {
+    const sample = await auditedSample();
+    const first = await buildSampleReport(sample);
+    const pdfOf = (built: typeof first) => built.puts.find((put) => put.type === "application/pdf") ?? { key: "", body: new Uint8Array() };
+    const link = await makeLink(sample);
+    if (!link.ok) throw new Error(link.message);
+    const token = tokenOf(link.url);
+    /** What the page reads: the summary of the PDF its link names, under the report number its file name carries. */
+    const files = new Map([[pdfOf(first).key, pdfOf(first).body]]);
+    const page = async () => {
+      const opened = await portalOpen(hashOf(token));
+      const body = files.get(String(opened.key)) ?? new Uint8Array();
+      return { opened, body, summary: readSampleSummary(body, String(opened.report_number)) };
+    };
+    const before = await page();
+    expect(before.summary).toMatchObject({ invoices: 1, withFindings: 1, money: [{ over: "$300.00" }], findings: [{ invoice: "SYN-1002", amount: "$300.00" }] });
+    const text = (await pdfText(before.body)).replace(/\s+/g, " ");
+    expect(text).toContain(`POTENTIAL OVERCHARGE ${before.summary?.money[0]?.over ?? ""}`);
+    expect(text).toContain(`${before.summary?.money[0]?.billed ?? ""} billed`);
+
+    // New checks run. The link still opens the report it was made for, so the page's numbers are still that PDF's.
+    const runs = async () => (await owner.query<{ n: string }>(`SELECT count(*) AS n FROM "ProcessingRun" WHERE customer_id = $1`, [sample.customer])).rows[0]?.n;
+    const ran = await runs();
+    await runCustomerChecks(sqlOf(app), sample.customer);
+    expect(Number(await runs())).toBeGreaterThan(Number(ran));
+    // Even once a second report is built from them.
+    const newer = pdfOf(await buildSampleReport(sample));
+    expect(newer.key).not.toBe(String(before.opened.key));
+    files.set(newer.key, newer.body);
+    const after = await page();
+    expect(after.opened).toEqual(before.opened);
+    expect(after.summary).toEqual(before.summary);
+
+    // Replaced, revoked or unknown: the same answer, with no file, company, report number or amount.
+    const second = await makeLink(sample);
+    if (!second.ok) throw new Error(second.message);
+    expect(await portalOpen(hashOf(token))).toEqual({ outcome: "refused" });
+    expect(await portalOpen(hashOf("x".repeat(43)))).toEqual({ outcome: "refused" });
   }, 60_000);
 
   it("a link stops at its expiry on the wall clock, at day 29 and at day 30, and never opens another prospect's report", async () => {

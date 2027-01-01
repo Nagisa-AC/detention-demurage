@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { PDFDocument, PDFHexString, StandardFonts, rgb } from "pdf-lib";
+import { encodeSampleSummary, SAMPLE_SUMMARY_KEY } from "dd-core/sample-summary";
+import { PDFDocument, PDFDict, PDFHexString, PDFName, StandardFonts, rgb } from "pdf-lib";
 import { renderExhibits } from "./exhibits.js";
 import type { ReportBuild } from "./model.js";
 import { renderFront, renderScope } from "./pdf.js";
@@ -22,9 +23,19 @@ export async function renderReport(model: ReportBuild): Promise<Uint8Array> {
   pdf.setProducer(model.firmName);
   pdf.setCreationDate(model.finishedAt);
   pdf.setModificationDate(model.finishedAt);
+  if (model.summary !== null) stampSummary(pdf, model.summary);
   const id = model.runId.replaceAll("-", "").toLowerCase();
   pdf.context.trailerInfo.ID = pdf.context.obj([PDFHexString.of(id), PDFHexString.of(id)]);
   return pdf.save({ useObjectStreams: false, updateFieldAppearances: false });
+}
+
+/** Puts a sample report's own result in its document information, where the sample report page reads it. */
+function stampSummary(pdf: PDFDocument, summary: NonNullable<ReportBuild["summary"]>): void {
+  const hex = encodeSampleSummary(summary);
+  const info = pdf.context.lookup(pdf.context.trailerInfo.Info);
+  // Without it the page offers the PDF alone. The report itself is complete either way.
+  if (hex === null || !(info instanceof PDFDict)) return;
+  info.set(PDFName.of(SAMPLE_SUMMARY_KEY), PDFHexString.of(hex));
 }
 
 export function sha256(bytes: Uint8Array): string {

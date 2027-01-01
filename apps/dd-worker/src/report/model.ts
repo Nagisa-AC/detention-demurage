@@ -1,5 +1,6 @@
-import { placeholderAddressesIn } from "dd-core";
-import { formatAmount, minusAmount, ruleLabel, sumAmounts } from "./format.js";
+import { addDays, placeholderAddressesIn } from "dd-core";
+import type { SampleSummary } from "dd-core/sample-summary";
+import { formatMoney, minusAmount, ruleLabel, sumAmounts } from "./format.js";
 import { ReportJobError } from "./reasons.js";
 import {
   REPORT_SERIES,
@@ -17,6 +18,7 @@ import {
   doNotPursueTag,
   enclosureLine,
   exhibitIntro,
+  FEE_UNIT,
   findingResult,
   findingsNote,
   findingsTotalLabel,
@@ -32,6 +34,7 @@ import {
   largestR4,
   largestR5,
   limitationsParagraph,
+  mathErrors,
   methodParagraph,
   missingFileCaption,
   nextSteps,
@@ -39,8 +42,13 @@ import {
   noConfirmedAmountSentence,
   noFindingsParagraph,
   noFindingsTag,
+  OLD_INVOICE_DAYS,
+  oldInvoiceNotice,
+  rulesUsed,
+  termsParagraph,
   unconfirmedTag,
   heldText,
+  heldTitle,
   overlapInvoices,
   emptyFindingsText,
   notCheckedReason,
@@ -65,6 +73,7 @@ import {
   CHECKS,
   type CardCopy,
   type CheckRule,
+  type Needle,
   type RateBand,
   type ReportFindingInput,
   type ReportLine,
@@ -156,6 +165,8 @@ export type ReportBuild = {
   headline: Money[];
   other: Money[];
   letter: string[];
+  /** What demurrage, detention and free time mean. On the cover. */
+  terms: string;
   callout: { label: string; value: string; unit: string }[];
   re: string;
   attention: string;
@@ -171,7 +182,8 @@ export type ReportBuild = {
     dispute: string;
     amber: boolean;
   }[];
-  total: { label: string; billed: string; correct: string; dispute: string } | null;
+  /** One per currency of the rows. Amounts in different currencies are never added together. Empty without rows. */
+  totals: { label: string; billed: string; correct: string; dispute: string }[];
   /** "Billed → remaining" when any card keeps an unresolved charge (see unresolvedCharge), else "Billed → correct". */
   balanceHeader: string;
   /** Shown under the findings table when it has no rows. */
@@ -186,6 +198,8 @@ export type ReportBuild = {
     amber: boolean;
     body: string;
     exhibitRef: string;
+    /** Set when the invoice was more than 30 days old when the report was requested. */
+    oldNotice: string | null;
     billed: string;
     correct: string;
     /** "Correct", or "Remaining after identified overcharges" when a charge is unresolved (see unresolvedCharge). */
@@ -198,10 +212,13 @@ export type ReportBuild = {
     letter: string;
     who: string;
     caption: string;
-    clips: { invoiceNumber: string; pdf: Uint8Array; page: number; needles: string[] }[];
+    clips: ExhibitClip[];
   }[];
   exhibitIntro: string;
   scope: { invoice: string; date: string; billed: string; result: string; tag: boolean }[];
+  /** Which rules were used for the invoices with findings. Null when no finding names them. */
+  rulesTitle: string;
+  rules: string | null;
   scopeTitle: string;
   scopeNoteTitle: string;
   scopeNote: string;
@@ -218,6 +235,21 @@ export type ReportBuild = {
   /** What the report covers: invoices approved as of the queue time. On the cover and atop the CSV. */
   coverage: string;
   csv: string;
+  /** A sample report's own result, carried inside its PDF for the page that opens it. Null in a customer's report. */
+  summary: SampleSummary | null;
+};
+
+/** One invoice page to show. */
+export type ExhibitClip = {
+  invoiceNumber: string;
+  pdf: Uint8Array;
+  page: number;
+  needles: Needle[];
+  /**
+   * Amounts that must be in the picture, one entry for each time they are printed on this page. If one can't be
+   * found the whole page is shown. Null shows the whole page in any case.
+   */
+  required: readonly string[] | null;
 };
 
 export function buildReport(input: {
@@ -269,10 +301,14 @@ export function buildReport(input: {
   const day1 = policyFindings(input.day1, input.timeLimitPolicy);
   const finishedAt = new Date(input.finishedAt);
   const issuedLong = issuedDate(finishedAt);
+  // Counted to the day the report was requested, which is never before the day the checks finished.
+  const requestedOn = easternDay(new Date(input.coveredAt));
+  const old = new Set(input.invoices.filter((invoice) => isOld(invoice.invoiceDate, requestedOn)).map((invoice) => invoice.number));
   const convention = lowerConvention(day0.total, day1.total);
   const chosen = convention === "day0" ? day0 : day1;
   const other = convention === "day0" ? day1 : day0;
   const invoices = new Map(input.invoices.map((invoice) => [invoice.number, invoice]));
+  const currencyOf = (number: string): string => invoices.get(number)?.currency ?? "";
   const chosenAmount = new Map(chosen.invoices.map((invoice) => [invoice.number, invoice]));
   const otherAmount = new Map(other.invoices.map((invoice) => [invoice.number, invoice]));
   const findingsByInvoice = new Map<string, ReportFindingSource[]>();
@@ -288,7 +324,12 @@ export function buildReport(input: {
   const cards: ReportBuild["cards"] = [];
   const included = chosen.invoices
     .filter((invoice) => !invoice.doNotPursue && invoice.supersededBy === "" && cents(invoice.disputable) > 0)
-    .sort((left, right) => cents(right.disputable) - cents(left.disputable) || left.number.localeCompare(right.number));
+    .sort(
+      (left, right) =>
+        byCurrency(currencyOf(left.number), currencyOf(right.number)) ||
+        cents(right.disputable) - cents(left.disputable) ||
+        left.number.localeCompare(right.number),
+    );
   const letterByInvoice = new Map<string, string>();
   [...included]
     .sort((left, right) => left.number.localeCompare(right.number))
@@ -300,25 +341,27 @@ export function buildReport(input: {
     if (source === undefined || findings.length === 0) continue;
     const unrecorded = termsUnrecorded(input, findings);
     const bands = unrecorded ? [] : bandsFor(input, source.partyId, findings);
-    const copy = cardCopy(findings, source.lines, bands, mark, unrecorded, amount.disputable);
+    const copy = cardCopy(findings, source.lines, bands, mark, source.currency, unrecorded, amount.disputable);
     const correct = minusAmount(source.billed, amount.disputable) ?? source.billed;
     const amber = (otherAmount.get(amount.number)?.disputable ?? amount.disputable) !== amount.disputable;
     const letter = letterByInvoice.get(amount.number) ?? exhibitLetter(cards.length);
-    const calc = copy.title.includes("rithmetic")
-      ? [...copy.calc, { label: "Correct total", value: correct, tag: false }]
+    const money = (value: string) => formatMoney(value, source.currency);
+    const calc = copy.correctTotal
+      ? [...copy.calc, { label: "Correct total", value: money(correct), tag: false }]
       : copy.calc;
     cards.push({
       number: String(cards.length + 1).padStart(2, "0"),
       invoice: amount.number,
       title: copy.title,
-      amount: formatAmount(amount.disputable),
+      amount: money(amount.disputable),
       amber,
       body: copy.body,
       exhibitRef: amber ? `Exhibit ${letter} · day count on the scope page` : `Exhibit ${letter}`,
-      billed: formatAmount(source.billed),
-      correct,
+      oldNotice: old.has(amount.number) ? oldInvoiceNotice() : null,
+      billed: money(source.billed),
+      correct: money(correct),
       correctLabel: balanceLabels(unresolvedCharge(findings)).card,
-      dispute: formatAmount(amount.disputable),
+      dispute: money(amount.disputable),
       calc,
     });
   }
@@ -329,7 +372,7 @@ export function buildReport(input: {
     const findings = findingsByInvoice.get(card.invoice) ?? [];
     const unrecorded = termsUnrecorded(input, findings);
     const bands = unrecorded ? [] : bandsFor(input, source?.partyId, findings);
-    const copy = source === undefined ? null : cardCopy(findings, source.lines, bands, () => "", unrecorded, amount?.disputable);
+    const copy = source === undefined ? null : cardCopy(findings, source.lines, bands, () => "", source.currency, unrecorded, amount?.disputable);
     return {
       invoice: card.invoice,
       title: copy?.tableTitle ?? card.title,
@@ -349,13 +392,15 @@ export function buildReport(input: {
   const carrier = carrierPhrase(input.invoices.map((invoice) => invoice.carrier));
   const span = dateSpan(input.invoices.map((invoice) => invoice.invoiceDate ?? "").filter((date) => date !== ""));
   const findingCount = cards.reduce((sum, card) => sum + (findingsByInvoice.get(card.invoice)?.length ?? 0), 0);
-  const billedAll = sumAmounts(input.invoices.map((invoice) => invoice.billed).filter((amount) => amount !== ""));
+  const billedAll = moneyByCurrency(input.invoices.filter((invoice) => invoice.billed !== "").map((invoice) => ({ currency: invoice.currency, amount: invoice.billed })));
+  const currencies = [...new Set(cards.map((card) => currencyOf(card.invoice)))];
   const lead = cards[0];
   const leadFindings = lead === undefined ? [] : findingsByInvoice.get(lead.invoice) ?? [];
   const leadRule = leadRuleOf(leadFindings);
-  const largestText = lead === undefined || chosenAmount.get(lead.invoice) === undefined
+  // Amounts in two currencies have no largest one between them, so the letter names none.
+  const largestText = lead === undefined || currencies.length > 1 || chosenAmount.get(lead.invoice) === undefined
     ? null
-    : largestTextFor(leadRule, chosenAmount.get(lead.invoice)?.disputable ?? "0.00", leadFindings, lead.invoice);
+    : largestTextFor(leadRule, lead.dispute, leadFindings, lead.invoice);
 
   // No finding with an amount. The letter says none of the invoices contain a disputable charge only when
   // every check ran and none identified an issue: an unconfirmed finding or a check that could not run is
@@ -372,18 +417,27 @@ export function buildReport(input: {
 
   const headline = [...chosen.total];
   const otherTotal = [...other.total];
-  const primary = headline[0];
-  const otherPrimary = otherTotal[0];
-  const scopeRows = scopeOf(input.invoices, chosenAmount, cards, sample, checks);
+  const compared = compareTotals(headline, otherTotal);
+  const shownTotal = printedTotals(headline, billedAll);
+  const otherShown = printedTotals(otherTotal, billedAll);
+  const scopeRows = scopeOf(input.invoices, chosenAmount, cards, sample, checks, old);
   const differing = cards.filter((card) => card.amber);
-  const otherwise = differing.length === 0 || otherPrimary === undefined
+  const otherMoney = (number: string): string => formatMoney(otherAmount.get(number)?.disputable ?? "0.00", currencyOf(number));
+  const otherwise = differing.length === 0
     ? null
     : differing.length === 1
-      ? otherwiseOne(differing[0]?.number ?? "", otherAmount.get(differing[0]?.invoice ?? "")?.disputable ?? "0.00", otherPrimary.amount)
+      ? otherwiseOne(differing[0]?.number ?? "", otherMoney(differing[0]?.invoice ?? ""), otherShown.join(" and "))
       : otherwiseMany(
-          differing.map((card) => otherwisePart(card.number, otherAmount.get(card.invoice)?.disputable ?? "0.00")),
-          otherPrimary.amount,
+          differing.map((card) => otherwisePart(card.number, otherMoney(card.invoice))),
+          otherShown.join(" and "),
         );
+
+  const rules = new Map<string, string[]>();
+  for (const card of [...cards].sort((left, right) => left.invoice.localeCompare(right.invoice))) {
+    for (const label of new Set((findingsByInvoice.get(card.invoice) ?? []).map((finding) => finding.ruleSet?.trim() ?? ""))) {
+      if (label !== "") rules.set(label, [...(rules.get(label) ?? []), card.invoice]);
+    }
+  }
 
   const exhibits = [...included]
     .sort((left, right) => left.number.localeCompare(right.number))
@@ -392,10 +446,15 @@ export function buildReport(input: {
     const findings = findingsByInvoice.get(amount.number) ?? [];
     const unrecorded = termsUnrecorded(input, findings);
     const bands = unrecorded ? [] : bandsFor(input, source?.partyId, findings);
-    const copy = source === undefined ? null : cardCopy(findings, source.lines, bands, () => "", unrecorded, amount.disputable);
+    const copy = source === undefined ? null : cardCopy(findings, source.lines, bands, () => "", source.currency, unrecorded, amount.disputable);
     const letter = letterByInvoice.get(amount.number) ?? "";
     const extras = copy?.extraInvoices ?? [];
-    const pages = copy?.pages.length ? copy.pages : [1];
+    const lines = source?.lines ?? [];
+    // For a wrong total, every page that has a charge line is shown, not only the pages of the wrong figures.
+    const linePages = copy?.everyLine === true ? lines.flatMap((line) => (typeof line.page === "number" ? [line.page] : [])) : [];
+    const found = [...new Set([...(copy?.pages ?? []), ...linePages])].sort((left, right) => left - right);
+    const pages = found.length > 0 ? found : [1];
+    const totalPages = new Set(findings.flatMap((finding) => finding.evidence.flatMap((item) => (item.field === "total_due" && item.page !== null ? [item.page] : []))));
     const needles = copy?.needles ?? [];
     const clips: ReportBuild["exhibits"][number]["clips"] = [];
     for (const invoiceNumber of [...extras, amount.number]) {
@@ -403,11 +462,21 @@ export function buildReport(input: {
       if (file?.pdf === undefined || file.pdf === null) continue;
       const clipPages = invoiceNumber === amount.number ? pages : [1];
       for (const page of clipPages) {
-        clips.push({ invoiceNumber, pdf: file.pdf, page, needles });
+        clips.push({
+          invoiceNumber,
+          pdf: file.pdf,
+          page,
+          needles,
+          required: invoiceNumber !== amount.number || copy?.everyLine !== true
+            ? []
+            : lines.some((line) => typeof line.page !== "number")
+              ? null
+              : [...lines.filter((line) => line.page === page).map((line) => line.amount), ...(totalPages.has(page) ? [file.billed] : [])],
+        });
       }
     }
     const who = extras.length === 0
-      ? `${amount.number} · p.${pages[0] ?? 1}`
+      ? `${amount.number} · p.${pages.join(", ")}`
       : `${extras.join(" / ")} / ${amount.number}`;
     return {
       letter,
@@ -420,6 +489,38 @@ export function buildReport(input: {
   const footnotes = [...catalog.entries()]
     .sort((left, right) => left[1] - right[1])
     .map(([text, n]) => ({ n, text }));
+
+  const notAuditedLine = notAuditedSummary(notAudited.filter((item) => item.file !== true).length, notAudited.filter((item) => item.file === true).length);
+  // Every invoice whose problem has no card: its amount is held, or could not be established.
+  const withCard = new Set(cards.map((card) => card.invoice));
+  const heldNumbers = new Set(held.map((invoice) => invoice.number));
+  const unpriced = [...new Set([...held.map((invoice) => invoice.number), ...checks.unconfirmed])]
+    .filter((number) => {
+      const amount = chosenAmount.get(number);
+      return !withCard.has(number) && amount !== undefined && !amount.doNotPursue && amount.supersededBy === "";
+    })
+    .sort((left, right) => left.localeCompare(right));
+  const summary: SampleSummary | null = !sample
+    ? null
+    : {
+        version: 1,
+        report: input.reportNumber,
+        invoices: input.invoices.length,
+        withFindings: cards.length,
+        money: billedAll.map((item) => {
+          const over = headline.find((total) => total.currency === item.currency);
+          return {
+            over: over === undefined || cents(over.amount) <= 0 ? null : formatMoney(over.amount, over.currency),
+            billed: formatMoney(item.amount, item.currency),
+          };
+        }),
+        findings: [
+          ...cards.map((card) => ({ invoice: card.invoice, title: card.title, amount: card.dispute, notice: card.oldNotice })),
+          ...unpriced.map((number) => ({ invoice: number, title: heldNumbers.has(number) ? heldTitle() : unconfirmedTag(), amount: null, notice: old.has(number) ? oldInvoiceNotice() : null })),
+        ],
+        skipped: checks.skipped.size > 0,
+        notAudited: notAuditedLine,
+      };
 
   return {
     firmName: input.firmName,
@@ -441,10 +542,11 @@ export function buildReport(input: {
     headline,
     other: otherTotal,
     letter,
+    terms: termsParagraph(),
     callout: [
-      { label: amountLabel, value: primary === undefined ? "0.00" : formatAmount(primary.amount), unit: primary?.currency ?? "" },
+      { label: amountLabel, value: shownTotal.join("\n"), unit: "" },
       { label: "Invoices with findings", value: String(cards.length), unit: `of ${input.invoices.length}` },
-      { label: "Our fee", value: input.feeLabel, unit: "of recovered" },
+      { label: "Our fee", value: input.feeLabel, unit: FEE_UNIT },
     ],
     re: reLine(input.reportNumber),
     attention: attentionLine(input.customerName),
@@ -453,22 +555,16 @@ export function buildReport(input: {
     stats: [
       {
         label: amountLabel,
-        value: primary === undefined ? "0.00" : formatAmount(primary.amount),
-        unit: primary?.currency ?? "",
-        note: otherPrimary === undefined
-          ? ""
-          : conventionNote(
-              convention,
-              otherPrimary.amount,
-              primary !== undefined && cents(primary.amount) === cents(otherPrimary.amount),
-            ),
+        value: shownTotal.join("\n"),
+        unit: "",
+        note: conventionNote(compared === "same" ? null : otherShown.join(" and ")),
         mono: false,
       },
       {
         label: "Invoices",
         value: String(input.invoices.length),
         unit: "",
-        note: billedAll === null ? "" : billedNote(billedAll.replaceAll(",", "")),
+        note: billedAll.length === 0 ? "" : billedNote(billedAll.map((item) => formatMoney(item.amount, item.currency)).join(" and ")),
         mono: false,
       },
       {
@@ -479,15 +575,22 @@ export function buildReport(input: {
         mono: false,
       },
       {
-        label: "Largest",
+        label: currencies.length > 1 ? `Largest in ${currencies[0] ?? ""}` : "Largest",
         value: lead?.invoice ?? "—",
         unit: "",
-        note: lead === undefined || leadRule === null ? "None" : largestNote(ruleLabel(leadRule), rawAmount(lead.dispute)),
+        note: lead === undefined || leadRule === null ? "None" : largestNote(ruleLabel(leadRule), lead.dispute),
         mono: lead !== undefined,
       },
     ],
     rows,
-    total: totalRow(rows, remaining),
+    totals: currencies.flatMap((currency) => totalRow(
+      cards.filter((card) => currencyOf(card.invoice) === currency).map((card) => ({
+        billed: invoices.get(card.invoice)?.billed ?? "0.00",
+        dispute: chosenAmount.get(card.invoice)?.disputable ?? "0.00",
+      })),
+      currency,
+      remaining,
+    )),
     balanceHeader: balanceLabels(remaining).header,
     emptyFindings: emptyFindingsText(checks.unconfirmed.size > 0 || held.length > 0),
     amberNote: rows.some((row) => row.amber) ? amberNote() : null,
@@ -497,11 +600,13 @@ export function buildReport(input: {
     exhibits,
     exhibitIntro: exhibitIntro(),
     scope: scopeRows,
+    rulesTitle: "Rules used",
+    rules: rules.size === 0 ? null : rulesUsed(rules),
     scopeTitle: "Scope, method and limitations",
     scopeNoteTitle: "How free-time days are counted.",
     scopeNote: scopeNote({
       chosen: convention,
-      lower: primary !== undefined && otherPrimary !== undefined && cents(primary.amount) < cents(otherPrimary.amount),
+      compared,
       otherwise,
     }),
     methodTitle: "Method",
@@ -511,8 +616,9 @@ export function buildReport(input: {
     notAudited,
     notAuditedTitle: NOT_AUDITED_TITLE,
     notAuditedNote: NOT_AUDITED_NOTE,
-    notAuditedSummary: notAuditedSummary(notAudited.filter((item) => item.file !== true).length, notAudited.filter((item) => item.file === true).length),
+    notAuditedSummary: notAuditedLine,
     coverage,
+    summary,
     csv: csvFrom({
       coverage,
       day0,
@@ -600,13 +706,58 @@ export function csvFrom(input: {
   return `${lines.join("\n")}\n`;
 }
 
-function totalRow(rows: ReportBuild["rows"], remaining: boolean): ReportBuild["total"] {
-  if (rows.length === 0) return null;
-  const billed = sumAmounts(rows.map((row) => rawAmount(row.billed)));
-  const correct = sumAmounts(rows.map((row) => rawAmount(row.correct)));
-  const dispute = sumAmounts(rows.map((row) => rawAmount(row.dispute)));
-  if (billed === null || correct === null || dispute === null) return null;
-  return { label: findingsTotalLabel(billed, correct, remaining), billed, correct, dispute };
+/** One currency's total row: what was billed on the invoices with findings, less what was found. */
+function totalRow(rows: readonly { billed: string; dispute: string }[], currency: string, remaining: boolean): ReportBuild["totals"] {
+  const billed = sumAmounts(rows.map((row) => row.billed));
+  const correct = sumAmounts(rows.map((row) => rawAmount(minusAmount(row.billed, row.dispute) ?? row.billed)));
+  const dispute = sumAmounts(rows.map((row) => row.dispute));
+  if (billed === null || correct === null || dispute === null) return [];
+  const money = (value: string) => formatMoney(value, currency);
+  return [{ label: findingsTotalLabel(money(billed), money(correct), remaining), billed: money(billed), correct: money(correct), dispute: money(dispute) }];
+}
+
+/** US dollars first, then the other currencies by code. */
+function byCurrency(left: string, right: string): number {
+  if (left === right) return 0;
+  if (left === "USD") return -1;
+  if (right === "USD") return 1;
+  return left < right ? -1 : 1;
+}
+
+/** One sum per currency. An amount that is not a plain two-decimal amount leaves its currency out, as it always did. */
+function moneyByCurrency(items: readonly Money[]): Money[] {
+  return [...new Set(items.map((item) => item.currency))].sort(byCurrency).flatMap((currency) => {
+    const amount = sumAmounts(items.filter((item) => item.currency === currency).map((item) => item.amount));
+    return amount === null ? [] : [{ currency, amount: rawAmount(amount) }];
+  });
+}
+
+/** Each currency's total above zero, or one zero in the currency billed. */
+function printedTotals(totals: readonly Money[], billed: readonly Money[]): string[] {
+  const shown = totals.filter((total) => cents(total.amount) > 0).sort((left, right) => byCurrency(left.currency, right.currency));
+  if (shown.length > 0) return shown.map((total) => formatMoney(total.amount, total.currency));
+  return [formatMoney("0.00", billed[0]?.currency ?? totals[0]?.currency ?? "USD")];
+}
+
+/** How the chosen count compares with the other one, over every currency. */
+function compareTotals(chosen: readonly Money[], other: readonly Money[]): "lower" | "same" | "mixed" {
+  const left = new Map(chosen.map((total) => [total.currency, cents(total.amount)]));
+  const right = new Map(other.map((total) => [total.currency, cents(total.amount)]));
+  const deltas = [...new Set([...left.keys(), ...right.keys()])].map((currency) => (left.get(currency) ?? 0) - (right.get(currency) ?? 0));
+  if (deltas.every((delta) => delta === 0)) return "same";
+  return deltas.every((delta) => delta <= 0) ? "lower" : "mixed";
+}
+
+/** True from the 31st day after the invoice date. An invoice without a readable date is never called old. */
+function isOld(invoiceDate: string | null, requestedOn: string): boolean {
+  if (invoiceDate === null || !/^\d{4}-\d{2}-\d{2}$/.test(invoiceDate)) return false;
+  return addDays(invoiceDate, OLD_INVOICE_DAYS) < requestedOn;
+}
+
+/** The calendar day in New York, as YYYY-MM-DD. */
+function easternDay(date: Date): string {
+  const { year, month, day } = zoned(date);
+  return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
 }
 
 function scopeOf(
@@ -619,6 +770,7 @@ function scopeOf(
     unconfirmed: ReadonlySet<string>;
     printed: ReadonlySet<string>;
   },
+  old: ReadonlySet<string>,
 ): ReportBuild["scope"] {
   const cardOf = new Map(cards.map((card) => [card.invoice, card.number]));
   return [...invoices]
@@ -631,6 +783,8 @@ function scopeOf(
       // An issue whose amount is held or not established: named, never counted.
       const notes = [
         ...(reasons.length > 0 ? [heldText(reasons)] : checks.unconfirmed.has(invoice.number) ? [unconfirmedTag()] : []),
+        // A problem with an amount says this next to its finding. One without a finding of its own says it here.
+        ...(card === undefined && old.has(invoice.number) && (reasons.length > 0 || checks.unconfirmed.has(invoice.number)) ? [oldInvoiceNotice()] : []),
         ...(notChecked.length === 0 ? [] : [notCheckedText(notChecked)]),
       ];
       const note = notes.length === 0 ? null : notes.join(" · ");
@@ -639,7 +793,7 @@ function scopeOf(
       const row = (result: string, tag: boolean) => ({
         invoice: invoice.number,
         date: invoice.invoiceDate ?? "",
-        billed: formatAmount(invoice.billed),
+        billed: formatMoney(invoice.billed, invoice.currency),
         result: `${result}${basis}`,
         tag,
       });
@@ -700,7 +854,10 @@ function largestTextFor(rule: string | null, amount: string, findings: readonly 
   if (alsoBilled.length > 0 && (rule === "R3" || rule === "R4" || rule === "R5")) return largestR3AndR5(amount, invoice, alsoBilled);
   if (rule === "R2") return largestR2(invoice, gapOf(findings.find((finding) => finding.rule === "R2")?.explain ?? ""));
   if (rule === "R3") return largestR3(amount, invoice);
-  if (rule === "R4") return largestR4(amount, invoice);
+  if (rule === "R4") {
+    const errors = mathErrors(findings);
+    return largestR4(amount, invoice, errors.lines, errors.total);
+  }
   if (rule === "R5") {
     const earlier = earlierOf(findings.find((finding) => finding.rule === "R5")?.explain ?? "");
     return largestR5(amount, invoice, earlier ?? "an earlier invoice");
