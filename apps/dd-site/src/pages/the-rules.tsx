@@ -1,10 +1,11 @@
 import { legalPages } from "../../features";
-import { Hero, SitePage } from "../chrome";
-import s from "../site.module.css";
+import { SitePage } from "../chrome";
+import { cx, Intro } from "../inner/parts";
+import s from "../inner/inner.module.css";
 
 export const config = { unstable_runtimeJS: false };
 
-/** Legal-sounding page. Not drawn. Review status and date: see `legalPages.theRules` in features.ts. */
+/** Legal-sounding page. Review status and date: see `legalPages.theRules` in features.ts. */
 export const reviewStatus = legalPages.theRules.status;
 
 const rules = [
@@ -18,17 +19,13 @@ const rules = [
 
 export default function TheRules() {
   return (
-    <SitePage path="/the-rules">
-      <Hero dark={false} eyebrow="The rules" title="What every demurrage and detention invoice must get right." lede="Since the Ocean Shipping Reform Act of 2022, carriers have to prove their charges are correct. Here’s what we check." />
-      <section className={`${s.sec} ${s.white} ${s.rules}`}>
-        {rules.map((rule) => (
-          <div key={rule.title} className={s.rule}>
-            <h2 className={s.ruleTitle}>{rule.title}</h2>
-            <p className={s.ink2} style={{ margin: "8px 0 10px" }}>{rule.body}</p>
-            <p className={`${s.mono} ${s.cite}`}>{rule.cite}</p>
-          </div>
-        ))}
-      </section>
+    <SitePage path="/the-rules" className={s.tm}>
+      <Intro kicker="The rules" title="What every demurrage and detention invoice must get right.">Since the Ocean Shipping Reform Act of 2022, carriers have to prove their charges are correct. Here’s what we check.</Intro>
+      <div className={cx(s.wrap, s.policy)}>
+        <section>
+          {rules.map((rule) => <article key={rule.title}><h2>{rule.title}</h2><p>{rule.body}</p><p>{rule.cite}</p></article>)}
+        </section>
+      </div>
     </SitePage>
   );
 }

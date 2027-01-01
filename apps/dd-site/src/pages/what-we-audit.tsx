@@ -1,59 +1,53 @@
-import { Chip, StatusPill, type PillTone } from "ui";
-import { Hero, SitePage } from "../chrome";
-import s from "../site.module.css";
+import { SitePage } from "../chrome";
+import { cx, Finish, Kicker, Ledger, Pill } from "../inner/parts";
+import s from "../inner/inner.module.css";
 
 export const config = { unstable_runtimeJS: false };
 
-type When = "Now" | "Contract checks" | "Later";
-
-const charges: { title: string; who: string; what: string; when: When }[] = [
-  { title: "Demurrage and detention", who: "Ocean carriers", what: "Required items, late billing, free time, math, double billing, charges you couldn’t avoid", when: "Now" },
-  { title: "Terminal storage and demurrage", who: "Marine terminals", what: "Same 20 required items and 30-day billing rule as carriers, for terminal bills from May 28, 2024; storage billed twice", when: "Now" },
-  { title: "Drayage and trucking", who: "Your truckers", what: "Wait time, pre-pulls, storage, chassis and dry runs checked against your trucking contract", when: "Contract checks" },
-  { title: "Chassis and other fees", who: "Truckers, chassis pools, carriers", what: "Chassis days, pre-pulls and other add-on fees checked against your contract", when: "Contract checks" },
-  { title: "Ocean freight and surcharges", who: "Carriers and forwarders", what: "Base rate, fuel, peak-season and congestion surcharges against your contract", when: "Later" },
+const charges = [
+  { title: "Demurrage and detention", who: "Billed by ocean carriers", what: "Required details, late bills, free time, math, duplicate charges and delays you couldn’t avoid.", when: "Now" },
+  { title: "Terminal storage and demurrage", who: "Billed by marine terminals", what: "Required details, billing dates and storage charges billed twice.", when: "Now" },
+  { title: "Drayage and trucking", who: "Billed by your truckers", what: "We’ll check wait time, pre-pulls, storage, chassis and dry runs against your trucking contract.", when: "Coming soon" },
+  { title: "Chassis and other fees", who: "Billed by truckers, chassis pools and carriers", what: "We’ll check chassis days, pre-pulls and other add-ons against your contract.", when: "Coming soon" },
+  { title: "Ocean freight and surcharges", who: "Billed by carriers and forwarders", what: "The price to move your container by sea, plus add-ons like fuel and peak season fees.", when: "Planned" },
 ];
 
-const tone: Record<When, PillTone> = { Now: "good", "Contract checks": "warn", Later: "neutral" };
-
-const lines: { party: "carrier" | "terminal" | "trucker"; label: string; charge: string; amount: string }[] = [
-  { party: "carrier", label: "Carrier", charge: "Demurrage Feb 13–20", amount: "$1,600" },
-  { party: "carrier", label: "Carrier", charge: "Terminal storage pass-through", amount: "$450" },
-  { party: "terminal", label: "Terminal", charge: "Storage Feb 15–17", amount: "$450" },
-  { party: "trucker", label: "Trucker", charge: "Wait time, 3 hours", amount: "$225" },
-];
+/** One sample container's bills. The same record the home page's sample portal opens with. */
+const bills = [
+  ["Norhaven Line", "NH-1201 · Demurrage", "$500"],
+  ["Norhaven Line", "NH-1202 · Demurrage", "$1,500"],
+  ["Newark terminal", "T-40912 · Storage", "$300"],
+  ["Local trucker", "RT-7731 · Not audited", "$855"],
+] as const;
 
 export default function WhatWeAudit() {
   return (
-    <SitePage path="/what-we-audit">
-      <Hero dark={false} eyebrow="What we audit" title="Every charge a container picks up between the ship and your warehouse." lede="We start with demurrage and detention, where federal rules give you the most leverage, and add each charge type as it’s ready." />
-      <section className={`${s.sec} ${s.white}`} style={{ paddingTop: 30 }}>
-        <ul className={s.card}>
-          {charges.map((charge) => (
-            <li key={charge.title} className={s.auditRow} style={{ listStyle: "none" }}>
-              <h2 className={s.rowTitle}>{charge.title}</h2>
-              <p className={s.sub} style={{ fontSize: 13.5 }}>Billed by {charge.who}</p>
-              <p className={s.ink2}>{charge.what}</p>
-              <p className={s.rowPill}><StatusPill tone={tone[charge.when]}>{charge.when}</StatusPill></p>
-            </li>
-          ))}
-        </ul>
-        <div className={s.match}>
+    <SitePage path="/what-we-audit" className={cx(s.tm, s.whatWeAudit)}>
+      <section className={cx(s.ink, s.coverage)}>
+        <div className={cx(s.wrap, s.split)}>
           <div>
-            <h2 className={s.h2} style={{ fontSize: 34 }}>One container, one record.</h2>
-            <p className={s.ink2} style={{ marginTop: 12, fontSize: 16 }}>We match the carrier, terminal and trucker invoices for the same container, so charges billed twice by two companies don’t slip through.</p>
+            <Kicker>What we audit</Kicker>
+            <h1>Which charges do we check?</h1>
+            <p>We check demurrage, detention and terminal storage. You can keep the trucker bill in the same record, but we don’t audit it today.</p>
           </div>
-          <div className={s.card} style={{ padding: 20 }}>
-            {lines.map((line) => (
-              <p key={line.charge} className={s.matchLine}>
-                <span><span className={s.party}><Chip tone={line.party}>{line.label}</Chip></span>{line.charge}</span>
-                <span style={{ fontWeight: 500 }}>{line.amount}</span>
-              </p>
-            ))}
-            <p className={s.matchNote}>$450 storage billed twice · trucker bills checked against your contract</p>
+          <div className={cx(s.paper, s.cargo)}>
+            <div className={s.letterhead}><strong>TSTU3001009</strong><span>Port Newark</span></div>
+            <Ledger rows={bills.map(([from, what, amount]) => [<>{from} <span>{what}</span></>, amount])} />
+            <div className={s.docsum}><span>May not owe on NH-1202</span><b>$1,000</b></div>
           </div>
         </div>
       </section>
+      <section className={cx(s.wrap, s.block, s.chargeList)}>
+        <h2>What we check and when</h2>
+        <ul>
+          {charges.map((charge) => <li key={charge.title}><div><h3>{charge.title}</h3><span>{charge.who}</span></div><p>{charge.what}</p><strong>{charge.when}</strong></li>)}
+        </ul>
+      </section>
+      <Finish>
+        <h2>Look inside the finding.</h2>
+        <p>See why we’d question $1,000 on NH-1202.</p>
+        <Pill href="/sample-result#nh-1202">Open the sample result</Pill>
+      </Finish>
     </SitePage>
   );
 }

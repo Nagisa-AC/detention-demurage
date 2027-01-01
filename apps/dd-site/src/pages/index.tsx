@@ -1,6 +1,5 @@
 import Head from "next/head";
 import { useRef } from "react";
-import { home } from "ui";
 import { SitePage, sampleAuditLink } from "../chrome";
 import { Hero } from "../home/Hero";
 import { Icon, type IconName } from "../home/icons";
@@ -11,13 +10,8 @@ import { largeScreen, media, smallScreen } from "../home/use-hero-video";
 import { Walkthrough } from "../home/Walkthrough";
 import s from "../home/home.module.css";
 
-// The only page on the site that runs script in the browser: the sample portal, the walkthrough, the
-// slider and the video need it. Everything a visitor first sees is in the HTML before any script runs.
-
-/** The home page's colors, from packages/ui tokens, as CSS variables. Only this page carries them. */
-const homeVars = `:root{${(Object.keys(home) as (keyof typeof home)[])
-  .map((key) => `--home-${key.replace(/[A-Z0-9]/g, (letter) => `-${letter.toLowerCase()}`)}:${home[key]}`)
-  .join(";")}}`;
+// This page runs script in the browser: the sample portal, the walkthrough, the slider and the video need it.
+// Everything a visitor first sees is in the HTML before any script runs.
 
 const principles: { icon: IconName; title: string; body: string }[] = [
   { icon: "FileSearch", title: "Trace every finding.", body: "See which invoice line we questioned, the record we used and how we calculated the difference." },
@@ -35,7 +29,6 @@ export default function Home() {
         <link rel="preload" as="image" href={`${media}/underway-small.webp`} media={smallScreen} fetchPriority="high" />
         <link rel="preload" as="image" href={`${media}/underway.webp`} media={largeScreen} fetchPriority="high" />
       </Head>
-      <style dangerouslySetInnerHTML={{ __html: homeVars }} />
       <div className={s.home}>
         <Hero sampleAuditHref={sampleAudit} portalAnchor="#portal" />
         <SamplePortal sampleAuditHref={sampleAudit} handle={portal} />

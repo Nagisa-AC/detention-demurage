@@ -48,7 +48,9 @@ export function Services() {
     <section className={s.services} id="services" aria-labelledby="servicesTitle">
       <div className={`${s.inner} ${s.serviceGrid}`}>
         <div className={s.servicesImage}>
-          <Image src={`${media}/quay.webp`} width={1774} height={887} sizes="(max-width: 860px) 100vw, 560px" alt="A container ship alongside cranes at a shipping terminal" />
+          {/* The photo is twice as wide as it is tall and fills a much squarer box, so it is drawn at twice the
+              box's height and cropped. `sizes` is that drawn width, not the box's: up to 340px tall on phones, 530px beside the text. */}
+          <Image src={`${media}/quay.webp`} width={1774} height={887} sizes="(max-width: 680px) 680px, (max-width: 860px) 100vw, 1060px" alt="A container ship alongside cranes at a shipping terminal" />
           {shown ? (
             <div className={s.serviceExample} aria-live="polite" ref={example}>
               <div><Icon name={shown.icon} size={20} /><strong>{shown.title}</strong><b>{shown.sum}</b></div>

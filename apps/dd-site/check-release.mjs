@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const { features } = await import("./features.ts");
 const { routes } = await import("./src/seo.ts");
-const { availabilityProblems } = await import("./src/release.ts");
+const { availabilityProblems, blindSpots } = await import("./src/release.ts");
 
 const pages = routes.map((route) => {
   const file = path.join(here, ".next/server/pages", `${route.path === "/" ? "index" : route.path.slice(1)}.html`);
@@ -16,7 +16,8 @@ const pages = routes.map((route) => {
   return { route: route.path, html: readFileSync(file, "utf8") };
 });
 
-const problems = availabilityProblems(pages, features, process.env.BOOK_CALL_URL ?? "");
+// Also prove the check against these pages: each feature that is on must be caught if it were switched off.
+const problems = [...availabilityProblems(pages, features, process.env.BOOK_CALL_URL ?? ""), ...blindSpots(pages, features, process.env.BOOK_CALL_URL ?? "")];
 if (problems.length === 0) {
   console.log(`Release check: ${pages.length} pages, no unbuilt feature shown as available.`);
 } else if (process.env.VERCEL_ENV === "production") {

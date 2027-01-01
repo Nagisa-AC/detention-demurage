@@ -21,9 +21,9 @@ export default function siteConfig(phase: string): NextConfig {
     agentRules: false,
     transpilePackages: ["ui"],
     poweredByHeader: false,
-    // The About photo: AVIF or WebP, about 1600px wide at most, smaller for phones.
-    images: { formats: ["image/avif", "image/webp"], deviceSizes: [480, 828, 1200, 1600], imageSizes: [320, 640] },
-    // The home page runs script in the browser. It reads these there through siteConfig(), so they are the
+    // The About and home port photos: AVIF or WebP, smaller for phones. 1920 serves each at its full size (about 1750px wide).
+    images: { formats: ["image/avif", "image/webp"], deviceSizes: [480, 828, 1200, 1600, 1920], imageSizes: [320, 640] },
+    // Some pages run script in the browser. They read these there through siteConfig(), so they are the
     // same values the built HTML used. All four are public: they are the links the pages already show.
     env: { VERCEL_ENV: process.env.VERCEL_ENV ?? "", SITE_URL: site.siteUrl, PORTAL_URL: site.portalUrl, BOOK_CALL_URL: site.bookCallUrl },
     async headers() {

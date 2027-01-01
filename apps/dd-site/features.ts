@@ -8,6 +8,9 @@
  * rules in src/release.ts).
  *
  * To switch a feature on, change its `on` to `true`. The badges go away and its links and actions use `live`.
+ *
+ * `forwardingInbox` and `fmcComplaints` are services, not pages. Off, the site leaves their sentences out
+ * instead of badging them, and the check fails if one is still there.
  */
 export type Feature = {
   /** What the feature is. */
@@ -21,6 +24,8 @@ export type Feature = {
   on: boolean;
   /** Text that names the feature. While it is off, this text may only appear inside a badged block. */
   mentions: readonly RegExp[];
+  /** Exact sentences that may stay while the feature is off, each on one page only. */
+  allowed?: readonly { route: string; text: string }[];
   /**
    * Site pages a badged block may link to while the feature is off, to read more. BOOK_CALL_URL (early
    * access) is always allowed. Any other link, form or button inside the block fails production.
@@ -28,10 +33,17 @@ export type Feature = {
   readMore: readonly string[];
 };
 
+/**
+ * Who may receive a customer's invoices, on /invoice-handling. It stays even while `fmcComplaints` is off: it
+ * says who we would share with, and does not offer the service.
+ */
+export const fmcSharing =
+  "We share them with the carrier when we dispute a charge for a customer, and with the Federal Maritime Commission (FMC) when we file a complaint for a customer.";
+
 export const features = {
   sampleAudit: {
     feature: "Free sample audit upload",
-    where: "/sample-audit: the button to the upload page; every Free sample audit button",
+    where: "/sample-audit: its badges, its first sentence and its button; every Free sample audit button and menu link",
     placeholder: "text only",
     // A path on the customer portal, which hosts the upload page: PORTAL_URL + this. See sampleAuditHref.
     live: "/sample-audit",
@@ -43,7 +55,7 @@ export const features = {
   },
   checkBeforePay: {
     feature: "Check before pay",
-    where: "/ (Check before pay row); /pricing (Recover list and example box)",
+    where: "/ (Check before pay row); /pricing (Recover list, example box and questions)",
     placeholder: "text only",
     live: null,
     // Live as a manual service: the customer uploads through the portal, staff reply within 2 business days.
@@ -53,7 +65,7 @@ export const features = {
   },
   protect: {
     feature: "Protect",
-    where: "Main nav; / (Protect row); /pricing (Protect card); /protect",
+    where: "Main nav and Menu; / (Protect row); /pricing (Protect card); /protect",
     placeholder: "text only",
     live: null,
     on: false,
@@ -62,21 +74,32 @@ export const features = {
   },
   forwardingInbox: {
     feature: "Forwarding inbox",
-    where: "/how-it-works (step 01)",
+    where: "/how-it-works (step 1: email the invoice to audits@tidemarkaudit.com)",
     placeholder: "text only",
     live: null,
-    on: false,
-    mentions: [/forward (them|invoices|new invoices) by email/i, /forwarding inbox/i],
+    // On as a manual service: staff read the audits@ mailbox and upload each invoice by hand. Nothing
+    // about it is automatic, so the site must not say that it is.
+    on: true,
+    mentions: [
+      /forward (them|invoices|new invoices) by email/i,
+      /forwarding inbox/i,
+      // Any invitation to email invoices. "If you email us an invoice, it also stays in our Google mailbox" is not one.
+      /\b(e-?mail|send|forward)\b[^.]{0,60}\baudits@/i,
+      /\be-?mail (it|them|(the |your |new |past )?(invoices?|pdfs?)) to\b/i,
+      /\be-?mail us (it|them|your|the|new|past)\b/i,
+    ],
     readMore: [],
   },
   fmcComplaints: {
     feature: "FMC complaints",
-    where: "/how-it-works (step 04); /pricing (Recover list)",
+    where: "/how-it-works (step 4, the carrier says no); /pricing (Recover list and What does Recover include?)",
     placeholder: "text only",
     live: null,
     // The FMC wording is intentional: staff file a charge complaint when a carrier refuses.
     on: true,
-    mentions: [],
+    // Any claim that we file one. The legal facts on /the-rules do not match, so they stay either way.
+    mentions: [/\bFMC (charge )?complaints?\b/i, /\bfil(e|es|ed|ing)\b[^.]{0,40}\bcomplaints?\b/i, /\bcomplaints? (with|to) the (FMC|Federal Maritime Commission)\b/i],
+    allowed: [{ route: "/invoice-handling", text: fmcSharing }],
     readMore: [],
   },
 } satisfies Record<string, Feature>;

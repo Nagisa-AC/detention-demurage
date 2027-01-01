@@ -55,6 +55,21 @@ function visibleText(html: string): string {
 }
 
 /**
+ * Features that are on, and named on the site, that the check would not notice if they were switched off. Run
+ * on the built pages, so the check is proven against the wording that actually ships. Empty means none.
+ */
+export function blindSpots(pages: BuiltPage[], features: Record<string, Feature>, bookCallUrl: string): string[] {
+  const missed: string[] = [];
+  for (const [id, entry] of Object.entries(features)) {
+    if (!entry.on || entry.mentions.length === 0) continue;
+    const off = { ...features, [id]: { ...entry, on: false } };
+    const before = new Set(availabilityProblems(pages, features, bookCallUrl));
+    if (!availabilityProblems(pages, off, bookCallUrl).some((problem) => !before.has(problem))) missed.push(`${id} is on and named on the site, but the check would not catch it if it were switched off.`);
+  }
+  return missed;
+}
+
+/**
  * Why the built site would show an off feature as available. Empty means it may ship.
  * `bookCallUrl` is the early-access link, allowed inside a badged block.
  */
@@ -92,8 +107,9 @@ export function availabilityProblems(pages: BuiltPage[], features: Record<string
     }
     const text = visibleText(outside + html.slice(from));
     for (const [id, entry] of off) {
+      const checked = (entry.allowed ?? []).filter((item) => item.route === route).reduce((rest, item) => rest.replace(item.text, " "), text);
       for (const mention of entry.mentions) {
-        const found = mention.exec(text);
+        const found = mention.exec(checked);
         if (found) problems.push(`${route}: "${found[0]}" (${id}) appears without a Coming soon badge.`);
       }
     }
