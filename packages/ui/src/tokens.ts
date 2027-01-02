@@ -995,3 +995,218 @@ export const portScene = {
   shade: "#20415C",
   shade2: "#37546B",
 } as const;
+
+/**
+ * The customer portal's signed-in workspace (the approved January 2027 design): the navy frame, Overview,
+ * Containers and Invoices. Its own variables (--ws-*), set by the portal's root layout beside the portal
+ * theme, so no shared token changes and the staff tool and the website draw as before. Drawn values are
+ * the design's, except `edge`, darkened from #98A5B0 (2.52:1 on white) to clear 3:1 as a control border.
+ */
+export type WorkspaceTokens = {
+  paper: string;
+  panel: string;
+  ink: string;
+  second: string;
+  stone: string;
+  line: string;
+  thin: string;
+  mint: string;
+  teal: string;
+  blue: string;
+  pale: string;
+  gold: string;
+  sand: string;
+  red: string;
+  pink: string;
+  focus: string;
+  edge: string;
+  primary: string;
+  primaryInk: string;
+  primaryHover: string;
+  primaryHoverInk: string;
+  dot: string;
+  dotFlag: string;
+  dotStorage: string;
+  lift: string;
+  liftSoft: string;
+  frame: string;
+  frameBar: string;
+  frameHover: string;
+  frameInk: string;
+  frameLink: string;
+  frameFocus: string;
+  frameSearch: string;
+  frameSearchLine: string;
+  frameSearchHint: string;
+  frameSearchClose: string;
+  dawn: string;
+  dawnInk: string;
+};
+
+/** What the navy frame and the Overview's dawn band use. The same in light and dark. */
+const workspaceFrame = {
+  frame: brand.navy,
+  frameBar: brand.navy2,
+  frameHover: "#214469",
+  frameInk: brand.white,
+  frameLink: "#B5C7DB",
+  frameFocus: "#BDECE1",
+  frameSearch: "#173859",
+  frameSearchLine: "#6887A3",
+  frameSearchHint: "#BDCDDD",
+  frameSearchClose: "#BBE9DC",
+  dawn: "#0B2540",
+  dawnInk: "#D5E2EE",
+} as const;
+
+export const workspace: WorkspaceTokens = {
+  ...workspaceFrame,
+  paper: brand.cream,
+  panel: brand.white,
+  ink: "#0C253F",
+  second: "#526272",
+  stone: "#F8F7F2",
+  line: "#E2DFD7",
+  thin: "#EEEDEA",
+  mint: "#E2F0EC",
+  teal: "#206D60",
+  blue: "#344D7B",
+  pale: "#E5EBF4",
+  gold: "#7C5100",
+  sand: "#FBF3DF",
+  red: "#A74426",
+  pink: "#FAEBE3",
+  focus: "#086E9D",
+  edge: brand.controlBorder,
+  primary: brand.navy,
+  primaryInk: brand.white,
+  primaryHover: "#21526C",
+  primaryHoverInk: brand.white,
+  dot: "#0C253F",
+  dotFlag: "#C95739",
+  dotStorage: "#B27A21",
+  lift: "0 15px 32px -12px rgba(11, 37, 64, 0.14)",
+  liftSoft: "0 5px 15px rgba(11, 37, 64, 0.06)",
+};
+
+export const workspaceDark: WorkspaceTokens = {
+  ...workspaceFrame,
+  paper: "#0E2134",
+  panel: "#172E44",
+  ink: "#F5F4EE",
+  second: "#BECCDA",
+  stone: "#223C53",
+  line: "#395066",
+  thin: "#30475C",
+  mint: "#214944",
+  teal: "#95E0CE",
+  blue: "#B9D1FF",
+  pale: "#253E63",
+  gold: "#FFDD91",
+  sand: "#493D2A",
+  red: "#FFB699",
+  pink: "#56332E",
+  focus: "#B4E6EE",
+  edge: "#718697",
+  primary: "#CDE9E1",
+  primaryInk: brand.navy,
+  primaryHover: "#21526C",
+  primaryHoverInk: brand.white,
+  dot: "#F5F4EE",
+  dotFlag: "#C95739",
+  dotStorage: "#B27A21",
+  lift: "0 15px 32px -12px rgba(0, 0, 0, 0.4)",
+  liftSoft: "0 5px 15px rgba(0, 0, 0, 0.3)",
+};
+
+export const workspaceVarNames: Record<keyof WorkspaceTokens, `--ws-${string}`> = {
+  paper: "--ws-paper",
+  panel: "--ws-panel",
+  ink: "--ws-ink",
+  second: "--ws-second",
+  stone: "--ws-stone",
+  line: "--ws-line",
+  thin: "--ws-thin",
+  mint: "--ws-mint",
+  teal: "--ws-teal",
+  blue: "--ws-blue",
+  pale: "--ws-pale",
+  gold: "--ws-gold",
+  sand: "--ws-sand",
+  red: "--ws-red",
+  pink: "--ws-pink",
+  focus: "--ws-focus",
+  edge: "--ws-edge",
+  primary: "--ws-primary",
+  primaryInk: "--ws-primary-ink",
+  primaryHover: "--ws-primary-hover",
+  primaryHoverInk: "--ws-primary-hover-ink",
+  dot: "--ws-dot",
+  dotFlag: "--ws-dot-flag",
+  dotStorage: "--ws-dot-storage",
+  lift: "--ws-lift",
+  liftSoft: "--ws-lift-soft",
+  frame: "--ws-frame",
+  frameBar: "--ws-frame-bar",
+  frameHover: "--ws-frame-hover",
+  frameInk: "--ws-frame-ink",
+  frameLink: "--ws-frame-link",
+  frameFocus: "--ws-frame-focus",
+  frameSearch: "--ws-frame-search",
+  frameSearchLine: "--ws-frame-search-line",
+  frameSearchHint: "--ws-frame-search-hint",
+  frameSearchClose: "--ws-frame-search-close",
+  dawn: "--ws-dawn",
+  dawnInk: "--ws-dawn-ink",
+};
+
+function workspacePairsOf(mode: string, w: WorkspaceTokens): ContrastPair[] {
+  const text = (name: string, fg: string, bg: string, note = ""): ContrastPair => ({ name: `Workspace ${mode}: ${name}`, fg, bg, kind: "text", note });
+  const edge = (name: string, fg: string, bg: string, note = ""): ContrastPair => ({ name: `Workspace ${mode}: ${name}`, fg, bg, kind: "boundary", note });
+  return [
+    text("ink on paper", w.ink, w.paper),
+    text("ink on panel", w.ink, w.panel),
+    text("ink on stone", w.ink, w.stone, "A hovered row and a table head."),
+    text("second on paper", w.second, w.paper),
+    text("second on panel", w.second, w.panel),
+    text("second on stone", w.second, w.stone, "Neutral badges and table heads."),
+    text("teal on paper", w.teal, w.paper, "Links."),
+    text("teal on panel", w.teal, w.panel),
+    text("teal on stone", w.teal, w.stone),
+    text("teal on mint", w.teal, w.mint, "Confirmed savings badge."),
+    text("blue on pale", w.blue, w.pale, "With the carrier badge and notices."),
+    text("gold on sand", w.gold, w.sand, "May not owe badge."),
+    text("gold on panel", w.gold, w.panel, "Send by dates."),
+    text("red on panel", w.red, w.panel, "An amount that may not be owed."),
+    text("red on stone", w.red, w.stone),
+    text("red on paper", w.red, w.paper),
+    text("red on pink", w.red, w.pink, "Carrier declined badge."),
+    text("primary button", w.primaryInk, w.primary),
+    text("primary button, hover", w.primaryHoverInk, w.primaryHover),
+    edge("control edge on panel", w.edge, w.panel, "Buttons, the search box and the selects."),
+    edge("control edge on paper", w.edge, w.paper),
+    edge("focus ring on panel", w.focus, w.panel),
+    edge("focus ring on paper", w.focus, w.paper),
+    edge("primary button on panel", w.primary, w.panel),
+    edge("timeline dot on panel", w.dot, w.panel),
+    edge("flagged timeline dot on panel", w.dotFlag, w.panel),
+    edge("storage timeline dot on panel", w.dotStorage, w.panel),
+    text("frame link on navy", w.frameLink, w.frame),
+    text("frame ink on the current tab", w.frameInk, w.frameBar),
+    text("frame ink on hover", w.frameInk, w.frameHover),
+    edge("frame focus ring on navy", w.frameFocus, w.frame),
+    edge("frame search edge on navy", w.frameSearchLine, w.frame),
+    edge("frame search edge on its fill", w.frameSearchLine, w.frameSearch),
+    text("frame search text", w.frameInk, w.frameSearch),
+    text("frame search placeholder", w.frameSearchHint, w.frameSearch),
+    text("frame search close on navy", w.frameSearchClose, w.frame),
+    text("dawn headline", w.frameInk, w.dawn, "The greeting sits on the flat navy left of the picture."),
+    text("dawn line", w.dawnInk, w.dawn),
+  ];
+}
+
+/** Every pair the workspace draws, light and dark, held to 4.5:1 for text and 3:1 for control edges. */
+export const workspacePairs: readonly ContrastPair[] = [
+  ...workspacePairsOf("light", workspace),
+  ...workspacePairsOf("dark", workspaceDark),
+];

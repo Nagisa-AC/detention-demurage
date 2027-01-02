@@ -1,23 +1,13 @@
 import { requireAccount } from "../../../auth/session";
-import { isBillerFilter, isStatusFilter, loadInvoiceList } from "../../../model";
-import { InvoiceListView, PageError } from "../../../views";
+import { InvoiceList } from "../../../invoice-list";
+import { loadInvoiceList } from "../../../model";
+import { LoadError } from "../../../state-views";
 
-export default async function InvoicesPage({
-  searchParams,
-}: {
-  searchParams: Promise<{ q?: string; status?: string; from?: string }>;
-}) {
+export default async function InvoicesPage() {
   const account = await requireAccount();
-  const params = await searchParams;
-  const filters = {
-    search: params.q ?? "",
-    status: isStatusFilter(params.status) ? params.status : null,
-    biller: isBillerFilter(params.from) ? params.from : null,
-  };
   try {
-    const list = await loadInvoiceList(account, filters.search, filters.status, filters.biller);
-    return <InvoiceListView rows={list.rows} total={list.total} filters={filters} />;
+    return <InvoiceList rows={await loadInvoiceList(account)} />;
   } catch {
-    return <PageError />;
+    return <LoadError retry="/invoices" />;
   }
 }

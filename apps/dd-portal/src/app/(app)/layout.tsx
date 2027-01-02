@@ -5,7 +5,6 @@ import { withPortalQuery } from "portal";
 import { OFFER_PASSKEY_COOKIE } from "../../auth/cookies";
 import { requireAccount } from "../../auth/session";
 import { Shell } from "../../shell";
-import { readTheme } from "../../theme";
 
 export default async function AppLayout({ children }: { children: ReactNode }) {
   const account = await requireAccount();
@@ -17,11 +16,9 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   } catch {
     company = "Your account";
   }
-  const theme = await readTheme();
   return (
     <div className="signed-in">
-      <Shell company={company} email={account.email} theme={theme} />
-      <main className="wrap">{children}</main>
+      <Shell company={company}>{children}</Shell>
     </div>
   );
 }

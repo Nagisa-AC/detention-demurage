@@ -8,7 +8,7 @@ import { Client } from "pg";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { loadPortalOverview, resolvePortalCustomer, withPortalMoney, type PortalAccount, type PortalOverview } from "portal";
+import { loadPortalOverview, loadPortalWorkspace, resolvePortalCustomer, withPortalMoney, type PortalAccount, type PortalOverview } from "portal";
 import { OverviewView } from "../../../dd-portal/src/overview-view";
 import { linkFinding, transitionFinding } from "../finding-status";
 import { recordPublication } from "../publish";
@@ -182,7 +182,8 @@ describe("portal overview totals", () => {
     );
     expect(staff.rows[0]).toEqual({ usd: "75.00", eur: "30.00" });
     const headline = render(w, overview);
-    expect(headline).toContain("$75 and EUR 30 in confirmed savings.");
+    // Each currency by itself, never added: the "Money back & lower bills" figure.
+    expect(headline).toContain('<dt>Money back &amp; lower bills</dt><dd class="w-amount w-green w-words">$75 · EUR 30</dd><dd>Confirmed savings only</dd>');
   });
 
   it("never shows a replaced original in any list, detail, finding or total; the replacement shows", async () => {
@@ -332,7 +333,8 @@ describe("portal overview totals", () => {
     // 600 + 400 would count ln_2 twice. The two runs can't be combined, so the invoice is left out and said so.
     expect(overview.dispute).toEqual([{ currency: "USD", amount: "0.00", invoices: 0, changed: 0, pending: 1 }]);
     expect(JSON.stringify(overview)).not.toContain("1000.00");
-    expect(render(w, overview)).toContain("The amount under dispute is being confirmed.");
+    expect(render(w, overview)).toContain(UNKNOWN_WITH_CARRIER);
+    expect(render(w, overview)).toContain("1 amount is being confirmed.");
   });
 
   it("discloses an incomplete total and never shows it as $0", async () => {
@@ -354,8 +356,9 @@ describe("portal overview totals", () => {
     const overview = await overviewOf(w);
     expect(overview.validated).toEqual([{ currency: "USD", amount: "100.00", invoices: 1, changed: 0, pending: 1 }]);
     const page = render(w, overview);
-    expect(page).toContain(">$100<");
-    expect(page).toContain("Not included: 1 invoice not counted yet. The amount is being confirmed.");
+    // The Overview no longer totals unsent findings. Each invoice says its own on the Invoices list: one counted, one Unknown.
+    expect(page).not.toContain("$100");
+    expect((await loadPortalWorkspace(w.account, { containers: false })).invoices.map((invoice) => invoice.may_not_owe.kind).sort()).toEqual(["amount", "unknown"]);
 
     // Nothing can be established: "Amount being confirmed", never $0.
     const none = await world("incomplete-none");
@@ -367,9 +370,8 @@ describe("portal overview totals", () => {
     const empty = await overviewOf(none);
     expect(empty.validated).toEqual([{ currency: "USD", amount: "0.00", invoices: 0, changed: 0, pending: 1 }]);
     const emptyPage = render(none, empty);
-    expect(emptyPage).toContain("Amount being confirmed");
-    const validatedCell = /Validated by a reviewer<\/dt><dd[^>]*><\/dd><dd[^>]*>([^<]*)</.exec(emptyPage);
-    expect(validatedCell?.[1]).toBe("Amount being confirmed");
+    expect(emptyPage).not.toMatch(/\$(55|60)/);
+    expect((await loadPortalWorkspace(none.account, { containers: false })).invoices.map((invoice) => invoice.may_not_owe)).toEqual([{ kind: "unknown" }]);
   });
 
   it("keeps a sent dispute visible after an invoice correction, even when its total can't be established", async () => {
@@ -393,8 +395,8 @@ describe("portal overview totals", () => {
     const findings = await withPortalMoney(w.account, (reads) => reads.findings(inv(w, 0)));
     expect(findings).toEqual([expect.objectContaining({ status: "Under dispute", amount: "150.00" })]);
     const page = render(w, overview);
-    expect(page).toContain("The amount under dispute is being confirmed.");
-    expect(page).toContain("1 invoice changed after they were sent. The amount is being confirmed.");
+    expect(page).toContain(UNKNOWN_WITH_CARRIER);
+    expect(page).toContain("1 amount is being confirmed.");
     void sent;
   });
 
@@ -406,7 +408,7 @@ describe("portal overview totals", () => {
     expect(overview.dispute).toEqual([]);
     expect(overview.realized).toEqual([]);
     expect(overview.accepted).toEqual({ findings: 1, outstanding: [{ currency: "USD", amount: "90.00" }] });
-    expect(render(w, overview)).toContain("$90.00 agreed by carriers, awaiting recovery.");
+    expect(render(w, overview)).toContain("$90 agreed by the carrier, still awaiting proof.");
 
     // Partly recovered: what is owed is kept apart from what came back.
     await ledger(w, one, "refund_confirmed", "30.00");
@@ -431,7 +433,7 @@ describe("portal overview totals", () => {
     overview = await overviewOf(w);
     expect(overview.accepted).toEqual({ findings: 3, outstanding: null });
     const page = render(w, overview);
-    expect(page).toContain("3 findings accepted, awaiting recovery.");
+    expect(page).toContain("3 findings agreed by the carrier, still awaiting proof.");
     expect(page).not.toContain("660.00");
   });
 
@@ -457,7 +459,8 @@ describe("portal overview totals", () => {
     expect(sum).toBe(20200);
     expect(table.total.validated).toEqual(required(overview.validated[0]));
     const page = render(w, overview);
-    expect(page).toContain("Contract checks only");
+    // The Overview lists what each kind of biller charged; it no longer has a per-biller Validated table.
+    expect(page).toContain("<dt>Trucker bills</dt>");
     expect(page).not.toMatch(/not audited/i);
   });
 
@@ -653,7 +656,7 @@ describe("portal overview totals", () => {
     expect(overview.dispute).toEqual([{ currency: "USD", amount: "0.00", invoices: 0, changed: 1, pending: 0 }]);
     expect(overview.unallocated).toEqual({ validated: 0, dispute: 0 });
     const page = render(w, overview);
-    expect(page).toContain("The amount under dispute is being confirmed.");
+    expect(page).toContain(UNKNOWN_WITH_CARRIER);
     expect(page).not.toContain("EUR");
   });
 
@@ -920,7 +923,9 @@ describe("portal overview totals", () => {
   }
 
   function render(w: World, overview: PortalOverview): string {
-    return renderToStaticMarkup(createElement(OverviewView, { model: { displayName: `Overview ${w.configId}`, overview } }));
+    // The page's money comes from `overview`; the invoice rows and dispute approvals have their own tests.
+    const model = { displayName: `Overview ${w.configId}`, overview, billed: [], recent: [], invoices: 1, approvals: { approver: false, waiting: [], count: 0 }, firstDay: null };
+    return renderToStaticMarkup(createElement(OverviewView, { model, hour: 9 }));
   }
 
   async function revision(invoiceId: string): Promise<string> {
@@ -928,6 +933,9 @@ describe("portal overview totals", () => {
     return required(row.rows[0]?.value);
   }
 });
+
+/** A dispute is with the carrier and its amount can't be proven: the Overview says Unknown, never $0. */
+const UNKNOWN_WITH_CARRIER = '<dt>With the carrier</dt><dd class="w-amount w-words">Unknown</dd><dd>1 invoice awaiting a reply</dd>';
 
 function stage(currency: string, amount: string, invoices: number) {
   return { currency, amount, invoices, changed: 0, pending: 0 };

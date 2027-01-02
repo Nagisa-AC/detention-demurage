@@ -13,7 +13,9 @@ vi.mock("./report-viewer", async (actual) => ({
 }));
 
 const { PageControls } = await import("./report-viewer");
-const { DetailNav, InvoiceDetailView, MissingInvoice, MissingReport, ReportDetailView, ReportListView } = await import("./views");
+const { DetailNav, MissingReport, ReportDetailView, ReportListView } = await import("./views");
+const { InvoiceDetailView } = await import("./invoice-view");
+const { MissingRecord } = await import("./state-views");
 
 const src = path.resolve(path.dirname(fileURLToPath(import.meta.url)));
 
@@ -181,7 +183,7 @@ describe("back links", () => {
   /** The back link and breadcrumb links, in order. */
   const links = (markup: string) => [...markup.matchAll(/<a[^>]*href="([^"]*)"[^>]*>(.*?)<\/a>/g)].map((match) => [match[1], match[2]?.replace(/<[^>]+>/g, "")]);
 
-  it("points invoice detail back to the invoices list, with the breadcrumb, and drops the old button", () => {
+  it("points invoice detail back to the invoices list, above the title, and drops the old button", () => {
     const page = html(
       createElement(InvoiceDetailView, {
         detail: {
@@ -197,22 +199,23 @@ describe("back links", () => {
             fromName: null,
             fromGroup: null,
             container: null,
+            containerKey: null,
             billed: null,
             chargedFrom: null,
             chargedTo: null,
             asideReason: null,
             needsContract: false,
+            mayNotOwe: { kind: "unknown" },
           },
           findings: [],
+          together: [],
         },
       }),
     );
-    expect(links(page)).toEqual([
-      ["/invoices", "← All invoices"],
-      ["/invoices", "Invoices"],
-    ]);
-    expect(page).toContain('aria-label="Breadcrumb"');
-    expect(page).toContain('aria-current="page"><span class="crumb-code">SYN-1005</span>');
+    // The approved design has the back link and no breadcrumb.
+    expect(links(page)).toEqual([["/invoices", "All invoices"]]);
+    expect(page).not.toContain('aria-label="Breadcrumb"');
+    expect(page).toContain("<h1>SYN-1005</h1>");
     // The back link comes before the title.
     expect(page.indexOf("All invoices")).toBeLessThan(page.indexOf("<h1"));
     expect(page).not.toContain("buttonLink");
@@ -229,10 +232,8 @@ describe("back links", () => {
   });
 
   it("keeps the back link on the missing pages", () => {
-    expect(links(html(createElement(MissingInvoice)))).toEqual([
-      ["/invoices", "← All invoices"],
-      ["/invoices", "Invoices"],
-    ]);
+    // A missing invoice or container is the approved "not here" page, which goes back to the Overview.
+    expect(links(html(createElement(MissingRecord)))).toEqual([["/", "Back to overview"]]);
     expect(links(html(createElement(MissingReport)))).toEqual([
       ["/reports", "← All reports"],
       ["/reports", "Reports"],

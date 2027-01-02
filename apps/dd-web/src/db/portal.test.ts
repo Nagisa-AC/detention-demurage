@@ -13,7 +13,9 @@ import { seedApproval } from "./test-approval";
 import { lookupPortalCustomer, resolvePortalCustomer, withPortalQuery } from "portal";
 import { loadInvoice, loadOverview } from "../../../dd-portal/src/model";
 import { OverviewView } from "../../../dd-portal/src/overview-view";
-import { InvoiceDetailView, MissingInvoice, ReportListView } from "../../../dd-portal/src/views";
+import { InvoiceDetailView } from "../../../dd-portal/src/invoice-view";
+import { MissingRecord } from "../../../dd-portal/src/state-views";
+import { ReportListView } from "../../../dd-portal/src/views";
 import { downloadReport, loadReport, loadReports } from "../../../dd-portal/src/reports";
 import { MONEY_POLICY, RUN_CHECKS_FOR_MONEY } from "dd-core";
 import { publishState, recordPublication } from "../publish";
@@ -292,19 +294,22 @@ describe("portal database", () => {
     });
     expect(account).not.toBeNull();
     const home = await loadOverview(account!);
-    const homeHtml = renderToStaticMarkup(createElement(OverviewView, { model: home }));
-    expect(homeHtml).toContain("in confirmed savings.");
+    const homeHtml = renderToStaticMarkup(createElement(OverviewView, { model: home, hour: 9 }));
+    expect(homeHtml).toContain("Confirmed savings only");
     // Only this customer's findings reach the totals. Each total is money-v1's counted() per invoice;
     // these test invoices store no printed total, so the Validated total is being confirmed, never summed.
     expect(home.overview.realized).toEqual([]);
     expect(home.overview.validated.map((stage) => [stage.currency, stage.invoices])).toEqual([["USD", 0]]);
-    expect(homeHtml).toContain("Amount being confirmed");
-    expect(homeHtml).not.toContain("$8.00");
+    // The Overview lists the customer's own recent invoices, and the unproven amount reads Unknown on the list, never a sum.
+    expect(home.recent.map((row) => row.invoiceNumber)).toContain("A-CHECKED");
+    expect(JSON.stringify(home)).not.toContain("B-CHECKED");
+    expect(home.recent.find((row) => row.invoiceNumber === "A-CHECKED")?.mayNotOwe).toEqual({ kind: "unknown" });
+    expect(homeHtml).not.toMatch(/\$8(\.00)?\b/);
 
     const other = await loadInvoice(account!, "B-CHECKED");
     expect(other).toBeNull();
-    const missing = renderToStaticMarkup(createElement(MissingInvoice));
-    expect(missing).toContain("in your account");
+    const missing = renderToStaticMarkup(createElement(MissingRecord));
+    expect(missing).toContain("That record isn’t here.");
 
     const checkedId = await owner.query<{ id: string }>(
       `SELECT id FROM "Invoice" WHERE customer_id = $1 AND invoice_number = 'A-CHECKED'`,
@@ -340,7 +345,7 @@ describe("portal database", () => {
     expect(reviewing.detail.invoice.status).toBe("Being checked");
     expect(reviewing.detail.findings).toEqual([]);
     const reviewingHtml = renderToStaticMarkup(createElement(InvoiceDetailView, { detail: reviewing.detail }));
-    expect(reviewingHtml).toContain("A person checks every invoice");
+    expect(reviewingHtml).toContain("We’re checking this invoice. The amounts and carrier details will appear after review.");
     expect(reviewingHtml).not.toContain("Checked against");
     // A validated finding needs the invoice's eligible published run, so the old view hides it too while a newer run waits.
     const stillThere = await asCustomer(world.a, `SELECT plain_text FROM portal_finding`);
