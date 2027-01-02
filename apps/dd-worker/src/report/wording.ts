@@ -2,6 +2,7 @@
  * Counsel wording for the client report.
  * Every sentence in the letter, the summary, the findings, the exhibits, and the scope page is in this file.
  * Callers fill numbers, dates, invoice numbers, and names. They do not write sentences.
+ * An amount given to a function here is already printed with its currency ("$500.00").
  */
 
 import {
@@ -18,14 +19,14 @@ import {
   TOTAL_UNREADABLE,
   TOTAL_UNRESOLVED,
   type CountedFinding,
-  type CountedParts,
   type DayAmount,
 } from "dd-core";
-import { formatAmount, sumAmounts } from "./format.js";
+import { formatMoney, moneyInText, sumAmounts } from "./format.js";
 
 export const REPORT_SERIES = "TMR";
 export const ISSUANCE_LIMIT_DAYS = 30;
-export const CARRIER_RESPONSE_DAYS = 30;
+/** A finding says so when its invoice is older than this many days. */
+export const OLD_INVOICE_DAYS = 30;
 
 const MONTHS = [
   "January",
@@ -80,6 +81,10 @@ export type ReportLine = {
   days: number;
   rate: string;
   amount: string;
+  /** "demurrage" or "detention". Absent when the line does not say. */
+  charge?: string;
+  /** The page the amount is printed on. Null or absent when the read did not record it. */
+  page?: number | null;
 };
 
 export type ReportFindingInput = {
@@ -99,6 +104,9 @@ export type ReportFindingInput = {
   dayAmounts?: readonly DayAmount[] | null;
 };
 
+/** Something to mark in an invoice picture. An amount is unformatted ("3450.00") and a date is ISO. */
+export type Needle = { kind: "text" | "amount" | "date"; value: string };
+
 export type CardCopy = {
   title: string;
   tableTitle: string;
@@ -106,10 +114,32 @@ export type CardCopy = {
   body: string;
   exhibit: string;
   calc: { label: string; value: string; tag: boolean }[];
-  needles: string[];
+  needles: Needle[];
+  /** What this invoice's pictures must show. When any of it can't be found with certainty, its pages are shown whole. */
+  must: Needle[];
   pages: number[];
-  extraInvoices: string[];
+  /** The charge lines whose amounts must be in the picture, by line id. */
+  requiredLines: string[];
+  /** True when the invoice's printed total must be in the picture too. */
+  requiredTotal: boolean;
+  /** True when the calculation ends with the corrected total of the invoice's lines. */
+  correctTotal: boolean;
+  /** The earlier invoices that billed the same days. Their pages are shown too. */
+  extraInvoices: EarlierInvoice[];
+  /** Set when a free-time amount is not all for free days: what each part is for. `rate` when later days change rate, `free` when some of it is for free days. */
+  split: { text: string; rate: boolean; free: boolean } | null;
 };
+
+/** One earlier invoice as a duplicate-billing finding describes it. */
+export type EarlierNote = { number: string; container: string; ranges: readonly { from: string; to: string }[] };
+
+/** Finds the invoices a duplicate-billing finding names: one for each note, in order, and the name of the one that billed each day. */
+export type EarlierLookup = (finding: ReportFindingInput, notes: readonly EarlierNote[]) => { invoices: EarlierInvoice[]; byDay: ReadonlyMap<string, string> };
+
+const byNumber: EarlierLookup = (_finding, notes) => ({ invoices: notes.map((note) => ({ id: null, label: note.number })), byDay: new Map() });
+
+/** Another invoice a finding names. `id` is null when the report does not hold that invoice. */
+export type EarlierInvoice = { id: string | null; label: string; must?: Needle[] };
 
 export function countWord(count: number): string {
   return COUNT_WORDS[count] ?? String(count);
@@ -158,11 +188,13 @@ export function carrierPhrase(names: readonly string[]): string {
   return `${unique.slice(0, -1).join(", ")}, and ${unique[unique.length - 1]}`;
 }
 
-export function reviewedParagraph(invoiceCount: number, carrier: string, span: string | null): string {
+/** `charges` names each charge the invoices bill: "demurrage", "detention" or both. */
+export function reviewedParagraph(invoiceCount: number, carrier: string, span: string | null, charges: readonly string[] = []): string {
   const count = countWord(invoiceCount);
   const dated = span === null ? "" : `, dated ${span}`;
   const noun = invoiceCount === 1 ? "invoice" : "invoices";
-  return `We have reviewed the ${count} demurrage ${noun} you sent from ${carrier}${dated}.`;
+  const kind = charges.length === 1 ? charges[0] ?? "" : "demurrage and detention";
+  return `We have reviewed the ${count} ${kind} ${noun} you sent from ${carrier}${dated}.`;
 }
 
 export function containSentence(findingInvoices: number): string {
@@ -189,39 +221,76 @@ export function largestR2(invoice: string, gap: number | null): string {
 }
 
 export function largestR3(amount: string, invoice: string): string {
-  return `The largest item is ${formatAmount(amount)} on ${invoice} charged during free time.`;
+  return `The largest item is ${amount} on ${invoice} charged during free time.`;
 }
 
-export function largestR3AndR5(amount: string, invoice: string, earlier: readonly string[]): string {
-  return `The largest item is ${formatAmount(amount)} on ${invoice}, for charges during free time and days already billed on ${joinLabels(earlier)}.`;
+/** An amount with more than one part: "$500.00 charged during free time and $100.00 added to the total above the charges listed". */
+export function largestCombined(amount: string, invoice: string, parts: readonly string[]): string {
+  return `The largest item is ${amount} on ${invoice}: ${joinParts(parts)}.`;
 }
 
-export function largestR4(amount: string, invoice: string): string {
-  return `The largest item is ${formatAmount(amount)} on ${invoice} that the invoice's own figures do not support.`;
+/** `lines` is how many charge lines are wrong, `total` whether the printed total is. */
+export function largestR4(amount: string, invoice: string, lines: number, total: boolean): string {
+  const why = lines === 0
+    ? "the total is more than the charges add up to"
+    : total
+      ? `${lines === 1 ? "a charge" : "some charges"} and the total are ${lines === 1 ? "both" : "all"} too high`
+      : lines === 1
+        ? "a charge is more than its days times its daily rate"
+        : "some charges are more than their days times the daily rate";
+  return `The largest item is ${amount} on ${invoice}, where ${why}.`;
+}
+
+/** How many line findings and whether a total finding are among an invoice's math errors. */
+export function mathErrors(findings: readonly Pick<ReportFindingInput, "rule" | "explain">[]): { lines: number; total: boolean } {
+  const math = findings.filter((finding) => finding.rule === "R4");
+  return { lines: math.filter((finding) => parseR4Line(finding.explain) !== null).length, total: math.some((finding) => parseR4Total(finding.explain) !== null) };
 }
 
 export function largestR5(amount: string, invoice: string, earlier: string): string {
-  return `The largest item is ${formatAmount(amount)} on ${invoice} for days already billed on ${earlier}.`;
+  return `The largest item is ${amount} on ${invoice} for days already billed on ${earlier}.`;
 }
 
 export function largestR1(amount: string, invoice: string): string {
-  return `The largest item is ${formatAmount(amount)} on ${invoice}, an invoice missing required information.`;
+  return `The largest item is ${amount} on ${invoice}, an invoice missing required information.`;
 }
 
 export function largestManual(amount: string, invoice: string): string {
-  return `The largest item is ${formatAmount(amount)} on ${invoice}, recorded by a reviewer.`;
+  return `The largest item is ${amount} on ${invoice}, recorded by a reviewer.`;
+}
+
+const NO_FEE = "If we recover or stop nothing, there is no fee.";
+
+/** In the letter: the three words an accounts payable reader may not know. */
+export function termsParagraph(): string {
+  return "Demurrage is what a carrier or terminal charges when a container stays at the port too long. Detention is what a carrier charges when its container is kept away from the port too long. Free time is the number of days you get before either charge starts.";
+}
+
+/** Next to a finding whose invoice was more than 30 days old when the report was requested. */
+export function oldInvoiceNotice(): string {
+  return `This invoice is more than ${OLD_INVOICE_DAYS} days old. The carrier's dispute window may have passed, and the carrier may refuse to review it.`;
 }
 
 export function approvalParagraph(carrier: string): string {
-  return `With your approval, we will submit these disputes to ${carrier} on your behalf and handle the correspondence. If nothing is recovered, there is no fee. To proceed, please reply to this letter confirming your approval.`;
+  return `With your approval, we will submit these disputes to ${carrier} on your behalf and handle the correspondence. ${NO_FEE} We'll email you when each dispute is ready. You review and approve it in the customer portal before we send anything.`;
 }
 
 /**
  * In place of "None contain charges that can be disputed" when no finding has an amount but a finding is
  * unconfirmed or a check could not run: the invoices are not cleared, so the letter does not say they are.
  */
-export function noConfirmedAmountSentence(): string {
+export function noConfirmedAmountSentence(problems = false): string {
+  if (problems) return "No amount in this report can be disputed now. See the Scope section for the problems we found and any checks that need more information.";
   return "We identified no confirmed overcharge amount. See the Scope section for findings and checks requiring additional information.";
+}
+
+/** In the letter: problems that are not in any amount, and why. `also` when the letter has named other findings. */
+export function leftOutSentences(limited: number, dayCount: number, also: boolean): string[] {
+  const on = (count: number) => `${countWord(count)} ${count === 1 ? "invoice" : "invoices"}`;
+  return [
+    ...(limited === 0 ? [] : [`We ${also ? "also " : ""}found a problem on ${on(limited)} that we can't pursue because of a time limit.`]),
+    ...(dayCount === 0 ? [] : [`On ${on(dayCount)}, the amount depends on how free days are counted, so this report does not count it.`]),
+  ];
 }
 
 export function noFindingsParagraph(): string {
@@ -245,11 +314,9 @@ export function summarySub(carrier: string, span: string | null, issued: string)
   return `${dated} · issued ${issued}`;
 }
 
-export function conventionNote(chosen: "day0" | "day1", otherAmount: string, same: boolean): string {
-  if (same) return "Both counts give the same total";
-  const chosenLabel = chosen === "day1" ? "Day 1" : "Day 0";
-  const otherLabel = chosen === "day1" ? "day 0" : "day 1";
-  return `${chosenLabel} count · ${otherLabel} gives ${formatAmount(otherAmount)}`;
+/** Under the amount when the two ways of counting free days give different totals. Nothing when they match. */
+export function conventionNote(otherAmount: string | null): string {
+  return otherAmount === null ? "" : `${otherAmount} if free days are counted the other way (see Scope)`;
 }
 
 export function findingsTotalLabel(billed: string, correct: string, remaining = false): string {
@@ -276,33 +343,56 @@ export function unresolvedCharge(findings: readonly Pick<ReportFindingInput, "ru
   });
 }
 
-export function billedNote(amount: string): string {
-  return `${formatAmount(amount)} billed`;
+/** `known` is what was billed in each currency whose totals are all shown. `missing` is how many invoices show no total. */
+export function billedNote(known: readonly string[], missing: number): string {
+  return [
+    ...(known.length === 0 ? [] : [`${known.join(" and ")} billed`]),
+    ...(missing === 0 ? [] : [`${missing} ${missing === 1 ? "invoice total" : "invoice totals"} not shown`]),
+  ].join(" · ");
+}
+
+/** In place of an invoice total that is missing or can't be read, and of any balance worked out from one. Never 0.00. */
+export function notShown(): string {
+  return "Not shown";
+}
+
+export function unknownTotalLabel(): string {
+  return "Total. Some invoice totals are not shown.";
 }
 
 export function findingsNote(count: number): string {
   return count === 1 ? "1 finding" : `${count} findings`;
 }
 
-export function largestNote(ruleLabel: string, amount: string): string {
-  return `${ruleLabel} · ${formatAmount(amount)}`;
+/** `checks` are the short names of what the amount is made of. `company` is set when the invoice number is shared. */
+export function largestNote(checks: readonly string[], amount: string, company: string | null): string {
+  const [first = "", ...rest] = checks;
+  return [joinLabels([first, ...rest.map((check) => check.toLowerCase())]), amount, ...(company === null ? [] : [company])].join(" · ");
 }
 
 export function amberNote(): string {
   return "Amber: the amount depends on how free-time days are counted (see Scope). Each dollar is counted once.";
 }
 
+/** The fee tile's words after the percentage. */
+export const FEE_UNIT = "of what we recover or stop";
+
+/** What the fee is charged on. `fee` is the customer's own percentage, or a dash when the run recorded no settings. */
+export function feeSentence(fee: string): string {
+  const rate = /^\d/.test(fee) ? `${fee} ${FEE_UNIT}` : `a share ${FEE_UNIT}, set in your agreement`;
+  return `Our fee is ${rate}. You pay only for a refund, a final and unconditional credit you can use, or a reduction or waiver of an unpaid charge.`;
+}
+
 export function nextSteps(carrier: string, fee: string): string[] {
   return [
-    `You confirm by email that we may dispute these charges with ${carrier}.`,
-    `We send each dispute to the carrier's dispute contact with the invoice pages attached. The carrier has ${CARRIER_RESPONSE_DAYS} days to respond.`,
-    `We report each outcome. Our ${fee} fee applies only to amounts refunded or credited.`,
+    `You review and approve each dispute in the customer portal. We send nothing to ${carrier} before you approve it.`,
+    `We send each dispute to the carrier's dispute contact with the invoice pages attached. We follow up until the carrier answers.`,
+    `We report each outcome. ${feeSentence(fee)}`,
   ];
 }
 
-/** What a sample audit report calls an amount: never "in dispute", because nothing has been disputed. */
-export const AMOUNT_LABEL = "In dispute";
-export const SAMPLE_AMOUNT_LABEL = "Potential overcharge";
+/** What both reports call an amount: never "in dispute", because nothing has been sent to a carrier yet. */
+export const AMOUNT_LABEL = "Potential overcharge";
 
 /** Under the coverage line on the cover and atop the summary of a sample audit report. */
 export function sampleNotice(): string {
@@ -310,7 +400,7 @@ export function sampleNotice(): string {
 }
 
 export function sampleCloseParagraph(carrier: string): string {
-  return `We have not contacted ${carrier}, and no amount has been disputed or recovered. If you would like us to dispute these charges for you, reply to this letter and we will send our service agreement. If nothing is recovered, there is no fee.`;
+  return `We have not contacted ${carrier}, and no amount has been disputed or recovered. If you would like us to dispute these charges for you, reply to this letter and we will send our service agreement. ${NO_FEE}`;
 }
 
 /** The sample close when no finding has an amount: there are no charges to offer to dispute. */
@@ -325,17 +415,13 @@ export function sampleEnclosureLine(reportNumber: string): string {
 export function sampleNextSteps(carrier: string, fee: string): string[] {
   return [
     `You sign our service agreement and authorize us to dispute these charges with ${carrier} for you.`,
-    `We send each dispute to the carrier's dispute contact with the invoice pages attached. The carrier has ${CARRIER_RESPONSE_DAYS} days to respond.`,
-    `We report each outcome. Our ${fee} fee applies only to amounts refunded or credited.`,
+    `We send each dispute to the carrier's dispute contact with the invoice pages attached. We follow up until the carrier answers.`,
+    `We report each outcome. ${feeSentence(fee)}`,
   ];
 }
 
 export function sampleLimitationsParagraph(): string {
   return "These amounts are potential overcharges, not money recovered. No dispute has been filed. If one is, the carrier may accept, reduce or reject it, and the amount recovered may differ. This report is not legal advice.";
-}
-
-export function sampleNoAmountTag(): string {
-  return "No potential overcharge";
 }
 
 export function exhibitIntro(): string {
@@ -351,7 +437,7 @@ const CHECK_METHOD: Record<CheckRule, string> = {
   R1: "the information the federal billing rules require",
   R2: "invoice timing",
   R3: "charges during free time",
-  R4: "arithmetic",
+  R4: "math errors",
   R5: "days billed twice",
 };
 
@@ -360,7 +446,7 @@ const CHECK_NAME: Record<CheckRule, string> = {
   R1: "required information",
   R2: "invoice timing",
   R3: "free time",
-  R4: "arithmetic",
+  R4: "math errors",
   R5: "days billed twice",
 };
 
@@ -467,25 +553,32 @@ export function limitationsParagraph(): string {
 
 export function scopeNote(input: {
   chosen: "day0" | "day1";
-  lower: boolean;
+  /** How this report's count compares with the other one. "mixed" when one currency is lower and another higher. */
+  compared: "lower" | "same" | "mixed";
   otherwise: string | null;
 }): string {
   const counts = input.chosen === "day1" ? "This report counts it" : "This report does not count it";
-  const comparison = input.lower ? `${counts}, which gives the lower amount.` : `${counts}. Both counts give the same total.`;
+  const comparison = input.compared === "lower"
+    ? `${counts}, which gives the lower amount.`
+    : input.compared === "same"
+      ? `${counts}. Both counts give the same total.`
+      : `${counts}.`;
   const tail = input.otherwise === null ? "" : ` Otherwise ${input.otherwise}`;
   return `The rules do not settle whether the day a container becomes available counts as the first free day. ${comparison}${tail}`;
 }
 
-export function otherwiseOne(number: string, amount: string, total: string): string {
-  return `finding ${number} is ${formatAmount(amount)} and the total ${formatAmount(total)}.`;
+/** `part` is one otherwisePart. */
+export function otherwiseOne(part: string, total: string): string {
+  return `${part} and the total ${total}.`;
 }
 
 export function otherwiseMany(parts: readonly string[], total: string): string {
-  return `${parts.join(", ")}, and the total ${formatAmount(total)}.`;
+  return `${parts.join(", ")}, and the total ${total}.`;
 }
 
-export function otherwisePart(number: string, amount: string): string {
-  return `finding ${number} is ${formatAmount(amount)}`;
+/** `what` is "finding 01", or an invoice that has no finding in this report's count. */
+export function otherwisePart(what: string, amount: string): string {
+  return `${what} is ${amount}`;
 }
 
 export function noFindingsTag(): string {
@@ -493,8 +586,16 @@ export function noFindingsTag(): string {
 }
 
 /** Under an empty findings table. An issue without an established amount is not a row there; Scope names it. */
-export function emptyFindingsText(unconfirmed: boolean): string {
-  return unconfirmed ? "No findings with an established amount. Scope lists the rest." : "No findings.";
+export function emptyFindingsText(unconfirmed: boolean, problems = false, skipped = false): string {
+  if (problems) return "No amount is counted in this report. Scope lists the problems we found.";
+  if (unconfirmed) return "No findings with an established amount. Scope lists the rest.";
+  // Not "No findings": a check that did not run found nothing because it did not look.
+  return skipped ? "The checks that ran found nothing." : "No findings.";
+}
+
+/** On the summary page whenever a check could not run, with findings or without. */
+export function checksNote(invoices: number): string {
+  return `Some checks could not run on ${invoices === 1 ? "1 invoice" : `${invoices} invoices`}. Scope lists each one with the reason.`;
 }
 
 /** An R1 or R5 issue the rules identified whose amount could not be established. Never counted in a total. */
@@ -502,9 +603,42 @@ export function unconfirmedTag(): string {
   return "Finding identified, amount unconfirmed";
 }
 
+export function heldTitle(): string {
+  return "Amount held";
+}
+
 /** An issue whose amount can't be proven. Never "No findings", and never counted in a total. */
 export function heldText(reasons: readonly string[]): string {
-  return `Amount held. ${reasons.join(" ")}`;
+  return `${heldTitle()}. ${moneyInText(reasons.join(" "))}`;
+}
+
+/** What was found, by check: "free time and math errors". */
+function problemNames(rules: readonly string[]): string {
+  const named = CHECKS.filter((rule) => rules.includes(rule)).map((rule) => CHECK_NAME[rule]);
+  return named.length === 0 ? "recorded by a reviewer" : joinLabels(named);
+}
+
+export type LimitReason = "passed" | "part" | "unknown";
+
+/** A problem that is in no amount because of its time limit. Never "No findings". */
+export function limitText(rules: readonly string[], reason: LimitReason): string {
+  const why = reason === "passed"
+    ? "because the time limit has passed"
+    : reason === "part"
+      ? "because the time limit has passed for some of the days"
+      : "because we can't tell if the time limit has passed";
+  return `Problem found: ${problemNames(rules)}. We can't pursue it, ${why}.`;
+}
+
+/** A problem that only the other way of counting free days gives an amount for. `amount` is null when that one is held. */
+export function dayCountText(rules: readonly string[], amount: string | null): string {
+  const other = amount === null ? "" : ` It is ${amount} if they are counted the other way.`;
+  return `Problem found: ${problemNames(rules)}. The amount depends on how free days are counted, so it is not counted here.${other}`;
+}
+
+/** Beside "Do not pursue" and "Superseded by": the invoice had a problem all the same. */
+export function problemText(rules: readonly string[]): string {
+  return `Problem found: ${problemNames(rules)}`;
 }
 
 export function doNotPursueTag(): string {
@@ -516,15 +650,26 @@ export function supersededTag(invoiceNumber: string): string {
 }
 
 export function noAmountTag(): string {
-  return "No amount in dispute";
+  return "No potential overcharge";
 }
 
 export function findingResult(number: string): string {
   return `Finding ${number}`;
 }
 
+/** In place of the caption when no page of the invoice can be shown. */
 export function missingFileCaption(): string {
-  return "The stored invoice file was not available, so this exhibit has no page image.";
+  return "There is no picture here, because the invoice page is not available.";
+}
+
+/** After the caption when some of an exhibit's pages can be shown and others can't. */
+export function missingPageNote(): string {
+  return "One or more pages are not available, so they are not shown.";
+}
+
+/** The Scope page's line on which rules were used, by rule set, for the invoices with findings. */
+export function rulesUsed(sets: ReadonlyMap<string, readonly string[]>): string {
+  return [...sets.entries()].map(([label, invoices]) => `${label}: ${invoices.join(", ")}.`).join(" ");
 }
 
 export function footnoteText(citation: string): string {
@@ -560,50 +705,25 @@ export function citationFootnote(citations: readonly string[]): string {
 
 const PAY_CITATION = "46 CFR 541.5";
 
-export function cardCopy(
-  findings: readonly ReportFindingInput[],
-  lines: readonly ReportLine[],
-  bands: readonly RateBand[],
-  mark: (citations: readonly string[]) => string,
-  termsUnrecorded = false,
-  /** The invoice's counted amount, to explain an amount made of free time and days billed twice. */
-  amount: string | null = null,
-): CardCopy {
-  const largest = largestFinding(findings);
-  // With both, the invoice's amount starts from free time and adds the days billed twice, whichever is larger.
-  const free = largest === null || ["R1", "R2", "manual"].includes(largest.rule) || !findings.some((finding) => finding.rule === "R5")
-    ? undefined
-    : findings.find((finding) => finding.rule === "R3");
-  const lead = free ?? largest;
-  const rule = lead?.rule ?? "manual";
-  const copy = rule === "R1"
-    ? r1Card(findings, mark)
-    : rule === "R2"
-      ? r2Card(findings, mark)
-      : rule === "R3"
-        ? free === undefined
-          ? r3Card(findings, lines, bands, mark, termsUnrecorded)
-          : withOverlap(r3Card([free], lines, bands, mark, termsUnrecorded), findings, amount)
-        : rule === "R4"
-          ? r4Card(findings, lines, mark)
-          : rule === "R5"
-            ? r5Card(findings, lines, mark)
-            : manualCard(findings, mark);
-  const label = lead?.ruleSet?.trim() ?? "";
-  if (label === "") return copy;
-  return { ...copy, body: `${label}. ${copy.body}` };
-}
+/** What an invoice's amount is made of, in the order the report explains it. */
+type PartKind = "free" | "lines" | "again" | "total";
 
-/** The earlier invoices whose days add to this invoice's free-time amount. Empty when they add nothing. */
-export function overlapInvoices(findings: readonly ReportFindingInput[]): string[] {
-  if (!findings.some((finding) => finding.rule === "R3")) return [];
-  const parts = partsOf(findings);
-  if (!parts.used_line_findings && parts.overlap_days.every((item) => cents(item.amount) === 0)) return [];
-  return [...new Set(findings.flatMap((finding) => (finding.rule === "R5" ? [parseR5(finding.explain)?.earlier ?? "an earlier invoice"] : [])))];
-}
+type AmountParts = {
+  /** Set when a missing item or a late invoice puts the whole invoice in question. It then explains the whole amount. */
+  whole: "R1" | "R2" | null;
+  parts: { kind: PartKind; amount: string; findings: readonly ReportFindingInput[] }[];
+  /** With R3: what it still left charged on each day already billed on another invoice. */
+  overlap: readonly DayAmount[];
+  /** The free-time finding, when the other findings cover the same days and come to more than it does. */
+  smallerFreeTime: ReportFindingInput | null;
+  /** How many wrong lines the free-time correction already puts right. */
+  linesInFreeTime: number;
+};
 
-function partsOf(findings: readonly ReportFindingInput[]): CountedParts {
-  return countedParts(
+/** The parts of the amount as the rules run put it together (countedParts). It explains an amount and never works one out. */
+function amountParts(findings: readonly ReportFindingInput[], invoiceLines: readonly ReportLine[] = []): AmountParts {
+  const of = (rule: string) => findings.filter((finding) => finding.rule === rule);
+  const counted = countedParts(
     findings.map((finding) => ({
       rule: finding.rule as CountedFinding["rule"],
       line_ids: finding.lineIds,
@@ -612,36 +732,461 @@ function partsOf(findings: readonly ReportFindingInput[]): CountedParts {
       day_amounts: finding.dayAmounts ?? null,
     })),
   );
-}
-
-/** Adds to a free-time card what the days already billed on another invoice add to the amount, so the card adds up. */
-function withOverlap(copy: CardCopy, findings: readonly ReportFindingInput[], amount: string | null): CardCopy {
-  const parts = partsOf(findings);
-  const earlier = overlapInvoices(findings);
-  if (earlier.length === 0) return copy;
-  const names = joinLabels(earlier);
-  const days = parts.overlap_days;
-  const added = sumAmounts(days.map((item) => item.amount)) ?? "0.00";
-  const first = days[0]?.day ?? "";
-  const last = days[days.length - 1]?.day ?? "";
-  const calc = parts.used_line_findings
-    ? [{ label: `Arithmetic and days already billed on ${names}`, value: formatAmount(parts.line_findings), tag: false }]
-    : [...copy.calc, { label: `Still charged on days already billed on ${names}`, value: added, tag: false }];
-  const sentence = parts.used_line_findings
-    ? `Days on this invoice were also already billed on ${names}. Those days and any line that does not match its rate come to ${formatAmount(parts.line_findings)}, more than the free-time correction, so that amount is used.`
-    : `${days.length === 1 ? `${longDate(first)} was` : `${capitalize(countWord(days.length))} days from ${longDate(first)} to ${longDate(last)} were`} also already billed on ${names}. The free-time correction still leaves ${added} charged for ${days.length === 1 ? "that day" : "those days"}, so it is added.`;
-  if (cents(parts.total_mismatch) > 0) calc.push({ label: "Total above the invoice's own lines", value: formatAmount(parts.total_mismatch), tag: false });
-  if (amount !== null) calc.push({ label: "Amount for this invoice", value: formatAmount(amount), tag: false });
+  const sum = (items: readonly { amount: string }[]) => plainSum(items.map((item) => item.amount));
+  const again = of("R5");
+  const total = of("R4").filter(isTotalFinding);
+  const lines = of("R4").filter((finding) => !isTotalFinding(finding));
+  const free = of("R3");
+  const useFree = free.length > 0 && !counted.used_line_findings;
+  // The free-time check also catches a line that bills more than its days at its rate. When that is all it found, the
+  // amount is the math error's: the same dollars, named for what they are.
+  const asLines = useFree && isLineError(free, lines, invoiceLines);
+  const all: AmountParts["parts"] = [
+    { kind: "free", amount: useFree && !asLines ? sum(free) : "0.00", findings: free },
+    { kind: "lines", amount: useFree && !asLines ? "0.00" : sum(lines), findings: lines },
+    { kind: "again", amount: useFree ? sum(counted.overlap_days) : sum(again), findings: again },
+    { kind: "total", amount: sum(total), findings: total },
+  ];
+  const parts = all.filter((part) => cents(part.amount) > 0);
+  const [missing, late] = [sum(of("R1")), sum(of("R2"))];
+  const whole = Math.max(cents(missing), cents(late));
+  const isWhole = whole > 0 && whole >= cents(sum(parts));
   return {
-    ...copy,
-    title: "Charges during free time and days already billed",
-    tableTitle: "Free time and days already billed",
-    tableDetail: `${copy.tableDetail}; also billed on ${names}`,
-    body: `${copy.body} ${sentence}`,
-    calc,
-    extraInvoices: earlier.filter((item) => item !== "an earlier invoice"),
+    whole: !isWhole ? null : cents(missing) >= cents(late) ? "R1" : "R2",
+    parts,
+    overlap: useFree ? counted.overlap_days : [],
+    smallerFreeTime: useFree ? null : free[0] ?? null,
+    linesInFreeTime: useFree && !asLines ? lines.length : 0,
   };
 }
+
+/** True when the free-time finding has no free day and no rate change in it, and the line findings come to the same amount. */
+function isLineError(free: readonly ReportFindingInput[], lineFindings: readonly ReportFindingInput[], lines: readonly ReportLine[]): boolean {
+  const [only] = free;
+  if (free.length !== 1 || only === undefined || lineFindings.length === 0) return false;
+  const split = freeTimeSplit(only, lines);
+  return split !== null && split.free === 0 && split.later === 0 && cents(plainSum(lineFindings.map((finding) => finding.amount))) === cents(only.amount);
+}
+
+/** True when an invoice's free-time finding is explained as a math error on a line, so no place calls it free time. */
+export function freeTimeIsLineError(findings: readonly ReportFindingInput[], lines: readonly ReportLine[]): boolean {
+  const { whole, parts } = amountParts(findings, lines);
+  return whole === null && findings.some((finding) => finding.rule === "R3") && !parts.some((part) => part.kind === "free") && parts.some((part) => part.kind === "lines")
+    && isLineError(findings.filter((finding) => finding.rule === "R3"), findings.filter((finding) => finding.rule === "R4" && !isTotalFinding(finding)), lines);
+}
+
+function isTotalFinding(finding: ReportFindingInput): boolean {
+  return finding.evidence.some((item) => item.field === "total_due");
+}
+
+function plainSum(amounts: readonly string[]): string {
+  return (sumAmounts(amounts) ?? "0.00").replaceAll(",", "");
+}
+
+/** The rules behind an invoice's amount, for a short label: R1 alone, or R3 and R4. */
+export function amountRules(findings: readonly ReportFindingInput[], lines: readonly ReportLine[] = []): string[] {
+  const { whole, parts } = amountParts(findings, lines);
+  if (whole !== null) return [whole];
+  const rule = { free: "R3", lines: "R4", again: "R5", total: "R4" } as const;
+  return parts.length === 0 ? ["manual"] : [...new Set(parts.map((part) => rule[part.kind]))];
+}
+
+/** The letter's sentence on the largest item, with every part of its amount. */
+export function largestText(
+  findings: readonly ReportFindingInput[],
+  lines: readonly ReportLine[],
+  amount: string,
+  invoice: string,
+  currency: string,
+  earlier: EarlierLookup,
+): string {
+  const { whole, parts } = amountParts(findings, lines);
+  if (whole === "R1") return largestR1(amount, invoice);
+  if (whole === "R2") return largestR2(invoice, parseR2(findings.find((finding) => finding.rule === "R2")?.explain ?? "")?.gap ?? null);
+  const kinds = parts.map((part) => part.kind);
+  const errors = mathErrors(findings);
+  const names = (items: readonly ReportFindingInput[]) => earlierOf(items, earlier).map((item) => item.label);
+  if (kinds.length === 0) return largestManual(amount, invoice);
+  if (kinds.every((kind) => kind === "lines" || kind === "total")) return largestR4(amount, invoice, errors.lines, errors.total);
+  const [only] = parts;
+  const m: Print = (value) => formatMoney(value, currency);
+  const split = splitOf(parts, lines);
+  if (split !== null && parts.length === 1) return largestCombined(amount, invoice, splitWords(split, m));
+  if (parts.length === 1 && only !== undefined) return only.kind === "free" ? largestR3(amount, invoice) : largestR5(amount, invoice, joinLabels(names(only.findings)));
+  return largestCombined(amount, invoice, parts.flatMap((part) => {
+    const shown = m(part.amount);
+    if (part.kind === "free") return split === null ? [`${shown} charged during free time`] : splitWords(split, m);
+    if (part.kind === "again") return [`${shown} for days already billed on ${joinLabels(names(part.findings))}`];
+    if (part.kind === "lines") return [`${shown} for ${part.findings.length === 1 ? "a math error on a line" : "math errors on the lines"}`];
+    return [`${shown} for a math error on the total`];
+  }));
+}
+
+/**
+ * What a free-time amount is made of, from its stored days and the invoice's lines: the free days at the rate billed
+ * for them, the later days billed at another rate than the one that applies, and math errors on its lines. In cents.
+ * The three always add up to the finding's own amount.
+ */
+type FreeTimeSplit = {
+  free: number;
+  freeDays: string[];
+  later: number;
+  laterDays: { day: string; billed: number; owed: number }[];
+  line: number;
+};
+
+/** Null when the whole amount is for free days, or when the days behind it are not stored. */
+function splitOf(parts: AmountParts["parts"], lines: readonly ReportLine[]): FreeTimeSplit | null {
+  const finding = parts.find((part) => part.kind === "free")?.findings[0];
+  return finding === undefined ? null : freeTimeSplit(finding, lines);
+}
+
+function freeTimeSplit(finding: ReportFindingInput, lines: readonly ReportLine[]): FreeTimeSplit | null {
+  const lastFree = (finding.freeTimeBasis === "printed" ? parsePrintedR3(finding.explain) : parseR3(finding.explain))?.lastFree;
+  const days = finding.dayAmounts ?? [];
+  if (lastFree === undefined || days.length === 0) return null;
+  const own = lines.filter((line) => finding.lineIds.includes(line.id));
+  const split: FreeTimeSplit = { free: 0, freeDays: [], later: 0, laterDays: [], line: 0 };
+  for (const { day, amount } of [...days].sort((left, right) => (left.day < right.day ? -1 : 1))) {
+    const line = own.find((item) => item.chargedFrom <= day && day <= item.chargedTo);
+    if (line === undefined) return null;
+    const [billed, owed] = [cents(line.rate), cents(amount)];
+    if (owed === 0 && day <= lastFree) {
+      split.free += billed;
+      split.freeDays.push(day);
+    } else if (billed !== owed) {
+      split.later += billed - owed;
+      split.laterDays.push({ day, billed, owed });
+    }
+  }
+  split.line = cents(finding.amount) - split.free - split.later;
+  return split.later === 0 && split.line === 0 ? null : split;
+}
+
+function fromCents(value: number): string {
+  return `${value < 0 ? "-" : ""}${Math.trunc(Math.abs(value) / 100)}.${String(Math.abs(value) % 100).padStart(2, "0")}`;
+}
+
+/** Why the later days come to another amount. Counting free days first moves every later day down the rate steps. */
+function laterReason(split: FreeTimeSplit): string {
+  const many = split.laterDays.length !== 1;
+  if (split.free === 0) return `${many ? "days were" : "a day was"} billed at a higher rate than the one that applies`;
+  const lower = split.laterDays.every((item) => item.owed < item.billed);
+  const higher = split.laterDays.every((item) => item.owed > item.billed);
+  if (!lower && !higher) return "the later days move to other rates";
+  return `${many ? "the later days move" : "a later day moves"} to the ${lower ? "lower" : "higher"} rate`;
+}
+
+/** Each part with what it is for. A part that takes away starts with "less". */
+function splitWords(split: FreeTimeSplit, m: Print): string[] {
+  const shown = (value: number) => `${value < 0 ? "less " : ""}${m(fromCents(Math.abs(value)))}`;
+  return [
+    ...(split.free === 0 ? [] : [`${shown(split.free)} for ${countWord(split.freeDays.length)} free ${split.freeDays.length === 1 ? "day" : "days"}`]),
+    ...(split.later === 0 ? [] : [`${shown(split.later)} because ${laterReason(split)}`]),
+    ...(split.line === 0 ? [] : [`${shown(split.line)} for a math error on a line`]),
+  ];
+}
+
+/** "a, b and c", with each part that takes away after them: "a and b, less c". */
+function joinParts(parts: readonly string[]): string {
+  const less = parts.filter((part) => part.startsWith("less "));
+  return [joinLabels(parts.filter((part) => !less.includes(part))), ...less].join(", ");
+}
+
+/** The same parts as sentences for the card, with their days and rates. */
+function splitSentences(split: FreeTimeSplit, m: Print): string[] {
+  const money = (value: number) => m(fromCents(Math.abs(value)));
+  const verb = (days: readonly unknown[]) => (days.length === 1 ? "was" : "were");
+  const rates = [...new Set(split.laterDays.map((item) => `${item.billed} ${item.owed}`))].map((key) => {
+    const same = split.laterDays.filter((item) => `${item.billed} ${item.owed}` === key);
+    return `${daySpans(same.map((item) => item.day))} ${verb(same)} billed at ${money(same[0]?.billed ?? 0)} a day and should be ${money(same[0]?.owed ?? 0)}`;
+  });
+  return [
+    ...(split.free === 0 ? [] : [`${money(split.free)} is for ${daySpans(split.freeDays)}, which ${split.freeDays.length === 1 ? "is" : "are"} free.`]),
+    ...(split.later === 0 ? [] : [`${money(split.later)} is ${split.later < 0 ? "taken off" : "added"} because ${laterReason(split)}: ${joinLabels(rates)}.`]),
+    ...(split.line === 0 ? [] : [split.line < 0 ? `${money(split.line)} is taken off for a line that bills less than its days at its rate.` : `${money(split.line)} is for a line that bills more than its days at its rate.`]),
+  ];
+}
+
+function splitRows(split: FreeTimeSplit, m: Print): CardCopy["calc"] {
+  const days = (list: readonly string[]) => dayRuns(list).map((run) => shortRange(run.from, run.to)).join(", ");
+  const later = split.later < 0 ? "Later days at the higher rate" : split.free === 0 ? "Billed above the rate that applies" : "Later days at the lower rate";
+  return [
+    ...(split.free === 0 ? [] : [{ label: `Free days · ${days(split.freeDays)}`, value: m(fromCents(split.free)), tag: false }]),
+    ...(split.later === 0 ? [] : [{ label: `${later} · ${days(split.laterDays.map((item) => item.day))}`, value: m(fromCents(split.later)), tag: false }]),
+    ...(split.line === 0 ? [] : [{ label: "Math error on a line", value: m(fromCents(split.line)), tag: false }]),
+  ];
+}
+
+/** What to call the parts: free time, and a higher rate after it when the later days were billed above their rate. */
+function freeTitles(split: FreeTimeSplit | null): string[] {
+  if (split === null) return ["charges during free time"];
+  // Only what has dollars behind it is named.
+  const titles = [
+    ...(split.free > 0 ? ["charges during free time"] : []),
+    ...(split.later > 0 ? [split.free > 0 ? "a higher rate after it" : "days billed at a higher rate than the one that applies"] : []),
+    ...(split.line > 0 ? ["a math error on a line"] : []),
+  ];
+  return titles.length === 0 ? ["charges during free time"] : titles;
+}
+
+/** The days of these lines, each once, in order. */
+function billedDays(lines: readonly ReportLine[]): string[] {
+  const days = new Set<string>();
+  for (const line of lines) {
+    if (dateParts(line.chargedFrom) === null || dateParts(line.chargedTo) === null) continue;
+    for (let day = line.chargedFrom; day <= line.chargedTo; day = addDays(day, 1)) days.add(day);
+  }
+  return [...days].sort();
+}
+
+/**
+ * The billed days that stay chargeable: the stored days that still owe something, or the billed days after free time
+ * when none are stored. Only days the invoice bills: a day between free time and the first day billed is not one.
+ */
+function chargeableDays(finding: ReportFindingInput, lines: readonly ReportLine[], lastFree: string): string[] {
+  const stored = finding.dayAmounts ?? [];
+  if (stored.length > 0) return stored.filter((item) => cents(item.amount) > 0).map((item) => item.day).sort();
+  const own = lines.filter((line) => finding.lineIds.includes(line.id));
+  return billedDays(own.length > 0 ? own : lines).filter((day) => day > lastFree);
+}
+
+/** "February 15, 2026 to February 20 are", "February 17, 2026 is", or each run when the days are not one run. */
+function chargeableWords(days: readonly string[]): string {
+  const runs = dayRuns(days);
+  const [only] = runs;
+  if (runs.length === 1 && only !== undefined) return only.from === only.to ? `${longDate(only.from)} is` : `${longDate(only.from)} to ${monthDay(only.to)} are`;
+  return `${daySpans(days)} are`;
+}
+
+function shortRuns(days: readonly string[]): string {
+  return dayRuns(days).map((run) => shortRange(run.from, run.to)).join(", ");
+}
+
+/** The rate of each chargeable day as stored, when the days do not start right after free time: 2 × $150.00. */
+function dayFormula(finding: ReportFindingInput, expected: string, m: Print): { phrase: string; compact: string } | null {
+  const owed = [...(finding.dayAmounts ?? [])].filter((item) => cents(item.amount) > 0).sort((left, right) => (left.day < right.day ? -1 : 1));
+  if (owed.length === 0 || owed.reduce((sum, item) => sum + cents(item.amount), 0) !== cents(expected)) return null;
+  const groups: { perDay: string; days: string[] }[] = [];
+  for (const item of owed) {
+    const last = groups[groups.length - 1];
+    if (last !== undefined && cents(last.perDay) === cents(item.amount)) last.days.push(item.day);
+    else groups.push({ perDay: item.amount, days: [item.day] });
+  }
+  const compact = groups.map((group) => `${group.days.length} × ${m(group.perDay)}`).join(" + ");
+  const [only] = groups;
+  if (groups.length === 1 && only !== undefined) return { phrase: `${m(only.perDay)} per day`, compact };
+  return { phrase: joinLabels(groups.map((group) => `${m(group.perDay)} a day for ${daySpans(group.days)}`)), compact };
+}
+
+/** Days as runs: February 13 to 15, then February 19. */
+function dayRuns(days: readonly string[]): { from: string; to: string }[] {
+  const runs: { from: string; to: string }[] = [];
+  for (const day of [...new Set(days)].sort()) {
+    const last = runs[runs.length - 1];
+    if (last !== undefined && addDays(last.to, 1) === day) last.to = day;
+    else runs.push({ from: day, to: day });
+  }
+  return runs;
+}
+
+function daySpans(days: readonly string[]): string {
+  return joinLabels(dayRuns(days).map((run) => monthSpan(run.from, run.to, false)));
+}
+
+export function cardCopy(
+  findings: readonly ReportFindingInput[],
+  lines: readonly ReportLine[],
+  bands: readonly RateBand[],
+  mark: (citations: readonly string[]) => string,
+  /** The invoice's currency. Every amount in the card is printed with it. */
+  currency: string,
+  termsUnrecorded = false,
+  /** The invoice's counted amount, shown under the parts that make it up. */
+  amount: string | null = null,
+  /** Finds the earlier invoices a duplicate-billing finding names. */
+  earlier: EarlierLookup = byNumber,
+  /** How the report names this invoice. Null uses the number in the finding. */
+  self: string | null = null,
+  /** What is left of the invoice's printed total after `amount`. Null when the total is not shown. */
+  balance: string | null = null,
+): CardCopy {
+  const m: Print = (value) => formatMoney(value, currency);
+  const made = amountParts(findings, lines);
+  if (made.whole === "R1") return r1Card(findings.filter((finding) => finding.rule === "R1"), mark);
+  if (made.whole === "R2") return r2Card(findings.filter((finding) => finding.rule === "R2"), mark);
+  const kinds = made.parts.map((part) => part.kind);
+  if (kinds.length === 0) return manualCard(findings, mark);
+  const own = made.parts.flatMap((part) => part.findings);
+  let copy: CardCopy;
+  if (kinds.every((kind) => kind === "lines" || kind === "total")) copy = r4Card(own, lines, mark, m);
+  else if (kinds.length === 1 && kinds[0] === "free") copy = r3Card(own, lines, bands, mark, m, termsUnrecorded);
+  else if (own.length === 1) copy = r5Card(own, lines, mark, m, earlier, self);
+  else copy = combinedCard(made, lines, bands, mark, m, termsUnrecorded, amount, earlier, self, balance);
+  if (made.linesInFreeTime > 0) {
+    const one = made.linesInFreeTime === 1;
+    return { ...copy, body: `${copy.body} The free-time correction already includes ${one ? "the line's math error, so it is" : "the lines' math errors, so they are"} not added again.` };
+  }
+  if (made.smallerFreeTime === null) return copy;
+  return { ...copy, body: `${copy.body} This invoice also has charges during free time. They come to less and cover the same days, so they are not added.` };
+}
+
+/** Prints one amount with the invoice's currency. */
+type Print = (amount: string) => string;
+
+/** The earlier invoices these duplicate-billing findings name, each once. */
+function earlierOf(findings: readonly ReportFindingInput[], earlier: EarlierLookup): EarlierInvoice[] {
+  const found = findings.flatMap((finding) => (finding.rule === "R5" ? earlier(finding, parseR5(finding.explain)?.earlier ?? []).invoices : []));
+  return found.length === 0 ? [{ id: null, label: "an earlier invoice" }] : unique(found, invoiceKey);
+}
+
+const invoiceKey = (invoice: EarlierInvoice): string => invoice.id ?? invoice.label;
+
+function unique<T>(items: readonly T[], key: (item: T) => string): T[] {
+  return [...new Map(items.map((item) => [key(item), item])).values()];
+}
+
+/** Days the free-time correction left charged that other invoices had already billed, and which invoice billed each. */
+type Overlap = { days: readonly DayAmount[]; on: (day: string) => string };
+
+/** One card for an amount with several parts. Each part has its own sentence and its own line, and the lines add up to the amount. */
+function combinedCard(
+  made: AmountParts,
+  lines: readonly ReportLine[],
+  bands: readonly RateBand[],
+  mark: (citations: readonly string[]) => string,
+  m: Print,
+  termsUnrecorded: boolean,
+  amount: string | null,
+  earlier: EarlierLookup,
+  self: string | null,
+  balance: string | null,
+): CardCopy {
+  const overlap = overlapOf(made, earlier);
+  const split = splitOf(made.parts, lines);
+  const titles: string[] = [];
+  const short: string[] = [];
+  const details: string[] = [];
+  const body: string[] = [];
+  const exhibit: string[] = [];
+  const calc: CardCopy["calc"] = [];
+  const copies: CardCopy[] = [];
+  for (const part of made.parts) {
+    const value = m(part.amount);
+    if (part.kind === "free") {
+      const copy = r3Card(part.findings, lines, bands, mark, m, termsUnrecorded, overlap);
+      copies.push(copy);
+      titles.push(...freeTitles(split));
+      short.push(...(split === null || split.later <= 0 ? ["free time"] : split.free === 0 ? ["higher rate"] : ["free time", "higher rate after it"]));
+      details.push(...(split === null ? [`Free time ${value}`] : splitWords(split, m)));
+      body.push(copy.body);
+      exhibit.push(copy.exhibit);
+      calc.push(...copy.calc);
+    } else if (part.kind === "again") {
+      const names = joinLabels(earlierOf(part.findings, earlier).map((item) => item.label));
+      const cards = part.findings.map((finding) => r5Card([finding], lines, mark, m, earlier, self));
+      copies.push(...cards);
+      titles.push("days already billed");
+      short.push("days already billed");
+      details.push(`days already billed on ${names} ${value}`);
+      exhibit.push(...cards.map((copy) => copy.exhibit));
+      if (overlap !== null) {
+        body.push(overlapSentence(overlap, value));
+        calc.push({ label: `Still charged on days already billed on ${names}`, value, tag: false });
+      } else {
+        body.push(...cards.map((copy) => copy.body));
+        for (const finding of part.findings) {
+          const parsed = parseR5(finding.explain);
+          const on = joinLabels(earlierOf([finding], earlier).map((item) => item.label));
+          const days = parsed === null ? "" : ` · ${parsed.container} ${parsed.shortDays} · ${parsed.days} × ${m(parsed.rate)}`;
+          calc.push({ label: `Already billed on ${on}${days}`, value: m(finding.amount), tag: false });
+        }
+      }
+    } else {
+      const copy = r4Card(part.findings, lines, mark, m);
+      copies.push(copy);
+      const named = part.kind === "total" ? "a math error on the total" : part.findings.length === 1 ? "a math error on a line" : "math errors on the lines";
+      titles.push(named);
+      short.push(named.replace(/^a /, ""));
+      details.push(`${part.kind === "total" ? "math error on the total" : "math errors on lines"} ${value}`);
+      body.push(copy.body);
+      if (part.kind === "total") {
+        exhibit.push(copy.exhibit);
+        calc.push({ label: "Total above the charges listed", value, tag: false });
+      } else {
+        for (const finding of part.findings) {
+          const parsed = parseR4Line(finding.explain);
+          exhibit.push(exhibitR4(finding, false, m));
+          calc.push({
+            label: parsed === null ? "Charged above its days times its rate" : `Line ${lineNumber(finding, lines)} above ${parsed.span} × ${m(parsed.rate)}`,
+            value: m(finding.amount),
+            tag: false,
+          });
+        }
+      }
+    }
+  }
+  const sum = plainSum(made.parts.map((part) => part.amount));
+  if (amount !== null && cents(sum) !== cents(amount)) {
+    body.push(`Together these come to ${m(sum)}. The amount is ${m(amount)}, because it is never more than the invoice prints.`);
+  }
+  if (amount !== null) calc.push({ label: "Amount for this invoice", value: m(amount), tag: false });
+  // The free-time correction alone is not what is left: the days billed twice come off too. One balance, the card's own.
+  if (overlap !== null && balance !== null) {
+    const unresolved = unresolvedCharge(made.parts.flatMap((part) => part.findings));
+    body.push(unresolved ? `${m(balance)} remains after identified overcharges.` : `That leaves a correct total of ${m(balance)}.`);
+    calc.push({ label: unresolved ? REMAINING_LABEL : "Correct total", value: m(balance), tag: false });
+  }
+  return {
+    title: capitalize(joinLabels(titles)),
+    tableTitle: capitalize(joinLabels(short)),
+    tableDetail: capitalize([...details].sort((left, right) => Number(left.startsWith("less ")) - Number(right.startsWith("less "))).join(", ")),
+    body: body.join(" "),
+    exhibit: exhibit.join(" "),
+    calc,
+    needles: unique(copies.flatMap((copy) => copy.needles), needleKey),
+    must: unique(copies.flatMap((copy) => copy.must), needleKey),
+    pages: [...new Set(copies.flatMap((copy) => copy.pages))].sort((left, right) => left - right),
+    requiredLines: [...new Set(copies.flatMap((copy) => copy.requiredLines))],
+    requiredTotal: copies.some((copy) => copy.requiredTotal),
+    correctTotal: false,
+    extraInvoices: unique(copies.flatMap((copy) => copy.extraInvoices), invoiceKey),
+    split: split === null ? null : { text: joinParts(splitWords(split, m)), rate: split.later > 0, free: split.free > 0 },
+  };
+}
+
+const needleKey = (needle: Needle): string => `${needle.kind}:${needle.value}`;
+
+function overlapOf(made: AmountParts, earlier: EarlierLookup): Overlap | null {
+  const again = made.parts.find((part) => part.kind === "again")?.findings ?? [];
+  if (made.overlap.length === 0 || again.length === 0) return null;
+  const byDay = new Map(again.flatMap((finding) => [...earlier(finding, parseR5(finding.explain)?.earlier ?? []).byDay]));
+  const names = joinLabels(earlierOf(again, earlier).map((item) => item.label));
+  return { days: made.overlap, on: (day) => byDay.get(day) ?? names };
+}
+
+/** "February 13, 2026 on SYN-1001 and February 19, 2026 on SYN-1002", each day with the invoice that billed it. */
+function daysOn(days: readonly string[], on: Overlap["on"]): { text: string; one: boolean }[] {
+  return [...new Set(days.map(on))].map((name) => {
+    const own = days.filter((day) => on(day) === name);
+    return { text: `${joinLabels(dayRuns(own).map((run) => dayOrRange(run.from, run.to)))} ${own.length === 1 ? "was" : "were"} also already billed on ${name}`, one: own.length === 1 };
+  });
+}
+
+/** What the free-time correction leaves charged on days another invoice already billed. */
+function overlapSentence({ days, on }: Overlap, added: string): string {
+  const billed = daysOn(days.map((item) => item.day), on).map((item) => item.text);
+  const [first, last] = [days[0]?.day ?? "", days[days.length - 1]?.day ?? ""];
+  // One earlier invoice and more than one day: the days are counted out, as the finding itself does.
+  const opening = billed.length > 1 || days.length === 1
+    ? capitalize(joinLabels(billed))
+    : `${capitalize(countWord(days.length))} days ${addDays(first, days.length - 1) === last ? `from ${longDate(first)} to ${longDate(last)}` : `between ${longDate(first)} and ${longDate(last)}`} were also already billed on ${on(first)}`;
+  return `${opening}. The free-time correction still leaves ${added} charged for ${days.length === 1 ? "that day" : "those days"}, so it is added.`;
+}
+
+const text = (value: string): Needle => ({ kind: "text", value });
+const date = (value: string): Needle => ({ kind: "date", value });
+const amountNeedle = (value: string): Needle => ({ kind: "amount", value });
 
 export function r1SearchNeedles(expected: string): string[] {
   const labels = expected.split(";").map((part) => part.trim()).filter((part) => part !== "");
@@ -658,7 +1203,7 @@ function r1Card(findings: readonly ReportFindingInput[], mark: (citations: reado
     ? "the start and end dates of free time and both required certifications"
     : joinLabels(labels);
   const cites = finding?.citations ?? [];
-  const body = `Federal rules list what every demurrage invoice must contain.${mark(cites)} This one omits ${omission}. An invoice missing required information does not obligate the billed party to pay.${mark([PAY_CITATION])}`;
+  const body = `Federal rules list what every demurrage or detention invoice must contain.${mark(cites)} This one omits ${omission}. An invoice missing required information does not obligate the billed party to pay.${mark([PAY_CITATION])}`;
   return {
     title: "Required information missing",
     tableTitle: labels.length > 1 ? `Required information missing · ${labels.length}` : "Required information missing",
@@ -671,9 +1216,15 @@ function r1Card(findings: readonly ReportFindingInput[], mark: (citations: reado
       ? ["Free time start date", "Free time end date", "Certification of compliance", "Certification of no contribution"]
       : labels
     ).map((label) => ({ label, value: "Not shown", tag: true })),
-    needles: r1SearchNeedles(expected),
+    needles: r1SearchNeedles(expected).map(text),
+    // Only what the invoice does print. The missing items are looked for, and are not there to be found.
+    must: expected === R1_KNOWN_OMISSION ? [text("Allowed free time")] : [],
     pages: pagesOf(findings),
+    requiredLines: [],
+    requiredTotal: false,
+    correctTotal: false,
     extraInvoices: [],
+    split: null,
   };
 }
 
@@ -682,8 +1233,8 @@ function r2Card(findings: readonly ReportFindingInput[], mark: (citations: reado
   const parsed = finding === undefined ? null : parseR2(finding.explain);
   const cites = mark(finding?.citations ?? []);
   const body = parsed === null
-    ? `A carrier must issue a demurrage invoice within ${ISSUANCE_LIMIT_DAYS} days of the last day charged.${cites} ${finding?.explain ?? ""}`
-    : `A carrier must issue a demurrage invoice within ${ISSUANCE_LIMIT_DAYS} days of the last day charged.${cites} These charges ended ${longDate(parsed.last)}; the invoice is dated ${longDate(parsed.invoice)}, ${parsed.gap} ${parsed.gap === 1 ? "day" : "days"} later. The full amount is disputed.`;
+    ? `A carrier must issue a demurrage or detention invoice within ${ISSUANCE_LIMIT_DAYS} days of the last day charged.${cites} ${moneyInText(finding?.explain ?? "")}`
+    : `A carrier must issue a demurrage or detention invoice within ${ISSUANCE_LIMIT_DAYS} days of the last day charged.${cites} These charges ended ${longDate(parsed.last)}; the invoice is dated ${longDate(parsed.invoice)}, ${parsed.gap} ${parsed.gap === 1 ? "day" : "days"} later. You may not owe any of this invoice.`;
   const detail = parsed === null ? "Issued after the limit" : `Issued ${parsed.gap} ${parsed.gap === 1 ? "day" : "days"} after charges ended`;
   return {
     title: `Invoice issued after the ${ISSUANCE_LIMIT_DAYS}-day limit`,
@@ -695,17 +1246,22 @@ function r2Card(findings: readonly ReportFindingInput[], mark: (citations: reado
       : `Dated ${monthDay(parsed.invoice)} for charges ending ${monthDay(parsed.last)}.`,
     calc: parsed === null
       ? [
-          { label: "Expected", value: finding?.expected ?? "", tag: false },
-          { label: "Actual", value: finding?.actual ?? "", tag: false },
+          { label: "Expected", value: moneyInText(finding?.expected ?? ""), tag: false },
+          { label: "Actual", value: moneyInText(finding?.actual ?? ""), tag: false },
         ]
       : [
           { label: "Last day charged", value: parsed.last, tag: false },
           { label: "Invoice date", value: parsed.invoice, tag: false },
           { label: "Days between", value: `${parsed.gap} · limit ${ISSUANCE_LIMIT_DAYS}`, tag: false },
         ],
-    needles: parsed === null ? [] : [parsed.last, parsed.invoice],
+    needles: parsed === null ? [] : [parsed.last, parsed.invoice].map(date),
+    must: parsed === null ? [] : [parsed.last, parsed.invoice].map(date),
     pages: pagesOf(findings),
+    requiredLines: [],
+    requiredTotal: false,
+    correctTotal: false,
     extraInvoices: [],
+    split: null,
   };
 }
 
@@ -714,63 +1270,90 @@ function r3Card(
   lines: readonly ReportLine[],
   bands: readonly RateBand[],
   mark: (citations: readonly string[]) => string,
+  m: Print,
   termsUnrecorded = false,
+  /** Set when days billed twice come off as well. The balance is then the whole card's, so none is given here. */
+  overlap: Overlap | null = null,
 ): CardCopy {
   const finding = findings[0];
+  const split = finding === undefined ? null : freeTimeSplit(finding, lines);
   if (finding?.freeTimeBasis === "printed") {
-    const printed = printedR3Card(finding, lines, mark);
+    const printed = printedR3Card(finding, lines, mark, m, split, overlap);
     if (printed !== null) return printed;
   }
   const parsed = finding === undefined ? null : parseR3(finding.explain);
   const chargedFrom = earliest(lines.map((line) => line.chargedFrom));
   const cites = mark(finding?.citations ?? []);
-  const formula = termsUnrecorded || parsed === null ? null : rateFormula(bands, parsed.chargeable, parsed.expected);
   const chargeableStart = parsed === null ? null : addDays(parsed.lastFree, 1);
+  // The days named are the days billed. When billing starts later than the day after free time, the rates come from
+  // each day's stored amount, not from counting up from the first chargeable day.
+  const charged = parsed === null || finding === undefined ? [] : chargeableDays(finding, lines, parsed.lastFree);
+  const fromStart = dayRuns(charged).length === 1 && charged[0] === chargeableStart;
+  const formula = termsUnrecorded || parsed === null || finding === undefined
+    ? null
+    : fromStart ? rateFormula(bands, parsed.chargeable, parsed.expected, m) : dayFormula(finding, parsed.expected, m);
   // No chargeable day: say so, and never print a range that ends before it starts.
-  const noneChargeable = parsed !== null && chargeableStart !== null && (parsed.chargeable === 0 || chargeableStart > parsed.chargedTo);
-  const body = termsUnrecorded
+  const noneChargeable = parsed !== null && chargeableStart !== null && (parsed.chargeable === 0 || charged.length === 0);
+  // The free time is the contract's, counted from the availability date. "Yet" only when a charge falls inside it.
+  const freeEnds = parsed === null || chargedFrom === null
+    ? ""
+    : chargedFrom <= parsed.lastFree
+    ? `Under the contract terms on file, free time ends ${longDate(parsed.lastFree)}, yet charges begin ${longDate(chargedFrom)}.`
+    : `Under the contract terms on file, free time ends ${longDate(parsed.lastFree)}. Charges begin ${longDate(chargedFrom)}.`;
+  const expectedText = parsed === null || overlap !== null ? "" : `, expected ${m(parsed.expected)}`;
+  const opening = termsUnrecorded
     ? `The terms used aren't recorded.${cites}`
     : parsed === null || chargedFrom === null || chargeableStart === null
-    ? `The invoice bills days inside free time.${cites} ${finding?.explain ?? ""}`
+    ? `The invoice bills days inside free time.${cites} ${moneyInText(finding?.explain ?? "")}`
     : noneChargeable
-    ? `The invoice states free time ending ${longDate(parsed.lastFree)}, yet charges begin ${longDate(chargedFrom)}. ${NO_CHARGEABLE_DAY}${cites}`
-    : `The invoice states free time ending ${longDate(parsed.lastFree)}, yet charges begin ${longDate(chargedFrom)}. Only ${longDate(chargeableStart)} to ${monthDay(parsed.chargedTo)} are chargeable${formula === null ? `, expected ${formatAmount(parsed.expected)}` : `, at ${formula.phrase}`}.${cites}`;
-  const detail = parsed === null || chargedFrom === null
+    ? `${freeEnds} ${NO_CHARGEABLE_DAY}${cites}`
+    : `${freeEnds} ${chargedFrom <= parsed.lastFree ? "Only " : "Of the days billed, "}${chargeableWords(charged)} chargeable${formula === null ? expectedText : `, at ${formula.phrase}`}.${cites}`;
+  const body = [opening, ...(split === null ? [] : splitSentences(split, m))].join(" ");
+  const detail = split !== null
+    ? capitalize(joinParts(splitWords(split, m)))
+    : parsed === null || chargedFrom === null
     ? "Charges during free time"
     : `Charged from ${shortMonthDay(chargedFrom)}; free time ends ${shortMonthDay(parsed.lastFree)}`;
   const billedDays = billedDayCount(finding?.actual ?? "");
   const calc = parsed === null || chargedFrom === null || chargeableStart === null
     ? [
-        { label: "Expected", value: finding?.expected ?? "", tag: false },
-        { label: "Actual", value: finding?.actual ?? "", tag: false },
+        { label: "Expected", value: moneyInText(finding?.expected ?? ""), tag: false },
+        { label: "Actual", value: moneyInText(finding?.actual ?? ""), tag: false },
       ]
     : [
         {
           label: `Billed ${shortRange(chargedFrom, parsed.chargedTo)}${billedDays === null ? "" : ` · ${billedDays} days`}`,
-          value: formatAmount(parsed.billed),
+          value: m(parsed.billed),
           tag: false,
         },
-        {
+        ...(overlap !== null ? [] : [{
           label: noneChargeable
             ? `Correct · ${NO_CHARGEABLE_LABEL}`
-            : `Correct ${shortRange(chargeableStart, parsed.chargedTo)}${formula === null ? "" : ` · ${formula.compact}`}`,
-          value: formatAmount(parsed.expected),
+            : `Correct ${shortRuns(charged)}${formula === null ? "" : ` · ${formula.compact}`}`,
+          value: m(parsed.expected),
           tag: false,
-        },
-        { label: "Overcharge", value: formatAmount(finding?.amount ?? "0.00"), tag: false },
+        }]),
+        ...(split === null ? [] : splitRows(split, m)),
+        ...(split !== null && overlap !== null ? [] : [{ label: overlap === null ? "Overcharge" : "Charged during free time", value: m(finding?.amount ?? "0.00"), tag: false }]),
       ];
+  const needles = parsed === null ? [] : unique([parsed.lastFree, parsed.availability, parsed.chargedTo, chargedFrom ?? ""].filter((item) => item !== "").map(date), needleKey);
   return {
-    title: "Charges during free time",
-    tableTitle: "Charges during free time",
+    title: capitalize(joinLabels(freeTitles(split))),
+    tableTitle: capitalize(joinLabels(freeTitles(split))),
     tableDetail: detail,
     body,
     exhibit: parsed === null || chargedFrom === null
       ? "Free time and the charged dates."
       : `Free time ends ${monthDay(parsed.lastFree)}; charges begin ${monthDay(chargedFrom)}.`,
     calc,
-    needles: parsed === null ? [] : [parsed.lastFree, parsed.availability, parsed.chargedTo, chargedFrom ?? ""].filter((item) => item !== ""),
+    needles,
+    must: needles,
     pages: pagesOf(findings),
+    requiredLines: [...(finding?.lineIds ?? [])],
+    requiredTotal: false,
+    correctTotal: false,
     extraInvoices: [],
+    split: split === null ? null : { text: joinParts(splitWords(split, m)), rate: split.later > 0, free: split.free > 0 },
   };
 }
 
@@ -794,90 +1377,113 @@ function printedR3Card(
   finding: ReportFindingInput,
   lines: readonly ReportLine[],
   mark: (citations: readonly string[]) => string,
+  m: Print,
+  split: FreeTimeSplit | null,
+  overlap: Overlap | null,
 ): CardCopy | null {
   const parsed = parsePrintedR3(finding.explain);
   const chargedFrom = earliest(lines.map((line) => line.chargedFrom));
   if (parsed === null || chargedFrom === null) return null;
   const cites = mark(finding.citations);
-  const chargeableStart = addDays(parsed.lastFree, 1);
   // The chargeable days form one range after printed free time only when there is at least one and none was
   // charged before the printed start. Otherwise no range is printed, so none can end before it starts.
-  const range = parsed.chargeable !== null && parsed.chargeable > 0 && chargeableStart <= parsed.chargedTo && parsed.before === null;
+  const charged = chargeableDays(finding, lines, parsed.lastFree);
+  const range = parsed.chargeable !== null && parsed.chargeable > 0 && charged.length > 0 && parsed.before === null;
   const contract = parsed.uncovered ? "The contract terms on file do not cover these dates." : "No contract terms were on file.";
   // A charge kept pending review stays in the balance: it is what remains.
   const unresolved = isUnresolved(parsed);
   const method = unresolved
-    ? `Only the days charged inside that free time are removed, at the rates billed for them. ${formatAmount(parsed.expected)} remains after identified overcharges.`
+    ? `Only the days charged inside that free time are removed, at the rates billed for them.${overlap === null ? ` ${m(parsed.expected)} remains after identified overcharges.` : ""}`
     : parsed.chargeable === 0
     ? NO_CHARGEABLE_DAY
     : range && parsed.method === "tiers"
-    ? `Only ${longDate(chargeableStart)} to ${monthDay(parsed.chargedTo)} are chargeable, at the rate tiers printed on the invoice, expected ${formatAmount(parsed.expected)}.`
-    : `Only the days charged inside that free time are removed, at the rates billed for them, leaving ${formatAmount(parsed.expected)}.`;
+    ? `${chargedFrom <= parsed.lastFree ? "Only " : "Of the days billed, "}${chargeableWords(charged)} chargeable, at the rate tiers printed on the invoice${overlap === null ? `, expected ${m(parsed.expected)}` : ""}.`
+    : `Only the days charged inside that free time are removed, at the rates billed for them${overlap === null ? `, leaving ${m(parsed.expected)}` : ""}.`;
   const before = parsed.before === null
     ? ""
-    : ` The invoice charges ${dayOrRange(parsed.before.from, parsed.before.to)}, before its printed free time starts on ${longDate(parsed.before.start)}. That charge is flagged for review: no amount is based on it yet, and it may warrant additional recovery once verified.`;
+    : ` The invoice charges ${dayOrRange(parsed.before.from, parsed.before.to)}, before its printed free time starts on ${longDate(parsed.before.start)}.${flaggedCharge(parsed.before.from, parsed.before.to, overlap)}`;
   const dayZero = parsed.dayZero === null
     ? ""
-    : ` The printed free time starts ${longDate(parsed.dayZero.start)}, one day more than its ${parsed.dayZero.days} free ${parsed.dayZero.days === 1 ? "day" : "days"}, so that day may be day 0. The invoice charges it. That charge is flagged for review: no amount is based on it yet, and it may warrant additional recovery once verified.`;
+    : ` The printed free time starts ${longDate(parsed.dayZero.start)}, one day more than its ${parsed.dayZero.days} free ${parsed.dayZero.days === 1 ? "day" : "days"}, so that day may be day 0. The invoice charges it.${flaggedCharge(parsed.dayZero.start, parsed.dayZero.start, overlap)}`;
   const early = parsed.early === null
     ? ""
     : ` The printed free time starts ${longDate(parsed.early.start)}, before the container was available on ${longDate(parsed.early.availability)}. That start date is flagged for review${parsed.chargedTo > parsed.lastFree ? EARLY_MAY_BE_FREE : ""}.`;
-  const body = `Based on the free time printed on the invoice, free time ends ${longDate(parsed.lastFree)}, yet charges begin ${longDate(chargedFrom)}. ${contract} ${method}${before}${dayZero}${early}${cites}`;
+  const body = `Based on the free time printed on the invoice, free time ends ${longDate(parsed.lastFree)}${chargedFrom <= parsed.lastFree ? ", yet charges begin" : ". Charges begin"} ${longDate(chargedFrom)}. ${contract} ${[method, ...(split === null ? [] : splitSentences(split, m))].join(" ")}${before}${dayZero}${early}${cites}`;
   const billedDays = billedDayCount(finding.actual);
+  const needles = [parsed.lastFree, parsed.chargedTo, chargedFrom].map(date);
+  // The free time's start is part of the finding when the explanation rests on it.
+  const start = parsed.before?.start ?? parsed.dayZero?.start ?? parsed.early?.start;
   return {
-    title: "Charges during free time",
-    tableTitle: "Charges during free time",
-    tableDetail: `Charged from ${shortMonthDay(chargedFrom)}; printed free time ends ${shortMonthDay(parsed.lastFree)}`,
+    title: capitalize(joinLabels(freeTitles(split))),
+    tableTitle: capitalize(joinLabels(freeTitles(split))),
+    tableDetail: split !== null ? capitalize(joinParts(splitWords(split, m))) : `Charged from ${shortMonthDay(chargedFrom)}; printed free time ends ${shortMonthDay(parsed.lastFree)}`,
     body,
     exhibit: `Printed free time ends ${monthDay(parsed.lastFree)}; charges begin ${monthDay(chargedFrom)}.`,
     calc: [
       {
         label: `Billed ${shortRange(chargedFrom, parsed.chargedTo)}${billedDays === null ? "" : ` · ${billedDays} days`}`,
-        value: formatAmount(parsed.billed),
+        value: m(parsed.billed),
         tag: false,
       },
-      {
+      ...(overlap !== null ? [] : [{
         // An unresolved charge stays in this balance, so it is what remains, not a correct amount.
         label: unresolved
           ? `${REMAINING_LABEL} · ${parsed.method === "tiers" ? "printed rate tiers" : "billed rates"}`
           : parsed.chargeable === 0
           ? `Correct · ${NO_CHARGEABLE_LABEL}`
-          : `Correct${range ? ` ${shortRange(chargeableStart, parsed.chargedTo)}` : ""} · ${parsed.method === "tiers" ? "printed rate tiers" : "billed rates"}`,
-        value: formatAmount(parsed.expected),
+          : `Correct${range ? ` ${shortRuns(charged)}` : ""} · ${parsed.method === "tiers" ? "printed rate tiers" : "billed rates"}`,
+        value: m(parsed.expected),
         tag: false,
-      },
-      { label: "Overcharge", value: formatAmount(finding.amount), tag: false },
+      }]),
+      ...(split === null ? [] : splitRows(split, m)),
+      ...(split !== null && overlap !== null ? [] : [{ label: overlap === null ? "Overcharge" : "Charged during free time", value: m(finding.amount), tag: false }]),
     ],
-    needles: [parsed.lastFree, parsed.chargedTo, chargedFrom],
+    needles,
+    must: start === undefined ? needles : unique([...needles, date(start)], needleKey),
     pages: pagesOf([finding]),
+    requiredLines: [...finding.lineIds],
+    requiredTotal: false,
+    correctTotal: false,
     extraInvoices: [],
+    split: split === null ? null : { text: joinParts(splitWords(split, m)), rate: split.later > 0, free: split.free > 0 },
   };
+}
+
+/** A charge that waits for review, unless another invoice already billed it: then it is counted, as a day billed twice. */
+function flaggedCharge(from: string, to: string, overlap: Overlap | null): string {
+  const waits = "flagged for review: no amount is based on it yet, and it may warrant additional recovery once verified.";
+  const twice = (overlap?.days ?? []).filter((item) => item.day >= from && item.day <= to && cents(item.amount) > 0).map((item) => item.day);
+  if (overlap === null || twice.length === 0) return ` That charge is ${waits}`;
+  const whole = addDays(from, twice.length - 1) === to;
+  const counted = `${whole ? "That charge is" : `${capitalize(daySpans(twice))} ${twice.length === 1 ? "is" : "are"}`} counted as ${twice.length === 1 ? "a day" : "days"} billed twice, not as free time.`;
+  return ` ${counted}${whole ? "" : ` The rest of that charge is ${waits}`}`;
 }
 
 function r4Card(
   findings: readonly ReportFindingInput[],
   lines: readonly ReportLine[],
   mark: (citations: readonly string[]) => string,
+  m: Print,
 ): CardCopy {
   const lineFindings = findings.filter((finding) => parseR4Line(finding.explain) !== null);
   const totalFinding = findings.find((finding) => parseR4Total(finding.explain) !== null);
   const cites = mark(findings.flatMap((finding) => finding.citations));
-  const sentences = lineFindings.map((finding) => lineSentence(finding, lines));
+  const sentences = lineFindings.map((finding) => lineSentence(finding, lines, m));
   const total = totalFinding === undefined ? null : parseR4Total(totalFinding.explain);
   const both = lineFindings.length > 0 && total !== null;
   const body = [
     sentences.join(" "),
-    total === null ? "" : `${both ? "Separately, the" : "The"} total of ${formatAmount(total.printed)} exceeds the sum of the invoice's own lines.`,
+    total === null ? "" : `${both ? "Separately, the" : "The"} total is ${m(total.printed)}, but the charges listed add up to ${m(total.sum)}.`,
     cites,
   ].filter((part) => part !== "").join(" ");
   const title = both
-    ? "Arithmetic errors on a line and the total"
+    ? "Math errors on a line and the total"
     : total !== null
-      ? "An arithmetic error on the total"
+      ? "A math error on the total"
       : lineFindings.length > 1
-        ? "Arithmetic errors on the lines"
-        : "An arithmetic error on a line";
-  const tableTitle = findings.length > 1 ? `Arithmetic errors · ${findings.length}` : "Arithmetic error";
+        ? "Math errors on the lines"
+        : "A math error on a line";
+  const tableTitle = findings.length > 1 ? `Math errors · ${findings.length}` : "Math error";
   const tableDetail = both
     ? "A line and the total do not add up"
     : total !== null
@@ -889,31 +1495,32 @@ function r4Card(
     const finding = lineFindings.find((item) => item.lineIds.length === 1 && item.lineIds[0] === line.id);
     const parsed = finding === undefined ? null : parseR4Line(finding.explain);
     if (parsed === null) {
-      calc.push({ label: `Line ${index + 1} · ${line.days} × ${formatAmount(line.rate)}`, value: formatAmount(line.amount), tag: false });
+      calc.push({ label: `Line ${index + 1} · ${line.days} × ${m(line.rate)}`, value: m(line.amount), tag: false });
       return;
     }
     calc.push({
-      label: `Line ${index + 1} corrected · ${parsed.span} × ${formatAmount(parsed.rate)}`,
-      value: formatAmount(parsed.product),
+      label: `Line ${index + 1} corrected · ${parsed.span} × ${m(parsed.rate)}`,
+      value: m(parsed.product),
       tag: false,
     });
   });
   if (lineFindings.length === 0 && total !== null) {
-    calc.push({ label: "Sum of the lines", value: formatAmount(total.sum), tag: false });
-    calc.push({ label: "Invoice total", value: formatAmount(total.printed), tag: false });
+    calc.push({ label: "Sum of the lines", value: m(total.sum), tag: false });
+    calc.push({ label: "Invoice total", value: m(total.printed), tag: false });
   }
   const exhibit = both && lineFindings[0] !== undefined
-    ? exhibitR4(lineFindings[0], total !== null)
+    ? exhibitR4(lineFindings[0], total !== null, m)
     : total !== null
-      ? "The total exceeds the lines."
+      ? "The total is more than the lines add up to."
       : "A line amount does not match its rate.";
+  // What the invoice prints: a wrong line's rate and amount and, for a wrong total, every line's amount and the total.
   const needles = [
     ...lineFindings.flatMap((finding) => {
       const parsed = parseR4Line(finding.explain);
-      return parsed === null ? [] : [parsed.rate, parsed.printed, parsed.product];
+      return parsed === null ? [] : [parsed.rate, parsed.printed];
     }),
-    ...(total === null ? [] : [total.printed, total.sum]),
-  ];
+    ...(total === null ? [] : [...lines.map((line) => line.amount), total.printed]),
+  ].map(amountNeedle);
   return {
     title,
     tableTitle,
@@ -922,8 +1529,13 @@ function r4Card(
     exhibit,
     calc,
     needles,
+    must: needles,
     pages: pagesOf(findings),
+    requiredLines: total === null ? lineFindings.flatMap((finding) => [...finding.lineIds]) : lines.map((line) => line.id),
+    requiredTotal: total !== null,
+    correctTotal: true,
     extraInvoices: [],
+    split: null,
   };
 }
 
@@ -931,41 +1543,63 @@ function r5Card(
   findings: readonly ReportFindingInput[],
   lines: readonly ReportLine[],
   mark: (citations: readonly string[]) => string,
+  m: Print,
+  earlier: EarlierLookup,
+  self: string | null,
 ): CardCopy {
   const finding = findings[0];
   const parsed = finding === undefined ? null : parseR5(finding.explain);
-  const laterLine = parsed === null
-    ? undefined
-    : lines.find((line) => line.container === parsed.container && line.chargedFrom <= parsed.overlapEnd && line.chargedTo >= parsed.overlapStart);
+  const line = lines.find((item) => item.id === finding?.lineIds[0]);
   const cites = mark(finding?.citations ?? []);
-  const body = parsed === null
-    ? `Days on this invoice were already billed.${cites} ${finding?.explain ?? ""}`
-    : `${parsed.earlier} charged container ${parsed.container} for ${monthSpan(parsed.earlierFrom, parsed.earlierTo, true)}. ${parsed.later} charges it again for ${monthSpan(laterLine?.chargedFrom ?? parsed.overlapStart, laterLine?.chargedTo ?? parsed.overlapEnd, false)}. The ${countWord(parsed.days)} ${parsed.days === 1 ? "day" : "days"} from ${monthSpan(parsed.overlapStart, parsed.overlapEnd, false)} ${parsed.days === 1 ? "is" : "are"} billed twice.${cites}`;
-  const detail = parsed === null
-    ? "Days already billed"
-    : `${monthSpan(parsed.overlapStart, parsed.overlapEnd, false)}, container ${parsed.container}`;
-  const calc = parsed === null
-    ? [
-        { label: "Expected", value: finding?.expected ?? "", tag: false },
-        { label: "Actual", value: finding?.actual ?? "", tag: false },
-      ]
-    : [
-        { label: "Days billed twice", value: `${shortRange(parsed.overlapStart, parsed.overlapEnd)} · ${parsed.days}`, tag: false },
-        { label: "Daily rate", value: formatAmount(parsed.rate), tag: false },
-        { label: "Overcharge", value: formatAmount(finding?.amount ?? parsed.amount), tag: false },
-      ];
-  return {
-    title: "Days already billed on an earlier invoice",
-    tableTitle: parsed === null ? "Days already billed on an earlier invoice" : `Days already billed on ${parsed.earlier}`,
-    tableDetail: detail,
-    body,
-    exhibit: parsed === null
-      ? "The same container on both invoices."
-      : `The same container billed ${shortRange(parsed.earlierFrom, parsed.earlierTo)} (top) and ${shortRange(laterLine?.chargedFrom ?? parsed.overlapStart, laterLine?.chargedTo ?? parsed.overlapEnd)} (bottom).`,
-    calc,
-    needles: parsed === null ? [] : [parsed.container, parsed.overlapStart, parsed.overlapEnd, parsed.earlierFrom, parsed.earlierTo],
+  const base = {
+    needles: [] as Needle[],
+    must: [] as Needle[],
     pages: pagesOf(findings),
-    extraInvoices: parsed === null ? [] : [parsed.earlier],
+    requiredLines: findings.flatMap((item) => [...item.lineIds]),
+    requiredTotal: false,
+    correctTotal: false,
+    extraInvoices: [] as EarlierInvoice[],
+    split: null,
+  };
+  if (parsed === null) {
+    return {
+      ...base,
+      title: "Days already billed on an earlier invoice",
+      tableTitle: "Days already billed on an earlier invoice",
+      tableDetail: "Days already billed",
+      body: `Days on this invoice were already billed.${cites} ${moneyInText(finding?.explain ?? "")}`,
+      exhibit: "The same container on both invoices.",
+      calc: [
+        { label: "Expected", value: moneyInText(finding?.expected ?? ""), tag: false },
+        { label: "Actual", value: moneyInText(finding?.actual ?? ""), tag: false },
+      ],
+    };
+  }
+  const later = self ?? parsed.later;
+  const [from, to] = [line?.chargedFrom ?? parsed.first, line?.chargedTo ?? parsed.last];
+  const named = finding === undefined ? [] : earlier(finding, parsed.earlier).invoices;
+  const before = parsed.earlier.map((item, at) => ({ ...item, invoice: named[at] ?? { id: null, label: item.number } }));
+  const names = joinLabels(before.map((item) => item.invoice.label));
+  const first = before.map((item) => `${item.invoice.label} charged container ${parsed.container} for ${joinLabels(item.ranges.map((range) => monthSpan(range.from, range.to, true)))}.`);
+  return {
+    ...base,
+    title: before.length === 1 ? "Days already billed on an earlier invoice" : "Days already billed on earlier invoices",
+    tableTitle: `Days already billed on ${names}`,
+    tableDetail: `${parsed.longDays}, container ${parsed.container}`,
+    body: `${first.join(" ")} ${later} charges it again for ${monthSpan(from, to, false)}. ${parsed.days === 1 ? `${capitalize(parsed.longDays)} is` : `The ${countWord(parsed.days)} days ${parsed.together ? `from ${parsed.longDays}` : `(${parsed.longDays})`} are`} billed twice.${cites}`,
+    exhibit: `The same container billed ${[
+      ...before.map((item) => `${joinLabels(item.ranges.map((range) => shortRange(range.from, range.to)))} on ${item.invoice.label}`),
+      `${shortRange(from, to)} on ${later}`,
+    ].join(" and ")}.`,
+    calc: [
+      { label: "Days billed twice", value: `${parsed.shortDays} · ${parsed.days}`, tag: false },
+      { label: "Daily rate", value: m(parsed.rate), tag: false },
+      { label: "Overcharge", value: m(finding?.amount ?? "0.00"), tag: false },
+    ],
+    needles: [text(parsed.container), ...[parsed.first, parsed.last, ...before.flatMap((item) => item.ranges.flatMap((range) => [range.from, range.to]))].map(date)],
+    // This invoice prints its own charge. Each earlier invoice's page must show the days it billed (EarlierInvoice.must).
+    must: [text(parsed.container), ...[from, to].map(date)],
+    extraInvoices: before.map((item) => ({ ...item.invoice, must: [text(parsed.container), ...item.ranges.flatMap((range) => [range.from, range.to]).map(date)] })),
   };
 }
 
@@ -978,29 +1612,38 @@ function manualCard(findings: readonly ReportFindingInput[], mark: (citations: r
     body: `A reviewer recorded this finding.${mark(finding?.citations ?? [])}`,
     exhibit: "The cited lines.",
     calc: [
-      { label: "Expected", value: finding?.expected ?? "", tag: false },
-      { label: "Actual", value: finding?.actual ?? "", tag: false },
+      { label: "Expected", value: moneyInText(finding?.expected ?? ""), tag: false },
+      { label: "Actual", value: moneyInText(finding?.actual ?? ""), tag: false },
     ],
     needles: [],
+    must: [],
     pages: pagesOf(findings),
+    requiredLines: findings.flatMap((item) => [...item.lineIds]),
+    requiredTotal: false,
+    correctTotal: false,
     extraInvoices: [],
+    split: null,
   };
 }
 
-function lineSentence(finding: ReportFindingInput, lines: readonly ReportLine[]): string {
+function lineSentence(finding: ReportFindingInput, lines: readonly ReportLine[], m: Print): string {
   const parsed = parseR4Line(finding.explain);
-  if (parsed === null) return finding.explain;
-  const index = lines.findIndex((line) => line.id === finding.lineIds[0]);
-  const number = index >= 0 ? index + 1 : 1;
+  if (parsed === null) return moneyInText(finding.explain);
+  const number = lineNumber(finding, lines);
   const printed = printedDays(finding.actual) ?? parsed.span;
-  return `Line ${number} bills ${printed} ${printed === 1 ? "day" : "days"} at ${formatAmount(parsed.rate)} as ${formatAmount(parsed.printed)}; ${countWord(parsed.span)} ${parsed.span === 1 ? "day" : "days"} at that rate is ${formatAmount(parsed.product)}.`;
+  return `Line ${number} bills ${printed} ${printed === 1 ? "day" : "days"} at ${m(parsed.rate)} as ${m(parsed.printed)}; ${countWord(parsed.span)} ${parsed.span === 1 ? "day" : "days"} at that rate is ${m(parsed.product)}.`;
 }
 
-function exhibitR4(finding: ReportFindingInput, withTotal: boolean): string {
+function lineNumber(finding: ReportFindingInput, lines: readonly ReportLine[]): number {
+  const index = lines.findIndex((line) => line.id === finding.lineIds[0]);
+  return index >= 0 ? index + 1 : 1;
+}
+
+function exhibitR4(finding: ReportFindingInput, withTotal: boolean, m: Print): string {
   const parsed = parseR4Line(finding.explain);
   if (parsed === null) return "The figures that do not add up.";
-  const days = `${parsed.span} ${parsed.span === 1 ? "day" : "days"} at ${formatAmount(parsed.rate)} billed as ${formatAmount(parsed.printed)}`;
-  return withTotal ? `${days}; total exceeds the lines.` : `${days}.`;
+  const days = `${parsed.span} ${parsed.span === 1 ? "day" : "days"} at ${m(parsed.rate)} billed as ${m(parsed.printed)}`;
+  return withTotal ? `${days}; total is more than the lines add up to.` : `${days}.`;
 }
 
 function pagesOf(findings: readonly ReportFindingInput[]): number[] {
@@ -1011,14 +1654,6 @@ function pagesOf(findings: readonly ReportFindingInput[]): number[] {
     }
   }
   return [...pages].sort((left, right) => left - right);
-}
-
-function largestFinding(findings: readonly ReportFindingInput[]): ReportFindingInput | null {
-  let lead: ReportFindingInput | null = null;
-  for (const finding of findings) {
-    if (lead === null || cents(finding.amount) > cents(lead.amount)) lead = finding;
-  }
-  return lead;
 }
 
 function joinLabels(labels: readonly string[]): string {
@@ -1119,49 +1754,55 @@ function parseR4Total(explain: string): { sum: string; printed: string } | null 
   return { sum: match[1], printed: match[2] };
 }
 
+/** The engine's words for days billed twice: one sentence for each earlier invoice, then the days and the rate. */
 function parseR5(explain: string): {
-  earlier: string;
+  earlier: { number: string; container: string; ranges: { from: string; to: string }[] }[];
   container: string;
-  earlierFrom: string;
-  earlierTo: string;
   later: string;
   days: number;
-  overlapStart: string;
-  overlapEnd: string;
+  first: string;
+  last: string;
+  /** False when the days are not one run of days. */
+  together: boolean;
+  shortDays: string;
+  longDays: string;
   rate: string;
-  amount: string;
 } | null {
-  const match = /^(\S+) charged (\S+) \S+ from (\d{4}-\d{2}-\d{2}) through (\d{4}-\d{2}-\d{2})\. Overlap on (\S+) is (\d+) days?, (\d{4}-\d{2}-\d{2}) through (\d{4}-\d{2}-\d{2}), at ([\d.]+) [A-Z]{3} per day\.$/.exec(explain);
-  if (
-    match?.[1] === undefined
-    || match[2] === undefined
-    || match[3] === undefined
-    || match[4] === undefined
-    || match[5] === undefined
-    || match[6] === undefined
-    || match[7] === undefined
-    || match[8] === undefined
-    || match[9] === undefined
-  ) {
-    return null;
+  const day = String.raw`\d{4}-\d{2}-\d{2}`;
+  const at = explain.lastIndexOf(" Overlap on ");
+  const tail = new RegExp(String.raw`^ Overlap on (?<later>.+) is (?<days>\d+) days?(?:, (?<first>${day})(?: through (?<last>${day}))?| \((?<list>${day}(?:, ${day})*)\)), at (?<rate>[\d.]+) [A-Z]{3} per day\.$`).exec(explain.slice(at))?.groups;
+  if (at < 0 || tail?.later === undefined || tail.days === undefined || tail.rate === undefined) return null;
+  let container = "";
+  const earlier: { number: string; container: string; ranges: { from: string; to: string }[] }[] = [];
+  for (const sentence of explain.slice(0, at).replace(/\.$/, "").split(/(?<=\d{4}-\d{2}-\d{2})\. /)) {
+    const match = new RegExp(String.raw`^(.+?) charged (.+) \S+ from (${day} through ${day}(?: and from ${day} through ${day})*)$`).exec(sentence);
+    if (match?.[1] === undefined || match[2] === undefined || match[3] === undefined) return null;
+    container = match[2];
+    earlier.push({
+      number: match[1],
+      container: match[2],
+      ranges: match[3].split(" and from ").map((range) => ({ from: range.slice(0, 10), to: range.slice(-10) })),
+    });
   }
-  const days = Number(match[6]);
-  const rate = match[9];
+  const listed = tail.list?.split(", ") ?? [];
+  const first = tail.first ?? listed[0] ?? "";
+  const last = tail.last ?? listed[listed.length - 1] ?? first;
+  const together = listed.length === 0;
   return {
-    earlier: match[1],
-    container: match[2],
-    earlierFrom: match[3],
-    earlierTo: match[4],
-    later: match[5],
-    days,
-    overlapStart: match[7],
-    overlapEnd: match[8],
-    rate,
-    amount: ((cents(rate) * days) / 100).toFixed(2),
+    earlier,
+    container,
+    later: tail.later,
+    days: Number(tail.days),
+    first,
+    last,
+    together,
+    shortDays: together ? shortRange(first, last) : listed.map(shortMonthDay).join(", "),
+    longDays: together ? monthSpan(first, last, false) : joinLabels(listed.map(monthDay)),
+    rate: tail.rate,
   };
 }
 
-function rateFormula(bands: readonly RateBand[], days: number, expected: string): { phrase: string; compact: string } | null {
+function rateFormula(bands: readonly RateBand[], days: number, expected: string, m: Print): { phrase: string; compact: string } | null {
   if (bands.length === 0 || days <= 0) return null;
   const used: { count: number; perDay: string; open: boolean }[] = [];
   let total = 0;
@@ -1177,11 +1818,11 @@ function rateFormula(bands: readonly RateBand[], days: number, expected: string)
     used.push({ count, perDay: band.perDay, open: band.toDay === undefined });
   }
   if ((total / 100).toFixed(2) !== expected) return null;
-  const compact = used.map((band) => `${band.count} × ${formatAmount(band.perDay)}`).join(" + ");
+  const compact = used.map((band) => `${band.count} × ${m(band.perDay)}`).join(" + ");
   if (used.length === 1) {
     const only = used[0];
     if (only === undefined) return null;
-    return { phrase: `${formatAmount(only.perDay)} per day`, compact };
+    return { phrase: `${m(only.perDay)} per day`, compact };
   }
   if (used.length === 2 && used[1]?.open === true) {
     const first = used[0];
@@ -1189,7 +1830,7 @@ function rateFormula(bands: readonly RateBand[], days: number, expected: string)
     if (first === undefined) return null;
     const word = first.count === 1 ? "day" : "days";
     return {
-      phrase: `${formatAmount(first.perDay)} for the first ${countWord(first.count)} ${word} and ${formatAmount(second.perDay)} after`,
+      phrase: `${m(first.perDay)} for the first ${countWord(first.count)} ${word} and ${m(second.perDay)} after`,
       compact,
     };
   }
@@ -1217,6 +1858,7 @@ function monthSpan(from: string, to: string, withYear: boolean): string {
   const start = dateParts(from);
   const end = dateParts(to);
   if (start === null || end === null) return `${from} to ${to}`;
+  if (from === to) return withYear ? longDate(from) : monthDay(from);
   if (start.year === end.year && start.month === end.month) {
     const tail = withYear ? `, ${start.year}` : "";
     return `${MONTHS[start.month - 1]} ${start.day} to ${end.day}${tail}`;
@@ -1232,6 +1874,7 @@ function shortRange(from: string, to: string): string {
   const start = dateParts(from);
   const end = dateParts(to);
   if (start === null || end === null) return `${from}–${to}`;
+  if (from === to) return shortMonthDay(from);
   if (start.year === end.year && start.month === end.month) return `${SHORT_MONTHS[start.month - 1]} ${start.day}–${end.day}`;
   return `${shortMonthDay(from)}–${shortMonthDay(to)}`;
 }

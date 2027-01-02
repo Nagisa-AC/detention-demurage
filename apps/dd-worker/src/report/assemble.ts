@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
-import { PDFDocument, PDFHexString, StandardFonts, rgb } from "pdf-lib";
+import { encodeSampleSummary, SAMPLE_SUMMARY_KEY } from "dd-core/sample-summary";
+import { PDFDocument, PDFDict, PDFHexString, PDFName, rgb } from "pdf-lib";
 import { renderExhibits } from "./exhibits.js";
+import { embedReportFonts, fitLine, fontFile, printable } from "./fonts.js";
 import type { ReportBuild } from "./model.js";
 import { renderFront, renderScope } from "./pdf.js";
 
@@ -22,9 +24,19 @@ export async function renderReport(model: ReportBuild): Promise<Uint8Array> {
   pdf.setProducer(model.firmName);
   pdf.setCreationDate(model.finishedAt);
   pdf.setModificationDate(model.finishedAt);
+  if (model.summary !== null) stampSummary(pdf, model.summary);
   const id = model.runId.replaceAll("-", "").toLowerCase();
   pdf.context.trailerInfo.ID = pdf.context.obj([PDFHexString.of(id), PDFHexString.of(id)]);
   return pdf.save({ useObjectStreams: false, updateFieldAppearances: false });
+}
+
+/** Puts a sample report's own result in its document information, where the sample report page reads it. */
+function stampSummary(pdf: PDFDocument, summary: NonNullable<ReportBuild["summary"]>): void {
+  const hex = encodeSampleSummary(summary);
+  const info = pdf.context.lookup(pdf.context.trailerInfo.Info);
+  // Without it the page offers the PDF alone. The report itself is complete either way.
+  if (hex === null || !(info instanceof PDFDict)) return;
+  info.set(PDFName.of(SAMPLE_SUMMARY_KEY), PDFHexString.of(hex));
 }
 
 export function sha256(bytes: Uint8Array): string {
@@ -38,14 +50,15 @@ async function append(pdf: PDFDocument, bytes: Uint8Array): Promise<void> {
 }
 
 async function stampFooters(pdf: PDFDocument, model: ReportBuild): Promise<void> {
-  const font = await pdf.embedFont(StandardFonts.Helvetica);
-  const mono = await pdf.embedFont(StandardFonts.Courier);
+  // The report's own fonts, so a name prints here as it does in the letter.
+  const { regular: font, mono } = await embedReportFonts(pdf);
   const pages = pdf.getPages();
-  const label = `${model.firmName} · Confidential · prepared for ${model.customerName}`;
+  const label = printable(`${model.firmName} · Confidential · prepared for ${model.customerName}`);
   pages.forEach((page, index) => {
-    page.drawText(label, { x: 61, y: 32, size: 8, font, color: mute });
     const num = `${index + 1} / ${pages.length}`;
     const width = mono.widthOfTextAtSize(num, 8);
+    // One line that stops short of the page number.
+    page.drawText(fitLine(label, fontFile.regular, 8, page.getWidth() - 122 - width - 16), { x: 61, y: 32, size: 8, font, color: mute });
     page.drawText(num, { x: page.getWidth() - 61 - width, y: 32, size: 8, font: mono, color: mute });
   });
 }

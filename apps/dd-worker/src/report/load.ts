@@ -1,5 +1,5 @@
-import { customerConfigSchema, dayAmountsFromStore, holdText, isRuleSetId, MONEY_POLICY, ruleSetLabel, type CustomerConfig } from "dd-core";
-import type { ReportFindingSource, ReportOutcome, SourceInvoice } from "./model.js";
+import { classifyPrintedTotal, customerConfigSchema, dayAmountsFromStore, holdText, isRuleSetId, MONEY_POLICY, ruleSetLabel, type CustomerConfig } from "dd-core";
+import { invoiceLabels, type NotAuditedItem, type ReportFindingSource, type ReportOutcome, type SourceInvoice } from "./model.js";
 import { ReportJobError } from "./reasons.js";
 import { REPORT_SERIES, type RateBand } from "./wording.js";
 
@@ -30,14 +30,13 @@ export type ReportRequest = {
  * text the customer sees; a closure's staff note is never loaded here.
  */
 export type NotAudited =
-  | { kind: "invoice"; invoiceId: string; decisionId: string; invoiceNumber: string; reason: string }
+  | { kind: "invoice"; invoiceId: string; decisionId: string; invoiceNumber: string; carrier: string; invoiceDate: string | null; reason: string }
   | { kind: "file"; documentId: string; closureId: string; fileName: string | null; reason: string };
 
 /** Source PDFs above this are refused. The 8-fixture report is far under it; a larger set is capped so the 768M worker is not killed. */
 export const REPORT_PDF_BYTE_CAP = 8 * 1024 * 1024;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const MONEY = /^\d+\.\d{2}$/;
 const ISO = /^\d{4}-\d{2}-\d{2}$/;
 
 /**
@@ -93,14 +92,14 @@ export type PreparedReport = {
     day0: Convention;
     day1: Convention;
     invoices: SourceInvoice[];
-    notAudited: { invoice: string; reason: string; file?: boolean }[];
+    notAudited: NotAuditedItem[];
     coveredAt: string;
   };
 };
 
 type Convention = {
   total: { currency: string; amount: string }[];
-  invoices: { number: string; disputable: string; currency: string; doNotPursue: boolean; supersededBy: string; held: string[] }[];
+  invoices: { invoiceId: string; disputable: string; currency: string; doNotPursue: boolean; supersededBy: string; held: string[] }[];
   findings: ReportFindingSource[];
   outcomes: ReportOutcome[];
 };
@@ -141,7 +140,7 @@ type LoadedInvoice = {
   number: string;
   carrier: string;
   container: string;
-  billed: string;
+  billed: string | null;
   currency: string;
   invoiceDate: string | null;
   partyId: string | null;
@@ -191,6 +190,12 @@ export async function prepareReport(
     const invoice = byId.get(id);
     return invoice === undefined ? [] : [toSource(invoice)];
   });
+  const notAuditedItems = notAudited.map((item): NotAuditedItem =>
+    item.kind === "invoice"
+      ? { invoice: item.invoiceNumber, reason: item.reason, carrier: item.carrier, invoiceDate: item.invoiceDate }
+      : { invoice: item.fileName ?? UNNAMED_FILE, reason: item.reason, file: true },
+  );
+  const labels = invoiceLabels(sources, notAuditedItems).byId;
   return {
     request,
     customerName,
@@ -217,12 +222,10 @@ export async function prepareReport(
       ratesRecorded: settings !== null,
       versionRates: await versionRatesOf(sql, findings),
       timeLimitPolicy: run.timeLimitPolicy,
-      day0: conventionOf(run, "day0", findings, byId),
-      day1: conventionOf(run, "day1", findings, byId),
+      day0: conventionOf(run, "day0", findings, byId, labels),
+      day1: conventionOf(run, "day1", findings, byId, labels),
       invoices: sources,
-      notAudited: notAudited.map((item) =>
-        item.kind === "invoice" ? { invoice: item.invoiceNumber, reason: item.reason } : { invoice: item.fileName ?? UNNAMED_FILE, reason: item.reason, file: true },
-      ),
+      notAudited: notAuditedItems,
       coveredAt: (request.queuedAt ?? run.finishedAt).toISOString(),
     },
   };
@@ -277,8 +280,8 @@ async function loadNotAudited(sql: Sql, customerId: string, scope: unknown): Pro
   }
   const listed: NotAudited[] = [];
   if (ids.length > 0) {
-    const result = await sql.query<{ id: string; invoice_id: string; invoice_number: string; reason: string }>(
-      `SELECT s.id, s.invoice_id, i.invoice_number, s.reason
+    const result = await sql.query<{ id: string; invoice_id: string; invoice_number: string; billing_party: string; invoice_date: string | null; reason: string }>(
+      `SELECT s.id, s.invoice_id, i.invoice_number, i.billing_party, i.invoice_date::text AS invoice_date, s.reason
        FROM "InvoiceSetAside" s
        JOIN "Invoice" i ON i.id = s.invoice_id AND i.customer_id = s.customer_id
        WHERE s.customer_id = $1::uuid AND s.id = ANY($2::uuid[])
@@ -286,7 +289,7 @@ async function loadNotAudited(sql: Sql, customerId: string, scope: unknown): Pro
       [customerId, ids],
     );
     if (result.rows.length !== ids.length) throw new ReportJobError("changed");
-    for (const row of result.rows) listed.push({ kind: "invoice", invoiceId: row.invoice_id, decisionId: row.id, invoiceNumber: row.invoice_number, reason: row.reason });
+    for (const row of result.rows) listed.push({ kind: "invoice", invoiceId: row.invoice_id, decisionId: row.id, invoiceNumber: row.invoice_number, carrier: row.billing_party, invoiceDate: row.invoice_date, reason: row.reason });
   }
   if (closureIds.length > 0) {
     // Only the customer's reason. The staff note stays on the staff pages.
@@ -402,22 +405,24 @@ async function loadInvoices(sql: Sql, customerId: string): Promise<LoadedInvoice
      ORDER BY i.invoice_number, i.id`,
     [customerId],
   );
-  const elements = await sql.query<{ invoice_id: string; element_key: string; text: string | null; value: string | null }>(
-    `SELECT invoice_id, element_key, text, value FROM "ElementValue" WHERE customer_id = $1::uuid`,
+  const elements = await sql.query<{ invoice_id: string; element_key: string; state: string; text: string | null; value: string | null }>(
+    `SELECT invoice_id, element_key, state, text, value FROM "ElementValue" WHERE customer_id = $1::uuid`,
     [customerId],
   );
   const lines = await sql.query<{
     invoice_id: string;
     line_id: string;
     container: string;
+    charge: string;
     charged_from: string;
     charged_to: string;
     days: number;
     rate: string;
     amount: string;
+    amount_page: number | null;
   }>(
-    `SELECT invoice_id, line_id, container, charged_from::text AS charged_from, charged_to::text AS charged_to,
-            days, rate::text AS rate, amount::text AS amount
+    `SELECT invoice_id, line_id, container, charge, charged_from::text AS charged_from, charged_to::text AS charged_to,
+            days, rate::text AS rate, amount::text AS amount, amount_page
      FROM "ChargeLine" WHERE customer_id = $1::uuid AND retired = false
      ORDER BY invoice_id, line_id`,
     [customerId],
@@ -435,7 +440,7 @@ async function loadInvoices(sql: Sql, customerId: string): Promise<LoadedInvoice
       number: header.invoice_number,
       carrier: header.billing_party,
       container,
-      billed: moneyOf(stored, "total_due") ?? "0.00",
+      billed: printedTotalOf(stored, header.currency),
       currency: header.currency,
       invoiceDate: isoOf(textOf(stored, "invoice_date")) ?? isoOf(header.invoice_date),
       partyId,
@@ -445,18 +450,20 @@ async function loadInvoices(sql: Sql, customerId: string): Promise<LoadedInvoice
       lines: chargeLines.map((line) => ({
         id: line.line_id,
         container: line.container,
+        charge: line.charge,
         chargedFrom: line.charged_from.slice(0, 10),
         chargedTo: line.charged_to.slice(0, 10),
         days: line.days,
         rate: twoDecimals(line.rate),
         amount: twoDecimals(line.amount),
+        page: line.amount_page,
       })),
     };
   });
 }
 
 async function loadFindings(sql: Sql, runId: string, invoices: readonly LoadedInvoice[]): Promise<(ReportFindingSource & { convention: string | null })[]> {
-  const byId = new Map(invoices.map((invoice) => [invoice.id, invoice.number]));
+  const known = new Set(invoices.map((invoice) => invoice.id));
   const result = await sql.query<{
     invoice_id: string;
     rule: string;
@@ -481,10 +488,9 @@ async function loadFindings(sql: Sql, runId: string, invoices: readonly LoadedIn
     [runId],
   );
   return result.rows.flatMap((row) => {
-    const invoiceNumber = byId.get(row.invoice_id);
-    if (invoiceNumber === undefined) return [];
+    if (!known.has(row.invoice_id)) return [];
     const finding: ReportFindingSource & { convention: string | null } = {
-      invoiceNumber,
+      invoiceId: row.invoice_id,
       rule: row.rule,
       citations: stringList(row.citations),
       lineIds: stringList(row.line_ids),
@@ -512,6 +518,7 @@ function ruleSetOf(value: string | null): string | undefined {
 
 function toSource(invoice: LoadedInvoice): SourceInvoice {
   return {
+    id: invoice.id,
     number: invoice.number,
     carrier: invoice.carrier,
     container: invoice.container,
@@ -529,6 +536,7 @@ function conventionOf(
   convention: "day0" | "day1",
   findings: readonly (ReportFindingSource & { convention: string | null })[],
   invoices: ReadonlyMap<string, LoadedInvoice>,
+  labels: ReadonlyMap<string, string>,
 ): Convention {
   return {
     total: summary.total[convention],
@@ -536,12 +544,12 @@ function conventionOf(
       const invoice = invoices.get(row.invoice_id);
       if (invoice === undefined) return [];
       return [{
-        number: invoice.number,
+        invoiceId: invoice.id,
         disputable: row.disputable,
         currency: invoice.currency,
         doNotPursue: row.do_not_pursue,
         supersededBy: row.superseded_by,
-        held: row.hold.map((reason) => heldReason(reason, invoice.currency)),
+        held: row.hold.map((reason) => heldReason(reason, invoice.currency, labels)),
       }];
     }),
     findings: findings.flatMap((finding) => {
@@ -556,20 +564,20 @@ function conventionOf(
 export function runOutcomes(
   pageRecords: unknown,
   convention: "day0" | "day1",
-  invoices: readonly { id: string; number: string }[],
+  invoices: readonly { id: string }[],
 ): ReportOutcome[] | null {
   const summary = parseSummary(pageRecords);
   if (summary === null) return null;
   return outcomesOf(summary, convention, new Map(invoices.map((invoice) => [invoice.id, invoice])));
 }
 
-/** The run's stored R1–R5 outcomes for one count, by printed invoice number. */
-function outcomesOf(summary: Summary, convention: "day0" | "day1", invoices: ReadonlyMap<string, { id: string; number: string }>): ReportOutcome[] {
+/** The run's stored R1–R5 outcomes for one count, by invoice id. */
+function outcomesOf(summary: Summary, convention: "day0" | "day1", invoices: ReadonlyMap<string, { id: string }>): ReportOutcome[] {
   return summary.outcomes[convention].flatMap((row) => {
     const invoice = invoices.get(row.invoice_id);
     if (invoice === undefined) return [];
     return [{
-      invoiceNumber: invoice.number,
+      invoiceId: invoice.id,
       rule: row.rule,
       outcome: row.outcome,
       ...(row.missing === undefined ? {} : { missing: row.missing }),
@@ -709,9 +717,16 @@ function holdOf(value: unknown): readonly unknown[] | null {
 }
 
 /** The reason in words. One this worker does not know still reads as held. */
-function heldReason(value: unknown, currency: string): string {
+function heldReason(value: unknown, currency: string, labels: ReadonlyMap<string, string>): string {
   if (isRecord(value)) {
-    const { code, total, lines, invoices } = value;
+    const { code, total, lines, invoice_ids: ids } = value;
+    // The run stores the other invoices' printed numbers and their ids in the same order. The id gives the report's name for it.
+    const invoices = Array.isArray(value.invoices)
+      ? value.invoices.map((number: unknown, at): unknown => {
+          const id: unknown = Array.isArray(ids) ? ids[at] : undefined;
+          return (typeof id === "string" ? labels.get(id) : undefined) ?? number;
+        })
+      : value.invoices;
     if ((code === "overlap_amount" || code === "overlap_same_date") && Array.isArray(invoices)) return holdText({ code, invoices: stringList(invoices) }, currency);
     if (code === "short_total" && typeof total === "string" && typeof lines === "string") return holdText({ code, total, lines }, currency);
     if (code === "day_records") return holdText({ code }, currency);
@@ -736,12 +751,16 @@ function textOf(rows: readonly { element_key: string; text: string | null; value
   return row.value ?? row.text;
 }
 
-function moneyOf(rows: readonly { element_key: string; text: string | null; value: string | null }[], key: string): string | null {
-  const row = rows.find((item) => item.element_key === key);
-  if (row === undefined) return null;
-  if (row.value !== null && MONEY.test(row.value)) return row.value;
-  const match = row.text?.match(/(\d+\.\d{2})/);
-  return match?.[1] ?? null;
+/** The printed total as the checks read it, or null when there is none to read. An unknown total is never 0.00. */
+function printedTotalOf(rows: readonly { element_key: string; state: string; text: string | null; value: string | null }[], currency: string): string | null {
+  const row = rows.find((item) => item.element_key === "total_due");
+  if (row === undefined || row.state !== "present" || row.text === null) return null;
+  const total = classifyPrintedTotal({
+    currency,
+    lines: [],
+    elements: { total_due: { state: "present", text: row.text, ...(row.value === null ? {} : { value: row.value }), page: 1 } },
+  });
+  return total.kind === "valid" ? total.amount.toFixed(2) : null;
 }
 
 function isoOf(value: string | null): string | null {

@@ -1,5 +1,5 @@
 import { Document, Page, StyleSheet, Text, View, renderToBuffer } from "@react-pdf/renderer";
-import { registerReportFonts } from "./fonts.js";
+import { fitLine, fontFile, primeReportFonts, printableText, registerReportFonts } from "./fonts.js";
 import { notAuditedLabel, type ReportBuild } from "./model.js";
 
 const ink = "#1A1A17";
@@ -14,6 +14,9 @@ const goodInk = "#1D5A3E";
 const warn = "#FBEBD3";
 const warnInk = "#8A4B00";
 const noteBg = "#FDF7F1";
+
+/** A card with more calculation rows than this continues on the next page, so no row is squeezed or cut off. */
+const LONG_CARD = 30;
 
 const styles = StyleSheet.create({
   page: { paddingTop: 58, paddingRight: 61, paddingBottom: 64, paddingLeft: 61, fontFamily: "Inter", fontSize: 9.6, color: ink, lineHeight: 1.45 },
@@ -34,6 +37,7 @@ const styles = StyleSheet.create({
   unit: { fontFamily: "Inter", fontWeight: 400, fontSize: 8, color: mute },
   sign: { marginTop: 16 },
   signName: { fontFamily: "Inter", fontWeight: 600, marginTop: 22 },
+  terms: { color: mute, fontSize: 8, lineHeight: 1.45, marginBottom: 10 },
   muted: { color: mute, fontSize: 8, marginTop: 16 },
   kicker: { fontFamily: "Mono", fontSize: 7, color: mute, textTransform: "uppercase", letterSpacing: 0.8 },
   h1: { fontFamily: "Inter", fontWeight: 600, fontSize: 21, lineHeight: 1.15, marginTop: 4, marginBottom: 6 },
@@ -68,9 +72,9 @@ const styles = StyleSheet.create({
   total: { flexDirection: "row", borderTopWidth: 0.75, borderTopColor: ink, paddingTop: 6, marginTop: 2 },
   totalText: { fontFamily: "Inter", fontWeight: 600, fontSize: 8.5 },
   foot: { fontSize: 7.5, color: mute, marginTop: 6 },
-  step: { flexDirection: "row", borderBottomWidth: 0.5, borderBottomColor: line2, paddingTop: 3, paddingBottom: 3 },
+  step: { flexDirection: "row", borderBottomWidth: 0.5, borderBottomColor: line2, paddingTop: 2, paddingBottom: 2 },
   stepNo: { width: 14, height: 14, borderWidth: 0.75, borderColor: line, borderRadius: 7, textAlign: "center", fontFamily: "Mono", fontSize: 7, color: mute, marginRight: 8 },
-  stepText: { flex: 1, fontSize: 8.5 },
+  stepText: { flex: 1, fontSize: 8.5, lineHeight: 1.3 },
   card: { borderWidth: 0.75, borderColor: line, borderRadius: 6, marginBottom: 8 },
   cardHead: { flexDirection: "row", alignItems: "center", backgroundColor: panel, borderBottomWidth: 0.75, borderBottomColor: line, paddingTop: 7, paddingBottom: 7, paddingLeft: 10, paddingRight: 10 },
   cardNo: { fontFamily: "Mono", fontSize: 7.5, color: mute, width: 18 },
@@ -80,6 +84,7 @@ const styles = StyleSheet.create({
   cardCol: { flex: 1, paddingRight: 8 },
   cardColRight: { flex: 1.05 },
   body: { fontSize: 8.6, lineHeight: 1.45 },
+  oldNotice: { fontFamily: "Inter", fontWeight: 600, fontSize: 8.2, lineHeight: 1.4, marginTop: 6 },
   ref: { fontSize: 7.6, color: mute, marginTop: 6 },
   money: { flexDirection: "row", borderWidth: 0.5, borderColor: line, borderRadius: 4, marginBottom: 6 },
   moneyCell: { flex: 1, padding: 5 },
@@ -99,9 +104,10 @@ const styles = StyleSheet.create({
 function Head({ model }: { model: ReportBuild }) {
   return (
     <View style={styles.head} fixed>
-      <Text style={styles.headFirm}>{model.firmName.toUpperCase()}</Text>
+      {/* One line each, cut short with "…" when a name is very long, so neither runs into the other. */}
+      <Text style={styles.headFirm}>{fitLine(model.firmName.toUpperCase(), fontFile.bold, 9, 200)}</Text>
       <Text style={styles.headMeta}>
-        {model.customerName} · <Text style={styles.mono}>{model.reportNumber}</Text>
+        {fitLine(model.customerName, fontFile.regular, 7.5, 190)} · <Text style={styles.mono}>{model.reportNumber}</Text>
       </Text>
     </View>
   );
@@ -141,6 +147,7 @@ function Front({ model }: { model: ReportBuild }) {
         {model.notAuditedSummary === null ? null : <Text style={styles.muted}>{model.notAuditedSummary}</Text>}
         {model.notice === null ? null : <Text style={styles.notice}>{model.notice}</Text>}
         <Text style={styles.letter}>{headline}</Text>
+        <Text style={styles.terms}>{model.terms}</Text>
         <View style={styles.callout}>
           {model.callout.map((item, index) => (
             <View key={item.label} style={index === model.callout.length - 1 ? [styles.calloutCell, { borderRightWidth: 0 }] : styles.calloutCell}>
@@ -188,8 +195,8 @@ function Front({ model }: { model: ReportBuild }) {
           <View style={styles.cellMoney}><Text style={[styles.th, { textAlign: "right" }]}>{model.balanceHeader}</Text></View>
           <View style={styles.cellDispute}><Text style={[styles.th, { textAlign: "right" }]}>{model.amountLabel}</Text></View>
         </View>
-        {model.rows.map((row) => (
-          <View key={row.invoice} style={styles.row}>
+        {model.rows.map((row, index) => (
+          <View key={index} style={styles.row}>
             <Text style={styles.cellInv}>{row.invoice}</Text>
             <View style={styles.cellFind}>
               <Text style={styles.cellTitle}>{row.title}</Text>
@@ -204,69 +211,78 @@ function Front({ model }: { model: ReportBuild }) {
             </View>
           </View>
         ))}
-        {model.total === null ? <Text style={styles.sub}>{model.emptyFindings}</Text> : (
-          <View style={styles.total}>
+        {model.totals.length === 0 ? <Text style={styles.sub}>{model.emptyFindings}</Text> : model.totals.map((total) => (
+          <View key={total.label} style={styles.total}>
             <View style={styles.cellInv} />
-            <Text style={[styles.totalText, { flex: 1 }]}>{model.total.label}</Text>
+            <Text style={[styles.totalText, { flex: 1 }]}>{total.label}</Text>
             <View style={styles.cellDispute}>
-              <Text style={styles.totalText}>{model.total.dispute}</Text>
+              <Text style={styles.totalText}>{total.dispute}</Text>
             </View>
+          </View>
+        ))}
+        {model.checksNote === null ? null : <Text style={styles.foot}>{model.checksNote}</Text>}
+        {model.amberNote === null ? null : <Text style={styles.foot}>{model.amberNote}</Text>}
+        {/* Kept together, so a long findings table never leaves one step alone on the next page. */}
+        {model.steps.length === 0 ? null : (
+          <View wrap={false}>
+            <Text style={[styles.h2, { marginTop: 12 }]}>Next steps</Text>
+            {model.steps.map((step, index) => (
+              <View key={step} style={styles.step}>
+                <Text style={styles.stepNo}>{index + 1}</Text>
+                <Text style={styles.stepText}>{step}</Text>
+              </View>
+            ))}
           </View>
         )}
-        {model.amberNote === null ? null : <Text style={styles.foot}>{model.amberNote}</Text>}
-        {model.steps.length === 0 ? null : <Text style={[styles.h2, { marginTop: 12 }]}>Next steps</Text>}
-        {model.steps.map((step, index) => (
-          <View key={step} style={styles.step}>
-            <Text style={styles.stepNo}>{index + 1}</Text>
-            <Text style={styles.stepText}>{step}</Text>
-          </View>
-        ))}
       </Page>
-      <Page size="LETTER" style={styles.page}>
-        <Head model={model} />
-        <Text style={styles.h2}>Findings in detail</Text>
-        {model.cards.map((card) => (
-          <View key={card.number} style={styles.card} wrap={false}>
-            <View style={styles.cardHead}>
-              <Text style={styles.cardNo}>{card.number}</Text>
-              <Text style={styles.cardInv}>{card.invoice}</Text>
-              <Text style={styles.cardTitle}>{card.title}</Text>
-              <Pill amount={card.amount} amber={card.amber} />
-            </View>
-            <View style={styles.cardBody}>
-              <View style={styles.cardCol}>
-                <Text style={styles.body}>{card.body}</Text>
-                <Text style={styles.ref}>{card.exhibitRef}</Text>
+      {model.cards.length === 0 ? null : (
+        <Page size="LETTER" style={styles.page}>
+          <Head model={model} />
+          <Text style={styles.h2}>Findings in detail</Text>
+          {model.cards.map((card) => (
+            <View key={card.number} style={styles.card} wrap={card.calc.length > LONG_CARD}>
+              <View style={styles.cardHead}>
+                <Text style={styles.cardNo}>{card.number}</Text>
+                <Text style={styles.cardInv}>{card.invoice}</Text>
+                <Text style={styles.cardTitle}>{card.title}</Text>
+                <Pill amount={card.amount} amber={card.amber} />
               </View>
-              <View style={styles.cardColRight}>
-                <View style={styles.money}>
-                  <View style={styles.moneyCell}>
-                    <Text style={styles.label}>Billed</Text>
-                    <Text style={styles.moneyStrike}>{card.billed}</Text>
-                  </View>
-                  <View style={[styles.moneyCell, styles.moneyBorder]}>
-                    <Text style={styles.label}>{card.correctLabel}</Text>
-                    <Text style={styles.moneyValue}>{card.correct}</Text>
-                  </View>
-                  <View style={[styles.moneyCell, styles.moneyBorder]}>
-                    <Text style={styles.label}>{model.amountLabel}</Text>
-                    <Text style={styles.moneyValue}>{card.dispute}</Text>
-                  </View>
+              <View style={styles.cardBody}>
+                <View style={styles.cardCol}>
+                  <Text style={styles.body}>{card.body}</Text>
+                  {card.oldNotice === null ? null : <Text style={styles.oldNotice}>{card.oldNotice}</Text>}
+                  <Text style={styles.ref}>{card.exhibitRef}</Text>
                 </View>
-                {card.calc.map((line, index) => (
-                  <View key={`${card.number}-${line.label}`} style={index === card.calc.length - 1 ? [styles.calcRow, styles.calcRule] : styles.calcRow}>
-                    <Text style={styles.calcLabel}>{line.label}</Text>
-                    {line.tag ? <Text style={styles.tag}>{line.value}</Text> : <Text style={styles.calcValue}>{line.value}</Text>}
+                <View style={styles.cardColRight}>
+                  <View style={styles.money}>
+                    <View style={styles.moneyCell}>
+                      <Text style={styles.label}>Billed</Text>
+                      <Text style={styles.moneyStrike}>{card.billed}</Text>
+                    </View>
+                    <View style={[styles.moneyCell, styles.moneyBorder]}>
+                      <Text style={styles.label}>{card.correctLabel}</Text>
+                      <Text style={styles.moneyValue}>{card.correct}</Text>
+                    </View>
+                    <View style={[styles.moneyCell, styles.moneyBorder]}>
+                      <Text style={styles.label}>{model.amountLabel}</Text>
+                      <Text style={styles.moneyValue}>{card.dispute}</Text>
+                    </View>
                   </View>
-                ))}
+                  {card.calc.map((line, index) => (
+                    <View key={index} style={index === card.calc.length - 1 ? [styles.calcRow, styles.calcRule] : styles.calcRow}>
+                      <Text style={styles.calcLabel}>{line.label}</Text>
+                      {line.tag ? <Text style={styles.tag}>{line.value}</Text> : <Text style={styles.calcValue}>{line.value}</Text>}
+                    </View>
+                  ))}
+                </View>
               </View>
             </View>
-          </View>
-        ))}
-        <Text style={styles.notes}>
-          {model.footnotes.map((note) => `${note.n}. ${note.text}`).join("    ")}
-        </Text>
-      </Page>
+          ))}
+          <Text style={styles.notes}>
+            {model.footnotes.map((note) => `${note.n}. ${note.text}`).join("    ")}
+          </Text>
+        </Page>
+      )}
     </Document>
   );
 }
@@ -283,8 +299,8 @@ function Scope({ model }: { model: ReportBuild }) {
           <Text style={[styles.th, { width: 70, textAlign: "right" }]}>Billed</Text>
           <Text style={[styles.th, { flex: 1, paddingLeft: 12 }]}>Result</Text>
         </View>
-        {model.scope.map((row) => (
-          <View key={row.invoice} style={styles.scopeRow}>
+        {model.scope.map((row, index) => (
+          <View key={index} style={styles.scopeRow}>
             <Text style={[styles.mono, { width: 80 }]}>{row.invoice}</Text>
             <Text style={{ width: 80, fontSize: 8.5 }}>{row.date}</Text>
             <Text style={{ width: 70, textAlign: "right", fontSize: 8.5 }}>{row.billed}</Text>
@@ -304,14 +320,16 @@ function Scope({ model }: { model: ReportBuild }) {
         </View>
         <Text style={styles.h3}>{model.methodTitle}</Text>
         <Text style={styles.body}>{model.method}</Text>
+        {model.rules === null ? null : <Text style={styles.h3}>{model.rulesTitle}</Text>}
+        {model.rules === null ? null : <Text style={styles.body}>{model.rules}</Text>}
         <Text style={styles.h3}>{model.limitsTitle}</Text>
         <Text style={styles.body}>{model.limits}</Text>
         {model.notAudited.length === 0 ? null : (
           <View>
             <Text style={styles.h3}>{model.notAuditedTitle}</Text>
             <Text style={styles.body}>{model.notAuditedNote}</Text>
-            {model.notAudited.map((row) => (
-              <View key={`${row.file === true ? "file" : "invoice"}-${row.invoice}`} style={styles.scopeRow}>
+            {model.notAudited.map((row, index) => (
+              <View key={index} style={styles.scopeRow}>
                 <Text style={[styles.mono, { width: row.file === true ? 160 : 80 }]}>{notAuditedLabel(row)}</Text>
                 <Text style={{ flex: 1, paddingLeft: 12, fontSize: 8.5 }}>Reason recorded: {row.reason}</Text>
               </View>
@@ -323,14 +341,21 @@ function Scope({ model }: { model: ReportBuild }) {
   );
 }
 
+/** The report with every word in letters its fonts have. The CSV and the sample page's result keep the names as given. */
+function printableReport(model: ReportBuild): ReportBuild {
+  return printableText(model, ["csv", "summary", "exhibits"]);
+}
+
 export async function renderFront(model: ReportBuild): Promise<Uint8Array> {
   registerReportFonts();
-  const buffer = await renderToBuffer(<Front model={model} />);
+  await primeReportFonts();
+  const buffer = await renderToBuffer(<Front model={printableReport(model)} />);
   return new Uint8Array(buffer);
 }
 
 export async function renderScope(model: ReportBuild): Promise<Uint8Array> {
   registerReportFonts();
-  const buffer = await renderToBuffer(<Scope model={model} />);
+  await primeReportFonts();
+  const buffer = await renderToBuffer(<Scope model={printableReport(model)} />);
   return new Uint8Array(buffer);
 }
