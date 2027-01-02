@@ -756,6 +756,88 @@ BEGIN
 END;
 $$;
 
+-- Every reason a resend is refused that does not depend on the copied files, in one place and in the order they were
+-- always checked. prepare_dispute_resend_package runs it under its locks, and check_dispute_resend runs it before the
+-- app copies any file. Not STABLE, so each check reads the newest committed rows, as it did inside the function that stores the
+-- resend. Returns the draft version the resend is made from.
+CREATE FUNCTION dispute_resend_checks(p_customer uuid, p_attempt uuid, p_template text, p_at timestamptz) RETURNS uuid
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+  a "DisputeSendAttempt"%ROWTYPE;
+  r "DisputePackage"%ROWTYPE;
+  v_refusal text;
+  v_status jsonb;
+  v_version uuid;
+BEGIN
+  SELECT * INTO a FROM "DisputeSendAttempt" WHERE id = p_attempt AND customer_id = p_customer;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'That send was not found.';
+  END IF;
+  SELECT * INTO r FROM "DisputePackage" WHERE id = a.package_id;
+  IF r.kind IS DISTINCT FROM 'initial' THEN
+    RAISE EXCEPTION 'A resend cannot be resent.';
+  END IF;
+  v_refusal := dispute_resend_refusal(a.id, p_at);
+  IF v_refusal IS NOT NULL THEN
+    RAISE EXCEPTION '%', v_refusal;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM "DisputeResendAcknowledgment" k WHERE k.attempt_id = a.id) THEN
+    RAISE EXCEPTION 'Acknowledge the duplicate risk first.';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM "DisputePackage" q WHERE q.resend_of_attempt_id = a.id
+      AND (dispute_package_state(q.id, p_at)->>'state') IN ('awaiting_approval', 'approved', 'on_hold')
+  ) THEN
+    RAISE EXCEPTION 'A resend is already prepared for this send. Withdraw it or wait for it to end.';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM "DisputePackageWithdrawal" w JOIN "DisputePackage" o ON o.id = w.package_id
+    WHERE o.communication_id = r.communication_id AND w.after_send_started
+  ) THEN
+    RAISE EXCEPTION 'The customer withdrew this dispute. Nothing more is sent to the carrier.';
+  END IF;
+  IF p_template IS DISTINCT FROM r.template_version THEN
+    RAISE EXCEPTION 'This email was written with another template version than this build. Reload after the deploy.';
+  END IF;
+  -- A resend rests on the first send's deadline decision, so the facts behind it must still be the same.
+  IF dispute_deadline_change(r.id) IS NOT NULL THEN
+    RAISE EXCEPTION 'The invoice''s dispute time frame or date changed since the first send. Nothing was prepared. Check the deadline before continuing.';
+  END IF;
+  IF (dispute_authorization_state(r.authorization_id, p_at)->>'state') IS DISTINCT FROM 'current'
+     OR r.authorization_id IS DISTINCT FROM customer_authorization_id(p_customer)
+     OR r.legal_name_id IS DISTINCT FROM customer_legal_name_id(p_customer) THEN
+    RAISE EXCEPTION 'On hold: the customer''s authorization or legal name changed since the first send.';
+  END IF;
+  v_status := dispute_draft_status(p_customer, r.invoice_id, r.template_version);
+  v_version := (v_status->>'version_id')::uuid;
+  IF (v_status->>'state') IS DISTINCT FROM 'available'
+     OR dispute_material_sha(dispute_version_material(v_version, r.choices)) IS DISTINCT FROM r.material_sha256 THEN
+    RAISE EXCEPTION 'The latest checks changed this email since the first send. A resend must be the same email.';
+  END IF;
+  RETURN v_version;
+END;
+$$;
+
+-- The app asks this before it copies the first package's files for a resend. It writes nothing and takes no locks, so
+-- prepare_dispute_resend_package still checks everything again under its locks.
+CREATE FUNCTION check_dispute_resend(p_customer uuid, p_attempt uuid, p_template text, p_sub text, p_name text) RETURNS boolean
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+BEGIN
+  PERFORM review_reviewer(p_sub, p_name);
+  PERFORM dispute_resend_checks(p_customer, p_attempt, p_template, clock_timestamp());
+  RETURN true;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION dispute_resend_checks(uuid, uuid, text, timestamptz) FROM PUBLIC;
+REVOKE ALL ON FUNCTION check_dispute_resend(uuid, uuid, text, text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION check_dispute_resend(uuid, uuid, text, text, text) TO dd_app;
+
 -- As in 20261229120000_dispute_sending, with the late columns copied. A late resend is approved again, with both boxes.
 CREATE OR REPLACE FUNCTION prepare_dispute_resend_package(
   p_package uuid,
@@ -774,8 +856,6 @@ DECLARE
   a "DisputeSendAttempt"%ROWTYPE;
   r "DisputePackage"%ROWTYPE;
   v_now timestamptz;
-  v_refusal text;
-  v_status jsonb;
   v_version uuid;
   v_material jsonb;
   v_sha text;
@@ -794,46 +874,8 @@ BEGIN
   PERFORM dispute_send_locks(p_customer, a.package_id);
   v_now := clock_timestamp();
   SELECT * INTO r FROM "DisputePackage" WHERE id = a.package_id;
-  IF r.kind IS DISTINCT FROM 'initial' THEN
-    RAISE EXCEPTION 'A resend cannot be resent.';
-  END IF;
-  v_refusal := dispute_resend_refusal(a.id, v_now);
-  IF v_refusal IS NOT NULL THEN
-    RAISE EXCEPTION '%', v_refusal;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM "DisputeResendAcknowledgment" k WHERE k.attempt_id = a.id) THEN
-    RAISE EXCEPTION 'Acknowledge the duplicate risk first.';
-  END IF;
-  IF EXISTS (
-    SELECT 1 FROM "DisputePackage" q WHERE q.resend_of_attempt_id = a.id
-      AND (dispute_package_state(q.id, v_now)->>'state') IN ('awaiting_approval', 'approved', 'on_hold')
-  ) THEN
-    RAISE EXCEPTION 'A resend is already prepared for this send. Withdraw it or wait for it to end.';
-  END IF;
-  IF EXISTS (
-    SELECT 1 FROM "DisputePackageWithdrawal" w JOIN "DisputePackage" o ON o.id = w.package_id
-    WHERE o.communication_id = r.communication_id AND w.after_send_started
-  ) THEN
-    RAISE EXCEPTION 'The customer withdrew this dispute. Nothing more is sent to the carrier.';
-  END IF;
-  IF p_template IS DISTINCT FROM r.template_version THEN
-    RAISE EXCEPTION 'This email was written with another template version than this build. Reload after the deploy.';
-  END IF;
-  -- A resend rests on the first send's deadline decision, so the facts behind it must still be the same.
-  IF dispute_deadline_change(r.id) IS NOT NULL THEN
-    RAISE EXCEPTION 'The invoice''s dispute time frame or date changed since the first send. Nothing was prepared. Check the deadline before continuing.';
-  END IF;
-  IF (dispute_authorization_state(r.authorization_id, v_now)->>'state') IS DISTINCT FROM 'current'
-     OR r.authorization_id IS DISTINCT FROM customer_authorization_id(p_customer)
-     OR r.legal_name_id IS DISTINCT FROM customer_legal_name_id(p_customer) THEN
-    RAISE EXCEPTION 'On hold: the customer''s authorization or legal name changed since the first send.';
-  END IF;
-  v_status := dispute_draft_status(p_customer, r.invoice_id, r.template_version);
-  v_version := (v_status->>'version_id')::uuid;
-  IF (v_status->>'state') IS DISTINCT FROM 'available'
-     OR dispute_material_sha(dispute_version_material(v_version, r.choices)) IS DISTINCT FROM r.material_sha256 THEN
-    RAISE EXCEPTION 'The latest checks changed this email since the first send. A resend must be the same email.';
-  END IF;
+  -- Every check that needs no copied file, here under the locks, whatever check_dispute_resend said before the copies.
+  v_version := dispute_resend_checks(p_customer, a.id, p_template, v_now);
   v_material := dispute_version_material(v_version, r.choices)
     || jsonb_build_object('subject', 'Resent: ' || r.subject, 'resend_of_attempt_id', a.id);
   v_sha := dispute_material_sha(v_material);
@@ -1654,7 +1696,7 @@ BEGIN
   END IF;
   SELECT p.deadline_cutoff_at INTO v_cutoff FROM "DisputePackage" p WHERE p.id = a.package_id;
   IF v_cutoff IS NOT NULL AND (p_at < v_cutoff) IS NOT TRUE THEN
-    RETURN 'The deadline for this dispute has passed, so it cannot be resent. You can still confirm the first send.';
+    RETURN 'The cutoff for resending this email has passed. You can still confirm the first send.';
   END IF;
   IF p_at < a.started_at + interval '24 hours' THEN
     RETURN 'A resend is possible 24 hours after the first send started. Keep searching audits@ meanwhile.';

@@ -174,7 +174,7 @@ function UncertainPanel({ customerId, invoiceId, item, attempt, withdrawn }: { c
         ) : null}
       </ol>
       {deadlinePassed && attempt.resendOfAttemptId === null && !attempt.submissionWritten ? (
-        <p className={styles.text}>The deadline for this dispute has passed, so it cannot be resent. You can still confirm the first send.</p>
+        <p className={styles.text}>The cutoff for resending this email has passed. You can still confirm the first send.</p>
       ) : null}
       {attempt.submissionWritten ? (
         <p className={`${styles.text} ${styles.mute}`}>The dispute is already confirmed as sent. Confirming this send too records which emails went out; the findings do not change.</p>

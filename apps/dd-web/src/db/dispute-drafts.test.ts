@@ -8,7 +8,7 @@ import { Client } from "pg";
 import { loadPortalContainer, loadPortalContainers, loadPortalOverview, resolvePortalCustomer, withPortalDisputes, type PortalAccount, type PortalDisputes } from "portal";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { recipientOptions, recipientState } from "../contact-routing";
 import { addDisputeContact, readDisputeContacts, retireDisputeContact, type ContactChargeType } from "../dispute-contacts";
 import { readDraftPreview } from "../dispute-draft-preview";
@@ -4443,6 +4443,7 @@ describe("dispute drafts (D1a)", () => {
           const CHANGED = "The invoice's dispute time frame or date changed after this email was prepared. Nothing was sent. Prepare it again.";
           const NO_FRAME = "We couldn't find a dispute time frame on this invoice. Choose another source.";
           const WRONG = "ZETA the carrier's notice of April 2 withdrew that date";
+          const RESEND_PASSED = "The cutoff for resending this email has passed. You can still confirm the first send.";
           const open = (over: Partial<DeadlineInput> = {}): DeadlineInput => ({ kind: "printed_open", lastDay: day(5), timeZone: "America/New_York", note: "", ...over });
           /** Staff correct what the invoice prints about disputes, as a reviewed edit does: new words and a new field version. */
           const correctTimeFrame = (w: World, words: string) =>
@@ -4595,11 +4596,12 @@ describe("dispute drafts (D1a)", () => {
             expect((await ack()).ok).toBe(true);
             // The deadline passes.
             await asReplica(async () => void (await owner.query(`UPDATE "DisputePackage" SET deadline_last_day = $2, deadline_cutoff_at = now() - interval '1 day' WHERE id = $1`, [packageId, day(-3)])));
-            const refused = "The deadline for this dispute has passed, so it cannot be resent. You can still confirm the first send.";
-            const before = copies.length;
+            const refused = RESEND_PASSED;
+            const copy = vi.spyOn(resendObjects, "copy");
             expect(await resend()).toEqual({ ok: false, message: refused });
             await expect(app.query(`SELECT prepare_dispute_resend_package($1, $2, $3, '[]'::jsonb, $4, $5, $6)`, [randomUUID(), r.w.customerId, first.id, TEMPLATE, ADA.sub, ADA.name])).rejects.toThrow(refused);
-            expect(copies.length).toBe(before);
+            expect(copy).not.toHaveBeenCalled();
+            copy.mockRestore();
             expect(await countPackages(r.w)).toBe(1);
             const panel = (await staffPanel(r, packageId)).text;
             expect(panel).toContain(refused);
@@ -4611,6 +4613,110 @@ describe("dispute drafts (D1a)", () => {
             expect(confirmed.ok).toBe(true);
             expect((await attempts(packageId))[0]).toMatchObject({ state: "submitted" });
           }, 120_000);
+
+          describe("round 2: a resend is checked in the database before any file is copied", () => {
+            const FACTS = "The invoice's dispute time frame or date changed since the first send. Nothing was prepared. Check the deadline before continuing.";
+            let copy: MockInstance<ResendObjects["copy"]>;
+            beforeEach(() => {
+              copy = vi.spyOn(resendObjects, "copy");
+            });
+            afterEach(() => {
+              copy.mockRestore();
+            });
+            /** An uncertain normal send, old enough to resend, with the duplicate risk acknowledged unless told otherwise. */
+            const uncertain = async (name: string, acknowledged = true) => {
+              const r = await lateable(name);
+              const packageId = await prepared(r, { deadline: open() });
+              await approveInPortal(r, packageId);
+              await send({ ...r, packageId }, ses("unknown"));
+              const first = required((await attempts(packageId))[0]);
+              await age(first.id, "25 hours");
+              if (acknowledged) expect((await acknowledgeResendRisk(sqlOf(app), { customerId: r.w.customerId, attemptId: first.id, confirmed: true, staff: ADA })).ok).toBe(true);
+              const resend = (templateVersion = TEMPLATE) => prepareResendPackage(sqlOf(app), { customerId: r.w.customerId, attemptId: first.id, templateVersion, staff: ADA }, resendObjects);
+              // The final check, by itself: the function that stores the resend, with the copies a caller would have made.
+              const inDb = async () => {
+                const sources = (await app.query<{ v: Record<string, unknown>[] }>(`SELECT staff_dispute_resend_sources($1::uuid, $2::uuid) AS v`, [r.w.customerId, first.id])).rows[0]?.v ?? [];
+                const made = sources.map((x) => ({ ...x, copy_key: `k-${randomUUID()}`, copy_version_id: "v1", copy_sha256: x.source_sha256 }));
+                return app.query(`SELECT prepare_dispute_resend_package($1, $2, $3, $4::jsonb, $5, $6, $7)`, [randomUUID(), r.w.customerId, first.id, JSON.stringify(made), TEMPLATE, ADA.sub, ADA.name]);
+              };
+              /** Refused with these words, with no copy made and nothing stored; the storing function still refuses by itself. */
+              const refused = async (message: string, templateVersion = TEMPLATE) => {
+                expect(await resend(templateVersion)).toEqual({ ok: false, message });
+                expect(copy).toHaveBeenCalledTimes(0);
+                expect(await countPackages(r.w)).toBe(1);
+              };
+              return { r, packageId, first, resend, inDb, refused };
+            };
+
+            it("a passed cutoff makes no copy", async () => {
+              const u = await uncertain("r2-resend-cutoff");
+              await asReplica(async () => void (await owner.query(`UPDATE "DisputePackage" SET deadline_last_day = $2, deadline_cutoff_at = now() - interval '1 day' WHERE id = $1`, [u.packageId, day(-3)])));
+              await u.refused(RESEND_PASSED);
+              await expect(u.inDb()).rejects.toThrow(RESEND_PASSED);
+            }, 120_000);
+
+            it("a changed time frame makes no copy", async () => {
+              const u = await uncertain("r2-resend-frame");
+              await correctTimeFrame(u.r.w, "Disputes within 400 days of the invoice date");
+              await u.refused(FACTS);
+              await expect(u.inDb()).rejects.toThrow(FACTS);
+            }, 120_000);
+
+            it("a changed invoice date makes no copy", async () => {
+              const u = await uncertain("r2-resend-date");
+              await asReplica(async () => void (await owner.query(`UPDATE "Invoice" SET invoice_date = DATE '2026-01-25' WHERE id = $1`, [inv(u.r.w, 0)])));
+              await u.refused(FACTS);
+              await expect(u.inDb()).rejects.toThrow(FACTS);
+            }, 120_000);
+
+            it("the other refusals that need no copied file make no copy", async () => {
+              const plain = await uncertain("r2-resend-no-ack", false);
+              await plain.refused("Acknowledge the duplicate risk first.");
+              const other = await uncertain("r2-resend-template");
+              await other.refused("This email was written with another template version than this build. Reload after the deploy.", "dispute-email-v0");
+            }, 120_000);
+
+            it("an allowed resend copies each file once, and a second try makes no copy", async () => {
+              const u = await uncertain("r2-resend-allowed");
+              const sources = (await owner.query<{ copy_key: string }>(`SELECT copy_key FROM "DisputePackageAttachment" WHERE package_id = $1 ORDER BY position`, [u.packageId])).rows.map((x) => x.copy_key);
+              expect(sources.length).toBeGreaterThanOrEqual(2);
+              expect((await u.resend()).ok).toBe(true);
+              expect(copy.mock.calls.map(([x]) => x.sourceKey)).toEqual(sources);
+              expect(await countPackages(u.r.w)).toBe(2);
+              expect(await u.resend()).toEqual({ ok: false, message: "A resend is already prepared for this send. Withdraw it or wait for it to end." });
+              expect(copy).toHaveBeenCalledTimes(sources.length);
+              // docs/queries/open-dispute-packages.sql lists both, read only: the uncertain send and its open resend, each with
+              // the recorded deadline, the printed time frame and the invoice date. It uses nothing this migration adds.
+              const query = fs.readFileSync(path.join(webRoot, "../../docs/queries/open-dispute-packages.sql"), "utf8");
+              expect(query).not.toMatch(/deadline_facts|deadline_source|deadline_closed_at|late_wording|late_reason|no_deadline_reason|dispute_deadline_change/);
+              const listed = async () => {
+                const results = (await owner.query(query)) as unknown as { rows: Record<string, unknown>[]; fields: unknown[] }[];
+                const reference = (await pkgRow(u.packageId)).reference;
+                return required(results.find((result) => result.fields.length > 0)).rows.filter((row) => row.reference === reference);
+              };
+              const recorded = { recorded_deadline: "printed_open", time_zone: "America/New_York", printed_state: "printed", printed: "seen" };
+              const rows = await listed();
+              expect(rows).toEqual([
+                expect.objectContaining({ kind: "initial", state: "outcome_unknown", ...recorded }),
+                expect.objectContaining({ kind: "resend", state: "awaiting_approval", ...recorded }),
+              ]);
+              for (const row of rows) {
+                expect(row.customer).toBeTruthy();
+                expect(row.invoice_number).toBeTruthy();
+                expect(row.last_day).not.toBeNull();
+                expect(row.cutoff).not.toBeNull();
+                expect(row.invoice_date).not.toBeNull();
+              }
+              // A package that can no longer be sent leaves the list.
+              await settleDisputeSend(sqlOf(app), { customerId: u.r.w.customerId, attemptId: u.first.id, basis: "only_attempt", messageId: "<abc-r2@us-east-2.amazonses.com>", foundIn: "bcc_copy", note: "", staff: ADA });
+              expect((await listed()).map((row) => row.state)).not.toContain("outcome_unknown");
+              // Only staff run the check.
+              const grants = await owner.query(`SELECT has_function_privilege('dd_app', 'check_dispute_resend(uuid, uuid, text, text, text)', 'EXECUTE') AS app,
+                has_function_privilege('dd_portal', 'check_dispute_resend(uuid, uuid, text, text, text)', 'EXECUTE') AS portal,
+                has_function_privilege('dd_app', 'dispute_resend_checks(uuid, uuid, text, timestamptz)', 'EXECUTE') AS inner`);
+              expect(grants.rows).toEqual([{ app: true, portal: false, inner: false }]);
+            }, 120_000);
+          });
 
           it("5. the database checks the deadline before any file is copied, and again when it stores the package", async () => {
             const r = await lateable("r1-check-first");

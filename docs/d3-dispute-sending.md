@@ -310,7 +310,10 @@ was sent late.
   wrong (`no_deadline_reason`, staff only).
 - "Printed on the invoice, still open" needs a printed time frame on file. An open deadline from the carrier's terms or
   the carrier itself has its own kind, `carrier_open`, with its source and details.
-- After an uncertain normal send, a resend is refused once the deadline has passed. The first send can still be confirmed.
+- After an uncertain normal send, a resend is refused once the deadline has passed ("The cutoff for resending this email has
+  passed. You can still confirm the first send."). The first send can still be confirmed. The app asks the database
+  (`check_dispute_resend`) before it copies any file, and `prepare_dispute_resend_package` runs the same checks
+  (`dispute_resend_checks`) again under its locks.
 - The deadline decision is one function (`dispute_deadline_decision`). The app runs it through `check_dispute_deadline`
   before it copies any file, and `prepare_dispute_package` runs it again under its locks.
 - The findings table and the finding page say "Legal time limit open" (passed, not checked, unknown), so the legal
@@ -1108,7 +1111,8 @@ Outlines only; each gets its own plan before code.
 - Late requests (0c), `20270107120000_late_dispute_requests`: late columns on `DisputePackage` with their checks,
   `DisputePackageApproval.late_acknowledged`, a fifth argument on `portal_approve_dispute_package`, and the prepare,
   resend, send gate and reader functions replaced. Existing rows and hashes are unchanged, and no draft or package
-  lapses. No Terraform, worker deploy or reconcile. Run `docs/queries/late-requests-no-deadline.sql` first.
+  lapses. No Terraform, worker deploy or reconcile. Run `docs/queries/open-dispute-packages.sql` and
+  `docs/queries/late-requests-no-deadline.sql` first.
 
 New tables with foreign keys to `Invoice` or `FindingStatus` join the fixture TRUNCATE lists and the boundary
 and design-gallery allowlists, as in D1a.
