@@ -5,7 +5,7 @@ import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { readSearchIndex } from "./app/search-action";
 import { Icon } from "./icons";
-import { pageChanged } from "./list-memory";
+import { keepOnly, ListSession, pageChanged } from "./list-memory";
 import { ACCOUNT_HREF, UPLOAD_HREF } from "./shell-links";
 import type { SearchIndex } from "./records";
 import { SearchResults } from "./search-results";
@@ -45,7 +45,7 @@ type Index = SearchIndex | "loading" | "failed";
  * in place under the bar, never as a side panel. What someone types in search stays in the browser: the
  * customer's own records are read once when search opens, and matched here.
  */
-export function Shell({ company, children }: { company: string; children: ReactNode }) {
+export function Shell({ company, listSession = null, children }: { company: string; listSession?: string | null; children: ReactNode }) {
   const path = usePathname() ?? "/";
   const links = navLinks(path);
   const [menu, setMenu] = useState(false);
@@ -114,8 +114,11 @@ export function Shell({ company, children }: { company: string; children: ReactN
   const results = searching && term !== "";
   const workspace = isWorkspacePath(path);
 
+  // Filters another session saved in this tab are removed as soon as this session draws.
+  useEffect(() => keepOnly(listSession), [listSession]);
+
   return (
-    <>
+    <ListSession.Provider value={listSession}>
       <a className="w-skip" href="#main">
         Skip to content
       </a>
@@ -228,6 +231,6 @@ export function Shell({ company, children }: { company: string; children: ReactN
       <div className="w-sr" aria-live="polite">
         {said}
       </div>
-    </>
+    </ListSession.Provider>
   );
 }

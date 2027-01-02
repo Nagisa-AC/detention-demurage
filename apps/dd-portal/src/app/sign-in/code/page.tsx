@@ -1,6 +1,7 @@
 import { cookies } from "next/headers";
 import { Button, Field, Notice } from "ui";
 import { EMAIL_COOKIE } from "../../../auth/cookies";
+import { ForgetLists } from "../../../forget-lists";
 import { AuthScreen } from "../../auth-screen";
 import { submitCode } from "../actions";
 
@@ -14,6 +15,7 @@ export default async function CodePage({
   const who = email === undefined || email === "" ? "that address" : email;
   return (
     <AuthScreen strip>
+      <ForgetLists />
       <h1 className="auth-title">Check your email</h1>
       <p className="auth-lede">
         If <b>{who}</b> has a Tidemark account, we&apos;ve sent an 8-digit code. It expires in 3 minutes.

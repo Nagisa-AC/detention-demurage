@@ -78,6 +78,8 @@ export function MayNotOweText({ value }: { value: MayNotOwe }) {
       );
     case "not_assessed":
       return <>Not assessed</>;
+    case "no_amount":
+      return <>No amount available</>;
     default:
       return <>Unknown</>;
   }

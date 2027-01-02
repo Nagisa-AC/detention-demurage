@@ -19,7 +19,8 @@ vi.mock("./app/search-action", () => ({ readSearchIndex }));
 const { ApprovalTasks } = await import("./approval-tasks");
 const { ContainerList } = await import("./container-list");
 const { InvoiceList } = await import("./invoice-list");
-const { parseSaved, shouldRestore } = await import("./list-memory");
+const { ForgetLists } = await import("./forget-lists");
+const { ListSession, parseSaved, savedFor, shouldRestore } = await import("./list-memory");
 const { Shell } = await import("./shell");
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -90,6 +91,11 @@ function choose(select: HTMLSelectElement, value: string): void {
 
 const click = (element: Element) => act(() => element.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })));
 const press = (element: Element, key: string) => act(() => element.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })));
+
+/** A page drawn for one signed-in session, as the frame provides it. */
+const inSession = (session: string | null, node: ReactNode) => createElement(ListSession.Provider, { value: session }, node);
+const SESSION_A = "session-a-one-way-value";
+const SESSION_B = "session-b-one-way-value";
 
 const row = (n: number, values: Partial<InvoiceRow> = {}): InvoiceRow => ({
   id: `id-${n}`,
@@ -167,7 +173,7 @@ describe("the frame", () => {
 
 describe("filters survive Back", () => {
   const rows = Array.from({ length: 40 }, (_, index) => row(index, index % 2 === 0 ? {} : { fromGroup: "terminal", fromName: "PNCT", status: "No issues found", mayNotOwe: { kind: "none" } }));
-  const list = () => createElement(InvoiceList, { rows, year: 2026 });
+  const list = (session: string | null = SESSION_A) => inSession(session, createElement(InvoiceList, { rows, year: 2026 }));
   const word = () => $<HTMLInputElement>('input[aria-label="Invoice or container number"]');
   const selects = () => [...document.querySelectorAll<HTMLSelectElement>("select")];
   const next = () => [...document.querySelectorAll<HTMLButtonElement>(".w-pager button")].find((button) => button.textContent === "Next") as HTMLButtonElement;
@@ -187,7 +193,7 @@ describe("filters survive Back", () => {
     redraw(list());
     expect(state()).toEqual(before);
     // What is remembered is in this tab's sessionStorage, and nowhere in the address.
-    expect(JSON.parse(window.sessionStorage.getItem("tm.invoices") ?? "{}")).toEqual({ word: "sl-10", biller: "carrier", status: "findings", page: 2 });
+    expect(JSON.parse(window.sessionStorage.getItem("tm.invoices") ?? "{}")).toEqual({ session: SESSION_A, saved: { word: "sl-10", biller: "carrier", status: "findings", page: 2 } });
     expect(window.location.search).toBe("");
     expect(window.location.hash).toBe("");
     expect(window.location.href).not.toContain("sl-10");
@@ -207,7 +213,7 @@ describe("filters survive Back", () => {
 
   it("ignores anything saved that is not a list state, and a filter value that does not exist", () => {
     navigationType = "back_forward";
-    window.sessionStorage.setItem("tm.invoices", JSON.stringify({ word: "sl-10", biller: "pirate", status: "findings", page: 99 }));
+    window.sessionStorage.setItem("tm.invoices", JSON.stringify({ session: SESSION_A, saved: { word: "sl-10", biller: "pirate", status: "findings", page: 99 } }));
     draw(list());
     // An unknown biller is dropped; a page past the end shows the last page.
     expect(state()).toEqual({ word: "sl-10", biller: "", status: "findings", range: "16–20 of 20 invoices" });
@@ -234,7 +240,7 @@ describe("filters survive Back", () => {
       carriers: [],
     });
     const cards = Array.from({ length: 40 }, (_, index) => card(index));
-    const view = () => createElement(ContainerList, { cards, unplaced: 0, invoices: 40 });
+    const view = () => inSession(SESSION_A, createElement(ContainerList, { cards, unplaced: 0, invoices: 40 }));
     draw(view());
     type($<HTMLInputElement>('input[aria-label="Container, bill of lading or invoice"]'), "sllu");
     choose($<HTMLSelectElement>("select"), "findings");
@@ -254,6 +260,147 @@ describe("filters survive Back", () => {
     // After moving between pages without a load, only Back or Forward counts, whatever the first load was.
     expect(shouldRestore({ firstPage: false, navigationType: "back_forward", popped: false })).toBe(false);
     expect(shouldRestore({ firstPage: false, navigationType: "navigate", popped: true })).toBe(true);
+  });
+});
+
+// PR 158, second review: what one customer typed must never come back for another in the same tab.
+describe("saved filters belong to one signed-in session", () => {
+  const rows = Array.from({ length: 40 }, (_, index) => row(index));
+  const card = (n: number) => ({
+    container: `SLLU${String(n).padStart(7, "0")}`,
+    line: "",
+    invoices: 1,
+    status: { label: "May not owe", tone: "gold" as const },
+    notes: [],
+    billed: [],
+    filters: { findings: true, dispute: false, clean: false },
+    shared: 0,
+    search: [`SLLU${String(n).padStart(7, "0")}`],
+    carriers: [],
+  });
+  const cards = Array.from({ length: 40 }, (_, index) => card(index));
+  const LISTS = [
+    {
+      name: "Invoices",
+      key: "tm.invoices",
+      path: "/invoices",
+      view: () => createElement(InvoiceList, { rows, year: 2026 }),
+      input: () => $<HTMLInputElement>('input[aria-label="Invoice or container number"]'),
+      typed: "sl-10",
+    },
+    {
+      name: "Containers",
+      key: "tm.containers",
+      path: "/containers",
+      view: () => createElement(ContainerList, { cards, unplaced: 0, invoices: 40 }),
+      input: () => $<HTMLInputElement>('input[aria-label="Container, bill of lading or invoice"]'),
+      typed: "sllu000001",
+    },
+  ] as const;
+  /** The whole signed-in page: the frame, given the session's value by the server, around a list. */
+  const page = (list: (typeof LISTS)[number], session: string | null) => createElement(Shell, { company: "Harbor", listSession: session, children: list.view() });
+  const signInPage = () => createElement(ForgetLists);
+
+  for (const list of LISTS) {
+    describe(list.name, () => {
+      beforeEach(() => {
+        pathname = list.path;
+      });
+
+      /** Customer A filters the list and leaves it. Returns what the tab holds. */
+      function customerAFilters(): string {
+        draw(page(list, SESSION_A));
+        type(list.input(), list.typed);
+        const held = window.sessionStorage.getItem(list.key) ?? "";
+        expect(held).toContain(list.typed);
+        return held;
+      }
+
+      it("restores on Back for the same signed-in user, and after a token refresh", () => {
+        customerAFilters();
+        navigationType = "back_forward";
+        redraw(page(list, SESSION_A));
+        expect(list.input().value).toBe(list.typed);
+        // A token refresh reloads the page with new tokens. The session's value is unchanged, so Back still works.
+        redraw(page(list, SESSION_A));
+        expect(list.input().value).toBe(list.typed);
+      });
+
+      it("is cleared at sign-out: customer B, signed in next in the same tab, presses Back and sees nothing of A's", () => {
+        customerAFilters();
+        // Sign out lands on the sign-in page, which clears the tab.
+        redraw(signInPage());
+        expect(window.sessionStorage.getItem(list.key)).toBeNull();
+        navigationType = "back_forward";
+        redraw(page(list, SESSION_B));
+        expect(list.input().value).toBe("");
+        expect(JSON.stringify(window.sessionStorage)).not.toContain(list.typed);
+      });
+
+      it("is cleared when the session expires, and a later sign-in by the same user starts clean", () => {
+        customerAFilters();
+        // An expired session is sent to sign-in like a sign-out. The next sign-in has a new value.
+        redraw(signInPage());
+        expect(window.sessionStorage.getItem(list.key)).toBeNull();
+        navigationType = "back_forward";
+        redraw(page(list, "session-a-signed-in-again"));
+        expect(list.input().value).toBe("");
+      });
+
+      it("is removed when the account changes without a sign-out in between", () => {
+        customerAFilters();
+        // The tab never saw a sign-in page: another account is simply signed in on the next load.
+        navigationType = "back_forward";
+        redraw(page(list, SESSION_B));
+        expect(list.input().value).toBe("");
+        expect(window.sessionStorage.getItem(list.key)).toBeNull();
+        expect(JSON.stringify(window.sessionStorage)).not.toContain(list.typed);
+      });
+
+      it("never restores for a different session even when clearing fails", () => {
+        const held = customerAFilters();
+        // Storage refuses every removal: the sign-in page and the frame cannot clear anything.
+        const remove = vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => {
+          throw new Error("removeItem refused");
+        });
+        redraw(signInPage());
+        navigationType = "back_forward";
+        redraw(page(list, SESSION_B));
+        expect(remove).toHaveBeenCalled();
+        // A's text is still in the tab, and B's page does not show it.
+        expect(window.sessionStorage.getItem(list.key)).toBe(held);
+        expect(list.input().value).toBe("");
+        remove.mockRestore();
+        // The same holds with no session value at all.
+        redraw(page(list, null));
+        expect(list.input().value).toBe("");
+      });
+
+      it("saves nothing without a session value, and nothing that names the user", () => {
+        draw(page(list, null));
+        type(list.input(), list.typed);
+        expect(window.sessionStorage.getItem(list.key)).toBeNull();
+        redraw(page(list, SESSION_A));
+        type(list.input(), list.typed);
+        const held = JSON.parse(window.sessionStorage.getItem(list.key) ?? "{}") as { session: string; saved: Record<string, unknown> };
+        // The key is fixed, and the value holds only the one-way session value and the list's own state.
+        expect(Object.keys(held)).toEqual(["session", "saved"]);
+        expect(held.session).toBe(SESSION_A);
+        expect(Object.keys(held.saved).sort()).toEqual(list.name === "Invoices" ? ["biller", "page", "status", "word"] : ["filter", "page", "word"]);
+      });
+    });
+  }
+
+  it("reads a saved value only for the session that wrote it", () => {
+    const raw = JSON.stringify({ session: SESSION_A, saved: { word: "sl-10", page: 2 } });
+    expect(savedFor(raw, SESSION_A)).toEqual({ word: "sl-10", page: 2 });
+    expect(savedFor(raw, SESSION_B)).toBeNull();
+    expect(savedFor(raw, null)).toBeNull();
+    expect(savedFor(raw, "")).toBeNull();
+    // The shape saved before sessions were tied in has no owner, so it is never restored.
+    expect(savedFor(JSON.stringify({ word: "sl-10", page: 2 }), SESSION_A)).toBeNull();
+    expect(savedFor(JSON.stringify({ session: "", saved: { word: "x" } }), "")).toBeNull();
+    expect(savedFor("{not json", SESSION_A)).toBeNull();
   });
 });
 

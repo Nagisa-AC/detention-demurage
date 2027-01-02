@@ -13,6 +13,7 @@ export type BillerGroup = "carrier" | "terminal" | "trucker";
  * The open amount in question on one invoice, from the portal server's existing per-invoice calculation.
  * none: every check finished and found nothing. excluded: not audited. answered: the carrier has answered.
  * not_assessed: no amount was worked out (not pursued, replaced, or not checked to the end yet).
+ * no_amount: the invoice is Checked and there is no amount to show.
  * unknown: findings are open and there is no single safe amount to show.
  */
 export type MayNotOwe =
@@ -21,6 +22,7 @@ export type MayNotOwe =
   | { kind: "excluded" }
   | { kind: "answered" }
   | { kind: "not_assessed" }
+  | { kind: "no_amount" }
   | { kind: "unknown" };
 
 /** One invoice as the portal shows it. Values read from the invoice are null until it is approved. */

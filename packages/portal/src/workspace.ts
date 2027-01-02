@@ -43,6 +43,7 @@ export type MayNotOwe =
   | { kind: "excluded" }
   | { kind: "answered" }
   | { kind: "not_assessed" }
+  | { kind: "no_amount" }
   | { kind: "unknown" };
 
 /** One stage on one invoice: the counted amount, or unknown when the existing calculation could not prove one. */
@@ -90,7 +91,7 @@ export type WorkspaceInputs = {
 const MONEY = /^\d+\.\d{2}$/;
 const ANSWERED: readonly string[] = ["Accepted", "Carrier declined", "Partially recovered", "Recovered", "Closed"];
 /** Statuses with no amount worked out: nothing is open, and nothing was found to be wrong or right to the end. */
-const NOT_ASSESSED: readonly string[] = ["Received", "Being checked", "Checked", "Not pursued", "Replaced"];
+const NOT_ASSESSED: readonly string[] = ["Received", "Being checked", "Not pursued", "Replaced"];
 /** Invoices that are in no total on purpose, so a missing total on one is not a gap in "Billed so far". */
 const OUTSIDE_TOTALS: readonly string[] = ["Not audited", "Replaced"];
 
@@ -128,7 +129,7 @@ export function openMoneyOf(
 ): InvoiceOpenMoney {
   if (invoice.status === "Not audited") return { mayNotOwe: { kind: "excluded" }, validated: null, dispute: null };
   if (row === undefined || row.invoice_id !== invoice.invoice_id || row.currency !== invoice.currency || row.status !== invoice.status) {
-    return { mayNotOwe: NOT_ASSESSED.includes(invoice.status) ? { kind: "not_assessed" } : { kind: "unknown" }, validated: null, dispute: null };
+    return { mayNotOwe: unassessed(invoice.status), validated: null, dispute: null };
   }
   const money = invoiceMoneyOf(row);
   const fresh = row.stage === "Checked";
@@ -146,6 +147,12 @@ function mayNotOwe(status: string, fresh: boolean, validated: OpenStage | null, 
   // A clean result waits on the latest checks: until they finish, nothing has been assessed.
   if (status === "No issues found") return fresh && items === 0 ? { kind: "none" } : { kind: "not_assessed" };
   if (ANSWERED.includes(status)) return { kind: "answered" };
+  return unassessed(status);
+}
+
+/** No amount was worked out. A Checked invoice was checked to the end, so it reads "No amount available", not "Not assessed". */
+function unassessed(status: string): MayNotOwe {
+  if (status === "Checked") return { kind: "no_amount" };
   return NOT_ASSESSED.includes(status) ? { kind: "not_assessed" } : { kind: "unknown" };
 }
 

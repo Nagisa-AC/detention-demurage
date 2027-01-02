@@ -2,13 +2,16 @@ import type { ReactNode } from "react";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { withPortalQuery } from "portal";
-import { OFFER_PASSKEY_COOKIE } from "../../auth/cookies";
+import { LIST_COOKIE, OFFER_PASSKEY_COOKIE } from "../../auth/cookies";
 import { requireAccount } from "../../auth/session";
+import { listSessionOf } from "../../list-session";
 import { Shell } from "../../shell";
 
 export default async function AppLayout({ children }: { children: ReactNode }) {
   const account = await requireAccount();
-  if ((await cookies()).get(OFFER_PASSKEY_COOKIE)?.value === "1") redirect("/passkey");
+  const jar = await cookies();
+  if (jar.get(OFFER_PASSKEY_COOKIE)?.value === "1") redirect("/passkey");
+  const listSession = listSessionOf(jar.get(LIST_COOKIE)?.value ?? null, account);
   let company = "Your account";
   try {
     const profile = await withPortalQuery(account.customer, (views) => views.profile());
@@ -18,7 +21,9 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   }
   return (
     <div className="signed-in">
-      <Shell company={company}>{children}</Shell>
+      <Shell company={company} listSession={listSession}>
+        {children}
+      </Shell>
     </div>
   );
 }

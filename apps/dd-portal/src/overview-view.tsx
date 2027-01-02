@@ -173,7 +173,7 @@ function Tasks({ approvals }: { approvals: Approvals }) {
         <div className="w-pad w-more">
           This list may be incomplete. Older requests may still be waiting.{" "}
           <a className="w-text" href="/disputes">
-            See all dispute emails
+            View recent disputes
           </a>
         </div>
       ) : null}

@@ -258,6 +258,7 @@ describe("invoice list", () => {
     expect(cell({ kind: "unknown" })).toBe("Unknown");
     // No amount was worked out (not pursued, replaced, not checked to the end): that is not an unknown amount.
     expect(cell({ kind: "not_assessed" })).toBe("Not assessed");
+    expect(cell({ kind: "no_amount" })).toBe("No amount available");
     expect(cell({ kind: "answered" })).toBe('<span aria-hidden="true">—</span><span class="w-sr">No open amount to dispute</span>');
     const page = html(createElement(InvoiceList, { rows: [base], year: 2026 }));
     expect(page).not.toMatch(/Money back|credit|lower bill|Recovered/);
@@ -679,7 +680,7 @@ describe("overview", () => {
       expect(quiet).not.toContain("No disputes need your OK.");
       expect(quiet).not.toMatch(/\d+ left/);
       expect(quiet).toContain("<p>Some disputes may need your OK.</p>");
-      expect(quiet).toContain('This list may be incomplete. Older requests may still be waiting. <a class="w-text" href="/disputes">See all dispute emails</a>');
+      expect(quiet).toContain('This list may be incomplete. Older requests may still be waiting. <a class="w-text" href="/disputes">View recent disputes</a>');
 
       const some = approvalsOf(listOf(full.map((item, index) => (index < 3 ? pkg(index + 1) : item))));
       expect(some.cutOff).toBe(true);

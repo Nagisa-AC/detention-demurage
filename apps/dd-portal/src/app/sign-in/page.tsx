@@ -1,5 +1,6 @@
 import { Notice } from "ui";
 import { sampleLinks } from "../../sample-audit";
+import { ForgetLists } from "../../forget-lists";
 import { AuthScreen } from "../auth-screen";
 import { SignInForm } from "./form";
 
@@ -13,6 +14,7 @@ export default async function SignInPage({
   const contact = sampleLinks(process.env).email;
   return (
     <AuthScreen strip>
+      <ForgetLists />
       <h1 className="auth-title">Sign in</h1>
       <p className="auth-lede">Customer portal. Accounts are created by invitation.</p>
       {notice === "refused" ? (

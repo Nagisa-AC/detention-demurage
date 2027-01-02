@@ -591,7 +591,10 @@ describe("may not owe, per invoice", () => {
   it("says none only for a finished clean check, a dash once the carrier answered, and excludes what we didn't audit", () => {
     expect(owe([one({ status: "No issues found" })])).toEqual([{ kind: "none" }]);
     // No amount was worked out for these: "Not assessed", never "Unknown".
-    expect(owe([one({ status: "Checked" })], [{ needs_contract: true }])).toEqual([{ kind: "not_assessed" }]);
+    // Checked was checked to the end: "No amount available".
+    expect(owe([one({ status: "Checked" })], [{ needs_contract: true }])).toEqual([{ kind: "no_amount" }]);
+    expect(owe([one({ status: "Checked" })])).toEqual([{ kind: "no_amount" }]);
+    expect(openMoneyOf({ invoice_id: "1", currency: "USD", status: "Checked" }, undefined).mayNotOwe).toEqual({ kind: "no_amount" });
     for (const status of ["Not pursued", "Replaced", "Being checked", "Received"]) {
       expect(owe([one({ status })]), status).toEqual([{ kind: "not_assessed" }]);
       expect(openMoneyOf({ invoice_id: "1", currency: "USD", status }, undefined).mayNotOwe, status).toEqual({ kind: "not_assessed" });
