@@ -231,6 +231,18 @@ export async function prepareResendPackage(
   const found = await sql.query<{ v: unknown }>(`SELECT staff_dispute_resend_sources($1::uuid, $2::uuid) AS v`, [input.customerId, input.attemptId]);
   const sources = (Array.isArray(found.rows[0]?.v) ? found.rows[0]?.v : []) as ResendSource[];
   if (sources.length === 0) return { ok: false, message: CHANGED };
+  // The database says whether this resend is allowed before any file is copied: the cutoff, a changed time frame or
+  // invoice date, and every other reason that needs no copied file. prepare_dispute_resend_package checks again under its locks.
+  const allowed = await write(() =>
+    sql.query<{ id: string }>(`SELECT check_dispute_resend($1::uuid, $2::uuid, $3, $4, $5)::text AS id`, [
+      input.customerId,
+      input.attemptId,
+      input.templateVersion,
+      input.staff.sub,
+      input.staff.name,
+    ]),
+  );
+  if (!allowed.ok) return allowed;
   const attachments: Record<string, unknown>[] = [];
   for (const source of sources) {
     const destKey = `disputes/packages/${input.customerId.toLowerCase()}/${packageId.toLowerCase()}/${source.role}-${source.source_sha256}.pdf`;

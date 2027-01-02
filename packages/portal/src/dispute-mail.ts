@@ -66,9 +66,25 @@ export function portalOrigin(value: string | undefined): string | null {
 
 /**
  * Approval requested: a link to the package page and, when the package has a deadline, the time by which it must
- * be sent ("Jan 6, 2027, 11:59 PM ET"). Nothing else about the dispute.
+ * be sent ("Jan 6, 2027, 11:59 PM ET"). Nothing else about the dispute. late: the carrier's dispute window has passed.
  */
-export function approvalRequestedNotice(origin: string, packageId: string, to: string, sendBy: string | null = null): DisputeNotice {
+export function approvalRequestedNotice(origin: string, packageId: string, to: string, sendBy: string | null = null, late = false): DisputeNotice {
+  if (late) {
+    return {
+      to,
+      subject: "A late dispute request is ready for your approval",
+      text: [
+        "Tidemark has prepared a late dispute request for your approval.",
+        "",
+        "The carrier's dispute window has passed, so the carrier may refuse it.",
+        "",
+        "Sign in to review it, preview its attachments, and approve, ask for changes or decline:",
+        `${origin}/disputes/${packageId}`,
+        "",
+        "Nothing is sent to the carrier until an approver named in your authorization approves it.",
+      ].join("\n"),
+    };
+  }
   return {
     to,
     subject: "A dispute email is ready for your approval",

@@ -11,6 +11,8 @@ export type SentDispute = DisputeRowRef & {
   id: string;
   reference: string;
   recipientEmail: string;
+  /** Sent as a late request, after the carrier's dispute window had passed. */
+  late: boolean;
   /** The New York day of the first send. */
   sentOn: string;
   status: SentStatus;
@@ -43,6 +45,7 @@ function parseSentDisputes(value: unknown): SentDisputes {
         carrier: text(row, "carrier") ?? "",
         reference: text(row, "reference") ?? "",
         recipientEmail: text(row, "recipient_email") ?? "",
+        late: field(row, "late") === true,
         sentOn: text(row, "sent_on") ?? "",
         status: (text(row, "status") ?? "uncertain") as SentStatus,
         latest: text(latest, "kind") === null ? null : { kind: text(latest, "kind") as CorrespondenceKind, receivedOn: text(latest, "received_on") ?? "" },

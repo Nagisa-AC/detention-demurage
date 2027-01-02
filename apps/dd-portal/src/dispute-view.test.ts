@@ -10,7 +10,7 @@ vi.mock("./app/dispute-actions", () => ({
   withdrawDispute: async () => ({ message: "" }),
 }));
 
-const { DisputeDetailView } = await import("./dispute-view");
+const { DisputeDetailView, DisputeListView } = await import("./dispute-view");
 
 function detail(over: Partial<DisputePackageDetail> = {}): DisputePackageDetail {
   return {
@@ -23,11 +23,12 @@ function detail(over: Partial<DisputePackageDetail> = {}): DisputePackageDetail 
     requestedAmount: "100",
     currency: "USD",
     amountState: "established",
+    late: false,
     subject: "Invoice SL-1: request for review",
     body: "Body\n\nTidemark ref: TM-0123456789",
     recipientEmail: "disputes@example-line.test",
     legalName: "Harbor Home Goods LLC",
-    deadline: { kind: "no_deadline_found", lastDay: null, timeZone: null, cutoffAt: null },
+    deadline: { kind: "no_deadline_found", lastDay: null, timeZone: null, cutoffAt: null, source: null },
     materialSha256: "a".repeat(64),
     attachments: [],
     approval: { email: "a@harbor.test", at: "2026-12-18T13:00:00Z" },
@@ -43,6 +44,19 @@ function detail(over: Partial<DisputePackageDetail> = {}): DisputePackageDetail 
 
 const REPLY_TO = "audits@example.test";
 const text = (value: DisputePackageDetail) => renderToStaticMarkup(createElement(DisputeDetailView, { detail: value, replyTo: REPLY_TO })).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+
+describe("an open deadline that comes from the carrier", () => {
+  it("says where the last day comes from, and never that it is printed on the invoice", () => {
+    const open = (source: string) => text(detail({ deadline: { kind: "carrier_open", lastDay: "2027-01-07", timeZone: "America/New_York", cutoffAt: "2027-01-08T05:00:00Z", source } })).replace(/&#x27;/g, "'");
+    expect(open("carrier_terms")).toContain("Must be sent by Jan 7, 2027, 11:59 PM ET. From the carrier's tariff or terms. Last day to dispute: Jan 7, 2027, until the end of that day in America/New_York.");
+    expect(open("carrier_told_us")).toContain("Must be sent by Jan 7, 2027, 11:59 PM ET. As the carrier told Tidemark. Last day to dispute: Jan 7, 2027");
+    for (const page of [open("carrier_terms"), open("carrier_told_us")]) {
+      expect(page).not.toContain("printed on the invoice");
+      expect(page).not.toContain("carrier_open");
+      expect(page).not.toContain("Late request");
+    }
+  });
+});
 
 describe("portal dispute page after sending (D3a-3)", () => {
   it("names the send state, and an uncertain send reads as still being sent", () => {
@@ -146,5 +160,59 @@ describe("updates from Tidemark (D3a-4a)", () => {
 
   it("shows no updates section before anything came back", () => {
     expect(renderToStaticMarkup(createElement(DisputeDetailView, { detail: detail(), replyTo: REPLY_TO }))).not.toContain("Updates from Tidemark");
+  });
+});
+
+describe("late requests", () => {
+  const plain = (value: DisputePackageDetail) => text(value).replace(/&#x27;/g, "'");
+  const waiting = { ...detail().state, state: "awaiting_approval" as const, approvedAt: null };
+  const late = (source: string | null = "invoice") =>
+    detail({ late: true, approval: null, sendState: "none", state: waiting, deadline: { kind: "late_request", lastDay: "2025-03-05", timeZone: null, cutoffAt: null, source } });
+
+  it("says late and that the carrier may refuse before the email, and asks for two boxes", () => {
+    const page = plain(late());
+    expect(page).toContain("Late request · Waiting for your approval");
+    expect(page).toContain("Late request ready for your approval");
+    const warning =
+      "The carrier's dispute window has passed. The last day to dispute this invoice was March 5, 2025. This email asks the carrier to review the charges anyway. The carrier may refuse because the request is late.";
+    expect(page).toContain(warning);
+    expect(page.indexOf(warning)).toBeLessThan(page.indexOf("Subject:"));
+    expect(page).toContain("Passed. Last day to dispute: March 5, 2025. Source: printed on the invoice.");
+    const first = "I understand that the carrier's dispute window has passed and the carrier may refuse this request.";
+    const second = "I approve Tidemark sending this email to Sample Line on our behalf.";
+    expect(page.indexOf(first)).toBeGreaterThan(0);
+    expect(page.indexOf(second)).toBeGreaterThan(page.indexOf(first));
+    expect(page).toContain("Your approval lasts 30 days, or until your authorization ends if that is sooner.");
+    const html = renderToStaticMarkup(createElement(DisputeDetailView, { detail: late(), replyTo: REPLY_TO }));
+    expect(html.match(/<input[^>]*type="checkbox"[^>]*>/g)).toHaveLength(2);
+    for (const box of html.match(/<input[^>]*type="checkbox"[^>]*>/g) ?? []) expect(box).toContain("required");
+  });
+
+  it("names each source, and nothing unknown", () => {
+    for (const [source, says] of [["carrier_terms", "the carrier's tariff or terms"], ["carrier_told_us", "the carrier told us"], ["other", "another source Tidemark checked"], [null, "another source Tidemark checked"]] as const) {
+      expect(plain(late(source))).toContain(`Last day to dispute: March 5, 2025. Source: ${says}.`);
+    }
+  });
+
+  it("leaves a normal dispute with one box and no late words", () => {
+    const html = renderToStaticMarkup(createElement(DisputeDetailView, { detail: detail({ approval: null, sendState: "none", state: waiting }), replyTo: REPLY_TO }));
+    expect(html.match(/type="checkbox"/g)).toHaveLength(1);
+    expect(html).toContain("Dispute ready for your approval");
+    expect(html).not.toMatch(/late|dispute window/i);
+  });
+
+  it("labels it in the list", () => {
+    const rows = (value: boolean) => renderToStaticMarkup(createElement(DisputeListView, { list: { approver: true, packages: [detail({ late: value })] } }));
+    expect(rows(true)).toContain("Late request · Sent to the carrier");
+    expect(rows(false)).not.toContain("Late request");
+  });
+
+  it("explains a normal email that missed its deadline, and only that one", () => {
+    const says = "This email was not sent before its deadline, so it can no longer be sent. Tidemark may ask you to approve a late request instead.";
+    const expired = (expiresAt: string) =>
+      plain(detail({ sendState: "none", state: { ...waiting, state: "expired", expiresAt }, deadline: { kind: "printed_open", lastDay: "2027-01-07", timeZone: null, cutoffAt: "2027-01-07T05:00:00+00:00", source: null } }));
+    expect(expired("2027-01-07T05:00:00Z")).toContain(says);
+    expect(expired("2027-01-02T05:00:00Z")).not.toContain(says);
+    expect(plain(detail())).not.toContain(says);
   });
 });

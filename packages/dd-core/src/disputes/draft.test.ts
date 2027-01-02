@@ -29,6 +29,8 @@ import {
   DISPUTE_TEMPLATE_VERSION,
   DISPUTE_TEMPLATE_VERSIONS,
   fillTemplate,
+  LATE_REQUEST_TEXT,
+  LATE_REQUEST_VERSION,
 } from "./templates.js";
 
 /**
@@ -551,7 +553,7 @@ describe("dispute email wording", () => {
 
   it("holds no legal conclusion, threat, entitlement or duplicate-billing claim in any template", () => {
     // Template language only. Reviewed invoice data (a carrier named "FMC Lines", say) is not scanned.
-    const language = [...Object.values(DISPUTE_TEMPLATES), ...Object.values(DISPUTE_ELEMENT_PHRASES)].join("\n").toLowerCase();
+    const language = [...Object.values(DISPUTE_TEMPLATES), ...Object.values(LATE_REQUEST_TEXT), ...Object.values(DISPUTE_ELEMENT_PHRASES)].join("\n").toLowerCase();
     for (const phrase of BANNED) {
       // The two statements are the owner's wording and name "regulations" once; nothing else may.
       // Whole words or word beginnings: "owe" must not be found inside "allowed".
@@ -625,6 +627,18 @@ describe("dispute email wording", () => {
       expect(payload.subject + payload.body).not.toMatch(/\{\{|\}\}|\$\{|<%|%>|\[object |undefined|null|NaN/);
     }
     expect(Object.keys(DISPUTE_ELEMENT_PHRASES).sort()).toEqual([...ELEMENT_KEYS].sort());
+  });
+
+  it("pins the late paragraph to its own version, apart from the draft template", () => {
+    // The owner's exact words (2027-01-01). A change needs a new version here and in dispute_late_text, and never touches a draft.
+    expect({ version: LATE_REQUEST_VERSION, ...LATE_REQUEST_TEXT }).toEqual({
+      version: "late-request-v1",
+      invoice:
+        "Your time frame for disputing this invoice has passed. Based on the time frame printed on the invoice, the last day was {{last_day}}. We ask you to review the charges anyway.",
+      other: "Your time frame for disputing this invoice has passed. The last day was {{last_day}}. We ask you to review the charges anyway.",
+    });
+    // The database finds the paragraph's place by these words: a blank line, then the intro, in both its forms.
+    for (const intro of [DISPUTE_TEMPLATES.intro_one, DISPUTE_TEMPLATES.intro_many]) expect(intro.startsWith("We reviewed the invoice and ask you to look at the following item")).toBe(true);
   });
 
   it("pins the template text to its version: change the text, add a version", () => {

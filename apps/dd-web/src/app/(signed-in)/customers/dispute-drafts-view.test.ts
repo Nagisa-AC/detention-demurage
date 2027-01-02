@@ -226,7 +226,7 @@ describe("Dispute drafts list", () => {
   it("lists the customer's sent disputes under Ready drafts, and hides the list when there is none", () => {
     const ready = [state({ state: "available", versionId: "v1", work: false })];
     expect(render(ready)).not.toContain("Sent disputes");
-    const row = { id: "s1", customerId: "c-1", customer: "Harbor Home Goods", invoiceId: "inv-9", invoiceNumber: "EXL-9", carrier: "Sample Line", reference: "TM-0123ABCDEF", recipientEmail: "d@line.test", sentOn: "2026-12-20", status: "sent" as const, latest: null };
+    const row = { id: "s1", customerId: "c-1", customer: "Harbor Home Goods", invoiceId: "inv-9", invoiceNumber: "EXL-9", carrier: "Sample Line", reference: "TM-0123ABCDEF", recipientEmail: "d@line.test", late: false, sentOn: "2026-12-20", status: "sent" as const, latest: null };
     const html = render(ready, { total: 1, rows: [row] });
     expect(html.indexOf("Sent disputes")).toBeGreaterThan(html.indexOf("Ready drafts"));
     expect(html).toContain('href="/customers/c-1/dispute-drafts/inv-9"');

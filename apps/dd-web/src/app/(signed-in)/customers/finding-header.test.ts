@@ -12,12 +12,12 @@ function finding(over: Partial<Parameters<typeof findingWindow>[0]> = {}): Param
 
 describe("finding page dispute window", () => {
   it("uses the findings table's words, never a bare Open or Expired", () => {
-    expect(findingWindow(finding(), today)).toBe("Dispute window open");
-    expect(findingWindow(finding({ timeLimit: "expired" }), today)).toBe("Dispute window closed");
-    expect(findingWindow(finding({ timeLimit: null }), today)).toBe("Dispute window not checked");
-    expect(findingWindow(finding({ timeLimit: "straddles" }), today)).toBe("Dispute window unknown · Charge dates fall on both sides of a boundary.");
-    expect(findingWindow(finding({ timeLimit: "unknown" }), today)).toBe("Dispute window unknown · The time limit could not be checked.");
-    expect(findingWindow(finding({ timeLimit: "expired", defenseOnly: true }), today)).toBe("Defense only — for review · Dispute window closed");
+    expect(findingWindow(finding(), today)).toBe("Legal time limit open");
+    expect(findingWindow(finding({ timeLimit: "expired" }), today)).toBe("Legal time limit passed");
+    expect(findingWindow(finding({ timeLimit: null }), today)).toBe("Legal time limit not checked");
+    expect(findingWindow(finding({ timeLimit: "straddles" }), today)).toBe("Legal time limit unknown · Charge dates fall on both sides of a boundary.");
+    expect(findingWindow(finding({ timeLimit: "unknown" }), today)).toBe("Legal time limit unknown · The time limit could not be checked.");
+    expect(findingWindow(finding({ timeLimit: "expired", defenseOnly: true }), today)).toBe("Defense only — for review · Legal time limit passed");
     expect(findingWindow(finding({ timeLimit: "contract" }), today)).toBe("Contract review — FMC eligibility not assessed");
   });
 

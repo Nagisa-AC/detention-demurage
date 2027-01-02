@@ -118,13 +118,13 @@ describe("customer findings table links", () => {
         limits: [limit("f-open", "open"), limit("f-closed", "expired"), limit("f-unknown", "unknown")],
       }),
     );
-    expect(html).toContain('<div class="why window">Dispute window open</div>');
-    expect(html).toContain('<div class="why window">Dispute window closed</div>');
-    expect(html).toContain('<div class="why window">Dispute window unknown · A charge date is missing</div>');
+    expect(html).toContain('<div class="why window">Legal time limit open</div>');
+    expect(html).toContain('<div class="why window">Legal time limit passed</div>');
+    expect(html).toContain('<div class="why window">Legal time limit unknown · A charge date is missing</div>');
     expect(html).not.toContain(">Open<");
-    for (const link of anchors(html)) expect(link.text).not.toMatch(/Dispute window/);
+    for (const link of anchors(html)) expect(link.text).not.toMatch(/Legal time limit/);
     // The limit groups above the table use the same wording.
-    expect(html).toMatch(/SYN-1006<\/a> · Dispute window open/);
+    expect(html).toMatch(/SYN-1006<\/a> · Legal time limit open/);
   });
 
   it("shows why an amount is held with its deadline, in place of a figure, and how a counted amount was made", () => {
@@ -145,17 +145,17 @@ describe("customer findings table links", () => {
   });
 
   it("words every window state as a status", () => {
-    expect(windowLines(limit("a", "open"), today)).toEqual(["Dispute window open"]);
-    expect(windowLines(limit("a", "expired"), today)).toEqual(["Dispute window closed"]);
-    expect(windowLines(limit("a", null), today)).toEqual(["Dispute window not checked"]);
-    expect(windowLines({ ...limit("a", "open"), defenseOnly: true }, today)).toEqual(["Defense only — for review", "Dispute window open"]);
+    expect(windowLines(limit("a", "open"), today)).toEqual(["Legal time limit open"]);
+    expect(windowLines(limit("a", "expired"), today)).toEqual(["Legal time limit passed"]);
+    expect(windowLines(limit("a", null), today)).toEqual(["Legal time limit not checked"]);
+    expect(windowLines({ ...limit("a", "open"), defenseOnly: true }, today)).toEqual(["Defense only — for review", "Legal time limit open"]);
     expect(windowLines(limit("a", "straddles"), today)).toEqual([
-      "Dispute window unknown · Charge dates fall on both sides of a boundary.",
+      "Legal time limit unknown · Charge dates fall on both sides of a boundary.",
     ]);
     expect(windowLines(limit("a", "contract"), today)).toEqual(["Contract review — FMC eligibility not assessed"]);
     expect(windowLines({ ...limit("a", "open"), partyKind: "terminal", fileBy: "2027-06-01" }, today)).toEqual([
-      "Dispute window open",
-      "Estimated file-by 2027-06-01",
+      "Legal time limit open",
+      "Estimated legal file-by date 2027-06-01",
     ]);
   });
 

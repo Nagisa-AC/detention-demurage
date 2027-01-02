@@ -14,14 +14,14 @@ describe("terminal deadline display", () => {
     const quiet = render(limit("quiet", addDays(today, 61)));
     const soon = render(limit("soon", addDays(today, 60)));
     const past = render(limit("past", addDays(today, -1)));
-    expect(quiet).not.toContain("Deadline soon");
-    expect(quiet).not.toContain("Estimated deadline passed");
+    expect(quiet).not.toContain("time limit soon");
+    expect(quiet).not.toContain("time limit passed");
     expect(quiet).toContain("0 within 60 days · 0 past the estimated file-by");
-    expect(soon).toContain(`Deadline soon · estimated file by ${addDays(today, 60)}`);
+    expect(soon).toContain(`Legal time limit soon · estimated file by ${addDays(today, 60)}`);
     expect(soon).toContain("1 within 60 days · 0 past the estimated file-by");
-    expect(past).toContain("Estimated deadline passed — review required");
+    expect(past).toContain("Estimated legal time limit passed. Review required.");
     expect(past).toContain("0 within 60 days · 1 past the estimated file-by");
-    expect(soon).toContain("Estimated file-by");
+    expect(soon).toContain("Estimated legal file-by date");
   });
 
   it("shows a null result as Not checked and never as open", () => {
@@ -33,10 +33,10 @@ describe("terminal deadline display", () => {
       unknownReason: null,
       partyKind: null,
     });
-    expect(html).toContain("Dispute window not checked");
+    expect(html).toContain("Legal time limit not checked");
     expect(html).toContain("Outside time limits");
     expect(html).not.toContain(">Open<");
-    expect(html).not.toContain("Dispute window open");
+    expect(html).not.toContain("Legal time limit open");
   });
 
   it("keeps an excluded finding in its group and says why it is excluded", () => {

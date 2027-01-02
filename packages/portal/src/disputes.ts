@@ -39,6 +39,8 @@ export type DisputePackageSummary = {
   requestedAmount: string | null;
   currency: string;
   amountState: "established" | "not_established";
+  /** A late request: the carrier's dispute window had passed when it was prepared. */
+  late: boolean;
 };
 
 export type DisputeAttachmentSummary = { id: string; role: "invoice" | "related_invoice" | "authorization"; filename: string; bytes: number };
@@ -50,7 +52,7 @@ export type DisputePackageDetail = DisputePackageSummary & {
   body: string;
   recipientEmail: string;
   legalName: string;
-  deadline: { kind: string; lastDay: string | null; timeZone: string | null; cutoffAt: string | null };
+  deadline: { kind: string; lastDay: string | null; timeZone: string | null; cutoffAt: string | null; source: string | null };
   materialSha256: string;
   attachments: DisputeAttachmentSummary[];
   approval: DisputeActor | null;
@@ -82,7 +84,8 @@ export type PortalDisputes = {
   get(packageId: string): Promise<DisputePackageDetail | null>;
   /** Null in every case but one: the signed-in user is an active approver and the attachment is in that package. */
   attachment(packageId: string, attachmentId: string): Promise<DisputeAttachmentCopy | null>;
-  approve(packageId: string, materialSha256: string, confirmed: boolean): Promise<void>;
+  /** lateAcknowledged: they ticked that the window has passed and the carrier may refuse. A late request is refused without it. */
+  approve(packageId: string, materialSha256: string, confirmed: boolean, lateAcknowledged: boolean): Promise<void>;
   requestChanges(packageId: string, materialSha256: string, note: string): Promise<void>;
   decline(packageId: string, materialSha256: string, reason: string | null): Promise<void>;
   withdraw(packageId: string, materialSha256: string): Promise<void>;
@@ -141,6 +144,7 @@ export function parsePackageDetail(value: unknown): DisputePackageDetail | null 
       lastDay: text(deadline, "last_day"),
       timeZone: text(deadline, "time_zone"),
       cutoffAt: text(deadline, "cutoff_at"),
+      source: text(deadline, "source"),
     },
     materialSha256: sha,
     attachments: list(field(value, "attachments")).flatMap((item) => {
@@ -198,6 +202,7 @@ function parseSummary(value: unknown): DisputePackageSummary | null {
     requestedAmount: amountState === "established" && (typeof amount === "number" || typeof amount === "string") ? String(amount) : null,
     currency,
     amountState,
+    late: field(value, "late") === true,
   };
 }
 
