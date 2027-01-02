@@ -583,7 +583,7 @@ describe("re-read and set aside", () => {
       expect(header.at(-1)).toBe("note");
       const row = lines.find((line) => line.includes("Not audited")) ?? "";
       // An audited invoice in this report prints the same number, so the row names its company too.
-      expect(row).toBe(`${await numberOf(unreadable)},Sample Line Logistics,,Not audited,,,,,,"Reason recorded: =HYPERLINK(""http://x"")"`);
+      expect(row).toBe(`${await numberOf(unreadable)},Sample Line Logistics,,Not audited,,,,,,,"Reason recorded: =HYPERLINK(""http://x"")"`);
       // The set-aside invoice's PDF was never downloaded.
       expect(puts.downloads).toEqual(2);
     });
@@ -763,7 +763,7 @@ describe("re-read and set aside", () => {
         ["File: scan.pdf", "Reason recorded: Too faint to read."],
         ["File: SL-100-part-2.pdf", "Reason recorded: Page 2 of the split is blank."],
       ]);
-      expect(listed.every((row) => row.slice(1, 3).concat(row.slice(4, 9)).every((cell) => cell === ""))).toBe(true);
+      expect(listed.every((row) => row.slice(1, 3).concat(row.slice(4, 10)).every((cell) => cell === ""))).toBe(true);
       expect(puts.csv).not.toMatch(/SL-100\.pdf|scanner skipped/);
       expect(JSON.stringify(issued.rows)).not.toContain("scanner skipped");
       // Only the approved invoices' PDFs were downloaded.
@@ -783,7 +783,7 @@ describe("re-read and set aside", () => {
       expect(puts.failed).toBeNull();
       const [, header, ...rows] = parseCsv(puts.csv);
       expect(rows.every((row) => row.length === header?.length)).toBe(true);
-      expect(rows.map((row) => [row[0], row[3], row[6], row[7]])).toEqual([
+      expect(rows.map((row) => [row[0], row[3], row[7], row[8]])).toEqual([
         [await numberOf(invoiceId), "Amount held", "", ""],
         ["File: scan.pdf", "Not audited", "", ""],
       ]);

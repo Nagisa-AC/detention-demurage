@@ -1,5 +1,5 @@
 import { Document, Page, StyleSheet, Text, View, renderToBuffer } from "@react-pdf/renderer";
-import { registerReportFonts } from "./fonts.js";
+import { fitLine, fontFile, primeReportFonts, printableText, registerReportFonts } from "./fonts.js";
 import { notAuditedLabel, type ReportBuild } from "./model.js";
 
 const ink = "#1A1A17";
@@ -104,9 +104,10 @@ const styles = StyleSheet.create({
 function Head({ model }: { model: ReportBuild }) {
   return (
     <View style={styles.head} fixed>
-      <Text style={styles.headFirm}>{model.firmName.toUpperCase()}</Text>
+      {/* One line each, cut short with "…" when a name is very long, so neither runs into the other. */}
+      <Text style={styles.headFirm}>{fitLine(model.firmName.toUpperCase(), fontFile.bold, 9, 200)}</Text>
       <Text style={styles.headMeta}>
-        {model.customerName} · <Text style={styles.mono}>{model.reportNumber}</Text>
+        {fitLine(model.customerName, fontFile.regular, 7.5, 190)} · <Text style={styles.mono}>{model.reportNumber}</Text>
       </Text>
     </View>
   );
@@ -219,6 +220,7 @@ function Front({ model }: { model: ReportBuild }) {
             </View>
           </View>
         ))}
+        {model.checksNote === null ? null : <Text style={styles.foot}>{model.checksNote}</Text>}
         {model.amberNote === null ? null : <Text style={styles.foot}>{model.amberNote}</Text>}
         {/* Kept together, so a long findings table never leaves one step alone on the next page. */}
         {model.steps.length === 0 ? null : (
@@ -339,14 +341,21 @@ function Scope({ model }: { model: ReportBuild }) {
   );
 }
 
+/** The report with every word in letters its fonts have. The CSV and the sample page's result keep the names as given. */
+function printableReport(model: ReportBuild): ReportBuild {
+  return printableText(model, ["csv", "summary", "exhibits"]);
+}
+
 export async function renderFront(model: ReportBuild): Promise<Uint8Array> {
   registerReportFonts();
-  const buffer = await renderToBuffer(<Front model={model} />);
+  await primeReportFonts();
+  const buffer = await renderToBuffer(<Front model={printableReport(model)} />);
   return new Uint8Array(buffer);
 }
 
 export async function renderScope(model: ReportBuild): Promise<Uint8Array> {
   registerReportFonts();
-  const buffer = await renderToBuffer(<Scope model={model} />);
+  await primeReportFonts();
+  const buffer = await renderToBuffer(<Scope model={printableReport(model)} />);
   return new Uint8Array(buffer);
 }

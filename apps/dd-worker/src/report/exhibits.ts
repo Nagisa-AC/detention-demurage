@@ -1,5 +1,6 @@
-import { degrees, PDFDocument, StandardFonts, rgb, type PDFEmbeddedPage, type PDFFont } from "pdf-lib";
+import { degrees, PDFDocument, rgb, type PDFEmbeddedPage, type PDFFont } from "pdf-lib";
 import { certainCharges, findOnPage, type Match } from "./find.js";
+import { embedReportFonts, fitLine, fontFile, printable } from "./fonts.js";
 import type { ExhibitClip, ReportBuild } from "./model.js";
 import { printedLines, type PrintedLine } from "./page-text.js";
 import { missingFileCaption, missingPageNote, type Needle } from "./wording.js";
@@ -18,6 +19,9 @@ const MARGIN_TOP = 58;
 const MARGIN_BOTTOM = 56;
 /** What drawHead takes from the top of a page. */
 const HEAD_HEIGHT = 24;
+/** The most the firm name takes of the head's line, and the space kept between it and the customer's name. */
+const HEAD_FIRM_WIDTH = 200;
+const HEAD_GAP = 16;
 
 type Hit = { x: number; y: number; w: number; h: number };
 
@@ -45,9 +49,22 @@ export async function clipInvoicePage(
   needles: readonly Needle[],
   required: ExhibitClip["required"] = [],
   rates: readonly string[] = [],
+  /** What the picture must show. The whole page is shown unless each is found and can be read one way only. */
+  must: readonly Needle[] = [],
 ): Promise<Clip | null> {
   const page = await readPage(pdf, pageNumber);
-  return page === null ? null : clipOf(page, pageNumber, needles, required, rates, []);
+  return page === null ? null : clipOf(page, pageNumber, needles, required, rates, [], certain([page.lines], must));
+}
+
+/**
+ * True when every needle is printed somewhere on these pages of one invoice and no place it is printed can be read two
+ * ways. A date, an amount or a text that is not found may be outside any part of the page that would be cut out.
+ */
+function certain(pages: readonly (readonly PrintedLine[])[], must: readonly Needle[]): boolean {
+  return must.every((needle) => {
+    const found = pages.flatMap((lines, at) => findOnPage(lines, [needle], pages.filter((_other, index) => index !== at)));
+    return found.length > 0 && found.every((match) => match.sure);
+  });
 }
 
 /** One-page PDF of the clip, with the blue outline, for tests. */
@@ -62,7 +79,7 @@ export async function renderClip(pdf: Uint8Array, pageNumber: number, needles: r
 }
 
 /** The exhibit's pictures, in order. A page that is not in the file, or a file that can't be opened, has none. */
-async function picturesOf(pdf: PDFDocument, sources: readonly ExhibitClip[]): Promise<{ page: PDFEmbeddedPage; clip: Clip }[]> {
+export async function picturesOf(pdf: PDFDocument, sources: readonly ExhibitClip[]): Promise<{ page: PDFEmbeddedPage; clip: Clip }[]> {
   const pages: (PageRead | null)[] = [];
   for (const source of sources) pages.push(await readPage(source.pdf, source.page));
   const pictures: { page: PDFEmbeddedPage; clip: Clip }[] = [];
@@ -70,7 +87,10 @@ async function picturesOf(pdf: PDFDocument, sources: readonly ExhibitClip[]): Pr
     const page = pages[index];
     if (page === undefined || page === null) continue;
     const others = sources.flatMap((other, at) => (at !== index && other.invoiceId === source.invoiceId ? [pages[at]?.lines ?? []] : []));
-    const clip = clipOf(page, source.page, source.needles, source.required, source.rates, others);
+    // A page of the invoice that can't be shown may be the one that prints what is looked for.
+    const own = sources.flatMap((other, at) => (other.invoiceId === source.invoiceId ? [pages[at] ?? null] : []));
+    const sure = !own.includes(null) && certain(own.flatMap((item) => (item === null ? [] : [item.lines])), source.must);
+    const clip = clipOf(page, source.page, source.needles, source.required, source.rates, others, sure);
     pictures.push({ page: await embedClip(pdf, source.pdf, clip), clip });
   }
   return pictures;
@@ -79,16 +99,18 @@ async function picturesOf(pdf: PDFDocument, sources: readonly ExhibitClip[]): Pr
 export async function renderExhibits(model: Pick<ReportBuild, "exhibits" | "exhibitIntro" | "firmName" | "customerName" | "reportNumber">): Promise<Uint8Array | null> {
   if (model.exhibits.length === 0) return null;
   const pdf = await PDFDocument.create();
-  const regular = await pdf.embedFont(StandardFonts.Helvetica);
-  const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
+  // The report's own fonts: a name with a letter the built-in PDF fonts lack prints here as it does in the letter.
+  const { regular, bold, mono } = await embedReportFonts(pdf);
   const semi = bold;
-  const mono = await pdf.embedFont(StandardFonts.Courier);
   let page = pdf.addPage([PAGE_WIDTH, PAGE_HEIGHT]);
   let cursor = PAGE_HEIGHT - MARGIN_TOP;
   const drawHead = () => {
-    const firm = model.firmName.toUpperCase();
+    // One line each: the firm on the left, the customer and the report number on the right, neither over the other.
+    const firm = fitLine(printable(model.firmName.toUpperCase()), fontFile.bold, 9, HEAD_FIRM_WIDTH);
     page.drawText(firm, { x: MARGIN_X, y: cursor, size: 9, font: bold, color: ink });
-    const meta = `${model.customerName} · ${model.reportNumber}`;
+    const number = ` · ${printable(model.reportNumber)}`;
+    const room = PAGE_WIDTH - MARGIN_X * 2 - HEAD_FIRM_WIDTH - HEAD_GAP - mono.widthOfTextAtSize(number, 7.5);
+    const meta = `${fitLine(printable(model.customerName), fontFile.mono, 7.5, room)}${number}`;
     const metaWidth = mono.widthOfTextAtSize(meta, 7.5);
     page.drawText(meta, { x: PAGE_WIDTH - MARGIN_X - metaWidth, y: cursor, size: 7.5, font: mono, color: mute });
     cursor -= 8;
@@ -98,7 +120,7 @@ export async function renderExhibits(model: Pick<ReportBuild, "exhibits" | "exhi
   drawHead();
   page.drawText("Exhibits", { x: MARGIN_X, y: cursor, size: 11.5, font: semi, color: ink });
   cursor -= 14;
-  const introLines = wrap(model.exhibitIntro, regular, 8, PAGE_WIDTH - MARGIN_X * 2);
+  const introLines = wrap(printable(model.exhibitIntro), regular, 8, PAGE_WIDTH - MARGIN_X * 2);
   for (const intro of introLines) {
     page.drawText(intro, { x: MARGIN_X, y: cursor, size: 8, font: regular, color: mute });
     cursor -= 11;
@@ -114,10 +136,10 @@ export async function renderExhibits(model: Pick<ReportBuild, "exhibits" | "exhi
       ? missingFileCaption()
       : pictures.length < exhibit.clips.length ? `${exhibit.caption} ${missingPageNote()}` : exhibit.caption;
     // Invoice numbers with a company name wrap too, so they never run under the caption.
-    const whoLines = wrap(drawable(exhibit.who, mono), mono, 8, 190);
+    const whoLines = wrap(printable(exhibit.who), mono, 8, 190);
     const whoWidth = Math.max(...whoLines.map((who) => mono.widthOfTextAtSize(who, 8)));
     const captionWidth = Math.max(120, contentWidth - 96 - whoWidth);
-    const captionLines = wrap(drawable(captionText, regular), regular, 8, captionWidth);
+    const captionLines = wrap(printable(captionText), regular, 8, captionWidth);
     const headerH = Math.max(26, 8 + Math.max(captionLines.length, whoLines.length) * 11 + 8);
     // A picture is never taller than the space a page has for it. The first exhibit shares its page with the heading.
     const room = (first ? cursor : PAGE_HEIGHT - MARGIN_TOP - HEAD_HEIGHT) - headerH - 20 - MARGIN_BOTTOM;
@@ -246,12 +268,14 @@ function clipOf(
   required: ExhibitClip["required"],
   rates: readonly string[],
   others: readonly (readonly PrintedLine[])[],
+  /** False when something the picture must show was not found with certainty: the whole page is shown. */
+  sure: boolean,
 ): Clip {
   const matches = findOnPage(page.lines, needles, others, required ?? []);
   const boxes = matches.filter((match) => match.sure).map(hitOf);
   const whole: Clip = { page: pageNumber, whole: true, left: page.left, bottom: page.bottom, right: page.right, top: page.top, turn: page.turn, boxes };
   const charges = required === null ? null : certainCharges(page.lines, required, rates);
-  if (matches.length === 0 || page.turn !== 0 || charges === null) return whole;
+  if (!sure || matches.length === 0 || page.turn !== 0 || charges === null) return whole;
   const areas = [...matches, ...charges].map(hitOf);
   const bottom = Math.max(page.bottom, Math.min(...areas.map((area) => area.y)) - CLIP_MARGIN);
   const top = Math.min(page.top, Math.max(...areas.map((area) => area.y + area.h)) + CLIP_MARGIN);
@@ -266,14 +290,20 @@ function hitOf(match: Match): Hit {
   return { x, y, w: Math.max(...chars.map((char) => char.x1)) + 1 - x, h: Math.max(...chars.map((char) => char.y1)) + 1 - y };
 }
 
-/** A company name can hold a letter the built-in fonts don't have. It prints as "?" instead of stopping the report. */
-function drawable(text: string, font: PDFFont): string {
-  const known = new Set(font.getCharacterSet());
-  return Array.from(text, (char) => (known.has(char.codePointAt(0) ?? 0) ? char : "?")).join("");
-}
-
+/** Lines no wider than `width`. A word wider than a whole line is cut, so it wraps instead of running past the edge. */
 function wrap(text: string, font: PDFFont, size: number, width: number): string[] {
-  const words = text.split(/\s+/).filter((word) => word !== "");
+  const fits = (value: string) => font.widthOfTextAtSize(value, size) <= width;
+  const words = text.split(/\s+/).filter((word) => word !== "").flatMap((word) => {
+    const cut: string[] = [];
+    let rest = Array.from(word);
+    while (rest.length > 1 && !fits(rest.join(""))) {
+      let keep = rest.length - 1;
+      while (keep > 1 && !fits(rest.slice(0, keep).join(""))) keep -= 1;
+      cut.push(rest.slice(0, keep).join(""));
+      rest = rest.slice(keep);
+    }
+    return [...cut, rest.join("")];
+  });
   const lines: string[] = [];
   let current = "";
   for (const word of words) {

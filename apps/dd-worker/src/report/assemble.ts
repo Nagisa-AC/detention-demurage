@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { encodeSampleSummary, SAMPLE_SUMMARY_KEY } from "dd-core/sample-summary";
-import { PDFDocument, PDFDict, PDFHexString, PDFName, StandardFonts, rgb } from "pdf-lib";
+import { PDFDocument, PDFDict, PDFHexString, PDFName, rgb } from "pdf-lib";
 import { renderExhibits } from "./exhibits.js";
+import { embedReportFonts, fitLine, fontFile, printable } from "./fonts.js";
 import type { ReportBuild } from "./model.js";
 import { renderFront, renderScope } from "./pdf.js";
 
@@ -49,14 +50,15 @@ async function append(pdf: PDFDocument, bytes: Uint8Array): Promise<void> {
 }
 
 async function stampFooters(pdf: PDFDocument, model: ReportBuild): Promise<void> {
-  const font = await pdf.embedFont(StandardFonts.Helvetica);
-  const mono = await pdf.embedFont(StandardFonts.Courier);
+  // The report's own fonts, so a name prints here as it does in the letter.
+  const { regular: font, mono } = await embedReportFonts(pdf);
   const pages = pdf.getPages();
-  const label = `${model.firmName} · Confidential · prepared for ${model.customerName}`;
+  const label = printable(`${model.firmName} · Confidential · prepared for ${model.customerName}`);
   pages.forEach((page, index) => {
-    page.drawText(label, { x: 61, y: 32, size: 8, font, color: mute });
     const num = `${index + 1} / ${pages.length}`;
     const width = mono.widthOfTextAtSize(num, 8);
+    // One line that stops short of the page number.
+    page.drawText(fitLine(label, fontFile.regular, 8, page.getWidth() - 122 - width - 16), { x: 61, y: 32, size: 8, font, color: mute });
     page.drawText(num, { x: page.getWidth() - 61 - width, y: 32, size: 8, font: mono, color: mute });
   });
 }

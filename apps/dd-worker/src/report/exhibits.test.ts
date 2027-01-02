@@ -1,10 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { PDFDocument } from "pdf-lib";
+import { PDFDict, PDFDocument, PDFName } from "pdf-lib";
 import { describe, expect, it } from "vitest";
 import { drawInvoice, partOf, type Cell, type Drawn } from "./drawn-invoice.testing.js";
-import { clipInvoicePage, renderExhibits, type Clip } from "./exhibits.js";
+import { clipInvoicePage, picturesOf, renderExhibits, type Clip } from "./exhibits.js";
 import { printedLines } from "./page-text.js";
 import { missingFileCaption, missingPageNote, type Needle } from "./wording.js";
 
@@ -150,7 +150,7 @@ describe("invoice pictures", () => {
     expect(await clipInvoicePage(pdf, 1, needles, required, [])).toMatchObject({ whole: true });
     // The finished picture holds the last line.
     const bytes = (await renderExhibits({
-      exhibits: [{ letter: "A", who: "INV-1", caption: "The total.", clips: [{ invoiceId: "inv-1", pdf, page: 1, needles, required, rates: ["250.00", "250.00"] }] }],
+      exhibits: [{ letter: "A", who: "INV-1", caption: "The total.", clips: [{ invoiceId: "inv-1", pdf, page: 1, needles, must: [], required, rates: ["250.00", "250.00"] }] }],
       exhibitIntro: "Intro.", firmName: "Tidemark", customerName: "Acme", reportNumber: "TMR-2026-001",
     })) ?? new Uint8Array();
     expect((await printedLines(bytes, 1)).map((line) => line.text.replaceAll("\t", " ")).join(" ")).toContain("1 x $250 = $250");
@@ -178,6 +178,82 @@ describe("invoice pictures", () => {
     expect(await clipInvoicePage(new TextEncoder().encode("not a PDF"), 1, [])).toBeNull();
   });
 
+  it("shows the whole page when a date, an amount or a text the finding rests on is not found with certainty", async () => {
+    // A late invoice: its date is at the top. The last day charged is lower down, printed in words no search can read.
+    const late: Cell[] = [
+      { text: "Invoice date 2026-04-08", x: 60, y: 720 },
+      { text: "Charged through the second of March", x: 60, y: 300 },
+      { text: "Total 1,100.00", x: 400, y: 280 },
+    ];
+    const dates = [date("2026-03-02"), date("2026-04-08")];
+    const { pdf } = await drawInvoice([late]);
+    const clip = await clipInvoicePage(pdf, 1, dates, [], [], dates);
+    // The date found is still marked, and nothing is cut off: the reader can find the last day charged.
+    expect(clip).toMatchObject({ whole: true, left: 0, bottom: 0, right: 612, top: 792 });
+    expect(clip?.boxes).toHaveLength(1);
+    // Both found, each readable one way only: the picture is the part of the page that holds them.
+    const found = await drawInvoice([[late[0] ?? never(), { text: "Charged through 2026-03-02", x: 60, y: 680 }, late[2] ?? never()]]);
+    const cropped = await clipInvoicePage(found.pdf, 1, dates, [], [], dates);
+    expect(cropped?.whole).toBe(false);
+    expect(cropped?.bottom).toBeGreaterThan(300);
+
+    // Every kind of thing looked for: a date that can be read two ways, an amount and a text that are not there.
+    const page: Cell[] = [{ text: "Container SLLU0000069 from 03/02/2026 to 2026-03-12", x: 60, y: 700 }, { text: "Amount 1,000.00", x: 60, y: 200 }];
+    const drawn = await drawInvoice([page]);
+    const shown = (must: readonly Needle[]) => clipInvoicePage(drawn.pdf, 1, [text("SLLU0000069"), date("2026-03-12")], [], [], must);
+    expect((await shown([text("SLLU0000069"), date("2026-03-12")]))?.whole).toBe(false);
+    expect((await shown([date("2026-03-02")]))?.whole).toBe(true);
+    expect((await shown([amount("950.00")]))?.whole).toBe(true);
+    expect((await shown([text("SLLU0000070")]))?.whole).toBe(true);
+
+    // In the report the same holds, and an invoice on two pages is one search: what one page lacks the other may print.
+    const source = (file: Uint8Array, number: number) => ({ invoiceId: "inv-1", pdf: file, page: number, needles: dates, must: dates, required: [], rates: [] });
+    const pictures = async (sources: Parameters<typeof picturesOf>[1]) => (await picturesOf(await PDFDocument.create(), sources)).map((item) => item.clip.whole);
+    expect(await pictures([source(pdf, 1)])).toEqual([true]);
+    expect(await pictures([source(found.pdf, 1)])).toEqual([false]);
+    const two = await drawInvoice([[late[0] ?? never(), { text: "Page 1 footer", x: 60, y: 60 }], [{ text: "Charged through 2026-03-02", x: 60, y: 700 }, { text: "Page 2 footer", x: 60, y: 60 }]]);
+    expect(await pictures([source(two.pdf, 1), source(two.pdf, 2)])).toEqual([false, false]);
+    // The second page can't be shown, and it may be the one that prints the date: the first is shown whole.
+    expect(await pictures([source(two.pdf, 1), source(two.pdf, 9)])).toEqual([true]);
+    // Another invoice's page settles nothing.
+    expect(await pictures([source(two.pdf, 1), { ...source(two.pdf, 2), invoiceId: "inv-2" }])).toEqual([true, true]);
+  });
+
+  it("prints names in the report's own fonts, never fails on a letter they lack, and keeps long names on the page", async () => {
+    const { pdf } = await drawInvoice([[{ text: "Total 3450.00", x: 50, y: 600 }]]);
+    const exhibit = (name: string) => ({
+      exhibits: [{ letter: "A", who: `${name} · p.1`, caption: `The total on the invoice sent to ${name}.`, clips: [{ invoiceId: "inv-1", pdf, page: 1, needles: [amount("3450.00")], must: [], required: [], rates: [] }] }],
+      exhibitIntro: `Pictures for ${name}.`,
+      firmName: name,
+      customerName: name,
+      reportNumber: "TMR-2026-001",
+    });
+    const render = async (name: string) => {
+      const bytes = (await renderExhibits(exhibit(name))) ?? new Uint8Array();
+      const lines = await printedLines(bytes, 1);
+      const right = Math.max(...lines.flatMap((line) => line.chars.flatMap((char) => (char === null ? [] : [char.x1]))));
+      return { text: lines.map((line) => line.text.replaceAll("\t", " ")).join(" "), right, fonts: fontNames(await PDFDocument.load(bytes)) };
+    };
+    const polish = await render("Łódź Imports");
+    expect(polish.text).toContain("ŁÓDŹ IMPORTS");
+    expect(polish.text).toContain("Łódź Imports · TMR-2026-001");
+    expect(polish.text).toContain("Pictures for Łódź Imports.");
+    expect(polish.text).toContain("The total on the invoice sent to Łódź Imports.");
+    // The fonts of the letter and the findings, and none of the PDF's built-in ones.
+    expect(polish.fonts.some((name) => name.includes("Inter"))).toBe(true);
+    expect(polish.fonts.some((name) => name.includes("DejaVu"))).toBe(true);
+    expect(polish.fonts.filter((name) => name.includes("Courier"))).toEqual([]);
+    // Letters the report's fonts lack print as "?", and the report is made.
+    expect((await render("山田 🙂 Imports")).text).toContain("?? ? Imports · TMR-2026-001");
+    // Long names are cut with "…" in the one-line header, wrap in the caption, and never pass the right margin.
+    for (const long of ["Przedsiębiorstwo Handlowe Łódź ".repeat(8).trim(), "Ł".repeat(200)]) {
+      const wide = await render(long);
+      expect(wide.right).toBeLessThanOrEqual(612 - 40);
+      expect(wide.text).toContain("… · TMR-2026-001");
+      expect(wide.text.replaceAll(" ", "")).toContain(`Picturesfor${long.replaceAll(" ", "")}.`);
+    }
+  });
+
   it("never draws an empty box: a missing page is left out and the caption says so", async () => {
     const { pdf } = await drawInvoice([[{ text: "Total 3450.00", x: 50, y: 600 }]]);
     const exhibit = (pages: readonly { pdf: Uint8Array; page: number }[]) => ({
@@ -185,7 +261,7 @@ describe("invoice pictures", () => {
         letter: "A",
         who: "SYN-1",
         caption: "The total.",
-        clips: pages.map((item) => ({ invoiceId: "inv-1", ...item, needles: [amount("3450.00")], required: [], rates: [] })),
+        clips: pages.map((item) => ({ invoiceId: "inv-1", ...item, needles: [amount("3450.00")], must: [], required: [], rates: [] })),
       }],
       exhibitIntro: "Intro.",
       firmName: "Tidemark",
@@ -207,3 +283,18 @@ describe("invoice pictures", () => {
     expect(all).not.toContain(missingPageNote());
   });
 });
+
+function never(): never {
+  throw new Error("missing");
+}
+
+/** The base font names in a PDF's pages. */
+function fontNames(doc: PDFDocument): string[] {
+  const names: string[] = [];
+  for (const [, object] of doc.context.enumerateIndirectObjects()) {
+    if (!(object instanceof PDFDict) || object.get(PDFName.of("Type")) !== PDFName.of("Font")) continue;
+    const base = object.get(PDFName.of("BaseFont"));
+    if (base instanceof PDFName) names.push(base.decodeText());
+  }
+  return names;
+}

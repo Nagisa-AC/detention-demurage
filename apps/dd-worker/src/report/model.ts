@@ -50,6 +50,7 @@ import {
   heldText,
   heldTitle,
   emptyFindingsText,
+  checksNote,
   notCheckedReason,
   notCheckedText,
   printedBasisNote,
@@ -69,7 +70,7 @@ import {
   supersededTag,
   CHECKS,
   type CardCopy,
-  type EarlierInvoice,
+  type EarlierLookup,
   type LimitReason,
   type CheckRule,
   type Needle,
@@ -197,6 +198,8 @@ export type ReportBuild = {
   balanceHeader: string;
   /** Shown under the findings table when it has no rows. */
   emptyFindings: string;
+  /** Under the findings table when a check could not run on some invoice. Null when every check ran. */
+  checksNote: string | null;
   amberNote: string | null;
   steps: string[];
   cards: {
@@ -254,6 +257,11 @@ export type ExhibitClip = {
   pdf: Uint8Array;
   page: number;
   needles: Needle[];
+  /**
+   * What the pictures of this invoice must show. Each is looked for on every page of the invoice in the exhibit. The
+   * pages are shown whole unless every one of them is found, and none can be read two ways.
+   */
+  must: readonly Needle[];
   /**
    * Amounts that must be in the picture, one entry for each time they are printed on this page. The whole page is shown
    * unless every one of them is certain to be in the picture. Null shows the whole page in any case.
@@ -352,10 +360,14 @@ export function buildReport(input: {
     if (source === undefined || findings.length === 0) return null;
     const unrecorded = termsUnrecorded(input, findings);
     const bands = unrecorded ? [] : bandsFor(input, source.partyId, findings);
-    return cardCopy(findings, source.lines, bands, marked, source.currency, unrecorded, chosenAmount.get(id)?.disputable ?? null, earlierFor(source, findings, input.invoices, nameOf), nameOf(id));
+    const disputable = chosenAmount.get(id)?.disputable ?? null;
+    const balance = source.billed === null || disputable === null ? null : minusAmount(source.billed, disputable);
+    return cardCopy(findings, source.lines, bands, marked, source.currency, unrecorded, disputable, earlierFor(source, input.invoices, nameOf), nameOf(id), balance === null ? null : rawAmount(balance));
   };
 
   const rows: ReportBuild["rows"] = [];
+  /** Invoices whose free-time amount is not all for free days. */
+  const splitById = new Map<string, NonNullable<CardCopy["split"]>>();
   for (const { invoiceId: id, disputable } of included) {
     const source = invoices.get(id);
     const findings = findingsByInvoice.get(id) ?? [];
@@ -385,6 +397,7 @@ export function buildReport(input: {
     };
     printedCards.push(card);
     cards.push({ id, ...card });
+    if (copy.split !== null) splitById.set(id, copy.split);
     rows.push({ invoice: nameOf(id), title: copy.tableTitle, detail: copy.tableDetail, billed, correct, dispute: money(disputable), amber });
   }
 
@@ -414,7 +427,7 @@ export function buildReport(input: {
   // Amounts in two currencies have no largest one between them, so the letter names none.
   const largest = lead === undefined || leadSource === undefined || currencies.length > 1
     ? null
-    : largestText(leadFindings, lead.dispute, lead.invoice, leadSource.currency, earlierFor(leadSource, leadFindings, input.invoices, nameOf));
+    : largestText(leadFindings, leadSource.lines, lead.dispute, lead.invoice, leadSource.currency, earlierFor(leadSource, input.invoices, nameOf));
 
   // No finding with an amount. The letter says none of the invoices contain a disputable charge only when
   // every check ran and none identified an issue: an unconfirmed finding, a problem the report can't pursue or a
@@ -477,12 +490,12 @@ export function buildReport(input: {
       const shown = [
         ...copy.extraInvoices.flatMap((extra) => {
           const file = extra.id === null ? undefined : invoices.get(extra.id);
-          return file === undefined ? [] : [{ file, name: extra.label, pages: [] as number[], lines: sharedLines(file, wanted), total: null }];
+          return file === undefined ? [] : [{ file, name: extra.label, pages: [] as number[], lines: sharedLines(file, wanted), must: extra.must ?? [], total: null }];
         }),
-        { file: source, name: nameOf(id), pages: copy.pages, lines: wanted, total: copy.requiredTotal ? { amount: source.billed, pages: totalPages } : null },
+        { file: source, name: nameOf(id), pages: copy.pages, lines: wanted, must: copy.must, total: copy.requiredTotal ? { amount: source.billed, pages: totalPages } : null },
       ];
       const clips: ExhibitClip[] = [];
-      for (const { file, pages, lines, total } of shown) {
+      for (const { file, pages, lines, total, must } of shown) {
         if (file.pdf === null) continue;
         for (const page of pagesOf(pages, lines)) {
           const amounts = lines.filter((line) => line.page === page).map((line) => line.amount);
@@ -495,6 +508,7 @@ export function buildReport(input: {
             pdf: file.pdf,
             page,
             needles: copy.needles,
+            must,
             required: unplaced ? null : [...amounts, ...totals.filter((amount) => amount !== null)],
             rates: file.lines.map((line) => line.rate),
           });
@@ -549,7 +563,7 @@ export function buildReport(input: {
             invoice: card.invoice,
             title: card.title,
             // The parts of an amount that has more than one, as the findings table prints them.
-            detail: amountRules(findingsByInvoice.get(card.id) ?? []).length > 1 ? rows.find((_row, at) => cards[at]?.id === card.id)?.detail ?? null : null,
+            detail: amountRules(findingsByInvoice.get(card.id) ?? []).length > 1 || splitById.has(card.id) ? rows.find((_row, at) => cards[at]?.id === card.id)?.detail ?? null : null,
             amount: card.dispute,
             why: null,
             notice: [card.oldNotice, ...problemNotes(card.id)].filter((note) => note !== null).join(" ") || null,
@@ -616,7 +630,7 @@ export function buildReport(input: {
         label: currencies.length > 1 ? `Largest in ${currencies[0] ?? ""}` : "Largest",
         value: lead === undefined ? "—" : invoices.get(lead.id)?.number ?? lead.invoice,
         unit: "",
-        note: lead === undefined ? "None" : largestNote(amountRules(leadFindings).map(ruleLabel), lead.dispute, labels.company(lead.id)),
+        note: lead === undefined ? "None" : largestNote(amountRules(leadFindings).flatMap((rule) => (rule === "R3" && splitById.get(lead.id)?.rate === true ? [ruleLabel(rule), RATE_LABEL] : [ruleLabel(rule)])), lead.dispute, labels.company(lead.id)),
         mono: lead !== undefined,
       },
     ],
@@ -630,7 +644,8 @@ export function buildReport(input: {
       remaining,
     )),
     balanceHeader: balanceLabels(remaining).header,
-    emptyFindings: emptyFindingsText(checks.unconfirmed.size > 0 || held.length > 0, problems.size > 0),
+    emptyFindings: emptyFindingsText(checks.unconfirmed.size > 0 || held.length > 0, problems.size > 0, checks.skipped.size > 0),
+    checksNote: checks.skipped.size === 0 ? null : checksNote(checks.skipped.size),
     amberNote: rows.some((row) => row.amber) ? amberNote() : null,
     steps: !quantified ? [] : sample ? sampleNextSteps(carrier, input.feeLabel) : nextSteps(carrier, input.feeLabel),
     cards: printedCards,
@@ -666,6 +681,7 @@ export function buildReport(input: {
       held,
       unconfirmed: unpriced.filter((entry) => !heldIds.has(entry.id) && entry.why === "amount").map((entry) => entry.id),
       problems,
+      notChecked: new Map([...checks.skipped].map(([id, items]) => [id, notCheckedText(items)])),
       nameOf,
       findings: chosen.findings.filter((finding) => {
         const amount = chosenAmount.get(finding.invoiceId);
@@ -697,6 +713,8 @@ export function csvFrom(input: {
   unconfirmed: readonly string[];
   /** Problems found that are in no amount, by invoice. */
   problems: ReadonlyMap<string, readonly Problem[]>;
+  /** The "Not checked" note of each invoice with a check that could not run. */
+  notChecked: ReadonlyMap<string, string>;
   nameOf: (id: string) => string;
 }): string {
   const invoices = new Map(input.invoices.map((invoice) => [invoice.id, invoice]));
@@ -709,6 +727,7 @@ export function csvFrom(input: {
     "container",
     "check",
     "citation",
+    "currency",
     "billed",
     "potential overcharge (day 1)",
     "potential overcharge (day 0)",
@@ -716,27 +735,46 @@ export function csvFrom(input: {
     "note",
   ];
   const lines = [csvCell(input.coverage), header.join(",")];
-  // The carrier and the date beside each number tell two invoices with the same number apart.
-  const row = (id: string, check: string, citation: string, dayOne: string, dayZero: string, note: string) => {
-    const invoice = invoices.get(id);
-    const cells = [invoice?.number ?? "", invoice?.carrier ?? "", invoice?.container ?? "", check, citation, invoice?.billed ?? notShown(), dayOne, dayZero, invoice?.invoiceDate ?? "", note];
-    lines.push(cells.map(csvCell).join(","));
+  // One row for each invoice, so adding up an amount column counts each amount once. The row holds every check that
+  // found something on it and every citation. The carrier and the date tell two invoices with the same number apart.
+  type Row = { checks: string[]; citations: string[]; dayOne: string; dayZero: string; notes: string[] };
+  const rows = new Map<string, Row>();
+  const add = (id: string, checks: readonly string[], citations: readonly string[], note: string, amounts?: { dayOne: string; dayZero: string }) => {
+    const row = rows.get(id) ?? { checks: [], citations: [], dayOne: "", dayZero: "", notes: [] };
+    for (const check of checks) if (!row.checks.includes(check)) row.checks.push(check);
+    for (const citation of citations) if (!row.citations.includes(citation)) row.citations.push(citation);
+    if (note !== "" && !row.notes.includes(note)) row.notes.push(note);
+    if (amounts !== undefined) Object.assign(row, amounts);
+    rows.set(id, row);
   };
   const ordered = [...input.findings].sort((left, right) => byName(left.invoiceId, right.invoiceId) || left.rule.localeCompare(right.rule));
   for (const finding of ordered) {
     const stored1 = day1.get(finding.invoiceId);
     if (stored1?.doNotPursue || stored1?.supersededBy) continue;
-    row(finding.invoiceId, ruleLabel(finding.rule), finding.citations.join("; "), stored1?.disputable ?? "", day0.get(finding.invoiceId)?.disputable ?? "", "");
+    add(finding.invoiceId, [ruleLabel(finding.rule)], finding.citations, "", { dayOne: stored1?.disputable ?? "", dayZero: day0.get(finding.invoiceId)?.disputable ?? "" });
   }
   // A problem in no amount, an unconfirmed one and a held one: the amounts are blank, never 0.00, with the reason in the note.
   for (const id of [...input.problems.keys()].sort(byName)) {
-    for (const problem of input.problems.get(id) ?? []) row(id, problem.rules.map(ruleLabel).join("; "), "", "", "", problem.text);
+    for (const problem of input.problems.get(id) ?? []) add(id, problem.rules.map(ruleLabel), [], problem.text);
   }
-  for (const id of input.unconfirmed) row(id, "Amount unconfirmed", "", "", "", unconfirmedTag());
-  for (const item of input.held) row(item.invoiceId, "Amount held", "", "", "", (item.held ?? []).join(" "));
+  for (const id of input.unconfirmed) add(id, ["Amount unconfirmed"], [], unconfirmedTag());
+  for (const item of input.held) add(item.invoiceId, ["Amount held"], [], (item.held ?? []).join(" "));
+  // A check that could not run on an invoice in the file is said in its row.
+  for (const [id, row] of rows) {
+    const skipped = input.notChecked.get(id) ?? "";
+    if (skipped !== "") row.notes.push(skipped);
+  }
+  for (const [id, row] of rows) {
+    const invoice = invoices.get(id);
+    const cells = [
+      invoice?.number ?? "", invoice?.carrier ?? "", invoice?.container ?? "", row.checks.join("; "), row.citations.join("; "), invoice?.currency ?? "",
+      invoice?.billed ?? notShown(), row.dayOne, row.dayZero, invoice?.invoiceDate ?? "", row.notes.join(" · "),
+    ];
+    lines.push(cells.map(csvCell).join(","));
+  }
   // Not audited rows have no amounts: blank, never 0.00. A file is named in the invoice column as "File: <name>".
   for (const item of input.notAudited) {
-    lines.push([notAuditedLabel(item), item.carrier ?? "", "", NOT_AUDITED_TITLE, "", "", "", "", "", `Reason recorded: ${item.reason}`].map(csvCell).join(","));
+    lines.push([notAuditedLabel(item), item.carrier ?? "", "", NOT_AUDITED_TITLE, "", "", "", "", "", "", `Reason recorded: ${item.reason}`].map(csvCell).join(","));
   }
   return `${lines.join("\n")}\n`;
 }
@@ -847,18 +885,30 @@ export function invoiceLabels(invoices: readonly Pick<SourceInvoice, "id" | "num
   };
 }
 
-/** Finds the invoice a duplicate-billing finding names. The rule compares one company's invoices in one currency. */
-function earlierFor(
-  source: SourceInvoice,
-  findings: readonly ReportFindingSource[],
-  invoices: readonly SourceInvoice[],
-  nameOf: (id: string) => string,
-): (number: string) => EarlierInvoice {
-  const recorded = new Set(findings.flatMap((finding) => (finding.dayAmounts ?? []).flatMap((day) => (day.earlier_invoice_id === undefined ? [] : [day.earlier_invoice_id]))));
-  return (number) => {
-    const same = invoices.filter((item) => item.number === number && item.id !== source.id && item.partyId === source.partyId && item.currency === source.currency);
-    const found = same.find((item) => recorded.has(item.id)) ?? (same.length === 1 ? same[0] : undefined);
-    return found === undefined ? { id: null, label: number } : { id: found.id, label: nameOf(found.id) };
+/**
+ * Finds the invoices a duplicate-billing finding names. Each day of the finding stores the id of the earlier invoice that
+ * billed it, so an invoice is matched by that id and never by its printed number alone: two earlier invoices of one
+ * company can print the same number. One the days do not name (a second invoice that billed the same day) is matched by
+ * the days it billed. No invoice is ever used for two of the finding's earlier invoices.
+ */
+function earlierFor(source: SourceInvoice, invoices: readonly SourceInvoice[], nameOf: (id: string) => string): EarlierLookup {
+  return (finding, notes) => {
+    const days = (finding.dayAmounts ?? []).flatMap((day) => (day.earlier_invoice_id === undefined ? [] : [{ day: day.day, id: day.earlier_invoice_id }]));
+    const others = invoices.filter((item) => item.id !== source.id);
+    const bills = (item: SourceInvoice, note: (typeof notes)[number]) =>
+      note.ranges.every((range) => item.lines.some((line) => line.container === note.container && line.chargedFrom === range.from && line.chargedTo === range.to));
+    const covers = (id: string, note: (typeof notes)[number]) => days.some((day) => day.id === id && note.ranges.some((range) => range.from <= day.day && day.day <= range.to));
+    const used = new Set<string>();
+    const found = notes.map((note) => {
+      const open = others.filter((item) => item.number === note.number && !used.has(item.id));
+      const stored = open.filter((item) => covers(item.id, note));
+      const same = open.filter((item) => item.partyId === source.partyId && item.currency === source.currency);
+      const match = stored.find((item) => bills(item, note)) ?? stored[0] ?? same.find((item) => bills(item, note)) ?? (same.length === 1 ? same[0] : undefined);
+      if (match !== undefined) used.add(match.id);
+      return match === undefined ? { id: null, label: note.number } : { id: match.id, label: nameOf(match.id) };
+    });
+    const known = new Set(others.map((item) => item.id));
+    return { invoices: found, byDay: new Map(days.flatMap((day) => (known.has(day.id) ? [[day.day, nameOf(day.id)] as const] : []))) };
   };
 }
 
@@ -974,7 +1024,8 @@ function scopeOf(at: {
       result: `${result}${basis}`,
       tag,
     });
-    const withProblems = (tag: string) => [tag, ...problems.map((problem) => problem.text)].join(" · ");
+    // A check that could not run is said on every row, whatever else the row says.
+    const withProblems = (tag: string) => [tag, ...problems.map((problem) => problem.text), ...(notChecked.length === 0 ? [] : [notCheckedText(notChecked)])].join(" · ");
     if (amount?.doNotPursue) return row(withProblems(doNotPursueTag()), true);
     if (amount?.supersededBy) return row(withProblems(supersededTag(at.replacement(invoice, amount.supersededBy))), true);
     if (card !== undefined) return row(note === null ? findingResult(card) : `${findingResult(card)} · ${note}`, false);
@@ -1136,6 +1187,9 @@ function bandsFor(
   if (partyId === undefined || partyId === null) return [];
   return input.rates.find((rate) => rate.partyId === partyId)?.bands ?? [];
 }
+
+/** The "Largest" tile's name for a free-time amount that is partly a higher rate billed after the free days. */
+const RATE_LABEL = "Rate";
 
 export const NOT_AUDITED_TITLE = "Not audited";
 export const NOT_AUDITED_NOTE =
