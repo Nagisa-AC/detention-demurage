@@ -1,4 +1,5 @@
 import { NextRequest } from "next/server";
+import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { resolvePortalCustomer, type PortalAccount, type PortalCustomer } from "portal";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -129,8 +130,8 @@ describe("portal Account page", () => {
   it("puts Account in the user area of the header, outside the main nav", () => {
     expect(navLinks("/account").map((link) => link.label)).not.toContain("Account");
     expect(navLinks("/account").some((link) => link.current)).toBe(false);
-    const html = renderToStaticMarkup(Shell({ company: "Harbor Home Goods", email: "dana@harbor.example", theme: "light" }));
-    expect(html).toMatch(/<a class="header-account" aria-current="page" href="\/account">Account<\/a>|<a[^>]*href="\/account"[^>]*aria-current="page"[^>]*>Account<\/a>/);
-    expect(html.indexOf("Account</a>")).toBeGreaterThan(html.indexOf('aria-label="Main"'));
+    const html = renderToStaticMarkup(createElement(Shell, { company: "Harbor Home Goods", children: null }));
+    expect(html).toMatch(/<a class="w-profile" aria-label="Account" aria-current="page" href="\/account">|<a[^>]*class="w-profile"[^>]*aria-current="page"[^>]*>/);
+    expect(html.indexOf('aria-label="Account"')).toBeGreaterThan(html.indexOf('aria-label="Workspace"'));
   });
 });

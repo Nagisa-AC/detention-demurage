@@ -79,6 +79,8 @@ export type ContainerStatus = {
   others: { label: string; count: number }[];
   /** True when every invoice on it is from a trucker or chassis provider. */
   contractChecksOnly: boolean;
+  /** With findings, and every open unsent one is recorded as ready to dispute (Approved): none is only Validated. */
+  preparing: boolean;
 };
 
 /** One value, several (each shown with its source on P04), or none. */
@@ -431,6 +433,7 @@ function statusOf(list: readonly Placed[], container: string): ContainerStatus {
     primary,
     others: present.filter((item) => !skip.includes(item.label)),
     contractChecksOnly: list.every((entry) => entry.money.invoice.type === "drayage" || entry.money.invoice.type === "chassis"),
+    preparing: primary === "With findings" && (counts.get("Validated") ?? 0) === 0 && (counts.get("Approved") ?? 0) > 0,
   };
 }
 

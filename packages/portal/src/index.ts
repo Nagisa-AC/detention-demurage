@@ -38,3 +38,7 @@ export type {
   DisputeUpdate,
   PortalDisputes,
 } from "./disputes";
+export { buildWorkspace, openMoneyOf } from "./workspace";
+export type { Billed, BilledTotal, InvoiceOpenMoney, MayNotOwe, OpenStage, PortalWorkspace, WorkspaceInputs, WorkspaceInvoice, WorkspaceInvoiceRow } from "./workspace";
+export { loadPortalContainerPage, loadPortalInvoicePage, loadPortalWorkspace } from "./workspace-query";
+export type { PortalContainerPage, PortalInvoicePage } from "./workspace-query";

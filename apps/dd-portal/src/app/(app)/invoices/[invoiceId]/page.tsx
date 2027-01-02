@@ -1,7 +1,8 @@
 import { redirect } from "next/navigation";
 import { requireAccount } from "../../../../auth/session";
-import { loadInvoice } from "../../../../model";
-import { InvoiceDetailView, MissingInvoice, PageError } from "../../../../views";
+import { InvoiceDetailView } from "../../../../invoice-view";
+import { invoiceHref, loadInvoice } from "../../../../model";
+import { LoadError, MissingRecord } from "../../../../state-views";
 
 export default async function InvoicePage({
   params,
@@ -14,9 +15,9 @@ export default async function InvoicePage({
   try {
     found = await loadInvoice(account, invoiceId);
   } catch {
-    return <PageError />;
+    return <LoadError retry={invoiceHref(invoiceId)} />;
   }
-  if (found === null) return <MissingInvoice />;
+  if (found === null) return <MissingRecord />;
   // An older link by invoice number. redirect() throws, so it stays outside the try.
   if (found.kind === "redirect") redirect(found.to);
   return <InvoiceDetailView detail={found.detail} />;

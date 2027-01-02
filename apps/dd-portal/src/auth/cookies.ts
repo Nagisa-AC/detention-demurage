@@ -5,6 +5,8 @@ export const EMAIL_COOKIE = "portal_email";
 export const CHALLENGE_COOKIE = "portal_challenge";
 export const OFFER_PASSKEY_COOKIE = "portal_offer_passkey";
 export const THEME_COOKIE = "portal_theme";
+/** A random value made at sign-in. It names nobody. Saved list filters are tied to it (list-session.ts). */
+export const LIST_COOKIE = "portal_lists";
 
 export function sessionCookieOptions(maxAge: number): {
   httpOnly: true;

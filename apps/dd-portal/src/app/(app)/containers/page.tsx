@@ -1,17 +1,14 @@
 import { requireAccount } from "../../../auth/session";
-import { ContainerListView, isContainerFilter } from "../../../containers-view";
+import { ContainerList } from "../../../container-list";
 import { loadContainerList } from "../../../model";
-import { PageError } from "../../../views";
+import { LoadError } from "../../../state-views";
 
-export default async function ContainersPage({ searchParams }: { searchParams: Promise<{ q?: string; show?: string }> }) {
+export default async function ContainersPage() {
   const account = await requireAccount();
-  const params = await searchParams;
-  const search = (params.q ?? "").slice(0, 100);
-  const filter = isContainerFilter(params.show) ? params.show : null;
   try {
-    const { list, rows } = await loadContainerList(account, search);
-    return <ContainerListView list={list} rows={rows} search={search} filter={filter} />;
+    const list = await loadContainerList(account);
+    return <ContainerList cards={list.cards} unplaced={list.unplaced} invoices={list.invoices} />;
   } catch {
-    return <PageError />;
+    return <LoadError retry="/containers" />;
   }
 }
