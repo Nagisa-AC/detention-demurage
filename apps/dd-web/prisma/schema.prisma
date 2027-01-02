@@ -1830,6 +1830,14 @@ model DisputePackage {
   deadlineTimeZone     String?  @map("deadline_time_zone")
   deadlineCutoffAt     DateTime? @map("deadline_cutoff_at") @db.Timestamptz(6)
   deadlineNote         String?  @map("deadline_note")
+  deadlineSource       String?   @map("deadline_source")
+  deadlineClosedAt     DateTime? @map("deadline_closed_at") @db.Timestamptz(6)
+  lateWording          String?   @map("late_wording")
+  lateReason           String?   @map("late_reason")
+  lateNoInvoiceDate    Boolean?  @map("late_no_invoice_date")
+  lateNoInvoiceDateCheck String? @map("late_no_invoice_date_check")
+  deadlineFacts        Json?     @map("deadline_facts") @db.JsonB
+  noDeadlineReason     String?   @map("no_deadline_reason")
   choices              Json     @db.JsonB
   material             Json     @db.JsonB
   materialSha256       String   @map("material_sha256") @db.Char(64)
@@ -1895,6 +1903,7 @@ model DisputePackageApproval {
   email          String
   at             DateTime @default(dbgenerated("clock_timestamp()")) @db.Timestamptz(6)
   auditEventId   String   @map("audit_event_id") @db.Uuid
+  lateAcknowledged Boolean? @map("late_acknowledged")
 
   @@index([customerId])
   @@index([approverId])

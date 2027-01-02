@@ -8,6 +8,14 @@
  */
 export type PackageDeadline = { kind: string; lastDay: string | null; timeZone: string | null; cutoffAt: string | null };
 
+/** Where the missed last day of a late request comes from, as the customer reads it. */
+const LATE_SOURCES: Readonly<Record<string, string>> = {
+  invoice: "printed on the invoice",
+  carrier_terms: "the carrier's tariff or terms",
+  carrier_told_us: "the carrier told us",
+  other: "another source Tidemark checked",
+};
+
 const DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 /** "Jan 7, 2027" for an ISO day. Anything else comes back as given. */
@@ -49,4 +57,18 @@ export function cutoffBasis(deadline: PackageDeadline): string | null {
   return deadline.timeZone === null
     ? `Last day to dispute: ${day}. No carrier time zone was entered, so the cutoff is the start of that day in New York.`
     : `Last day to dispute: ${day}, until the end of that day in ${deadline.timeZone}.`;
+}
+
+/** "March 5, 2025", as the late email itself writes the day. Anything that is not an ISO day comes back as given. */
+export function formatLongDay(isoDay: string): string {
+  const match = DAY.exec(isoDay);
+  if (match === null) return isoDay;
+  const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+  if (Number.isNaN(date.getTime())) return isoDay;
+  return new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "long", day: "numeric", year: "numeric" }).format(date);
+}
+
+/** A late request's deadline line: "Passed. Last day to dispute: March 5, 2025. Source: printed on the invoice." */
+export function lateDeadlineText(lastDay: string, source: string | null): string {
+  return `Passed. Last day to dispute: ${formatLongDay(lastDay)}. Source: ${LATE_SOURCES[source ?? "other"] ?? LATE_SOURCES.other}.`;
 }

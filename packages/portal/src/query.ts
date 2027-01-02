@@ -399,9 +399,9 @@ export async function withPortalDisputes<T>(
           const copy: DisputeAttachmentCopy = { key: row.copy_key, versionId: row.copy_version_id, sha256: row.copy_sha256, bytes: row.bytes, filename: row.filename };
           return copy;
         },
-        approve: async (packageId, sha, confirmed) => {
+        approve: async (packageId, sha, confirmed, lateAcknowledged) => {
           ids(packageId, sha);
-          await action(client, `SELECT portal_approve_dispute_package($1, $2::uuid, $3, $4)`, [sub, packageId, sha, confirmed]);
+          await action(client, `SELECT portal_approve_dispute_package($1, $2::uuid, $3, $4, $5)`, [sub, packageId, sha, confirmed, lateAcknowledged]);
         },
         requestChanges: async (packageId, sha, note) => {
           ids(packageId, sha);

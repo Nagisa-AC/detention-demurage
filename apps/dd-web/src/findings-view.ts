@@ -112,23 +112,32 @@ export function limitLines(limit: FindingLimitView, today: string): string[] {
 }
 
 /**
- * limitLines worded as a status for the customer findings table: "Dispute window open" rather than a bare
- * "Open" that reads as an action. Same result as limitLines, only the status line is reworded.
+ * limitLines worded as a status for the customer findings table and the finding page. Every line says "legal time
+ * limit": this is the limit the law sets for the charge, worked out from the charge dates. It is not the carrier's own
+ * deadline for disputing an invoice, which staff record when they prepare the dispute email (there "dispute window"
+ * means the carrier's). Same result as limitLines, only reworded.
  */
 export function windowLines(limit: FindingLimitView, today: string): string[] {
   const lines = limitLines(limit, today);
   const at = limit.defenseOnly ? 1 : 0;
-  const status = lines[at];
-  if (status !== undefined) lines[at] = windowStatusText(status);
-  return lines;
+  return lines.map((line, index) => (index < at ? line : index === at ? windowStatusText(line) : windowDetailText(line, limit)));
 }
 
 function windowStatusText(line: string): string {
-  if (line === "Open") return "Dispute window open";
-  if (line === "Expired") return "Dispute window closed";
-  if (line === NOT_CHECKED_LABEL) return "Dispute window not checked";
+  if (line === "Open") return "Legal time limit open";
+  if (line === "Expired") return "Legal time limit passed";
+  if (line === NOT_CHECKED_LABEL) return "Legal time limit not checked";
   if (line === CONTRACT_REVIEW_LABEL) return line;
-  return `Dispute window unknown · ${line}`;
+  return `Legal time limit unknown · ${line}`;
+}
+
+/** The lines after the status, for a terminal's estimated filing date: each names the legal limit, not a "deadline". */
+function windowDetailText(line: string, limit: FindingLimitView): string {
+  const fileBy = limit.fileBy?.slice(0, 10) ?? "";
+  if (line === ESTIMATED_DEADLINE_PASSED) return "Estimated legal time limit passed. Review required.";
+  if (fileBy !== "" && line === estimatedFileByText(fileBy)) return `Estimated legal file-by date ${fileBy}`;
+  if (fileBy !== "" && line === deadlineSoonText(fileBy)) return `Legal time limit soon · estimated file by ${fileBy}`;
+  return line;
 }
 
 const RULE_LABELS: Record<string, string> = {

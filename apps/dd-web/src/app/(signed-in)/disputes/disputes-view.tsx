@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { formatDeadlineDay, sendByText } from "portal/dispute-deadline";
 import { ListPanel, PageTitle, StatusPill } from "ui";
-import { recipientText, type AuthorizationRow, type DeadlineState, type DisputeLists, type DisputeRowRef, type FollowUpRow, type NoticeRow } from "../../../dispute-correspondence";
+import { recipientText, type AuthorizationRow, type DisputeLists, type DisputeRowRef, type FollowUpRow, type NoticeRow, type RowDeadline } from "../../../dispute-correspondence";
 import { formatSavedAt } from "../../../settings";
 import { AddNoticeRecipientForm, FollowUpDoneForm, ResolveNoticeForm, UpdateNoticeForm } from "../customers/dispute-correspondence-forms";
 import { ResendNoticeForm } from "../customers/dispute-package-forms";
@@ -48,13 +48,13 @@ export function DisputesView({ lists, sent }: { lists: DisputeLists; sent: SentD
           {lists.uncertain.map((row) => (
             <li key={row.id}>
               <DisputeLink row={row}>
-                <Deadline state={row.deadlineState} />
+                <Deadline row={row} />
               </DisputeLink>
               <p>
                 We don&apos;t know whether {row.reference} reached {row.recipientEmail}. Started {formatSavedAt(row.startedAt)}. Search audits@, then confirm it on the dispute.
               </p>
               {row.confirmed ? <p className={styles.mute}>Another send already confirmed this dispute.</p> : null}
-              <DeadlineLine state={row.deadlineState} cutoffAt={row.cutoffAt} />
+              <DeadlineLine row={row} />
             </li>
           ))}
         </List>
@@ -94,13 +94,15 @@ function DisputeLink({ row, children }: { row: DisputeRowRef; children?: ReactNo
   );
 }
 
-function Deadline({ state }: { state: DeadlineState }) {
+function Deadline({ row: { deadlineState: state, late } }: { row: RowDeadline }) {
+  if (late) return <StatusPill tone="warn">Late request</StatusPill>;
   if (state === "close") return <StatusPill tone="bad">Deadline close</StatusPill>;
   if (state === "passed") return <StatusPill tone="neutral">Deadline passed</StatusPill>;
   return null;
 }
 
-function DeadlineLine({ state, cutoffAt }: { state: DeadlineState; cutoffAt: string | null }) {
+function DeadlineLine({ row: { deadlineState: state, cutoffAt, late, lastDay } }: { row: RowDeadline }) {
+  if (late) return <p className={styles.mute}>Late request. The last day to dispute was {formatDeadlineDay(lastDay ?? "")}.</p>;
   const by = sendByText(cutoffAt);
   return <p className={styles.mute}>{by === null ? "No dispute deadline was found." : `Dispute deadline: ${by}${state === "passed" ? " (passed)" : ""}.`}</p>;
 }
@@ -111,26 +113,26 @@ function FollowUpItem({ row }: { row: FollowUpRow }) {
       <li>
         <DisputeLink row={row}>
           <StatusPill tone="bad">Bounced</StatusPill>
-          <Deadline state={row.deadlineState} />
+          <Deadline row={row} />
         </DisputeLink>
         <p>
           The dispute email to {row.text} bounced, {formatDeadlineDay(row.dueOn)}. The carrier may not have it. Tidemark cannot send this dispute again; contact the carrier another way, then mark the
           dispute handled.
         </p>
         {row.addressBlocked ? <p className={styles.mute}>Nothing new can be sent to this address until staff verify it.</p> : null}
-        <DeadlineLine state={row.deadlineState} cutoffAt={row.cutoffAt} />
+        <DeadlineLine row={row} />
       </li>
     );
   }
   return (
     <li>
       <DisputeLink row={row}>
-        <Deadline state={row.deadlineState} />
+        <Deadline row={row} />
       </DisputeLink>
       <p>
         {formatDeadlineDay(row.dueOn)}: {row.text}
       </p>
-      <DeadlineLine state={row.deadlineState} cutoffAt={row.cutoffAt} />
+      <DeadlineLine row={row} />
       <FollowUpDoneForm customerId={row.customerId} invoiceId={row.invoiceId} actionId={row.id} />
     </li>
   );
@@ -140,7 +142,7 @@ function NoticeItem({ row }: { row: NoticeRow }) {
   const ids = { customerId: row.customerId, invoiceId: row.invoiceId };
   return (
     <li>
-      <DisputeLink row={row} />
+      <DisputeLink row={row}>{row.late ? <StatusPill tone="warn">Late request</StatusPill> : null}</DisputeLink>
       <p>
         {NOTICES[row.kind] ?? row.kind}
         {row.email === null ? "" : `, to ${row.email}`}: {recipientText(row.status, row.error, row.reached)}. {formatSavedAt(row.at)}

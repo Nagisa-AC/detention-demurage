@@ -10,7 +10,7 @@ export type DisputeFormState = { message: string; ok?: boolean };
 const FAILED = "That didn't go through. Please try again.";
 
 export async function approveDispute(_previous: DisputeFormState, formData: FormData): Promise<DisputeFormState> {
-  return act(formData, "Approved. Tidemark can now send this email.", (disputes, id, sha) => disputes.approve(id, sha, formData.get("confirm") === "yes"));
+  return act(formData, "Approved. Tidemark can now send this email.", (disputes, id, sha) => disputes.approve(id, sha, formData.get("confirm") === "yes", formData.get("late") === "yes"));
 }
 
 export async function requestDisputeChanges(_previous: DisputeFormState, formData: FormData): Promise<DisputeFormState> {

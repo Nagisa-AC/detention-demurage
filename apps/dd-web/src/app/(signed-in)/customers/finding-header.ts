@@ -30,8 +30,8 @@ export function findingHeader(finding: FindingDetail, differs: boolean): { badge
 }
 
 /**
- * The finding page's dispute window line, in the findings table's words ("Dispute window open", "Dispute window
- * closed", "Dispute window not checked", "Dispute window unknown · ..."), with any deadline lines after it.
+ * The finding page's legal time limit line, in the findings table's words ("Legal time limit open", "Legal time limit
+ * passed", "Legal time limit not checked", "Legal time limit unknown · ..."), with any file-by lines after it.
  */
 export function findingWindow(
   finding: Pick<FindingDetail, "id" | "timeLimit" | "fileBy" | "defenseOnly" | "unknownReason" | "partyKind">,

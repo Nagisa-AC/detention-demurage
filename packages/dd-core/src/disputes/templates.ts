@@ -158,6 +158,18 @@ export const DISPUTE_TEMPLATES = {
   signature: "{{signer_name}}\n{{firm_name}}\n{{address}}\nOn behalf of {{customer}}",
 } as const;
 
+/**
+ * The paragraph a late request adds (docs/d3-dispute-sending.md 3.6). It goes into a package only, never a draft, after
+ * the opening and before the intro, so it has its own version: a change here makes no draft or open package out of date.
+ * The database writes it (dispute_late_text); a test compares the two. Facts only, like every other template.
+ */
+export const LATE_REQUEST_VERSION = "late-request-v1";
+export const LATE_REQUEST_TEXT = {
+  invoice:
+    "Your time frame for disputing this invoice has passed. Based on the time frame printed on the invoice, the last day was {{last_day}}. We ask you to review the charges anyway.",
+  other: "Your time frame for disputing this invoice has passed. The last day was {{last_day}}. We ask you to review the charges anyway.",
+} as const;
+
 export type DisputeTemplateName = keyof typeof DISPUTE_TEMPLATES;
 
 /**

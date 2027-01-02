@@ -133,6 +133,23 @@ describe("dispute customer notices", () => {
     expect(notice.subject + notice.text).not.toMatch(/\$|USD|SL-1|sample_line|invoice number/i);
   });
 
+  it("a late request has its own notice: the window has passed and the carrier may refuse, with no fact of the dispute", () => {
+    expect(approvalRequestedNotice("https://portal.tidemark.test", ID, "grace@harbor.test", null, true)).toEqual({
+      to: "grace@harbor.test",
+      subject: "A late dispute request is ready for your approval",
+      text: [
+        "Tidemark has prepared a late dispute request for your approval.",
+        "",
+        "The carrier's dispute window has passed, so the carrier may refuse it.",
+        "",
+        "Sign in to review it, preview its attachments, and approve, ask for changes or decline:",
+        `https://portal.tidemark.test/disputes/${ID}`,
+        "",
+        "Nothing is sent to the carrier until an approver named in your authorization approves it.",
+      ].join("\n"),
+    });
+  });
+
   it("tells the approver the send-by time when the package has a deadline, and nothing else about it", () => {
     // No carrier time zone: the cutoff is the start of Jan 7 in New York, so the send-by time is Jan 6, 11:59 PM ET.
     const notice = approvalRequestedNotice("https://portal.tidemark.test", ID, "grace@harbor.test", sendByText("2027-01-07T05:00:00Z"));
