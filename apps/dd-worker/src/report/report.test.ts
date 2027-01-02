@@ -1348,7 +1348,7 @@ describe("an explanation that adds up to its amount", () => {
 
   it("says a line error is already inside the free-time correction, and counts it once beside a total error", async () => {
     const model = harborReport(["free_time_overbill"], { sample: true }, [], [], { lineOver: true, totals: { "SYN-1004": "1800.00" } });
-    await explains(model, "$700.00", ["$300.00", "$200.00", "$100.00", "$100.00"], ["A line also has a math error. The free-time correction already covers it, so it is not added again."]);
+    await explains(model, "$700.00", ["$300.00", "$200.00", "$100.00", "$100.00"], ["The free-time correction already includes the line's math error, so it is not added again."]);
   }, 60_000);
 
   it("explains line and total errors together, and a smaller free-time finding beside larger line findings", () => {

@@ -70,7 +70,7 @@ describe("invoice pictures", () => {
   });
 
   it("never marks part of a longer number, a reference, a credit, or a bare number that may not be an amount", async () => {
-    for (const shown of ["13450.00", "13,450.00", "3450.001", "INV-3450.00", "-3450.00", "(3450.00)", "3450.00-", "3450", "3,450.50", "3450.00.1", "REF3450.00", "- 3450.00", "( $3450.00 )", "( 3450.00 )", "3450.00XYZ", "3450.00 CR"]) {
+    for (const shown of ["13450.00", "13,450.00", "3450.001", "INV-3450.00", "-3450.00", "(3450.00)", "3450.00-", "3450", "3,450.50", "3450.00.1", "REF3450.00", "- 3450.00", "( $3450.00 )", "( 3450.00 )", "3450.00XYZ", "3450.00 CR", "(3450.00 USD)", "(USD 3450.00)", "-USD 3450.00", "- USD 3450.00", "3450.00 -", "3450.00 cr", "3450.00 Credit"]) {
       const { clip } = await clipOf([{ text: `Amount ${shown} here`, x: 50, y: 600 }], [amount("3450.00")]);
       expect(clip?.boxes, shown).toEqual([]);
       expect(clip?.whole, shown).toBe(true);
@@ -171,28 +171,41 @@ describe("invoice pictures", () => {
     expect(clip?.boxes).toHaveLength(1);
   });
 
-  it("never counts a credit or a reference number as a charge", async () => {
-    for (const shown of ["- 250.00", "( $250.00 )", "250.00XYZ", "(250.00)", "250.00 CR"]) {
+  it("shows the whole page, with that amount unmarked, when a number that may be the charge looks like a credit or a reference", async () => {
+    // The owner's page. The dash only separates, so the first line is the charge. It is not dropped: the total is not
+    // taken for the charge, nothing is cut off, and no 250.00 is marked.
+    const separated = await clipOf(
+      [{ text: "Demurrage 5 days - $250.00", x: 50, y: 600 }, { text: "Total due $250.00", x: 50, y: 150 }],
+      [amount("250.00")], ["250.00"], ["50.00"],
+    );
+    expect(separated.clip).toMatchObject({ whole: true, bottom: 0, top: 792, boxes: [] });
+
+    const credits = [
+      "- 250.00", "( $250.00 )", "250.00XYZ", "(250.00)", "250.00 CR", "250.00-",
+      "(250.00 USD)", "(USD 250.00)", "-USD 250.00", "- USD 250.00", "250.00 -", "250.00 cr", "250.00 Credit",
+    ];
+    for (const shown of credits) {
       const page: Cell[] = [
         { text: "Invoice INV-1", x: 50, y: 740 },
         { text: `Adjustment ${shown}`, x: 50, y: 700 },
         { text: "5 x $50.00 = $250.00", x: 50, y: 200 },
       ];
-      // Two charges of 250.00 are required and the page prints one: the other is not a charge. The whole page.
-      const two = await clipOf(page, [amount("250.00")], ["250.00", "250.00"], ["50.00"]);
-      expect(two.clip?.whole, shown).toBe(true);
-      // One is required and one is printed: it is certain, the picture is its part of the page, and only it is marked.
-      const one = await clipOf(page, [amount("250.00")], ["250.00"], ["50.00"]);
-      expect(one.clip?.whole, shown).toBe(false);
-      expect(one.clip?.top, shown).toBeLessThan(700);
-      expect(one.clip?.boxes.every((box) => box.y < 300), shown).toBe(true);
-      expect(one.clip?.boxes.length, shown).toBeGreaterThan(0);
+      // One real charge beside it, with one charge required and with two: the whole page either way, the credit never marked.
+      for (const required of [["250.00"], ["250.00", "250.00"]]) {
+        const { clip } = await clipOf(page, [amount("250.00")], required, ["50.00"]);
+        expect(clip, `${shown} with ${required.length} required`).toMatchObject({ whole: true, bottom: 0, top: 792 });
+        expect(clip?.boxes.every((box) => box.y < 300), shown).toBe(true);
+      }
+      // Alone, it is not marked either.
+      const alone = await clipOf([{ text: `Adjustment ${shown}`, x: 50, y: 700 }], [amount("250.00")], ["250.00"]);
+      expect(alone.clip, shown).toMatchObject({ whole: true, boxes: [] });
     }
-    // A currency before or after an amount is still a charge.
-    for (const shown of ["USD 250.00", "250.00 USD", "$250.00"]) {
-      const { clip } = await clipOf([{ text: `Charge ${shown}`, x: 50, y: 600 }], [amount("250.00")], ["250.00"]);
+    // A currency before or after an amount is still a charge: marked, and certain.
+    for (const shown of ["USD 250.00", "250.00 USD", "USD250.00", "$250.00"]) {
+      const { clip } = await clipOf([{ text: "Invoice INV-1", x: 50, y: 740 }, { text: `Charge ${shown}`, x: 50, y: 300 }], [amount("250.00")], ["250.00"]);
       expect(clip?.boxes, shown).toHaveLength(1);
       expect(clip?.whole, shown).toBe(false);
+      expect(clip?.top, shown).toBeLessThan(740);
     }
   });
 

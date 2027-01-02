@@ -1025,7 +1025,7 @@ export function cardCopy(
   else copy = combinedCard(made, lines, bands, mark, m, termsUnrecorded, amount, earlier, self, balance);
   if (made.linesInFreeTime > 0) {
     const one = made.linesInFreeTime === 1;
-    return { ...copy, body: `${copy.body} ${one ? "A line also has a math error" : "Some lines also have math errors"}. The free-time correction already covers ${one ? "it, so it is" : "them, so they are"} not added again.` };
+    return { ...copy, body: `${copy.body} The free-time correction already includes ${one ? "the line's math error, so it is" : "the lines' math errors, so they are"} not added again.` };
   }
   if (made.smallerFreeTime === null) return copy;
   return { ...copy, body: `${copy.body} This invoice also has charges during free time. They come to less and cover the same days, so they are not added.` };
