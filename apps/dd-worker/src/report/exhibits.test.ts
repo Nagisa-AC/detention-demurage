@@ -70,7 +70,7 @@ describe("invoice pictures", () => {
   });
 
   it("never marks part of a longer number, a reference, a credit, or a bare number that may not be an amount", async () => {
-    for (const shown of ["13450.00", "13,450.00", "3450.001", "INV-3450.00", "-3450.00", "(3450.00)", "3450.00-", "3450", "3,450.50", "3450.00.1", "REF3450.00", "- 3450.00", "( $3450.00 )", "( 3450.00 )", "3450.00XYZ", "3450.00 CR", "(3450.00 USD)", "(USD 3450.00)", "-USD 3450.00", "- USD 3450.00", "3450.00 -", "3450.00 cr", "3450.00 Credit"]) {
+    for (const shown of ["13450.00", "13,450.00", "3450.001", "INV-3450.00", "-3450.00", "(3450.00)", "3450.00-", "3450", "3,450.50", "3450.00.1", "REF3450.00", "- 3450.00", "( $3450.00 )", "( 3450.00 )", "3450.00XYZ", "3450.00 CR", "(3450.00 USD)", "(USD 3450.00)", "-USD 3450.00", "- USD 3450.00", "3450.00 -", "3450.00 cr", "3450.00 Credit", "3450.00     CR", "- USD 3,450", "-$3450"]) {
       const { clip } = await clipOf([{ text: `Amount ${shown} here`, x: 50, y: 600 }], [amount("3450.00")]);
       expect(clip?.boxes, shown).toEqual([]);
       expect(clip?.whole, shown).toBe(true);
@@ -200,6 +200,44 @@ describe("invoice pictures", () => {
       const alone = await clipOf([{ text: `Adjustment ${shown}`, x: 50, y: 700 }], [amount("250.00")], ["250.00"]);
       expect(alone.clip, shown).toMatchObject({ whole: true, boxes: [] });
     }
+    // A credit written without cents, above a total with them. The page is whole and nothing with that amount is marked.
+    for (const shown of ["- USD 250", "-$250", "- 250", "-USD 250", "(250)", "250 CR"]) {
+      for (const required of [["250.00"], ["250.00", "250.00"]]) {
+        const { clip } = await clipOf(
+          [{ text: `Adjustment ${shown}`, x: 50, y: 700 }, { text: "Total due $250.00", x: 50, y: 200 }],
+          [amount("250.00")], required, ["50.00"],
+        );
+        expect(clip, `${shown} with ${required.length} required`).toMatchObject({ whole: true, bottom: 0, top: 792, boxes: [] });
+      }
+    }
+    // The credit marker is in the next column, its own piece of text, or after several spaces.
+    const gaps: Cell[][] = [
+      [{ text: "Adjustment 250.00", x: 50, y: 700 }, { text: "CR", x: 400, y: 700 }],
+      [{ text: "Adjustment 250.00", x: 50, y: 700 }, { text: "Credit", x: 400, y: 700 }],
+      [{ text: "Adjustment 250.00", x: 50, y: 700 }, { text: "-", x: 400, y: 700 }],
+      [{ text: "Adjustment 250.00     CR", x: 50, y: 700 }],
+      [{ text: "Adjustment 250.00     Credit", x: 50, y: 700 }],
+      [{ text: "Adjustment 250.00     -", x: 50, y: 700 }],
+      [{ text: "Adjustment", x: 50, y: 700 }, { text: "-", x: 300, y: 700 }, { text: "250.00", x: 400, y: 700 }],
+    ];
+    for (const [at, credit] of gaps.entries()) {
+      for (const required of [["250.00"], ["250.00", "250.00"]]) {
+        const { clip } = await clipOf([...credit, { text: "5 x $50.00 = $250.00", x: 50, y: 200 }], [amount("250.00")], required, ["50.00"]);
+        expect(clip, `gap ${at} with ${required.length} required`).toMatchObject({ whole: true, bottom: 0, top: 792, boxes: [] });
+      }
+    }
+    // Another amount on such a page is marked as before, and a date or an invoice number is not a credit.
+    const other = await clipOf(
+      [{ text: "Invoice INV-250 dated 2026-02-13", x: 50, y: 740 }, { text: "Adjustment 250.00", x: 50, y: 700 }, { text: "CR", x: 400, y: 700 }, { text: "Total due $600.00", x: 50, y: 200 }],
+      [amount("600.00"), amount("250.00")], ["600.00"], ["50.00"],
+    );
+    expect(other.clip?.boxes).toHaveLength(1);
+    expect(other.clip?.whole).toBe(false);
+    const dated = await clipOf(
+      [{ text: "Invoice INV-250 dated 2026-02-13", x: 50, y: 740 }, { text: "5 x $50.00 = $250.00", x: 50, y: 200 }],
+      [amount("250.00")], ["250.00"], ["50.00"],
+    );
+    expect(dated.clip?.boxes).toHaveLength(1);
     // A currency before or after an amount is still a charge: marked, and certain.
     for (const shown of ["USD 250.00", "250.00 USD", "USD250.00", "$250.00"]) {
       const { clip } = await clipOf([{ text: "Invoice INV-1", x: 50, y: 740 }, { text: `Charge ${shown}`, x: 50, y: 300 }], [amount("250.00")], ["250.00"]);

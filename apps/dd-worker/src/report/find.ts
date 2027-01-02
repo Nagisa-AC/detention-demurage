@@ -59,10 +59,12 @@ function findAmount(lines: readonly PrintedLine[], needle: Needle, all: readonly
   if (whole === undefined || cents?.length !== 2) return [];
   const exact = (item: Printed) => item.cents && item.digits === `${whole}.${cents}`;
   const noCents = cents === "00" && (charge || !amountsIn(all).some((item) => !item.doubt && exact(item)));
-  const printed = amountsIn(lines).filter((item) => exact(item) || (noCents && !item.cents && item.digits === whole));
   // A credit or a reference is never marked. Where the page prints this amount that way, no place is marked as the
-  // charge: "5 days - $250.00" may be the charge itself, and the total below it is not.
-  return printed.some((item) => item.doubt) ? [] : printed.map(({ line, from, to }) => ({ line, from, to, needle, sure: true }));
+  // charge: "5 days - $250.00" may be the charge itself, and the total below it is not. The same check decides the crop.
+  if (uncertain(lines, needle.value)) return [];
+  return amountsIn(lines)
+    .filter((item) => exact(item) || (noCents && !item.cents && item.digits === whole))
+    .map(({ line, from, to }) => ({ line, from, to, needle, sure: true }));
 }
 
 /** Every printed amount: a whole run of digits, commas and points. A bare number with no cents, comma or $ is not one. */
@@ -77,7 +79,7 @@ function amountsIn(lines: readonly PrintedLine[]): Printed[] {
       const cents = /^(?:\d+|\d{1,3}(?:,\d{3})+)\.\d{2}$/.test(number);
       const grouped = /^\d{1,3}(?:,\d{3})+$/.test(number);
       if (!cents && !grouped && !(dollar > 0 && /^\d+$/.test(number))) continue;
-      const doubt = notACharge(before.slice(0, before.length - dollar), line.text.slice(to));
+      const doubt = notACharge(before.slice(0, before.length - dollar), line.text.slice(to), true);
       found.push({ line, from: match.index - dollar, to, digits: number.replaceAll(",", ""), cents, doubt });
     }
   }
@@ -86,23 +88,38 @@ function amountsIn(lines: readonly PrintedLine[]): Printed[] {
 
 /**
  * True for a number that looks like a credit or part of a reference, from the text before it (and before its "$") and
- * after it: "- 250.00", "-USD 250.00", "(250.00)", "( $250.00 )", "(USD 250.00)", "(250.00 USD)", "250.00-", "250.00 -",
- * "250.00 CR", "250.00 Credit", "INV-3,450", "REF3450.00" and "250.00XYZ". "USD 250.00", "USD250.00", "250.00 USD" and
- * "$250.00" are amounts. It may be wrong: the dash in "5 days - $250.00" only separates. So such a number is never
- * marked and never ignored: it makes its amount uncertain.
+ * after it. Credits: "- 250.00", "-$250", "- USD 250", "(250.00)", "( $250.00 )", "(USD 250.00)", "(250.00 USD)",
+ * "250.00-", "250.00 -", "250.00 CR" and "250.00 Credit", with any space or a column gap before the marker. References:
+ * "INV-3,450", "REF3450.00", "250.00XYZ". "USD 250.00", "USD250.00", "250.00 USD" and "$250.00" are amounts.
+ * It may be wrong: the dash in "5 days - $250.00" only separates. So such a number is never marked and never ignored:
+ * it makes its amount uncertain. A bare number ("250", `shaped` false) is judged as a credit only: the 13 in
+ * 2026-02-13 and the 250 in INV-250 are not amounts at all.
  */
-function notACharge(before: string, after: string): boolean {
+function notACharge(before: string, after: string, shaped: boolean): boolean {
   // A currency code beside the number is part of the amount: what matters is around both.
-  const code = /(?:^|[^A-Za-z])([A-Z]{3}) ?$/.exec(before)?.[1] ?? "";
+  const code = /(?:^|[^A-Za-z])([A-Z]{3})\s?$/.exec(before)?.[1] ?? "";
   const lead = (CURRENCIES.has(code) ? before.slice(0, before.lastIndexOf(code)) : before).trimEnd();
+  const next = /^\s?([A-Z]{3})(?![A-Za-z])/.exec(after);
+  const tail = next !== null && CURRENCIES.has(next[1] ?? "") ? after.slice(next[0].length) : after;
+  // A minus that is not joined to something before it, parentheses, or a credit marker after it, across any gap.
+  if (/(?:^|[^A-Za-z0-9])[-\u2212]$/.test(lead)) return true;
+  if (/\($/.test(lead) && /^\s*\)/.test(tail)) return true;
+  if (/^(?:\s*[-\u2212](?![A-Za-z0-9])|\s*(?:cr|credit)\b)/i.test(tail)) return true;
+  if (!shaped) return false;
+  if (/[-\u2212#/]$/.test(lead)) return true;
   if (/[A-Za-z]$/.test(before) && !CURRENCIES.has(code)) return true;
   const letters = /^[A-Za-z]+/.exec(after)?.[0] ?? "";
   if (letters !== "" && !CURRENCIES.has(letters)) return true;
-  const next = /^ ?([A-Z]{3})(?![A-Za-z])/.exec(after);
-  const tail = next !== null && CURRENCIES.has(next[1] ?? "") ? after.slice(next[0].length) : after;
-  if (/[-\u2212#/]$/.test(lead)) return true;
-  if (/\($/.test(lead) && /^\s*\)/.test(tail)) return true;
-  return /^(?: ?[-\u2212]|%| ?(?:cr|credit)\b)/i.test(tail);
+  return /^(?:[-\u2212]|%)/.test(tail);
+}
+
+/**
+ * True when the page prints this amount in a way that looks like a credit or a reference. Then none of its places can
+ * be taken for the charge: the page is shown whole (certainCharges) and nothing with this amount is marked (findAmount).
+ * Both ask here, so the two never disagree.
+ */
+function uncertain(lines: readonly PrintedLine[], value: string): boolean {
+  return numbersIn(lines).some((item) => item.doubt && item.value === value);
 }
 
 /**
@@ -114,7 +131,7 @@ export function certainCharges(lines: readonly PrintedLine[], required: readonly
   const found: Match[] = [];
   for (const value of new Set(required)) {
     const printed = numbersIn(lines).filter((item) => item.value === value);
-    if (rates.includes(value) || printed.some((item) => item.doubt) || printed.length !== required.filter((item) => item === value).length) return null;
+    if (rates.includes(value) || uncertain(lines, value) || printed.length !== required.filter((item) => item === value).length) return null;
     found.push(...printed.map(({ line, from, to }) => ({ line, from, to, needle: { kind: "amount" as const, value }, sure: false })));
   }
   return found;
@@ -131,7 +148,8 @@ function numbersIn(lines: readonly PrintedLine[]): { line: PrintedLine; from: nu
       if (plain === null) return [];
       // A number that looks like a credit or a reference is still counted: it may be the charge, so it makes the page uncertain.
       const dollar = /\$ ?$/.exec(line.text.slice(0, match.index))?.[0].length ?? 0;
-      const doubt = notACharge(line.text.slice(0, match.index - dollar), line.text.slice(match.index + text.length));
+      const shaped = dollar > 0 || /[.,]/.test(text);
+      const doubt = notACharge(line.text.slice(0, match.index - dollar), line.text.slice(match.index + text.length), shaped);
       const [whole = "", cents = ""] = plain.split(".");
       return [{ line, from: match.index, to: match.index + text.length, value: `${whole}.${cents.padEnd(2, "0")}`, doubt }];
     }),
