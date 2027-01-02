@@ -45,6 +45,19 @@ function detail(over: Partial<DisputePackageDetail> = {}): DisputePackageDetail 
 const REPLY_TO = "audits@example.test";
 const text = (value: DisputePackageDetail) => renderToStaticMarkup(createElement(DisputeDetailView, { detail: value, replyTo: REPLY_TO })).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
 
+describe("an open deadline that comes from the carrier", () => {
+  it("says where the last day comes from, and never that it is printed on the invoice", () => {
+    const open = (source: string) => text(detail({ deadline: { kind: "carrier_open", lastDay: "2027-01-07", timeZone: "America/New_York", cutoffAt: "2027-01-08T05:00:00Z", source } })).replace(/&#x27;/g, "'");
+    expect(open("carrier_terms")).toContain("Must be sent by Jan 7, 2027, 11:59 PM ET. From the carrier's tariff or terms. Last day to dispute: Jan 7, 2027, until the end of that day in America/New_York.");
+    expect(open("carrier_told_us")).toContain("Must be sent by Jan 7, 2027, 11:59 PM ET. As the carrier told Tidemark. Last day to dispute: Jan 7, 2027");
+    for (const page of [open("carrier_terms"), open("carrier_told_us")]) {
+      expect(page).not.toContain("printed on the invoice");
+      expect(page).not.toContain("carrier_open");
+      expect(page).not.toContain("Late request");
+    }
+  });
+});
+
 describe("portal dispute page after sending (D3a-3)", () => {
   it("names the send state, and an uncertain send reads as still being sent", () => {
     expect(text(detail())).toContain("Dispute · Sent to the carrier");

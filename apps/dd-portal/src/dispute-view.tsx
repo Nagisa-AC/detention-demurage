@@ -15,7 +15,10 @@ const DEADLINES: Readonly<Record<string, string>> = {
 /** "Must be sent by Jan 6, 2027, 11:59 PM ET. As printed on the invoice. Last day to dispute: Jan 7, 2027. …" */
 function deadlineText(detail: DisputePackageDetail): string {
   if (detail.late) return lateDeadlineText(detail.deadline.lastDay ?? "", detail.deadline.source);
-  const kind = DEADLINES[detail.deadline.kind] ?? detail.deadline.kind;
+  const kind =
+    detail.deadline.kind === "carrier_open"
+      ? detail.deadline.source === "carrier_told_us" ? "As the carrier told Tidemark" : "From the carrier's tariff or terms"
+      : (DEADLINES[detail.deadline.kind] ?? detail.deadline.kind);
   const by = mustBeSentBy(detail.deadline);
   if (by === null) return `${kind}.`;
   return [`${by}.`, `${kind}.`, cutoffBasis(detail.deadline)].filter((part) => part !== null).join(" ");

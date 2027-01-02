@@ -296,9 +296,25 @@ The owner reversed decision 3 (section 9). A dispute whose window has passed can
 request**: staff record it as late, the customer approves it as late, and the email says the time frame has passed.
 The rules are in 3.3, 3.5, 3.6 and 3.12. A late request is a first package (`kind = 'initial'`), not a resend.
 
-Limits found while building it: the "Dispute window open" label in the findings table is the legal time limit, not the
-carrier's window, and is unchanged. The portal's invoice pages, Overview and the audit reports do not say that a
-dispute was sent late.
+Limits found while building it: the portal's invoice pages, Overview and the audit reports do not say that a dispute
+was sent late.
+
+**Review round 1 (2027-01-02).**
+
+- A changed deadline ends the approval. Every package keeps the time frame the invoice printed and the invoice date it
+  was prepared with (`deadline_facts`). When either changes, the package reads as lapsed (`deadline_changed`), the gate
+  refuses it, and storing the draft again writes the lapse, even when the email's words are the same. This holds for
+  normal packages too. A package from before the migration has nothing saved and is never ended because of it (3.3, 3.6).
+- A last day is never dropped. "No deadline found" with a last day is refused by the form, the server and the database.
+  When an earlier package of the invoice recorded a last day, "No deadline found" needs staff's reason why that day was
+  wrong (`no_deadline_reason`, staff only).
+- "Printed on the invoice, still open" needs a printed time frame on file. An open deadline from the carrier's terms or
+  the carrier itself has its own kind, `carrier_open`, with its source and details.
+- After an uncertain normal send, a resend is refused once the deadline has passed. The first send can still be confirmed.
+- The deadline decision is one function (`dispute_deadline_decision`). The app runs it through `check_dispute_deadline`
+  before it copies any file, and `prepare_dispute_package` runs it again under its locks.
+- The findings table and the finding page say "Legal time limit open" (passed, not checked, unknown), so the legal
+  limit is not read as the carrier's dispute window.
 
 ---
 
@@ -651,6 +667,7 @@ changes-requested. It is called by:
 | Legal name changed | `record_customer_legal_name` | `legal_name_changed` |
 | Approver removed (their approval) | `remove_dispute_approver` | `approver_removed` |
 | A draft of the customer stored with a newer template | trigger on `DisputeDraftEvent` | `template_changed` |
+| The printed time frame or the invoice date is no longer the one the package was prepared with | `dispute_package_state` at once; the row by the trigger on `DisputeDraftEvent` when the draft is stored again | `deadline_changed` |
 
 `store_dispute_draft_version` compares the new version's material with each open package of the
 communication; equal material writes no lapse, so the approval carries across unrelated runs.
@@ -746,16 +763,22 @@ Two check functions, both run inside `begin_dispute_send` under the locks in 3.5
 
 **Deadline decision.** Staff record it with the package (part of the material):
 
-- `kind`: `printed_open`, `conflicting_resolved` (staff name the source they followed and why),
-  `no_deadline_found` (with the sources checked), or `late_request`.
-- For `printed_open` and `conflicting_resolved`: `last_day` (a valid date, not before the invoice date, not more
+- `kind`: `printed_open` (only when a printed time frame is on file), `carrier_open` (an open deadline from the
+  carrier's tariff or terms, or that the carrier told us, with its source and details), `conflicting_resolved` (staff
+  name the source they followed and why), `no_deadline_found` (with the sources checked), or `late_request`.
+- For `printed_open`, `carrier_open` and `conflicting_resolved`: `last_day` (a valid date, not before the invoice date, not more
   than two years ahead), `time_zone` (an IANA zone the carrier states, or null), and the derived `cutoff_at`:
   end of `last_day` in the stated zone, or, when no zone is stated, the start of `last_day` in New York
   (section 0). The function computes `cutoff_at`; staff never type it.
-- The gate refuses `printed_open` or `conflicting_resolved` once the check time is at or after `cutoff_at`. There is no
+- The gate refuses `printed_open`, `carrier_open` or `conflicting_resolved` once the check time is at or after `cutoff_at`. There is no
   override, and the package never becomes late by itself: staff prepare a late request and the customer approves again.
 - `no_deadline_found` has no cutoff; the package still expires after 30 days. When the invoice prints a time frame,
-  staff tick that it gives no last day, so a passed deadline is not recorded as none.
+  staff tick that it gives no last day, so a passed deadline is not recorded as none. A last day sent with it is
+  refused. When an earlier package of the invoice recorded a last day, staff say why that day was wrong.
+- The decision rests on two facts, saved with the package: the printed time frame and the invoice date. The gate refuses
+  a package, normal or late, once either differs from what was saved. A package with nothing saved is not compared.
+- After an uncertain send of a normal dispute, no resend is offered, acknowledged, prepared or sent once the cutoff has
+  passed. Confirming the first send is not affected.
 - `late_request`: the missed `last_day`, its source (`invoice`, `carrier_terms`, `carrier_told_us` or `other`) with
   details, why it is worth sending, and `deadline_closed_at`, when the window had certainly closed: the end of the last
   day in the stated zone, or noon UTC the day after when no zone is stated. Nothing late is prepared or sent before it.
@@ -1198,6 +1221,11 @@ Database tests run against Postgres in CI (local runs as in the project's notes)
   words in dd-core and the database; approval refused without the late box, the old four-argument call included; a
   normal approval that crosses its cutoff sends nothing and a late request needs a new one; every other gate check still
   refuses; staff reasons absent from the portal, the email and the audit log.
+- Late requests, review round 1: a corrected time frame or invoice date ends a late and a normal package, approved or
+  not, and the same draft stored again sends nothing, while a package with no facts saved is left alone; "No deadline
+  found" with a last day, and after an earlier recorded day without a reason; `printed_open` with no printed time frame
+  and `carrier_open` with its source; no resend after the cutoff, with the confirmation still working; no file copied
+  when the database refuses the deadline; the deadline fields emptied when staff switch type.
 - Two concurrent `begin_dispute_send`: exactly one succeeds. Withdrawal racing the send: one of the two
   outcomes, never neither.
 - Resend: refused before 24 hours, without acknowledgment, without the customer's approval of the resend

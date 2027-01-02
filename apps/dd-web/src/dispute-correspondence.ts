@@ -402,6 +402,8 @@ export type UncertainRow = DisputeRowRef & {
 } & RowDeadline;
 
 export type NoticeRow = DisputeRowRef & {
+  /** The package the notice is about is a late request. */
+  late: boolean;
   /** A failed approval notice, or the approval notice try that has no result. Both null for a customer update's recipient. */
   noticeId: string | null;
   claimId: string | null;
@@ -455,6 +457,7 @@ export function parseDisputeLists(value: unknown): DisputeLists {
     })),
     notices: list(field(value, "notices")).map((row) => ({
       ...refOf(row),
+      late: field(row, "late") === true,
       noticeId: text(row, "notice_id"),
       claimId: text(row, "claim_id"),
       recipientId: text(row, "recipient_id"),

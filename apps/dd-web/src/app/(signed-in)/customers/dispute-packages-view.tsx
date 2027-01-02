@@ -61,6 +61,7 @@ const LAPSES: Readonly<Record<string, string>> = {
   approver_removed: "The approver who approved it was removed.",
   template_changed: "Tidemark's email wording changed, so this version can't be sent. Prepare a new package for the customer to approve.",
   dispute_withdrawn: "The customer withdrew the dispute. Nothing more is sent to the carrier.",
+  deadline_changed: "The invoice's dispute time frame or date changed after this was prepared, so it can't be sent. Check the deadline and prepare it again for the customer to approve.",
 };
 
 /** Staff only, and not a block. It never goes in the email or the portal. */
@@ -69,6 +70,7 @@ export const PRINTED_REMINDER = "No contract is on file for these dates. Ask the
 const DEADLINES: Readonly<Record<string, string>> = {
   printed_open: "Printed on the invoice",
   conflicting_resolved: "Sources disagree, resolved by staff",
+  carrier_open: "From the carrier, not printed on the invoice",
   no_deadline_found: "No deadline found",
 };
 
@@ -151,7 +153,9 @@ function attemptLine(attempt: StaffAttempt): string {
 function UncertainPanel({ customerId, invoiceId, item, attempt, withdrawn }: { customerId: string; invoiceId: string; item: StaffPackage; attempt: StaffAttempt; withdrawn: boolean }) {
   // The settle's own count: a resend that SES refused leaves the original the only send (only_attempt).
   const twoSends = attempt.otherSends > 0;
-  const resendable = !withdrawn && attempt.resendOfAttemptId === null && attempt.resentByAttemptId === null && !attempt.submissionWritten;
+  // A normal dispute is not resent once its deadline has passed (dispute_resend_refusal). Confirming the send stays.
+  const deadlinePassed = item.deadline.cutoffAt !== null && Date.parse(item.deadline.cutoffAt) <= Date.now();
+  const resendable = !deadlinePassed && !withdrawn && attempt.resendOfAttemptId === null && attempt.resentByAttemptId === null && !attempt.submissionWritten;
   return (
     <div className={styles.pad}>
       <p className={styles.text}>
@@ -169,6 +173,9 @@ function UncertainPanel({ customerId, invoiceId, item, attempt, withdrawn }: { c
           </li>
         ) : null}
       </ol>
+      {deadlinePassed && attempt.resendOfAttemptId === null && !attempt.submissionWritten ? (
+        <p className={styles.text}>The deadline for this dispute has passed, so it cannot be resent. You can still confirm the first send.</p>
+      ) : null}
       {attempt.submissionWritten ? (
         <p className={`${styles.text} ${styles.mute}`}>The dispute is already confirmed as sent. Confirming this send too records which emails went out; the findings do not change.</p>
       ) : null}
@@ -222,6 +229,8 @@ function Package({ customerId, invoiceId, item, withdrawn }: { customerId: strin
                 { label: "Why it is worth sending (staff only)", value: <span className={styles.wrap}>{item.late.reason}</span> },
                 ...(item.late.noInvoiceDateCheck === null ? [] : [{ label: "No invoice date, checked by (staff only)", value: <span className={styles.wrap}>{item.late.noInvoiceDateCheck}</span> }]),
               ]),
+          ...(item.late === null && item.deadline.kind === "carrier_open" ? [{ label: "Last day from", value: LATE_SOURCES[item.deadline.source ?? ""] ?? "The carrier" }] : []),
+          ...(item.noDeadlineReason === null ? [] : [{ label: "Why the earlier last day was wrong (staff only)", value: <span className={styles.wrap}>{item.noDeadlineReason}</span> }]),
           ...(item.deadline.note === null ? [] : [{ label: item.late === null ? "Deadline sources" : "Source details (staff only)", value: <span className={styles.wrap}>{item.deadline.note}</span> }]),
           ...(item.staffNote === null ? [] : [{ label: "Staff note", value: <span className={styles.wrap}>{item.staffNote}</span> }]),
           { label: "Attachments", value: <span className={styles.wrap}>{item.attachments.map((file) => `${ROLES[file.role] ?? file.role}: ${file.filename}`).join(", ")}</span> },
@@ -438,7 +447,7 @@ export function DisputePackagesSection({ preview, current }: { preview: DraftPre
               <strong>An email to {replaces.recipientEmail} bounced.</strong> Preparing again ends package {replaces.reference} and asks the customer to approve the email to {toChoose ? selection?.email : version.contact.recipientEmail}.
             </p>
           )}
-          <PrepareForm customerId={customerId} invoiceId={invoiceId} versionId={version.id} related={related} afterDecline={afterDecline} printedTimeFrame={printedTimeFrame(version.deadline)} invoiceUndated={packages.invoiceUndated} />
+          <PrepareForm customerId={customerId} invoiceId={invoiceId} versionId={version.id} related={related} afterDecline={afterDecline} printedTimeFrame={printedTimeFrame(version.deadline)} invoiceUndated={packages.invoiceUndated} earlierLastDay={packages.earlierLastDay} />
         </div>
       ) : null}
       {!current && !sendStarted ? <p className={styles.text}>A package can be prepared only from a current draft.</p> : null}

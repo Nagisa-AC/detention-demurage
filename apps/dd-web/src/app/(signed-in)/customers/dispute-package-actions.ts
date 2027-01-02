@@ -49,6 +49,8 @@ export async function preparePackageAction(_previous: PackageFormState, formData
           timeZone: text(formData, "timeZone"),
           note: text(formData, "deadlineNote"),
           printedGivesNoDay: text(formData, "printedGivesNoDay") === "yes",
+          earlierDayReason: text(formData, "earlierDayReason"),
+          source: text(formData, "openSource"),
           late: {
             source: text(formData, "lateSource"),
             reason: text(formData, "lateReason"),

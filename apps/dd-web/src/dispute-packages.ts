@@ -152,6 +152,8 @@ export type StaffPackage = {
   deadline: { kind: string; lastDay: string | null; timeZone: string | null; cutoffAt: string | null; source: string | null; note: string | null };
   /** A late request's staff-only facts: never in the portal, the email or the audit log. Null for a normal dispute. */
   late: { reason: string; noInvoiceDateCheck: string | null } | null;
+  /** With "No deadline found": why the last day an earlier package recorded was wrong. Staff only. */
+  noDeadlineReason: string | null;
   legalName: string;
   staffNote: string | null;
   attachments: { id: string; role: string; filename: string; bytes: number }[];
@@ -184,6 +186,8 @@ export type StaffPackages = {
   blockedAddresses: string[];
   /** The invoice has no date on file, so a late request needs staff to say how they checked that the window has passed. */
   invoiceUndated: boolean;
+  /** The last day the newest earlier package of this invoice recorded. "No deadline found" then needs staff to say why it was wrong. */
+  earlierLastDay: string | null;
 };
 
 /**
@@ -212,7 +216,14 @@ export type DeadlineInput = {
   late?: { source: string; reason: string; noInvoiceDate: boolean; noInvoiceDateCheck: string };
   /** With "No deadline found": staff ticked that the time frame printed on the invoice gives no last day. */
   printedGivesNoDay?: boolean;
+  /** With "No deadline found" after an earlier package recorded a last day: why that day was wrong. Staff only. */
+  earlierDayReason?: string;
+  /** For an open deadline from the carrier's terms or the carrier itself: which of the two. */
+  source?: string;
 };
+
+/** Said by the form, the server and the database alike: a last day is never dropped by choosing "No deadline found". */
+export const LAST_DAY_ENTERED = "You entered a last day, so a deadline was found. Choose the deadline type that fits it. If the day has passed, choose Passed.";
 
 /** Copies one stored file into a package. The copy must not exist yet; returns its version id and SHA-256. */
 export type PackageObjects = {
@@ -231,7 +242,9 @@ type Source = {
 };
 
 const CHANGED = "This changed since you opened it. Reload.";
-const DEADLINE_KINDS: ReadonlySet<string> = new Set(["printed_open", "conflicting_resolved", "no_deadline_found", "late_request"]);
+const DEADLINE_KINDS: ReadonlySet<string> = new Set(["printed_open", "conflicting_resolved", "carrier_open", "no_deadline_found", "late_request"]);
+/** Where an open deadline that is not printed on the invoice comes from. */
+const OPEN_SOURCES: ReadonlySet<string> = new Set(["carrier_terms", "carrier_told_us"]);
 const LATE_SOURCES: ReadonlySet<string> = new Set(["invoice", "carrier_terms", "carrier_told_us", "other"]);
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 const ZONE = /^[A-Za-z_]+(\/[A-Za-z0-9_+-]+)+$/;
@@ -255,6 +268,7 @@ export function parseStaffPackages(value: unknown): StaffPackages {
   return {
     followUp: followUpOf(field(value, "follow_up")),
     invoiceUndated: field(value, "invoice_undated") === true,
+    earlierLastDay: text(value, "earlier_last_day"),
     blockedAddresses: list(field(value, "blocked_addresses")).filter((item): item is string => typeof item === "string"),
     selection:
       selectionId === null
@@ -311,6 +325,7 @@ function packageOf(item: unknown): StaffPackage | null {
       note: text(item, "deadline_note"),
     },
     late: text(deadline, "kind") === "late_request" ? { reason: text(item, "late_reason") ?? "", noInvoiceDateCheck: text(item, "no_invoice_date_check") } : null,
+    noDeadlineReason: text(item, "no_deadline_reason"),
     legalName: text(item, "legal_name") ?? "",
     staffNote: text(item, "staff_note"),
     attachments: list(field(item, "attachments")).flatMap((row) => {
@@ -497,9 +512,10 @@ export function packageCopyKey(customerId: string, packageId: string, role: stri
 /** Plain checks before anything is copied, so a form mistake leaves no copy behind. Null when fine. */
 export function deadlineProblem(deadline: DeadlineInput): string | null {
   if (!DEADLINE_KINDS.has(deadline.kind)) return "Choose what the deadline is.";
+  if (deadline.kind === "no_deadline_found" && deadline.lastDay.trim() !== "") return LAST_DAY_ENTERED;
   const note = oneLine(deadline.note);
   if (deadline.kind !== "printed_open" && (note.length < 3 || note.length > 1000)) {
-    return deadline.kind === "late_request"
+    return deadline.kind === "late_request" || deadline.kind === "carrier_open"
       ? "Say where the last day comes from, 3 to 1,000 characters."
       : "Say which sources you checked and what you followed, 3 to 1,000 characters.";
   }
@@ -508,6 +524,10 @@ export function deadlineProblem(deadline: DeadlineInput): string | null {
     if (!ISO_DAY.test(deadline.lastDay)) return "Enter the last day to dispute as a date.";
     const zone = deadline.timeZone.trim();
     if (zone !== "" && !ZONE.test(zone)) return "Enter the time zone the carrier states, such as America/Los_Angeles, or leave it empty.";
+  }
+  if (deadline.kind === "carrier_open" && !OPEN_SOURCES.has(deadline.source ?? "")) return "Choose where the last day comes from.";
+  if (deadline.kind === "no_deadline_found" && oneLine(deadline.earlierDayReason ?? "") !== "" && !fits(deadline.earlierDayReason ?? "")) {
+    return "Say why the earlier last day was wrong, 3 to 1,000 characters.";
   }
   if (deadline.kind === "late_request") {
     const { late } = deadline;
@@ -527,7 +547,9 @@ function fits(value: string): boolean {
  * Prepares a package from the current draft. The package id is made here, so the copies can live under it
  * before the row exists. Each source file is copied with If-None-Match to disputes/packages/<customer>/<package>/
  * and S3's SHA-256 of the copy must equal the source's. The database checks the copies against the draft again,
- * under its locks. A refusal after copying leaves the copies unreferenced; nothing reads them.
+ * under its locks. A refusal after copying leaves the copies unreferenced; nothing reads them. The deadline decision is
+ * checked in the database before the first copy, so a deadline the database refuses leaves no copy at all; the database
+ * makes the same decision again when it stores the package.
  */
 export async function prepareDisputePackage(
   sql: ReviewSql,
@@ -564,6 +586,30 @@ export async function prepareDisputePackage(
   const problems = await readPrepareProblems(sql, input.customerId, input.invoiceId, input.from);
   const blocked = problems.billedParty ?? problems.sender;
   if (blocked !== null) return { ok: false, message: blocked };
+  const deadline = JSON.stringify({
+    kind: input.deadline.kind,
+    last_day: input.deadline.lastDay === "" ? null : input.deadline.lastDay,
+    time_zone: input.deadline.timeZone.trim() === "" ? null : input.deadline.timeZone.trim(),
+    note: oneLine(input.deadline.note) === "" ? null : oneLine(input.deadline.note),
+    ...(input.deadline.kind === "no_deadline_found" && input.deadline.printedGivesNoDay === true ? { printed_gives_no_day: true } : {}),
+    ...(input.deadline.kind === "no_deadline_found" && oneLine(input.deadline.earlierDayReason ?? "") !== "" ? { earlier_day_reason: oneLine(input.deadline.earlierDayReason ?? "") } : {}),
+    ...(input.deadline.kind === "carrier_open" ? { source: input.deadline.source ?? null } : {}),
+    ...(input.deadline.kind !== "late_request" || input.deadline.late === undefined
+      ? {}
+      : {
+          source: input.deadline.late.source,
+          late_reason: oneLine(input.deadline.late.reason),
+          no_invoice_date: input.deadline.late.noInvoiceDate,
+          no_invoice_date_check: oneLine(input.deadline.late.noInvoiceDateCheck),
+        }),
+  });
+  try {
+    await sql.query(`SELECT check_dispute_deadline($1::uuid, $2::uuid, $3::jsonb, $4, $5)`, [input.customerId, input.invoiceId, deadline, input.staff.sub, input.staff.name]);
+  } catch (error) {
+    const message = reviewMessage(error);
+    if (message !== null) return { ok: false, message };
+    throw error;
+  }
   const attachments: Record<string, unknown>[] = [];
   for (const row of rows) {
     if (row.source_key === null || row.source_key === "") return { ok: false, message: "A file in this draft is not stored. Nothing was prepared." };
@@ -597,21 +643,7 @@ export async function prepareDisputePackage(
         input.versionId,
         input.templateVersion,
         input.relatedDocumentIds,
-        JSON.stringify({
-          kind: input.deadline.kind,
-          last_day: input.deadline.lastDay === "" ? null : input.deadline.lastDay,
-          time_zone: input.deadline.timeZone.trim() === "" ? null : input.deadline.timeZone.trim(),
-          note: oneLine(input.deadline.note) === "" ? null : oneLine(input.deadline.note),
-          ...(input.deadline.kind === "no_deadline_found" && input.deadline.printedGivesNoDay === true ? { printed_gives_no_day: true } : {}),
-          ...(input.deadline.kind !== "late_request" || input.deadline.late === undefined
-            ? {}
-            : {
-                source: input.deadline.late.source,
-                late_reason: oneLine(input.deadline.late.reason),
-                no_invoice_date: input.deadline.late.noInvoiceDate,
-                no_invoice_date_check: oneLine(input.deadline.late.noInvoiceDateCheck),
-              }),
-        }),
+        deadline,
         JSON.stringify(attachments),
         note === "" ? null : note,
         input.staff.sub,

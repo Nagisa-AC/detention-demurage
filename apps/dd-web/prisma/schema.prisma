@@ -1836,6 +1836,8 @@ model DisputePackage {
   lateReason           String?   @map("late_reason")
   lateNoInvoiceDate    Boolean?  @map("late_no_invoice_date")
   lateNoInvoiceDateCheck String? @map("late_no_invoice_date_check")
+  deadlineFacts        Json?     @map("deadline_facts") @db.JsonB
+  noDeadlineReason     String?   @map("no_deadline_reason")
   choices              Json     @db.JsonB
   material             Json     @db.JsonB
   materialSha256       String   @map("material_sha256") @db.Char(64)

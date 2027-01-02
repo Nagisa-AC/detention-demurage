@@ -18,6 +18,8 @@ import {
   prepareDisputePackage,
   readPrepareProblems,
   readStaffPackages,
+  deadlineProblem,
+  LAST_DAY_ENTERED,
   recordStaffWithdrawal,
   selectDisputeRecipient,
   sendApprovalNotices,
@@ -4064,7 +4066,7 @@ describe("dispute drafts (D1a)", () => {
           expect(await placed(`Opening.${twice}${twice}`)).toBeNull();
           // A draft with no place for it is refused, never sent without the words.
           const r = await sendReady("late-no-place", { prepare: false });
-          expect(await prepare(r, { deadline: lateDeadline() })).toEqual({ ok: false, message: "The late wording has no place in this draft. Nothing was prepared." });
+          expect(await prepare(r, { deadline: lateDeadline() })).toEqual({ ok: false, message: "We couldn't add the late-request wording to this email. Nothing was prepared." });
         });
 
         it("refuses a late request with any fact missing, in the form, in the database function and in the table", async () => {
@@ -4132,7 +4134,7 @@ describe("dispute drafts (D1a)", () => {
           expect(await listed()).toEqual([]);
 
           const n = await lateable("late-source-none", { noTimeFrame: true });
-          expect(await prepare(n, { deadline: lateDeadline() })).toEqual({ ok: false, message: "No time frame is on file as printed on this invoice. Choose another source." });
+          expect(await prepare(n, { deadline: lateDeadline() })).toEqual({ ok: false, message: "We couldn't find a dispute time frame on this invoice. Choose another source." });
           // Nothing printed: no tick is asked for.
           await expect(inDatabase(n, { kind: "no_deadline_found", note: "Checked." })).rejects.toThrow("The attachments do not match the draft.");
           expect((await prepare(n, { deadline: lateDeadline({}, { source: "carrier_told_us" }) })).ok).toBe(true);
@@ -4196,7 +4198,11 @@ describe("dispute drafts (D1a)", () => {
           const g = await lateReady("late-undated-later");
           expect(await pkgRow(g.packageId)).toMatchObject({ late_no_invoice_date: null, late_no_invoice_date_check: null });
           await undated(g.w);
-          expect(await send(g, ses())).toEqual({ ok: false, message: "The facts behind this late request do not hold any more. Nothing was sent. Prepare it again." });
+          // The date it was prepared with is gone: that alone ends it (review round 1).
+          expect(await send(g, ses())).toEqual({ ok: false, message: "The invoice's dispute time frame or date changed after this email was prepared. Nothing was sent. Prepare it again." });
+          // With nothing saved to compare, the gate's own rule still refuses it.
+          await asReplica(async () => void (await owner.query(`UPDATE "DisputePackage" SET deadline_facts = NULL WHERE id = $1`, [g.packageId])));
+          expect(await send(g, ses())).toEqual({ ok: false, message: "We can no longer verify that the deadline has passed. Nothing was sent. Check the deadline before continuing." });
         }, 120_000);
 
         it("prepares, shows, approves and sends one: a first package, late everywhere, the missed day apart from the expiry, and staff's reasons nowhere else", async () => {
@@ -4342,13 +4348,16 @@ describe("dispute drafts (D1a)", () => {
 
         it("the gate refuses a late request a second before the window closed, one under 30 days, and a package with no deadline decision", async () => {
           const r = await lateReady("late-gate-time");
-          const FACTS = "The facts behind this late request do not hold any more. Nothing was sent. Prepare it again.";
+          const FACTS = "We can no longer verify that the deadline has passed. Nothing was sent. Check the deadline before continuing.";
           const at = new Date(Date.now() + 3_600_000);
           await asReplica(async () => void (await owner.query(`UPDATE "DisputePackage" SET deadline_closed_at = $2 WHERE id = $1`, [r.packageId, at.toISOString()])));
           expect(await gateAt(r.packageId, new Date(at.getTime() - 1000).toISOString())).toBe(FACTS);
           expect(await gateAt(r.packageId, at.toISOString())).toBeNull();
           expect(await send(r, ses())).toEqual({ ok: false, message: FACTS });
           await asReplica(async () => void (await owner.query(`UPDATE "Invoice" SET invoice_date = '2026-04-01' WHERE id = $1`, [inv(r.w, 0)])));
+          // The changed invoice date ends it first (review round 1); with nothing saved to compare, the 30-day rule still refuses it.
+          expect(await gateAt(r.packageId, at.toISOString())).toBe("The invoice's dispute time frame or date changed after this email was prepared. Nothing was sent. Prepare it again.");
+          await asReplica(async () => void (await owner.query(`UPDATE "DisputePackage" SET deadline_facts = NULL WHERE id = $1`, [r.packageId])));
           expect(await gateAt(r.packageId, at.toISOString())).toBe(FACTS);
         }, 120_000);
 
@@ -4429,6 +4438,226 @@ describe("dispute drafts (D1a)", () => {
           s.outcome = "accepted";
           expect(await send(r, s, { packageId: again.id })).toMatchObject({ ok: true, state: "submitted" });
         }, 120_000);
+
+        describe("review round 1", () => {
+          const CHANGED = "The invoice's dispute time frame or date changed after this email was prepared. Nothing was sent. Prepare it again.";
+          const NO_FRAME = "We couldn't find a dispute time frame on this invoice. Choose another source.";
+          const WRONG = "ZETA the carrier's notice of April 2 withdrew that date";
+          const open = (over: Partial<DeadlineInput> = {}): DeadlineInput => ({ kind: "printed_open", lastDay: day(5), timeZone: "America/New_York", note: "", ...over });
+          /** Staff correct what the invoice prints about disputes, as a reviewed edit does: new words and a new field version. */
+          const correctTimeFrame = (w: World, words: string) =>
+            asReplica(async () => void (await owner.query(`UPDATE "ElementValue" SET value = $2, text = $2, field_version = field_version + 1 WHERE invoice_id = $1 AND element_key = 'dispute_timeframes'`, [inv(w, 0), words])));
+          const lapses = async (packageId: string) => (await owner.query(`SELECT reason, detail FROM "DisputePackageLapse" WHERE package_id = $1`, [packageId])).rows;
+
+          it("1. a corrected printed time frame ends an approved late request: the same draft stored again no longer sends it", async () => {
+            const r = await lateReady("r1-late-frame");
+            expect((await pkgRow(r.packageId)).deadline_facts).toEqual({ time_frame: { state: "printed", text: "seen" }, invoice_date: "2026-02-25" });
+            expect((await pkgState(r.packageId)).state).toBe("approved");
+            // The time frame is corrected: the window is in fact still open.
+            await correctTimeFrame(r.w, "Disputes within 400 days of the invoice date");
+            expect(await pkgState(r.packageId)).toMatchObject({ state: "lapsed", lapse_reason: "deadline_changed", lapse_detail: "The dispute time frame printed on the invoice changed." });
+            // The same draft is stored again: the same words, so the material still matches.
+            const next = await storeDraft(r.w, r.legal, { body: LATE_BODY });
+            expect(await lapses(r.packageId)).toEqual([{ reason: "deadline_changed", detail: "The dispute time frame printed on the invoice changed." }]);
+            expect(await pkgState(r.packageId)).toMatchObject({ state: "lapsed", lapse_reason: "deadline_changed" });
+            const s = ses();
+            expect(await send(r, s)).toEqual({ ok: false, message: CHANGED });
+            expect(s.calls).toHaveLength(0);
+            expect(await gateAt(r.packageId, new Date().toISOString())).toBe(CHANGED);
+            expect((await staffPanel(r, r.packageId)).text).toContain("The invoice's dispute time frame or date changed after this was prepared, so it can't be sent.");
+            // Staff prepare it again, as the normal dispute it is, and the customer approves again.
+            const again = await prepared({ ...r, versionId: next }, { deadline: open() });
+            expect((await pkgState(again)).state).toBe("awaiting_approval");
+            await approveInPortal(r, again);
+            expect(await send({ ...r, packageId: again }, s)).toMatchObject({ ok: true, state: "submitted" });
+            expect(new TextDecoder().decode(required(s.calls[0]).raw)).not.toContain("has passed");
+          }, 120_000);
+
+          it("1. the same for a normal package and for the invoice date, before and after approval; a package with nothing saved is left alone", async () => {
+            // Approved, then the invoice date is corrected.
+            const r = await lateable("r1-normal-date");
+            const normal = await prepared(r, { deadline: open() });
+            await approveInPortal(r, normal);
+            expect((await pkgRow(normal)).deadline_facts).toEqual({ time_frame: { state: "printed", text: "seen" }, invoice_date: "2026-02-25" });
+            await asReplica(async () => void (await owner.query(`UPDATE "Invoice" SET invoice_date = DATE '2026-01-25' WHERE id = $1`, [inv(r.w, 0)])));
+            expect(await pkgState(normal)).toMatchObject({ state: "lapsed", lapse_reason: "deadline_changed", lapse_detail: "The invoice date changed." });
+            expect(await gateAt(normal, new Date().toISOString())).toBe(CHANGED);
+            const s = ses();
+            expect(await send({ ...r, packageId: normal }, s)).toEqual({ ok: false, message: CHANGED });
+            expect(s.calls).toHaveLength(0);
+
+            // Waiting for approval, then the time frame is corrected: the customer can no longer approve it.
+            const w = await lateable("r1-normal-frame");
+            const waiting = await prepared(w, { deadline: open() });
+            await correctTimeFrame(w.w, "Disputes within 10 days of the invoice date");
+            await expect(approveInPortal(w, waiting)).rejects.toThrow();
+            expect((await owner.query(`SELECT 1 FROM "DisputePackageApproval" WHERE package_id = $1`, [waiting])).rows).toEqual([]);
+            await storeDraft(w.w, w.legal, { body: LATE_BODY });
+            expect(await lapses(waiting)).toEqual([{ reason: "deadline_changed", detail: "The dispute time frame printed on the invoice changed." }]);
+
+            // The same words confirmed again change nothing.
+            const k = await lateable("r1-kept");
+            const kept = await prepared(k, { deadline: open() });
+            await approveInPortal(k, kept);
+            await correctTimeFrame(k.w, "seen");
+            await storeDraft(k.w, k.legal, { body: LATE_BODY });
+            expect((await pkgState(kept)).state).toBe("approved");
+            expect(await gateAt(kept, new Date().toISOString())).toBeNull();
+
+            // A package from before this migration has nothing saved, and is not ended because of it.
+            const o = await lateable("r1-older");
+            const older = await prepared(o, { deadline: open() });
+            await approveInPortal(o, older);
+            await asReplica(async () => void (await owner.query(`UPDATE "DisputePackage" SET deadline_facts = NULL WHERE id = $1`, [older])));
+            await correctTimeFrame(o.w, "Disputes within 10 days of the invoice date");
+            await storeDraft(o.w, o.legal, { body: LATE_BODY });
+            expect((await pkgState(older)).state).toBe("approved");
+            expect(await lapses(older)).toEqual([]);
+            expect(await gateAt(older, new Date().toISOString())).toBeNull();
+          }, 180_000);
+
+          it("2. a last day is never dropped: 'No deadline found' with a day is refused, and after an earlier recorded day it needs staff's reason", async () => {
+            const r = await lateable("r1-drop");
+            // A past last day entered with "No deadline found": the form's own check, the server and the database.
+            expect(deadlineProblem({ ...NO_DEADLINE, lastDay: day(-40) })).toBe(LAST_DAY_ENTERED);
+            expect(await prepare(r, { deadline: { ...NO_DEADLINE, lastDay: day(-40) } })).toEqual({ ok: false, message: LAST_DAY_ENTERED });
+            await expect(inDatabase(r, { kind: "no_deadline_found", note: "Checked.", printed_gives_no_day: true, last_day: day(-40) })).rejects.toThrow(LAST_DAY_ENTERED);
+            await expect(app.query(`SELECT check_dispute_deadline($1, $2, $3::jsonb, $4, $5)`, [r.w.customerId, inv(r.w, 0), JSON.stringify({ kind: "no_deadline_found", note: "Checked.", printed_gives_no_day: true, last_day: day(-40) }), ADA.sub, ADA.name])).rejects.toThrow(LAST_DAY_ENTERED);
+            expect(await countPackages(r.w)).toBe(0);
+
+            // An earlier package recorded a last day. The customer declines it; "No deadline found" then needs a reason.
+            const first = await prepared(r, { deadline: lateDeadline() });
+            await asPortal(r.account, async (d) => d.decline(first, (await pkgRow(first)).material_sha256, null));
+            expect((await readStaffPackages(sqlOf(app), r.w.customerId, inv(r.w, 0))).earlierLastDay).toBe(LAST);
+            const ask = "An earlier package for this invoice recorded Apr 15, 2026 as the last day to dispute. Say why that day was wrong, 3 to 1,000 characters.";
+            const note = "The customer asked for a normal dispute.";
+            expect(await prepare(r, { deadline: NO_DEADLINE, note })).toEqual({ ok: false, message: ask });
+            expect(await prepare(r, { deadline: { ...NO_DEADLINE, earlierDayReason: "no" }, note })).toEqual({ ok: false, message: "Say why the earlier last day was wrong, 3 to 1,000 characters." });
+            await expect(inDatabase(r, { kind: "no_deadline_found", note: "Checked.", printed_gives_no_day: true })).rejects.toThrow(ask);
+            await expect(inDatabase(r, { kind: "no_deadline_found", note: "Checked.", printed_gives_no_day: true, earlier_day_reason: "no" })).rejects.toThrow(ask);
+            expect(await countPackages(r.w)).toBe(1);
+            const id = await prepared(r, { deadline: { ...NO_DEADLINE, earlierDayReason: WRONG }, note });
+            const row = await pkgRow(id);
+            expect(row).toMatchObject({ deadline_kind: "no_deadline_found", deadline_last_day: null, no_deadline_reason: WRONG });
+            // Staff only: the staff panel has it; the customer, the material and the audit log do not.
+            const panel = await staffPanel(r, id);
+            expect(panel.item.noDeadlineReason).toBe(WRONG);
+            expect(panel.text).toContain(`Why the earlier last day was wrong (staff only) ${WRONG}`);
+            const audit = await owner.query(`SELECT payload FROM "AuditEvent" WHERE customer_id = $1`, [r.w.customerId]);
+            for (const place of [audit.rows, await asPortal(r.account, (d) => d.get(id)), await asPortal(r.account, (d) => d.list()), row.material, row.choices]) expect(JSON.stringify(place)).not.toContain("ZETA");
+            // The table refuses the reason on any other kind of deadline.
+            await expect(asReplica(async () => void (await owner.query(`UPDATE "DisputePackage" SET no_deadline_reason = 'Because.' WHERE id = $1`, [first])))).rejects.toThrow("DisputePackage_no_deadline_reason_check");
+          }, 120_000);
+
+          it("3. 'Printed on the invoice, still open' needs a printed time frame, and an open deadline from the carrier names its source", async () => {
+            const n = await lateable("r1-open-source", { noTimeFrame: true });
+            expect(await prepare(n, { deadline: open() })).toEqual({ ok: false, message: NO_FRAME });
+            await expect(inDatabase(n, { kind: "printed_open", last_day: day(5) })).rejects.toThrow(NO_FRAME);
+            expect(await prepare(n, { deadline: lateDeadline() })).toEqual({ ok: false, message: NO_FRAME });
+            const fromCarrier = (over: Partial<DeadlineInput> = {}): DeadlineInput => ({ kind: "carrier_open", lastDay: day(5), timeZone: "America/New_York", note: DETAILS, source: "carrier_terms", ...over });
+            const choose = "Choose where the last day comes from.";
+            const say = "Say where the last day comes from, 3 to 1,000 characters.";
+            expect(await prepare(n, { deadline: fromCarrier({ source: "" }) })).toEqual({ ok: false, message: choose });
+            expect(await prepare(n, { deadline: fromCarrier({ source: "invoice" }) })).toEqual({ ok: false, message: choose });
+            expect(await prepare(n, { deadline: fromCarrier({ note: "" }) })).toEqual({ ok: false, message: say });
+            await expect(inDatabase(n, { kind: "carrier_open", last_day: day(5), note: DETAILS, source: "other" })).rejects.toThrow(choose);
+            await expect(inDatabase(n, { kind: "carrier_open", last_day: day(5), source: "carrier_terms" })).rejects.toThrow(say);
+            expect(await prepare(n, { deadline: fromCarrier({ lastDay: day(-3) }) })).toEqual({ ok: false, message: PASSED });
+            expect(await countPackages(n.w)).toBe(0);
+            const id = await prepared(n, { deadline: fromCarrier({ source: "carrier_told_us" }) });
+            const row = await pkgRow(id);
+            expect(row).toMatchObject({ deadline_kind: "carrier_open", deadline_source: "carrier_told_us", deadline_note: DETAILS, deadline_closed_at: null, late_wording: null });
+            expect(row.deadline_cutoff_at).not.toBeNull();
+            expect(row.body).not.toContain("has passed");
+            // A normal email: one box approves it, and it is refused at its cutoff like any other.
+            await approveInPortal(n, id);
+            const cutoff = row.deadline_cutoff_at as Date;
+            expect(await gateAt(id, new Date(cutoff.getTime() - 1000).toISOString())).toBeNull();
+            expect(await gateAt(id, cutoff.toISOString())).toBe(PASSED);
+            const detail = required(await asPortal(n.account, (d) => d.get(id)));
+            expect(detail).toMatchObject({ late: false, deadline: { kind: "carrier_open", source: "carrier_told_us" } });
+            expect((await staffPanel(n, id)).text).toContain("Last day from The carrier told us");
+            // The table keeps the source on this kind, and refuses one it does not know.
+            for (const source of [null, "invoice"]) {
+              await expect(asReplica(async () => void (await owner.query(`UPDATE "DisputePackage" SET deadline_source = $2 WHERE id = $1`, [id, source])))).rejects.toThrow("DisputePackage_late_check");
+            }
+          }, 120_000);
+
+          it("4. after an uncertain normal send, no resend once its deadline has passed; the first send can still be confirmed", async () => {
+            const r = await lateable("r1-resend-passed");
+            const packageId = await prepared(r, { deadline: open() });
+            await approveInPortal(r, packageId);
+            await send({ ...r, packageId }, ses("unknown"));
+            const first = required((await attempts(packageId))[0]);
+            await age(first.id, "25 hours");
+            const ack = () => acknowledgeResendRisk(sqlOf(app), { customerId: r.w.customerId, attemptId: first.id, confirmed: true, staff: ADA });
+            const resend = () => prepareResendPackage(sqlOf(app), { customerId: r.w.customerId, attemptId: first.id, templateVersion: TEMPLATE, staff: ADA }, resendObjects);
+            expect((await ack()).ok).toBe(true);
+            // The deadline passes.
+            await asReplica(async () => void (await owner.query(`UPDATE "DisputePackage" SET deadline_last_day = $2, deadline_cutoff_at = now() - interval '1 day' WHERE id = $1`, [packageId, day(-3)])));
+            const refused = "The deadline for this dispute has passed, so it cannot be resent. You can still confirm the first send.";
+            const before = copies.length;
+            expect(await resend()).toEqual({ ok: false, message: refused });
+            await expect(app.query(`SELECT prepare_dispute_resend_package($1, $2, $3, '[]'::jsonb, $4, $5, $6)`, [randomUUID(), r.w.customerId, first.id, TEMPLATE, ADA.sub, ADA.name])).rejects.toThrow(refused);
+            expect(copies.length).toBe(before);
+            expect(await countPackages(r.w)).toBe(1);
+            const panel = (await staffPanel(r, packageId)).text;
+            expect(panel).toContain(refused);
+            expect(panel).not.toContain("you may resend once");
+            expect(panel).not.toContain("Prepare resend");
+            expect(panel).toContain("Confirm it was sent");
+            // Confirming the first send still works.
+            const confirmed = await settleDisputeSend(sqlOf(app), { customerId: r.w.customerId, attemptId: first.id, basis: "only_attempt", messageId: "<abc-r1@us-east-2.amazonses.com>", foundIn: "bcc_copy", note: "", staff: ADA });
+            expect(confirmed.ok).toBe(true);
+            expect((await attempts(packageId))[0]).toMatchObject({ state: "submitted" });
+          }, 120_000);
+
+          it("5. the database checks the deadline before any file is copied, and again when it stores the package", async () => {
+            const r = await lateable("r1-check-first");
+            const early = "That last day has not passed yet. Prepare the normal dispute email instead.";
+            const before = copies.length;
+            expect(await prepare(r, { deadline: lateDeadline({ lastDay: day(5) }) })).toEqual({ ok: false, message: early });
+            expect(await prepare(r, { deadline: lateDeadline({ lastDay: "2026-03-01" }) })).toEqual({ ok: false, message: UNDER_30 });
+            expect(await prepare(r, { deadline: open({ lastDay: day(-3) }) })).toEqual({ ok: false, message: PASSED });
+            expect(copies.length).toBe(before);
+            // The final check is still there: the function that stores the package refuses by itself.
+            await expect(inDatabase(r, { kind: "late_request", last_day: day(5), note: DETAILS, source: "invoice", late_reason: REASON })).rejects.toThrow(early);
+            // Only staff run the check, and it writes nothing.
+            const grants = await owner.query(`SELECT has_function_privilege('dd_app', 'check_dispute_deadline(uuid, uuid, jsonb, text, text)', 'EXECUTE') AS app,
+              has_function_privilege('dd_portal', 'check_dispute_deadline(uuid, uuid, jsonb, text, text)', 'EXECUTE') AS portal,
+              has_function_privilege('dd_app', 'dispute_deadline_decision(uuid, uuid, jsonb, timestamptz)', 'EXECUTE') AS inner`);
+            expect(grants.rows).toEqual([{ app: true, portal: false, inner: false }]);
+            expect((await prepare(r, { deadline: lateDeadline() })).ok).toBe(true);
+            expect(copies.length).toBeGreaterThan(before);
+          }, 120_000);
+
+          it("7. a failed approval notice for a late request says late in 'Notices not sent'", async () => {
+            const r = await lateReady("r1-notice", { approved: false });
+            const normal = await lateable("r1-notice-normal");
+            const normalId = await prepared(normal, { deadline: open() });
+            for (const [who, id] of [[r, r.packageId], [normal, normalId]] as const) {
+              await app.query(
+                `SELECT record_dispute_notice($1, $2, 'approval_requested', ((staff_dispute_notice_recipients($1, $2, clock_timestamp())->'approvers'->0)->>'portal_user_id')::uuid, 'failed', NULL, 'SES refused', $3)`,
+                [who.w.customerId, id, ADA.name],
+              );
+            }
+            const lists = await readDisputeLists(sqlOf(app));
+            expect(lists.notices.filter((row) => row.customerId === r.w.customerId)).toEqual([expect.objectContaining({ packageId: r.packageId, status: "failed", late: true })]);
+            expect(lists.notices.filter((row) => row.customerId === normal.w.customerId)).toEqual([expect.objectContaining({ packageId: normalId, late: false })]);
+          }, 120_000);
+
+          it("9. the send gate's late refusal and the other two staff messages read as asked", async () => {
+            const r = await lateReady("r1-words");
+            // One second before the window closed.
+            const closed = (await pkgRow(r.packageId)).deadline_closed_at as Date;
+            expect(await gateAt(r.packageId, new Date(closed.getTime() - 1000).toISOString())).toBe("We can no longer verify that the deadline has passed. Nothing was sent. Check the deadline before continuing.");
+            // A draft with no place for the late paragraph.
+            const b = await sendReady("r1-words-body", { prepare: false });
+            expect(await prepare(b, { deadline: lateDeadline() })).toEqual({ ok: false, message: "We couldn't add the late-request wording to this email. Nothing was prepared." });
+            const n = await lateable("r1-words-frame", { noTimeFrame: true });
+            expect(await prepare(n, { deadline: lateDeadline() })).toEqual({ ok: false, message: NO_FRAME });
+          }, 120_000);
+        });
       });
 
       it("allows one manual resend after 24 hours with the risk acknowledged and fresh approval, through the full gate", async () => {
@@ -5084,7 +5313,7 @@ describe("dispute drafts (D1a)", () => {
       async function staffPanel(r: SendReady, packageId: string, all = false): Promise<{ html: string; text: string; item: StaffPackage }> {
         const read = await readStaffPackages(sqlOf(app), r.w.customerId, inv(r.w, 0));
         const item = required(read.packages.find((p) => p.id === packageId));
-        const preview = { customerId: r.w.customerId, invoiceId: inv(r.w, 0), invoiceNumber: "", state: null, version: null, history: [], events: [], excluded: [], blocking: [], packages: { selection: null, followUp: read.followUp, packages: all ? read.packages : [item], blockedAddresses: [], invoiceUndated: false }, recipientOptions: null, prepareProblems: { billedParty: null, sender: null } };
+        const preview = { customerId: r.w.customerId, invoiceId: inv(r.w, 0), invoiceNumber: "", state: null, version: null, history: [], events: [], excluded: [], blocking: [], packages: { selection: null, followUp: read.followUp, packages: all ? read.packages : [item], blockedAddresses: [], invoiceUndated: false, earlierLastDay: null }, recipientOptions: null, prepareProblems: { billedParty: null, sender: null } };
         const html = renderToStaticMarkup(createElement(DisputePackagesSection, { preview, current: false }));
         return { html, text: html.replace(/<[^>]+>/g, " ").replace(/&quot;/g, '"').replace(/&#x27;/g, "'").replace(/\s+/g, " "), item };
       }
@@ -5688,7 +5917,7 @@ describe("dispute drafts (D1a)", () => {
           const read = await readStaffPackages(sqlOf(app), r.w.customerId, inv(r.w, 1));
           const item = required(read.packages.find((p) => p.id === other));
           expect(item.recipientBounced).toBe(true);
-          const preview = { customerId: r.w.customerId, invoiceId: inv(r.w, 1), invoiceNumber: "", state: null, version: null, history: [], events: [], excluded: [], blocking: [], packages: { selection: null, followUp: null, packages: [item], blockedAddresses: [], invoiceUndated: false }, recipientOptions: null, prepareProblems: { billedParty: null, sender: null } };
+          const preview = { customerId: r.w.customerId, invoiceId: inv(r.w, 1), invoiceNumber: "", state: null, version: null, history: [], events: [], excluded: [], blocking: [], packages: { selection: null, followUp: null, packages: [item], blockedAddresses: [], invoiceUndated: false, earlierLastDay: null }, recipientOptions: null, prepareProblems: { billedParty: null, sender: null } };
           const html = renderToStaticMarkup(createElement(DisputePackagesSection, { preview, current: false }));
           expect(html).not.toContain("Send to carrier");
           expect(html).toContain(`An email to ${LINE_EMAIL} bounced, so this email can&#x27;t be sent. Verify the address on its latest bounce, or correct it on Dispute contacts and prepare the email again.`);

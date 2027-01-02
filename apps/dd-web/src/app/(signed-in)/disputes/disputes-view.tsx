@@ -142,7 +142,7 @@ function NoticeItem({ row }: { row: NoticeRow }) {
   const ids = { customerId: row.customerId, invoiceId: row.invoiceId };
   return (
     <li>
-      <DisputeLink row={row} />
+      <DisputeLink row={row}>{row.late ? <StatusPill tone="warn">Late request</StatusPill> : null}</DisputeLink>
       <p>
         {NOTICES[row.kind] ?? row.kind}
         {row.email === null ? "" : `, to ${row.email}`}: {recipientText(row.status, row.error, row.reached)}. {formatSavedAt(row.at)}

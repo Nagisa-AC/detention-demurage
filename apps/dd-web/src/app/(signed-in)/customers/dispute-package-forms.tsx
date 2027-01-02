@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { formatDeadlineDay } from "portal/dispute-deadline";
 import { Button, Field, Notice } from "ui";
 import { useKeptForm } from "../kept-form";
 import {
@@ -73,6 +74,7 @@ export function RecipientForm({
 const DEADLINES = [
   { value: "", label: "Choose" },
   { value: "printed_open", label: "Printed on the invoice, still open" },
+  { value: "carrier_open", label: "From the carrier's terms or the carrier, still open" },
   { value: "conflicting_resolved", label: "Sources disagree, resolved" },
   { value: "no_deadline_found", label: "No deadline found" },
   { value: "late_request", label: "Passed: prepare a late request" },
@@ -86,9 +88,13 @@ const LATE_SOURCES = [
   { value: "other", label: "Another source" },
 ] as const;
 
+const OPEN_SOURCES = LATE_SOURCES.filter((item) => item.value === "" || item.value === "carrier_terms" || item.value === "carrier_told_us");
+
 /**
  * Prepares the exact email for the customer's approval. Nothing goes to the carrier. The fields follow the deadline
- * chosen: a passed deadline asks for the facts of a late request. The database checks every rule again.
+ * chosen: a passed deadline asks for the facts of a late request, and "No deadline found" has no last day to enter.
+ * Every deadline field is emptied when staff choose another type, so nothing typed for one type is sent with another.
+ * The database checks every rule again.
  */
 export function PrepareForm({
   customerId,
@@ -98,6 +104,7 @@ export function PrepareForm({
   afterDecline,
   printedTimeFrame,
   invoiceUndated,
+  earlierLastDay,
 }: {
   customerId: string;
   invoiceId: string;
@@ -105,12 +112,16 @@ export function PrepareForm({
   /** The time frame for disputes as the invoice prints it. Null when none is on file. */
   printedTimeFrame: string | null;
   invoiceUndated: boolean;
+  /** The last day an earlier package of this invoice recorded, as an ISO day. Null when none did. */
+  earlierLastDay: string | null;
   related: { documentId: string; invoiceNumber: string }[];
   afterDecline: boolean;
 }) {
   const [state, form, pending] = useKeptForm(preparePackageAction, initial, done);
   const [kind, setKind] = useState("");
   const late = kind === "late_request";
+  const fromCarrier = kind === "carrier_open";
+  const none = kind === "no_deadline_found";
   return (
     <form className={styles.form} {...form} onReset={() => setKind("")}>
       <input type="hidden" name="customerId" value={customerId} />
@@ -126,61 +137,86 @@ export function PrepareForm({
           ))}
         </fieldset>
       )}
-      <Field kind="select" label="Dispute deadline" name="deadlineKind" required options={DEADLINES} onChange={(event) => setKind(event.currentTarget.value)} />
-      {late ? (
-        <Notice tone="warn" title="This prepares a late request.">
-          The email says the time frame has passed. The customer sees that the carrier may refuse it, and approves it as a late request.
-        </Notice>
-      ) : null}
-      {kind === "no_deadline_found" && printedTimeFrame !== null ? (
+      <Field
+        kind="select"
+        label="Dispute deadline"
+        name="deadlineKind"
+        required
+        options={printedTimeFrame === null ? DEADLINES.filter((item) => item.value !== "printed_open") : DEADLINES}
+        onChange={(event) => setKind(event.currentTarget.value)}
+      />
+      {/* Keyed by the type: choosing another type mounts new, empty fields. */}
+      <div key={kind} style={{ display: "contents" }}>
+        {late ? (
+          <Notice tone="warn" title="This prepares a late request.">
+            The email says the time frame has passed. The customer sees that the carrier may refuse it, and approves it as a late request.
+          </Notice>
+        ) : null}
+        {none && printedTimeFrame !== null ? (
+          <Field
+            kind="checkbox"
+            name="printedGivesNoDay"
+            value="yes"
+            required
+            label="The time frame printed on the invoice does not give a last day."
+            hint={`The invoice prints: ${printedTimeFrame}. If the deadline has passed, choose Passed.`}
+          />
+        ) : null}
+        {none && earlierLastDay !== null ? (
+          <Field
+            kind="text"
+            label={`Why ${formatDeadlineDay(earlierLastDay)} was wrong`}
+            name="earlierDayReason"
+            required
+            autoComplete="off"
+            hint="An earlier package for this invoice recorded that day as the last day to dispute. Staff only."
+          />
+        ) : null}
+        {none ? null : (
+          <Field
+            kind="text"
+            type="date"
+            label="Last day to dispute"
+            name="lastDay"
+            required={late || fromCarrier}
+            hint={late ? "The real last day, already passed." : "For a printed or resolved deadline."}
+          />
+        )}
+        {late ? <Field kind="select" label="Where the last day comes from" name="lateSource" required options={printedTimeFrame === null ? LATE_SOURCES.filter((item) => item.value !== "invoice") : LATE_SOURCES} /> : null}
+        {fromCarrier ? <Field kind="select" label="Where the last day comes from" name="openSource" required options={OPEN_SOURCES} /> : null}
+        {none ? null : (
+          <Field
+            kind="text"
+            label="Carrier's time zone (optional)"
+            name="timeZone"
+            autoComplete="off"
+            hint={
+              late
+                ? "Only if the carrier states one, such as America/Los_Angeles. Without it, a late request waits until the last day has ended everywhere."
+                : "Only if the carrier states one, such as America/Los_Angeles. Without it, the cutoff is the start of the last day in New York."
+            }
+          />
+        )}
         <Field
-          kind="checkbox"
-          name="printedGivesNoDay"
-          value="yes"
-          required
-          label="The time frame printed on the invoice does not give a last day."
-          hint={`The invoice prints: ${printedTimeFrame}. If the deadline has passed, choose Passed.`}
+          kind="text"
+          label={late || fromCarrier ? "Source details" : "Deadline sources"}
+          name="deadlineNote"
+          autoComplete="off"
+          required={late || fromCarrier}
+          hint={
+            late || fromCarrier
+              ? "What the source says and where you found it. Staff only."
+              : "Required unless the deadline is printed: which sources you checked and what you followed."
+          }
         />
-      ) : null}
-      <Field
-        kind="text"
-        type="date"
-        label="Last day to dispute"
-        name="lastDay"
-        required={late}
-        hint={late ? "The real last day, already passed." : "For a printed or resolved deadline."}
-      />
-      {late ? <Field kind="select" label="Where the last day comes from" name="lateSource" required options={printedTimeFrame === null ? LATE_SOURCES.filter((item) => item.value !== "invoice") : LATE_SOURCES} /> : null}
-      <Field
-        kind="text"
-        label="Carrier's time zone (optional)"
-        name="timeZone"
-        autoComplete="off"
-        hint={
-          late
-            ? "Only if the carrier states one, such as America/Los_Angeles. Without it, a late request waits until the last day has ended everywhere."
-            : "Only if the carrier states one, such as America/Los_Angeles. Without it, the cutoff is the start of the last day in New York."
-        }
-      />
-      <Field
-        kind="text"
-        label={late ? "Source details" : "Deadline sources"}
-        name="deadlineNote"
-        autoComplete="off"
-        required={late}
-        hint={
-          late
-            ? "What the source says and where you found it. Staff only."
-            : "Required unless the deadline is printed: which sources you checked and what you followed."
-        }
-      />
-      {late ? <Field kind="text" label="Why it is worth sending" name="lateReason" required autoComplete="off" hint="Staff only. The customer and the carrier never see it." /> : null}
-      {late && invoiceUndated ? (
-        <>
-          <Field kind="checkbox" name="noInvoiceDate" value="yes" required label="This invoice has no date, so I checked another way that the dispute window has passed" />
-          <Field kind="text" label="How you checked" name="noInvoiceDateCheck" required autoComplete="off" hint="Staff only." />
-        </>
-      ) : null}
+        {late ? <Field kind="text" label="Why it is worth sending" name="lateReason" required autoComplete="off" hint="Staff only. The customer and the carrier never see it." /> : null}
+        {late && invoiceUndated ? (
+          <>
+            <Field kind="checkbox" name="noInvoiceDate" value="yes" required label="This invoice has no date, so I checked another way that the dispute window has passed" />
+            <Field kind="text" label="How you checked" name="noInvoiceDateCheck" required autoComplete="off" hint="Staff only." />
+          </>
+        ) : null}
+      </div>
       <Field
         kind="text"
         label={afterDecline ? "Why a new package is right" : "Note (optional)"}

@@ -7,7 +7,11 @@
 -- deadline_last_day and deadline_closed_at; deadline_cutoff_at stays empty, because that is when an approval ends, and a
 -- late approval ends after 30 days or with the authorization.
 --
--- Rows already stored are not changed.
+-- Every package also keeps the time frame the invoice printed and the invoice date it was prepared with. When either
+-- changes later the package ends and the send is refused: staff prepare it again and the customer approves again.
+--
+-- Rows already stored are not changed. A package from before this migration has no such facts saved and is never ended
+-- because of them.
 
 -- ---------------------------------------------------------------------------
 -- 1. Columns.
@@ -23,12 +27,17 @@ ALTER TABLE "DisputePackage"
   -- invoice with no date, the tick and how staff checked that the window has passed.
   ADD COLUMN "late_reason" TEXT,
   ADD COLUMN "late_no_invoice_date" BOOLEAN,
-  ADD COLUMN "late_no_invoice_date_check" TEXT;
+  ADD COLUMN "late_no_invoice_date_check" TEXT,
+  -- The time frame the invoice printed and the invoice date when the package was prepared (dispute_deadline_facts).
+  -- Empty for a package from before this migration: nothing to compare, so it is never ended because of them.
+  ADD COLUMN "deadline_facts" JSONB,
+  -- Staff only: with "No deadline found", why the last day an earlier package of this invoice recorded was wrong.
+  ADD COLUMN "no_deadline_reason" TEXT;
 
 -- IS TRUE: a missing value fails the check instead of passing it as NULL.
 ALTER TABLE "DisputePackage" DROP CONSTRAINT "DisputePackage_deadline_check";
 ALTER TABLE "DisputePackage" ADD CONSTRAINT "DisputePackage_deadline_check" CHECK ((
-  (deadline_kind IN ('printed_open', 'conflicting_resolved') AND deadline_last_day IS NOT NULL AND deadline_cutoff_at IS NOT NULL)
+  (deadline_kind IN ('printed_open', 'conflicting_resolved', 'carrier_open') AND deadline_last_day IS NOT NULL AND deadline_cutoff_at IS NOT NULL)
   OR (deadline_kind = 'no_deadline_found' AND deadline_last_day IS NULL AND deadline_time_zone IS NULL AND deadline_cutoff_at IS NULL)
   OR (deadline_kind = 'late_request' AND deadline_last_day IS NOT NULL AND deadline_cutoff_at IS NULL)
 ) IS TRUE);
@@ -41,10 +50,26 @@ ALTER TABLE "DisputePackage" ADD CONSTRAINT "DisputePackage_late_check" CHECK ((
     AND char_length(btrim(late_reason)) BETWEEN 3 AND 1000
     AND CASE WHEN late_no_invoice_date IS NULL THEN late_no_invoice_date_check IS NULL
              ELSE late_no_invoice_date AND char_length(btrim(late_no_invoice_date_check)) BETWEEN 3 AND 1000 END
-  ELSE deadline_source IS NULL AND deadline_closed_at IS NULL AND late_wording IS NULL AND late_reason IS NULL
+  ELSE
+    -- An open deadline that is not printed on the invoice names the carrier's terms or the carrier, with the details.
+    CASE WHEN deadline_kind = 'carrier_open'
+         THEN deadline_source IN ('carrier_terms', 'carrier_told_us') AND char_length(btrim(deadline_note)) BETWEEN 3 AND 1000
+         ELSE deadline_source IS NULL END
+    AND deadline_closed_at IS NULL AND late_wording IS NULL AND late_reason IS NULL
     AND late_no_invoice_date IS NULL AND late_no_invoice_date_check IS NULL
   END
 ) IS TRUE);
+ALTER TABLE "DisputePackage" ADD CONSTRAINT "DisputePackage_no_deadline_reason_check" CHECK ((
+  no_deadline_reason IS NULL
+  OR (deadline_kind = 'no_deadline_found' AND char_length(btrim(no_deadline_reason)) BETWEEN 3 AND 1000)
+) IS TRUE);
+
+-- A package ends when the printed time frame or the invoice date it was prepared with changes.
+ALTER TABLE "DisputePackageLapse" DROP CONSTRAINT "DisputePackageLapse_reason_check";
+ALTER TABLE "DisputePackageLapse" ADD CONSTRAINT "DisputePackageLapse_reason_check" CHECK (reason IN (
+  'material_changed', 'draft_withdrawn', 'finding_changed', 'authorization_changed', 'recipient_changed',
+  'legal_name_changed', 'approver_removed', 'template_changed', 'dispute_withdrawn', 'deadline_changed'
+));
 
 -- True when the customer ticked that the window has passed and the carrier may refuse. Empty for a normal email.
 ALTER TABLE "DisputePackageApproval" ADD COLUMN "late_acknowledged" BOOLEAN;
@@ -126,6 +151,191 @@ AS $$
        LATERAL (SELECT string_to_array(p_body, mark) AS parts) x
 $$;
 
+-- What a deadline decision rests on: the time frame the invoice prints, as reviewed, and the invoice date. The page and
+-- the field version are left out, so confirming the same words again changes nothing.
+CREATE FUNCTION dispute_deadline_facts(p_customer uuid, p_invoice uuid) RETURNS jsonb
+LANGUAGE sql
+STABLE
+SET search_path = pg_catalog, public
+AS $$
+  SELECT jsonb_build_object(
+    'time_frame', CASE d->>'state'
+      WHEN 'printed' THEN jsonb_build_object('state', 'printed', 'text', d->'text')
+      WHEN 'conflicting' THEN jsonb_build_object('state', 'conflicting', 'values', d->'values')
+      ELSE jsonb_build_object('state', 'unknown') END,
+    'invoice_date', (SELECT i.invoice_date FROM "Invoice" i WHERE i.id = p_invoice AND i.customer_id = p_customer)
+  )
+  FROM (SELECT dispute_deadline(p_customer, p_invoice) AS d) x
+$$;
+
+-- What changed since the package was prepared, as a sentence, or NULL. NULL also for a package with no facts saved.
+-- A fact that cannot be read now counts as changed.
+CREATE FUNCTION dispute_deadline_change(p_package uuid) RETURNS text
+LANGUAGE sql
+STABLE
+SET search_path = pg_catalog, public
+AS $$
+  SELECT CASE
+    WHEN p.deadline_facts IS NULL THEN NULL
+    WHEN (p.deadline_facts->'time_frame' = x.f->'time_frame') IS NOT TRUE THEN 'The dispute time frame printed on the invoice changed.'
+    WHEN (p.deadline_facts->'invoice_date' = x.f->'invoice_date') IS NOT TRUE THEN 'The invoice date changed.'
+  END
+  FROM "DisputePackage" p
+  CROSS JOIN LATERAL (SELECT dispute_deadline_facts(p.customer_id, p.invoice_id) AS f) x
+  WHERE p.id = p_package
+$$;
+
+-- The deadline decision (3.6), in one place: prepare_dispute_package runs it under its locks, and check_dispute_deadline
+-- runs it before any file is copied. Every moment is computed here; staff never type one. An email is sent late only as
+-- a late request: staff record the missed last day, its source and why it is worth sending, and the customer approves it
+-- as late. Raises what is wrong; returns what the package stores.
+CREATE FUNCTION dispute_deadline_decision(p_customer uuid, p_invoice uuid, p_deadline jsonb, p_now timestamptz) RETURNS jsonb
+LANGUAGE plpgsql
+STABLE
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+  v_invoice_date date;
+  v_ny_today date := (p_now AT TIME ZONE 'America/New_York')::date;
+  v_kind text := p_deadline->>'kind';
+  v_late boolean;
+  v_printed jsonb;
+  v_last date;
+  v_zone text;
+  v_cutoff timestamptz;
+  v_deadline_note text;
+  v_source_kind text;
+  v_closes timestamptz;
+  v_late_reason text;
+  v_no_date_check text;
+  v_earlier date;
+  v_no_deadline_reason text;
+BEGIN
+  IF p_now IS NULL THEN
+    RAISE EXCEPTION 'The deadline decision needs a moment.';
+  END IF;
+  SELECT i.invoice_date INTO v_invoice_date FROM "Invoice" i WHERE i.id = p_invoice AND i.customer_id = p_customer;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'That draft was not found.';
+  END IF;
+  v_late := v_kind IS NOT DISTINCT FROM 'late_request';
+  v_printed := dispute_deadline(p_customer, p_invoice);
+  IF (v_kind IN ('printed_open', 'conflicting_resolved', 'carrier_open', 'no_deadline_found', 'late_request')) IS NOT TRUE THEN
+    RAISE EXCEPTION 'Choose what the deadline is.';
+  END IF;
+  -- A last day is never dropped: "No deadline found" with a day is refused before anything else is read.
+  IF v_kind = 'no_deadline_found' AND NULLIF(btrim(COALESCE(p_deadline->>'last_day', '')), '') IS NOT NULL THEN
+    RAISE EXCEPTION 'You entered a last day, so a deadline was found. Choose the deadline type that fits it. If the day has passed, choose Passed.';
+  END IF;
+  v_deadline_note := dispute_staff_text(p_deadline->>'note', CASE WHEN v_kind = 'printed_open' THEN 0 ELSE 3 END, 1000,
+    CASE WHEN v_late OR v_kind = 'carrier_open' THEN 'Say where the last day comes from, 3 to 1,000 characters.'
+         ELSE 'Say which sources you checked and what you followed, 3 to 1,000 characters.' END);
+  IF v_kind <> 'no_deadline_found' THEN
+    BEGIN
+      v_last := (p_deadline->>'last_day')::date;
+    EXCEPTION WHEN others THEN
+      RAISE EXCEPTION 'Enter the last day to dispute as a date.';
+    END;
+    IF v_last IS NULL OR NOT isfinite(v_last) OR v_last > v_ny_today + 730
+       OR (v_invoice_date IS NOT NULL AND v_last < v_invoice_date) THEN
+      RAISE EXCEPTION 'The last day must be on or after the invoice date and within two years.';
+    END IF;
+    v_zone := NULLIF(btrim(COALESCE(p_deadline->>'time_zone', '')), '');
+    IF v_zone IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pg_timezone_names WHERE name = v_zone AND name ~ '^[A-Za-z_]+(/[A-Za-z0-9_+-]+)+$') THEN
+      RAISE EXCEPTION 'Enter the time zone the carrier states, such as America/Los_Angeles, or leave it empty.';
+    END IF;
+  END IF;
+  IF v_kind IN ('printed_open', 'conflicting_resolved', 'carrier_open') THEN
+    -- "Printed on the invoice" needs a printed time frame on file. An open deadline from elsewhere names its source.
+    IF v_kind = 'printed_open' AND (v_printed->>'state' IN ('printed', 'conflicting')) IS NOT TRUE THEN
+      RAISE EXCEPTION 'We couldn''t find a dispute time frame on this invoice. Choose another source.';
+    END IF;
+    IF v_kind = 'carrier_open' THEN
+      v_source_kind := p_deadline->>'source';
+      IF (v_source_kind IN ('carrier_terms', 'carrier_told_us')) IS NOT TRUE THEN
+        RAISE EXCEPTION 'Choose where the last day comes from.';
+      END IF;
+    END IF;
+    -- End of the last day where the carrier says; with no zone, the start of the last day in New York, which is
+    -- before the end of that day anywhere.
+    v_cutoff := CASE WHEN v_zone IS NOT NULL THEN dispute_window_closes(v_last, v_zone)
+                     ELSE (v_last::timestamp AT TIME ZONE 'America/New_York') END;
+    IF (p_now < v_cutoff) IS NOT TRUE THEN
+      RAISE EXCEPTION '%', dispute_cutoff_message(v_last, v_zone, p_now);
+    END IF;
+  ELSIF v_late THEN
+    v_source_kind := p_deadline->>'source';
+    IF (v_source_kind IN ('invoice', 'carrier_terms', 'carrier_told_us', 'other')) IS NOT TRUE THEN
+      RAISE EXCEPTION 'Choose where the last day comes from.';
+    END IF;
+    IF v_source_kind = 'invoice' AND (v_printed->>'state' IN ('printed', 'conflicting')) IS NOT TRUE THEN
+      RAISE EXCEPTION 'We couldn''t find a dispute time frame on this invoice. Choose another source.';
+    END IF;
+    v_late_reason := dispute_staff_text(p_deadline->>'late_reason', 3, 1000, 'Say why this is worth sending late, 3 to 1,000 characters.');
+    v_closes := dispute_window_closes(v_last, v_zone);
+    IF (p_now >= v_closes) IS NOT TRUE THEN
+      RAISE EXCEPTION '%', CASE WHEN v_zone IS NULL AND p_now >= (v_last::timestamp AT TIME ZONE 'America/New_York')
+        THEN 'The window may still be open where the carrier is. Enter the carrier''s time zone if it states one, or prepare the late request after '
+             || dispute_eastern_text(v_closes) || '.'
+        ELSE 'That last day has not passed yet. Prepare the normal dispute email instead.' END;
+    END IF;
+    IF v_invoice_date IS NULL THEN
+      IF (p_deadline->>'no_invoice_date') IS DISTINCT FROM 'true' THEN
+        RAISE EXCEPTION 'This invoice has no date. Tick the box to confirm you checked another way that the dispute window has passed.';
+      END IF;
+      v_no_date_check := dispute_staff_text(p_deadline->>'no_invoice_date_check', 3, 1000,
+        'Say how you checked that the dispute window has passed, 3 to 1,000 characters.');
+    END IF;
+    IF dispute_window_too_short(p_customer, p_invoice, v_last) THEN
+      RAISE EXCEPTION 'That last day is less than 30 days after the invoice date. Check the deadline. The billing rule gives at least 30 days.';
+    END IF;
+  ELSE
+    -- The invoice prints a time frame, so staff say it gives no last day. A passed deadline is never recorded as none.
+    IF v_printed->>'state' IS DISTINCT FROM 'unknown' AND (p_deadline->>'printed_gives_no_day') IS DISTINCT FROM 'true' THEN
+      RAISE EXCEPTION 'This invoice prints a time frame for disputes. Tick the box if it does not give a last day. If the deadline has passed, choose Passed.';
+    END IF;
+    -- An earlier package of this invoice recorded a last day: that day is not dropped without staff saying why it was wrong.
+    SELECT q.deadline_last_day INTO v_earlier FROM "DisputePackage" q
+    WHERE q.customer_id = p_customer AND q.invoice_id = p_invoice AND q.deadline_last_day IS NOT NULL
+    ORDER BY q.prepared_at DESC, q.id DESC LIMIT 1;
+    IF v_earlier IS NOT NULL THEN
+      v_no_deadline_reason := dispute_staff_text(p_deadline->>'earlier_day_reason', 3, 1000,
+        'An earlier package for this invoice recorded ' || to_char(v_earlier, 'FMMon FMDD, YYYY')
+        || ' as the last day to dispute. Say why that day was wrong, 3 to 1,000 characters.');
+      IF v_no_deadline_reason IS NULL THEN
+        RAISE EXCEPTION 'An earlier package for this invoice recorded % as the last day to dispute. Say why that day was wrong, 3 to 1,000 characters.',
+          to_char(v_earlier, 'FMMon FMDD, YYYY');
+      END IF;
+    END IF;
+  END IF;
+  RETURN jsonb_build_object(
+    'kind', v_kind, 'last_day', v_last, 'time_zone', v_zone, 'cutoff_at', v_cutoff, 'note', v_deadline_note,
+    'source', v_source_kind, 'closed_at', v_closes, 'late_reason', v_late_reason, 'no_invoice_date_check', v_no_date_check,
+    'no_deadline_reason', v_no_deadline_reason,
+    'printed_gives_no_day', v_kind = 'no_deadline_found' AND v_printed->>'state' IS DISTINCT FROM 'unknown'
+  );
+END;
+$$;
+
+-- For the staff app, before it copies any file into a package: the same decision prepare_dispute_package makes again
+-- under its locks. Writes nothing.
+CREATE FUNCTION check_dispute_deadline(p_customer uuid, p_invoice uuid, p_deadline jsonb, p_sub text, p_name text) RETURNS boolean
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+BEGIN
+  PERFORM review_reviewer(p_sub, p_name);
+  PERFORM dispute_deadline_decision(p_customer, p_invoice, p_deadline, clock_timestamp());
+  RETURN true;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION dispute_deadline_facts(uuid, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION dispute_deadline_change(uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION dispute_deadline_decision(uuid, uuid, jsonb, timestamptz) FROM PUBLIC;
+REVOKE ALL ON FUNCTION check_dispute_deadline(uuid, uuid, jsonb, text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION check_dispute_deadline(uuid, uuid, jsonb, text, text) TO dd_app;
 REVOKE ALL ON FUNCTION dispute_window_closes(date, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION dispute_eastern_text(timestamptz) FROM PUBLIC;
 REVOKE ALL ON FUNCTION dispute_cutoff_message(date, text, timestamptz) FROM PUBLIC;
@@ -254,7 +464,7 @@ DECLARE
   v_cutoff timestamptz;
   v_deadline_note text;
   v_late boolean;
-  v_printed jsonb;
+  v_decision jsonb;
   v_source_kind text;
   v_closes timestamptz;
   v_late_reason text;
@@ -388,71 +598,18 @@ BEGIN
     RAISE EXCEPTION 'No dispute contact on file fits this invoice. Add and verify one first.';
   END IF;
 
-  -- Deadline decision (3.6). Every moment is computed here; staff never type one. An email is sent late only as a late
-  -- request: staff record the missed last day, its source and why it is worth sending, and the customer approves it as late.
-  v_kind := p_deadline->>'kind';
-  v_late := v_kind IS NOT DISTINCT FROM 'late_request';
-  v_printed := dispute_deadline(p_customer, p_invoice);
-  v_deadline_note := dispute_staff_text(p_deadline->>'note', CASE WHEN v_kind = 'printed_open' THEN 0 ELSE 3 END, 1000,
-    CASE WHEN v_late THEN 'Say where the last day comes from, 3 to 1,000 characters.'
-         ELSE 'Say which sources you checked and what you followed, 3 to 1,000 characters.' END);
-  IF v_kind IN ('printed_open', 'conflicting_resolved', 'late_request') THEN
-    BEGIN
-      v_last := (p_deadline->>'last_day')::date;
-    EXCEPTION WHEN others THEN
-      RAISE EXCEPTION 'Enter the last day to dispute as a date.';
-    END;
-    IF v_last IS NULL OR NOT isfinite(v_last) OR v_last > v_ny_today + 730
-       OR (v_invoice.invoice_date IS NOT NULL AND v_last < v_invoice.invoice_date) THEN
-      RAISE EXCEPTION 'The last day must be on or after the invoice date and within two years.';
-    END IF;
-    v_zone := NULLIF(btrim(COALESCE(p_deadline->>'time_zone', '')), '');
-    IF v_zone IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pg_timezone_names WHERE name = v_zone AND name ~ '^[A-Za-z_]+(/[A-Za-z0-9_+-]+)+$') THEN
-      RAISE EXCEPTION 'Enter the time zone the carrier states, such as America/Los_Angeles, or leave it empty.';
-    END IF;
-  END IF;
-  IF v_kind IN ('printed_open', 'conflicting_resolved') THEN
-    -- End of the last day where the carrier says; with no zone, the start of the last day in New York, which is
-    -- before the end of that day anywhere.
-    v_cutoff := CASE WHEN v_zone IS NOT NULL THEN dispute_window_closes(v_last, v_zone)
-                     ELSE (v_last::timestamp AT TIME ZONE 'America/New_York') END;
-    IF (v_now < v_cutoff) IS NOT TRUE THEN
-      RAISE EXCEPTION '%', dispute_cutoff_message(v_last, v_zone, v_now);
-    END IF;
-  ELSIF v_late THEN
-    v_source_kind := p_deadline->>'source';
-    IF (v_source_kind IN ('invoice', 'carrier_terms', 'carrier_told_us', 'other')) IS NOT TRUE THEN
-      RAISE EXCEPTION 'Choose where the last day comes from.';
-    END IF;
-    IF v_source_kind = 'invoice' AND (v_printed->>'state' IN ('printed', 'conflicting')) IS NOT TRUE THEN
-      RAISE EXCEPTION 'No time frame is on file as printed on this invoice. Choose another source.';
-    END IF;
-    v_late_reason := dispute_staff_text(p_deadline->>'late_reason', 3, 1000, 'Say why this is worth sending late, 3 to 1,000 characters.');
-    v_closes := dispute_window_closes(v_last, v_zone);
-    IF (v_now >= v_closes) IS NOT TRUE THEN
-      RAISE EXCEPTION '%', CASE WHEN v_zone IS NULL AND v_now >= (v_last::timestamp AT TIME ZONE 'America/New_York')
-        THEN 'The window may still be open where the carrier is. Enter the carrier''s time zone if it states one, or prepare the late request after '
-             || dispute_eastern_text(v_closes) || '.'
-        ELSE 'That last day has not passed yet. Prepare the normal dispute email instead.' END;
-    END IF;
-    IF v_invoice.invoice_date IS NULL THEN
-      IF (p_deadline->>'no_invoice_date') IS DISTINCT FROM 'true' THEN
-        RAISE EXCEPTION 'This invoice has no date. Tick the box to confirm you checked another way that the dispute window has passed.';
-      END IF;
-      v_no_date_check := dispute_staff_text(p_deadline->>'no_invoice_date_check', 3, 1000,
-        'Say how you checked that the dispute window has passed, 3 to 1,000 characters.');
-    END IF;
-    IF dispute_window_too_short(p_customer, p_invoice, v_last) THEN
-      RAISE EXCEPTION 'That last day is less than 30 days after the invoice date. Check the deadline. The billing rule gives at least 30 days.';
-    END IF;
-  ELSIF v_kind = 'no_deadline_found' THEN
-    -- The invoice prints a time frame, so staff say it gives no last day. A passed deadline is never recorded as none.
-    IF v_printed->>'state' IS DISTINCT FROM 'unknown' AND (p_deadline->>'printed_gives_no_day') IS DISTINCT FROM 'true' THEN
-      RAISE EXCEPTION 'This invoice prints a time frame for disputes. Tick the box if it does not give a last day. If the deadline has passed, choose Passed.';
-    END IF;
-  ELSE
-    RAISE EXCEPTION 'Choose what the deadline is.';
-  END IF;
+  -- Deadline decision (3.6), read here under the locks, whatever check_dispute_deadline said before the files were copied.
+  v_decision := dispute_deadline_decision(p_customer, p_invoice, p_deadline, v_now);
+  v_kind := v_decision->>'kind';
+  v_late := v_kind = 'late_request';
+  v_last := (v_decision->>'last_day')::date;
+  v_zone := v_decision->>'time_zone';
+  v_cutoff := (v_decision->>'cutoff_at')::timestamptz;
+  v_deadline_note := v_decision->>'note';
+  v_source_kind := v_decision->>'source';
+  v_closes := (v_decision->>'closed_at')::timestamptz;
+  v_late_reason := v_decision->>'late_reason';
+  v_no_date_check := v_decision->>'no_invoice_date_check';
 
   -- An open package whose address bounced can never be sent as it is, and this one goes to an address that works:
   -- preparing ends it, and the customer approves the new one. This is the way back to the draft's own recipient, which
@@ -500,7 +657,8 @@ BEGIN
       THEN jsonb_build_object('kind', v_kind, 'last_day', v_last, 'time_zone', v_zone, 'source', v_source_kind,
                               'closed_at', v_closes, 'wording', 'late-request-v1')
       ELSE jsonb_build_object('kind', v_kind, 'last_day', v_last, 'time_zone', v_zone, 'cutoff_at', v_cutoff,
-                              'note', v_deadline_note) END,
+                              'note', v_deadline_note)
+           || CASE WHEN v_kind = 'carrier_open' THEN jsonb_build_object('source', v_source_kind) ELSE '{}'::jsonb END END,
     'signature', jsonb_build_object(
       'firm_profile_id', v_firm.id,
       'signer_name', dispute_one_line(v_firm.signer_name),
@@ -514,7 +672,7 @@ BEGIN
     RAISE EXCEPTION 'The chosen recipient does not fit this draft. Choose the recipient again.';
   END IF;
   IF v_material->>'body' IS NULL THEN
-    RAISE EXCEPTION 'The late wording has no place in this draft. Nothing was prepared.';
+    RAISE EXCEPTION 'We couldn''t add the late-request wording to this email. Nothing was prepared.';
   END IF;
   v_sha := dispute_material_sha(v_material);
 
@@ -535,7 +693,7 @@ BEGIN
     'package_id', p_package, 'invoice_id', p_invoice, 'draft_version_id', v.id, 'reference', v_reference,
     'material_sha256', v_sha, 'recipient', v_recipient, 'deadline', v_choices->'deadline', 'note', v_note,
     'staff_sub', btrim(p_sub)
-  ) || CASE WHEN v_kind = 'no_deadline_found' AND v_printed->>'state' IS DISTINCT FROM 'unknown'
+  ) || CASE WHEN v_decision->'printed_gives_no_day' = 'true'::jsonb
             THEN jsonb_build_object('printed_gives_no_day', true) ELSE '{}'::jsonb END)
   RETURNING id INTO v_event;
   INSERT INTO "DisputePackage" (
@@ -545,7 +703,8 @@ BEGIN
     legal_name_id, legal_name_text, billed_party_text, authorization_id,
     deadline_kind, deadline_last_day, deadline_time_zone, deadline_cutoff_at, deadline_note,
     choices, material, material_sha256, staff_note, prepared_by_sub, prepared_by_name, audit_event_id,
-    deadline_source, deadline_closed_at, late_reason, late_wording, late_no_invoice_date, late_no_invoice_date_check
+    deadline_source, deadline_closed_at, late_reason, late_wording, late_no_invoice_date, late_no_invoice_date_check,
+    deadline_facts, no_deadline_reason
   ) VALUES (
     p_package, p_customer, p_invoice, v_comm, v.id, v.template_version, 'initial', p_package, v_reference,
     v_material->>'subject', v_material->>'body', 'email', v_material->>'recipient_email', v_source,
@@ -555,7 +714,8 @@ BEGIN
     v_kind, v_last, v_zone, v_cutoff, v_deadline_note,
     v_choices, v_material, v_sha, v_note, btrim(p_sub), btrim(p_name), v_event,
     v_source_kind, v_closes, v_late_reason, CASE WHEN v_late THEN 'late-request-v1' END,
-    CASE WHEN v_no_date_check IS NOT NULL THEN true END, v_no_date_check
+    CASE WHEN v_no_date_check IS NOT NULL THEN true END, v_no_date_check,
+    dispute_deadline_facts(p_customer, p_invoice), v_decision->>'no_deadline_reason'
   );
   INSERT INTO "DisputePackageFinding" (package_id, customer_id, invoice_id, finding_status_id, authorization_id)
   SELECT p_package, p_customer, p_invoice, f.finding_status_id, f.authorization_id
@@ -659,6 +819,10 @@ BEGIN
   IF p_template IS DISTINCT FROM r.template_version THEN
     RAISE EXCEPTION 'This email was written with another template version than this build. Reload after the deploy.';
   END IF;
+  -- A resend rests on the first send's deadline decision, so the facts behind it must still be the same.
+  IF dispute_deadline_change(r.id) IS NOT NULL THEN
+    RAISE EXCEPTION 'The invoice''s dispute time frame or date changed since the first send. Nothing was prepared. Check the deadline before continuing.';
+  END IF;
   IF (dispute_authorization_state(r.authorization_id, v_now)->>'state') IS DISTINCT FROM 'current'
      OR r.authorization_id IS DISTINCT FROM customer_authorization_id(p_customer)
      OR r.legal_name_id IS DISTINCT FROM customer_legal_name_id(p_customer) THEN
@@ -697,7 +861,8 @@ BEGIN
     legal_name_id, legal_name_text, billed_party_text, authorization_id,
     deadline_kind, deadline_last_day, deadline_time_zone, deadline_cutoff_at, deadline_note,
     choices, material, material_sha256, staff_note, prepared_by_sub, prepared_by_name, audit_event_id, resend_of_attempt_id,
-    deadline_source, deadline_closed_at, late_reason, late_wording, late_no_invoice_date, late_no_invoice_date_check
+    deadline_source, deadline_closed_at, late_reason, late_wording, late_no_invoice_date, late_no_invoice_date_check,
+    deadline_facts, no_deadline_reason
   ) VALUES (
     p_package, p_customer, r.invoice_id, r.communication_id, v_version, r.template_version, 'resend', r.id, r.reference,
     v_material->>'subject', v_material->>'body', 'email', r.recipient_email, r.recipient_source, r.recipient_contact_id,
@@ -705,7 +870,8 @@ BEGIN
     r.legal_name_id, r.legal_name_text, r.billed_party_text, r.authorization_id,
     r.deadline_kind, r.deadline_last_day, r.deadline_time_zone, r.deadline_cutoff_at, r.deadline_note,
     r.choices, v_material, v_sha, 'Resend of an uncertain send.', btrim(p_sub), btrim(p_name), v_event, a.id,
-    r.deadline_source, r.deadline_closed_at, r.late_reason, r.late_wording, r.late_no_invoice_date, r.late_no_invoice_date_check
+    r.deadline_source, r.deadline_closed_at, r.late_reason, r.late_wording, r.late_no_invoice_date, r.late_no_invoice_date_check,
+    r.deadline_facts, r.no_deadline_reason
   );
   INSERT INTO "DisputePackageFinding" (package_id, customer_id, invoice_id, finding_status_id, authorization_id)
   SELECT p_package, p_customer, r.invoice_id, f.finding_status_id, f.authorization_id
@@ -903,14 +1069,18 @@ BEGIN
   -- Deadline. A normal dispute is never sent at or after its cutoff. A late request is sent only once the window has
   -- closed, and the 30-day and missing-date rules are read again here. Anything else has no deadline decision.
   v_late := p.deadline_kind IS NOT DISTINCT FROM 'late_request';
+  -- The printed time frame and the invoice date are the ones the package was prepared with, for a normal email too.
+  IF dispute_deadline_change(p.id) IS NOT NULL THEN
+    RAISE EXCEPTION 'The invoice''s dispute time frame or date changed after this email was prepared. Nothing was sent. Prepare it again.';
+  END IF;
   IF v_late THEN
     IF (p_at >= p.deadline_closed_at) IS NOT TRUE OR p.deadline_last_day IS NULL
        OR dispute_window_too_short(p.customer_id, p.invoice_id, p.deadline_last_day)
        OR (p.late_no_invoice_date IS NOT TRUE
            AND (SELECT i.invoice_date FROM "Invoice" i WHERE i.id = p.invoice_id AND i.customer_id = p.customer_id) IS NULL) THEN
-      RAISE EXCEPTION 'The facts behind this late request do not hold any more. Nothing was sent. Prepare it again.';
+      RAISE EXCEPTION 'We can no longer verify that the deadline has passed. Nothing was sent. Check the deadline before continuing.';
     END IF;
-  ELSIF p.deadline_kind IN ('printed_open', 'conflicting_resolved') THEN
+  ELSIF p.deadline_kind IN ('printed_open', 'conflicting_resolved', 'carrier_open') THEN
     IF (p_at < p.deadline_cutoff_at) IS NOT TRUE THEN
       RAISE EXCEPTION '%', dispute_cutoff_message(p.deadline_last_day, p.deadline_time_zone, p_at);
     END IF;
@@ -1063,6 +1233,10 @@ AS $$
     ),
     -- A late request for an invoice with no date needs staff to say how they checked that the window has passed.
     'invoice_undated', (SELECT i.invoice_date IS NULL FROM "Invoice" i WHERE i.id = p_invoice AND i.customer_id = p_customer),
+    -- The last day the newest earlier package recorded: "No deadline found" then needs staff to say why it was wrong.
+    'earlier_last_day', (SELECT q.deadline_last_day FROM "DisputePackage" q
+                         WHERE q.customer_id = p_customer AND q.invoice_id = p_invoice AND q.deadline_last_day IS NOT NULL
+                         ORDER BY q.prepared_at DESC, q.id DESC LIMIT 1),
     'blocked_addresses', to_jsonb(dispute_blocked_addresses(p_customer, (
       SELECT v.contact FROM "DisputeDraftVersion" v
       WHERE v.customer_id = p_customer AND v.invoice_id = p_invoice ORDER BY v.version_number DESC LIMIT 1
@@ -1082,6 +1256,7 @@ AS $$
         'deadline_note', p.deadline_note,
         'late_reason', p.late_reason,
         'no_invoice_date_check', p.late_no_invoice_date_check,
+        'no_deadline_reason', p.no_deadline_reason,
         'prepared_by', p.prepared_by_name,
         'kind', p.kind,
         'root_package_id', p.root_package_id,
@@ -1189,7 +1364,8 @@ BEGIN
         'correspondence_id', x.correspondence_id, 'package_id', x.package_id, 'portal_user_id', x.portal_user_id,
         'email', x.email, 'error', x.error, 'at', x.at, 'can_send', x.can_send, 'reached', x.reached, 'addable', x.addable, 'version', x.version,
         'customer_id', x.customer_id, 'customer', cu.display_name, 'invoice_id', p.invoice_id,
-        'invoice_number', i.invoice_number, 'carrier', i.billing_party
+        'invoice_number', i.invoice_number, 'carrier', i.billing_party,
+        'late', p.deadline_kind = 'late_request', 'last_day', p.deadline_last_day
       ) ORDER BY x.at, x.notice_id, x.claim_id, x.recipient_id)
       FROM (
         -- One row per approver and package: the failed notice, or the try that has no result.
@@ -1309,5 +1485,183 @@ BEGIN
       ), '[]'::jsonb)
     )
   );
+END;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- 6. A changed deadline ends the package, and a resend never follows a passed deadline.
+-- ---------------------------------------------------------------------------
+-- As in 20261229120000_dispute_sending. An open package whose printed time frame or invoice date is no longer the
+-- one it was prepared with reads as lapsed, reason deadline_changed, from the moment the fact changes: the customer can
+-- no longer approve it, the gate refuses it, and staff can prepare the next one. The lapse row itself is written when
+-- the draft is stored again (dispute_lapse_on_draft_event).
+CREATE OR REPLACE FUNCTION dispute_package_state(p_package uuid, p_at timestamptz) RETURNS jsonb
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+  p "DisputePackage"%ROWTYPE;
+  v_approval "DisputePackageApproval"%ROWTYPE;
+  v_lapse "DisputePackageLapse"%ROWTYPE;
+  v_attempt "DisputeSendAttempt"%ROWTYPE;
+  v_attempt_state text;
+  v_valid_until date;
+  v_expires timestamptz;
+  v_auth text;
+  v_status jsonb;
+  v_waiting boolean := false;
+  v_state text;
+  v_hold boolean;
+  v_changed text;
+BEGIN
+  IF p_at IS NULL THEN
+    RAISE EXCEPTION 'The package state needs a moment.';
+  END IF;
+  SELECT * INTO p FROM "DisputePackage" WHERE id = p_package;
+  IF NOT FOUND THEN
+    RETURN NULL;
+  END IF;
+  SELECT * INTO v_approval FROM "DisputePackageApproval" WHERE package_id = p.id;
+  SELECT * INTO v_lapse FROM "DisputePackageLapse" WHERE package_id = p.id;
+  SELECT * INTO v_attempt FROM "DisputeSendAttempt" a WHERE a.package_id = p.id AND a.state <> 'failed'
+  ORDER BY (a.state = 'submitted') DESC, a.started_at DESC, a.id DESC LIMIT 1;
+  v_attempt_state := CASE WHEN v_attempt.id IS NOT NULL
+                          THEN dispute_attempt_effective_state(v_attempt.state, v_attempt.started_at, p_at) END;
+  SELECT valid_until INTO v_valid_until FROM "CustomerAuthorization" WHERE id = p.authorization_id;
+  v_expires := LEAST(
+    COALESCE(v_approval.at, p.prepared_at) + interval '30 days',
+    ((v_valid_until + 1)::timestamp AT TIME ZONE 'America/New_York'),
+    p.deadline_cutoff_at
+  );
+  v_auth := dispute_authorization_state(p.authorization_id, p_at)->>'state';
+  v_hold := dispute_authorization_hold(p.customer_id, p.invoice_id, p_at);
+  v_state := CASE
+    WHEN v_attempt_state IS NOT NULL THEN v_attempt_state
+    WHEN EXISTS (SELECT 1 FROM "DisputePackageWithdrawal" w WHERE w.package_id = p.id) THEN 'withdrawn'
+    WHEN EXISTS (SELECT 1 FROM "DisputePackageDecline" d WHERE d.package_id = p.id) THEN 'declined'
+    WHEN EXISTS (SELECT 1 FROM "DisputePackageChangeRequest" r WHERE r.package_id = p.id) THEN 'changes_requested'
+    WHEN v_lapse.id IS NOT NULL THEN 'lapsed'
+    WHEN p_at >= v_expires THEN 'expired'
+    WHEN v_auth IS DISTINCT FROM 'current' THEN 'on_hold'
+    WHEN v_approval.id IS NOT NULL THEN 'approved'
+    ELSE 'awaiting_approval'
+  END;
+  IF v_state IN ('approved', 'awaiting_approval', 'on_hold') THEN
+    v_changed := dispute_deadline_change(p.id);
+    IF v_changed IS NOT NULL THEN
+      v_state := 'lapsed';
+    END IF;
+  END IF;
+  IF v_state IN ('approved', 'awaiting_approval', 'on_hold') THEN
+    v_status := dispute_draft_status(p.customer_id, p.invoice_id, p.template_version);
+    v_waiting := (v_status->>'state') IS DISTINCT FROM 'available'
+      OR (v_status->>'version_id')::uuid IS DISTINCT FROM p.draft_version_id
+         AND dispute_package_material_matches(p.id, (v_status->>'version_id')::uuid) IS NOT TRUE;
+  END IF;
+  RETURN jsonb_build_object(
+    'state', v_state,
+    'waiting_for_checks', v_waiting,
+    'expires_at', v_expires,
+    'authorization_state', v_auth,
+    'lapse_reason', CASE WHEN v_changed IS NOT NULL THEN 'deadline_changed' ELSE v_lapse.reason END,
+    'lapse_detail', COALESCE(v_changed, v_lapse.detail),
+    'lapsed_at', v_lapse.at,
+    'approved_at', v_approval.at,
+    'kind', p.kind,
+    'hold', v_hold,
+    'attempt_id', v_attempt.id,
+    'attempt_started_at', v_attempt.started_at,
+    'submission_written', CASE WHEN v_attempt.id IS NOT NULL THEN dispute_submission_written(p.customer_id, v_attempt.submission_id) ELSE false END
+  );
+END;
+$$;
+
+-- As in 20261231120000_dispute_signature. Storing the draft again, after a corrected time frame or invoice date, writes
+-- the lapse for every open package of the invoice that was prepared with the old fact, before the material is compared:
+-- the same words would otherwise keep the old approval.
+CREATE OR REPLACE FUNCTION dispute_lapse_on_draft_event() RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+  v_template text;
+  q record;
+BEGIN
+  IF NEW.communication_id IS NULL THEN
+    RETURN NULL;
+  END IF;
+  IF NEW.outcome = 'withdrawn' THEN
+    PERFORM lapse_dispute_packages(ARRAY(
+      SELECT p.id FROM "DisputePackage" p WHERE p.communication_id = NEW.communication_id
+    ), 'draft_withdrawn', NEW.reason_code);
+  ELSIF NEW.outcome = 'created' THEN
+    SELECT template_version INTO v_template FROM "DisputeDraftVersion" WHERE id = NEW.version_id;
+    PERFORM lapse_dispute_packages(ARRAY(
+      SELECT p.id FROM "DisputePackage" p
+      WHERE p.customer_id = NEW.customer_id
+        AND dispute_template_number(p.template_version) < dispute_template_number(v_template)
+    ), 'template_changed', v_template);
+    FOR q IN
+      SELECT p.id, dispute_deadline_change(p.id) AS changed FROM "DisputePackage" p
+      WHERE p.communication_id = NEW.communication_id AND dispute_package_open(p.id)
+      ORDER BY p.id
+    LOOP
+      IF q.changed IS NOT NULL THEN
+        PERFORM lapse_dispute_packages(ARRAY[q.id], 'deadline_changed', q.changed);
+      END IF;
+    END LOOP;
+    PERFORM lapse_dispute_packages(ARRAY(
+      SELECT p.id FROM "DisputePackage" p
+      WHERE p.communication_id = NEW.communication_id AND p.draft_version_id <> NEW.version_id
+        AND dispute_package_open(p.id)
+        AND dispute_package_material_matches(p.id, NEW.version_id) IS NOT TRUE
+    ), 'material_changed', NULL);
+  END IF;
+  RETURN NULL;
+END;
+$$;
+
+-- As in 20270101120000_dispute_correspondence. After an uncertain normal send, a resend is not offered, acknowledged, prepared
+-- or sent once the deadline has passed: it would reach the carrier late, as a normal dispute. Confirming the first send
+-- does not read this.
+CREATE OR REPLACE FUNCTION dispute_resend_refusal(p_attempt uuid, p_at timestamptz) RETURNS text
+LANGUAGE plpgsql
+STABLE
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+  a "DisputeSendAttempt"%ROWTYPE;
+  v_cutoff timestamptz;
+BEGIN
+  SELECT * INTO a FROM "DisputeSendAttempt" WHERE id = p_attempt;
+  IF NOT FOUND THEN
+    RETURN 'That send was not found.';
+  END IF;
+  IF a.resend_of_attempt_id IS NOT NULL THEN
+    RETURN 'A resend cannot be resent.';
+  END IF;
+  IF dispute_attempt_effective_state(a.state, a.started_at, p_at) IS DISTINCT FROM 'outcome_unknown' THEN
+    RETURN 'Only a send whose outcome is uncertain can be resent.';
+  END IF;
+  IF dispute_submission_written(a.customer_id, a.submission_id) THEN
+    RETURN 'This dispute was already confirmed as sent.';
+  END IF;
+  IF dispute_withdrawn(a.communication_id) IS NOT FALSE THEN
+    RETURN 'The customer withdrew this dispute. Nothing more is sent to the carrier.';
+  END IF;
+  SELECT p.deadline_cutoff_at INTO v_cutoff FROM "DisputePackage" p WHERE p.id = a.package_id;
+  IF v_cutoff IS NOT NULL AND (p_at < v_cutoff) IS NOT TRUE THEN
+    RETURN 'The deadline for this dispute has passed, so it cannot be resent. You can still confirm the first send.';
+  END IF;
+  IF p_at < a.started_at + interval '24 hours' THEN
+    RETURN 'A resend is possible 24 hours after the first send started. Keep searching audits@ meanwhile.';
+  END IF;
+  IF EXISTS (SELECT 1 FROM "DisputeSendAttempt" r WHERE r.resend_of_attempt_id = a.id) THEN
+    RETURN 'This send was already resent once.';
+  END IF;
+  RETURN NULL;
 END;
 $$;
