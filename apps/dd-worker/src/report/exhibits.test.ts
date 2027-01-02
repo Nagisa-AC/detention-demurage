@@ -32,9 +32,9 @@ async function covers(clip: Clip | null, drawn: readonly Drawn[], inCell: string
   expect(box.y + box.h).toBeGreaterThanOrEqual(where.y + where.size * 0.72);
 }
 
-async function clipOf(cells: readonly Cell[], needles: readonly Needle[], required: readonly string[] | null = []) {
+async function clipOf(cells: readonly Cell[], needles: readonly Needle[], required: readonly string[] | null = [], rates: readonly string[] = []) {
   const { pdf, drawn } = await drawInvoice([cells]);
-  return { clip: await clipInvoicePage(pdf, 1, needles, required), drawn };
+  return { clip: await clipInvoicePage(pdf, 1, needles, required, rates), drawn };
 }
 
 describe("invoice pictures", () => {
@@ -70,7 +70,7 @@ describe("invoice pictures", () => {
   });
 
   it("never marks part of a longer number, a reference, a credit, or a bare number that may not be an amount", async () => {
-    for (const shown of ["13450.00", "13,450.00", "3450.001", "INV-3450.00", "-3450.00", "(3450.00)", "3450.00-", "3450", "3,450.50", "3450.00.1", "REF3450.00"]) {
+    for (const shown of ["13450.00", "13,450.00", "3450.001", "INV-3450.00", "-3450.00", "(3450.00)", "3450.00-", "3450", "3,450.50", "3450.00.1", "REF3450.00", "- 3450.00", "( $3450.00 )", "( 3450.00 )", "3450.00XYZ", "3450.00 CR"]) {
       const { clip } = await clipOf([{ text: `Amount ${shown} here`, x: 50, y: 600 }], [amount("3450.00")]);
       expect(clip?.boxes, shown).toEqual([]);
       expect(clip?.whole, shown).toBe(true);
@@ -169,6 +169,69 @@ describe("invoice pictures", () => {
     expect(clip?.bottom).toBeLessThan(340);
     // Only what was looked for is marked.
     expect(clip?.boxes).toHaveLength(1);
+  });
+
+  it("never counts a credit or a reference number as a charge", async () => {
+    for (const shown of ["- 250.00", "( $250.00 )", "250.00XYZ", "(250.00)", "250.00 CR"]) {
+      const page: Cell[] = [
+        { text: "Invoice INV-1", x: 50, y: 740 },
+        { text: `Adjustment ${shown}`, x: 50, y: 700 },
+        { text: "5 x $50.00 = $250.00", x: 50, y: 200 },
+      ];
+      // Two charges of 250.00 are required and the page prints one: the other is not a charge. The whole page.
+      const two = await clipOf(page, [amount("250.00")], ["250.00", "250.00"], ["50.00"]);
+      expect(two.clip?.whole, shown).toBe(true);
+      // One is required and one is printed: it is certain, the picture is its part of the page, and only it is marked.
+      const one = await clipOf(page, [amount("250.00")], ["250.00"], ["50.00"]);
+      expect(one.clip?.whole, shown).toBe(false);
+      expect(one.clip?.top, shown).toBeLessThan(700);
+      expect(one.clip?.boxes.every((box) => box.y < 300), shown).toBe(true);
+      expect(one.clip?.boxes.length, shown).toBeGreaterThan(0);
+    }
+    // A currency before or after an amount is still a charge.
+    for (const shown of ["USD 250.00", "250.00 USD", "$250.00"]) {
+      const { clip } = await clipOf([{ text: `Charge ${shown}`, x: 50, y: 600 }], [amount("250.00")], ["250.00"]);
+      expect(clip?.boxes, shown).toHaveLength(1);
+      expect(clip?.whole, shown).toBe(false);
+    }
+  });
+
+  it("keeps everything the picture must show inside it, not only somewhere on the page", async () => {
+    // Free time starts at the top of the page and the charges are near the bottom.
+    const free: Cell[] = [
+      { text: "Available 2026-02-10", x: 60, y: 735 },
+      { text: "4 x $150.00 = $600.00", x: 60, y: 140 },
+      { text: "Page footer", x: 60, y: 40 },
+    ];
+    const drawn = await drawInvoice([free]);
+    const charge = [amount("600.00")];
+    // Without the date, the picture is the charges' part of the page: the date would be cut off.
+    expect((await clipInvoicePage(drawn.pdf, 1, charge, ["600.00"], ["150.00"]))?.top).toBeLessThan(735);
+    const start = await clipInvoicePage(drawn.pdf, 1, charge, ["600.00"], ["150.00"], [...charge, date("2026-02-10")]);
+    expect(start?.top).toBeGreaterThan(735 + 7);
+    expect(start?.bottom).toBeLessThan(140);
+    // Only what the text points to is marked.
+    expect(start?.boxes).toHaveLength(1);
+
+    // A duplicate bill: the shared days are at the bottom, and the invoice's own dates and container go beyond them.
+    const twice: Cell[] = [
+      { text: "Container SLLU0000048 charged from 2026-02-19", x: 60, y: 735 },
+      { text: "2026-02-21 and 2026-02-22: 2 x $250.00 = $500.00", x: 60, y: 140 },
+      { text: "Page footer", x: 60, y: 40 },
+    ];
+    const bill = await drawInvoice([twice]);
+    const shared = [date("2026-02-21"), date("2026-02-22"), amount("500.00")];
+    const must = [text("SLLU0000048"), date("2026-02-19"), date("2026-02-22")];
+    expect((await clipInvoicePage(bill.pdf, 1, shared, ["500.00"], ["250.00"]))?.top).toBeLessThan(735);
+    const whole = await clipInvoicePage(bill.pdf, 1, shared, ["500.00"], ["250.00"], must);
+    expect(whole?.top).toBeGreaterThan(735 + 7);
+    expect(whole?.boxes).toHaveLength(3);
+    // In the report the same holds.
+    const pictures = await picturesOf(await PDFDocument.create(), [{ invoiceId: "inv-1", pdf: bill.pdf, page: 1, needles: shared, must, required: ["500.00"], rates: ["250.00"] }]);
+    expect(pictures[0]?.clip.top).toBeGreaterThan(735 + 7);
+    // Unsure: the start date can be read two ways. The whole page.
+    const unsure = await drawInvoice([[{ text: "Available 02/03/2026", x: 60, y: 735 }, ...free.slice(1)]]);
+    expect(await clipInvoicePage(unsure.pdf, 1, charge, ["600.00"], ["150.00"], [...charge, date("2026-02-03")])).toMatchObject({ whole: true, bottom: 0, top: 792 });
   });
 
   it("shows a page stored sideways whole, with the marks on it, and no picture for a page that is not there", async () => {

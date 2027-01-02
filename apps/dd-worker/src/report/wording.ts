@@ -126,8 +126,8 @@ export type CardCopy = {
   correctTotal: boolean;
   /** The earlier invoices that billed the same days. Their pages are shown too. */
   extraInvoices: EarlierInvoice[];
-  /** Set when a free-time amount is not all for free days: what each part is for. `rate` when later days change rate. */
-  split: { text: string; rate: boolean } | null;
+  /** Set when a free-time amount is not all for free days: what each part is for. `rate` when later days change rate, `free` when some of it is for free days. */
+  split: { text: string; rate: boolean; free: boolean } | null;
 };
 
 /** One earlier invoice as a duplicate-billing finding describes it. */
@@ -721,7 +721,7 @@ type AmountParts = {
 };
 
 /** The parts of the amount as the rules run put it together (countedParts). It explains an amount and never works one out. */
-function amountParts(findings: readonly ReportFindingInput[]): AmountParts {
+function amountParts(findings: readonly ReportFindingInput[], invoiceLines: readonly ReportLine[] = []): AmountParts {
   const of = (rule: string) => findings.filter((finding) => finding.rule === rule);
   const counted = countedParts(
     findings.map((finding) => ({
@@ -738,9 +738,12 @@ function amountParts(findings: readonly ReportFindingInput[]): AmountParts {
   const lines = of("R4").filter((finding) => !isTotalFinding(finding));
   const free = of("R3");
   const useFree = free.length > 0 && !counted.used_line_findings;
+  // The free-time check also catches a line that bills more than its days at its rate. When that is all it found, the
+  // amount is the math error's: the same dollars, named for what they are.
+  const asLines = useFree && isLineError(free, lines, invoiceLines);
   const all: AmountParts["parts"] = [
-    { kind: "free", amount: useFree ? sum(free) : "0.00", findings: free },
-    { kind: "lines", amount: useFree ? "0.00" : sum(lines), findings: lines },
+    { kind: "free", amount: useFree && !asLines ? sum(free) : "0.00", findings: free },
+    { kind: "lines", amount: useFree && !asLines ? "0.00" : sum(lines), findings: lines },
     { kind: "again", amount: useFree ? sum(counted.overlap_days) : sum(again), findings: again },
     { kind: "total", amount: sum(total), findings: total },
   ];
@@ -753,8 +756,23 @@ function amountParts(findings: readonly ReportFindingInput[]): AmountParts {
     parts,
     overlap: useFree ? counted.overlap_days : [],
     smallerFreeTime: useFree ? null : free[0] ?? null,
-    linesInFreeTime: useFree ? lines.length : 0,
+    linesInFreeTime: useFree && !asLines ? lines.length : 0,
   };
+}
+
+/** True when the free-time finding has no free day and no rate change in it, and the line findings come to the same amount. */
+function isLineError(free: readonly ReportFindingInput[], lineFindings: readonly ReportFindingInput[], lines: readonly ReportLine[]): boolean {
+  const [only] = free;
+  if (free.length !== 1 || only === undefined || lineFindings.length === 0) return false;
+  const split = freeTimeSplit(only, lines);
+  return split !== null && split.free === 0 && split.later === 0 && cents(plainSum(lineFindings.map((finding) => finding.amount))) === cents(only.amount);
+}
+
+/** True when an invoice's free-time finding is explained as a math error on a line, so no place calls it free time. */
+export function freeTimeIsLineError(findings: readonly ReportFindingInput[], lines: readonly ReportLine[]): boolean {
+  const { whole, parts } = amountParts(findings, lines);
+  return whole === null && findings.some((finding) => finding.rule === "R3") && !parts.some((part) => part.kind === "free") && parts.some((part) => part.kind === "lines")
+    && isLineError(findings.filter((finding) => finding.rule === "R3"), findings.filter((finding) => finding.rule === "R4" && !isTotalFinding(finding)), lines);
 }
 
 function isTotalFinding(finding: ReportFindingInput): boolean {
@@ -766,8 +784,8 @@ function plainSum(amounts: readonly string[]): string {
 }
 
 /** The rules behind an invoice's amount, for a short label: R1 alone, or R3 and R4. */
-export function amountRules(findings: readonly ReportFindingInput[]): string[] {
-  const { whole, parts } = amountParts(findings);
+export function amountRules(findings: readonly ReportFindingInput[], lines: readonly ReportLine[] = []): string[] {
+  const { whole, parts } = amountParts(findings, lines);
   if (whole !== null) return [whole];
   const rule = { free: "R3", lines: "R4", again: "R5", total: "R4" } as const;
   return parts.length === 0 ? ["manual"] : [...new Set(parts.map((part) => rule[part.kind]))];
@@ -782,7 +800,7 @@ export function largestText(
   currency: string,
   earlier: EarlierLookup,
 ): string {
-  const { whole, parts } = amountParts(findings);
+  const { whole, parts } = amountParts(findings, lines);
   if (whole === "R1") return largestR1(amount, invoice);
   if (whole === "R2") return largestR2(invoice, parseR2(findings.find((finding) => finding.rule === "R2")?.explain ?? "")?.gap ?? null);
   const kinds = parts.map((part) => part.kind);
@@ -902,8 +920,63 @@ function splitRows(split: FreeTimeSplit, m: Print): CardCopy["calc"] {
 
 /** What to call the parts: free time, and a higher rate after it when the later days were billed above their rate. */
 function freeTitles(split: FreeTimeSplit | null): string[] {
-  if (split === null || split.later <= 0) return ["charges during free time"];
-  return split.free === 0 ? ["days billed at a higher rate than the one that applies"] : ["charges during free time", "a higher rate after it"];
+  if (split === null) return ["charges during free time"];
+  // Only what has dollars behind it is named.
+  const titles = [
+    ...(split.free > 0 ? ["charges during free time"] : []),
+    ...(split.later > 0 ? [split.free > 0 ? "a higher rate after it" : "days billed at a higher rate than the one that applies"] : []),
+    ...(split.line > 0 ? ["a math error on a line"] : []),
+  ];
+  return titles.length === 0 ? ["charges during free time"] : titles;
+}
+
+/** The days of these lines, each once, in order. */
+function billedDays(lines: readonly ReportLine[]): string[] {
+  const days = new Set<string>();
+  for (const line of lines) {
+    if (dateParts(line.chargedFrom) === null || dateParts(line.chargedTo) === null) continue;
+    for (let day = line.chargedFrom; day <= line.chargedTo; day = addDays(day, 1)) days.add(day);
+  }
+  return [...days].sort();
+}
+
+/**
+ * The billed days that stay chargeable: the stored days that still owe something, or the billed days after free time
+ * when none are stored. Only days the invoice bills: a day between free time and the first day billed is not one.
+ */
+function chargeableDays(finding: ReportFindingInput, lines: readonly ReportLine[], lastFree: string): string[] {
+  const stored = finding.dayAmounts ?? [];
+  if (stored.length > 0) return stored.filter((item) => cents(item.amount) > 0).map((item) => item.day).sort();
+  const own = lines.filter((line) => finding.lineIds.includes(line.id));
+  return billedDays(own.length > 0 ? own : lines).filter((day) => day > lastFree);
+}
+
+/** "February 15, 2026 to February 20 are", "February 17, 2026 is", or each run when the days are not one run. */
+function chargeableWords(days: readonly string[]): string {
+  const runs = dayRuns(days);
+  const [only] = runs;
+  if (runs.length === 1 && only !== undefined) return only.from === only.to ? `${longDate(only.from)} is` : `${longDate(only.from)} to ${monthDay(only.to)} are`;
+  return `${daySpans(days)} are`;
+}
+
+function shortRuns(days: readonly string[]): string {
+  return dayRuns(days).map((run) => shortRange(run.from, run.to)).join(", ");
+}
+
+/** The rate of each chargeable day as stored, when the days do not start right after free time: 2 × $150.00. */
+function dayFormula(finding: ReportFindingInput, expected: string, m: Print): { phrase: string; compact: string } | null {
+  const owed = [...(finding.dayAmounts ?? [])].filter((item) => cents(item.amount) > 0).sort((left, right) => (left.day < right.day ? -1 : 1));
+  if (owed.length === 0 || owed.reduce((sum, item) => sum + cents(item.amount), 0) !== cents(expected)) return null;
+  const groups: { perDay: string; days: string[] }[] = [];
+  for (const item of owed) {
+    const last = groups[groups.length - 1];
+    if (last !== undefined && cents(last.perDay) === cents(item.amount)) last.days.push(item.day);
+    else groups.push({ perDay: item.amount, days: [item.day] });
+  }
+  const compact = groups.map((group) => `${group.days.length} × ${m(group.perDay)}`).join(" + ");
+  const [only] = groups;
+  if (groups.length === 1 && only !== undefined) return { phrase: `${m(only.perDay)} per day`, compact };
+  return { phrase: joinLabels(groups.map((group) => `${m(group.perDay)} a day for ${daySpans(group.days)}`)), compact };
 }
 
 /** Days as runs: February 13 to 15, then February 19. */
@@ -939,7 +1012,7 @@ export function cardCopy(
   balance: string | null = null,
 ): CardCopy {
   const m: Print = (value) => formatMoney(value, currency);
-  const made = amountParts(findings);
+  const made = amountParts(findings, lines);
   if (made.whole === "R1") return r1Card(findings.filter((finding) => finding.rule === "R1"), mark);
   if (made.whole === "R2") return r2Card(findings.filter((finding) => finding.rule === "R2"), mark);
   const kinds = made.parts.map((part) => part.kind);
@@ -1078,7 +1151,7 @@ function combinedCard(
     requiredTotal: copies.some((copy) => copy.requiredTotal),
     correctTotal: false,
     extraInvoices: unique(copies.flatMap((copy) => copy.extraInvoices), invoiceKey),
-    split: split === null ? null : { text: joinParts(splitWords(split, m)), rate: split.later > 0 },
+    split: split === null ? null : { text: joinParts(splitWords(split, m)), rate: split.later > 0, free: split.free > 0 },
   };
 }
 
@@ -1211,18 +1284,30 @@ function r3Card(
   const parsed = finding === undefined ? null : parseR3(finding.explain);
   const chargedFrom = earliest(lines.map((line) => line.chargedFrom));
   const cites = mark(finding?.citations ?? []);
-  const formula = termsUnrecorded || parsed === null ? null : rateFormula(bands, parsed.chargeable, parsed.expected, m);
   const chargeableStart = parsed === null ? null : addDays(parsed.lastFree, 1);
+  // The days named are the days billed. When billing starts later than the day after free time, the rates come from
+  // each day's stored amount, not from counting up from the first chargeable day.
+  const charged = parsed === null || finding === undefined ? [] : chargeableDays(finding, lines, parsed.lastFree);
+  const fromStart = dayRuns(charged).length === 1 && charged[0] === chargeableStart;
+  const formula = termsUnrecorded || parsed === null || finding === undefined
+    ? null
+    : fromStart ? rateFormula(bands, parsed.chargeable, parsed.expected, m) : dayFormula(finding, parsed.expected, m);
   // No chargeable day: say so, and never print a range that ends before it starts.
-  const noneChargeable = parsed !== null && chargeableStart !== null && (parsed.chargeable === 0 || chargeableStart > parsed.chargedTo);
+  const noneChargeable = parsed !== null && chargeableStart !== null && (parsed.chargeable === 0 || charged.length === 0);
+  // The free time is the contract's, counted from the availability date. "Yet" only when a charge falls inside it.
+  const freeEnds = parsed === null || chargedFrom === null
+    ? ""
+    : chargedFrom <= parsed.lastFree
+    ? `Under the contract terms on file, free time ends ${longDate(parsed.lastFree)}, yet charges begin ${longDate(chargedFrom)}.`
+    : `Under the contract terms on file, free time ends ${longDate(parsed.lastFree)}. Charges begin ${longDate(chargedFrom)}.`;
   const expectedText = parsed === null || overlap !== null ? "" : `, expected ${m(parsed.expected)}`;
   const opening = termsUnrecorded
     ? `The terms used aren't recorded.${cites}`
     : parsed === null || chargedFrom === null || chargeableStart === null
     ? `The invoice bills days inside free time.${cites} ${moneyInText(finding?.explain ?? "")}`
     : noneChargeable
-    ? `The invoice states free time ending ${longDate(parsed.lastFree)}, yet charges begin ${longDate(chargedFrom)}. ${NO_CHARGEABLE_DAY}${cites}`
-    : `The invoice states free time ending ${longDate(parsed.lastFree)}, yet charges begin ${longDate(chargedFrom)}. Only ${longDate(chargeableStart)} to ${monthDay(parsed.chargedTo)} are chargeable${formula === null ? expectedText : `, at ${formula.phrase}`}.${cites}`;
+    ? `${freeEnds} ${NO_CHARGEABLE_DAY}${cites}`
+    : `${freeEnds} ${chargedFrom <= parsed.lastFree ? "Only " : "Of the days billed, "}${chargeableWords(charged)} chargeable${formula === null ? expectedText : `, at ${formula.phrase}`}.${cites}`;
   const body = [opening, ...(split === null ? [] : splitSentences(split, m))].join(" ");
   const detail = split !== null
     ? capitalize(joinParts(splitWords(split, m)))
@@ -1244,7 +1329,7 @@ function r3Card(
         ...(overlap !== null ? [] : [{
           label: noneChargeable
             ? `Correct · ${NO_CHARGEABLE_LABEL}`
-            : `Correct ${shortRange(chargeableStart, parsed.chargedTo)}${formula === null ? "" : ` · ${formula.compact}`}`,
+            : `Correct ${shortRuns(charged)}${formula === null ? "" : ` · ${formula.compact}`}`,
           value: m(parsed.expected),
           tag: false,
         }]),
@@ -1268,7 +1353,7 @@ function r3Card(
     requiredTotal: false,
     correctTotal: false,
     extraInvoices: [],
-    split: split === null ? null : { text: joinParts(splitWords(split, m)), rate: split.later > 0 },
+    split: split === null ? null : { text: joinParts(splitWords(split, m)), rate: split.later > 0, free: split.free > 0 },
   };
 }
 
@@ -1300,10 +1385,10 @@ function printedR3Card(
   const chargedFrom = earliest(lines.map((line) => line.chargedFrom));
   if (parsed === null || chargedFrom === null) return null;
   const cites = mark(finding.citations);
-  const chargeableStart = addDays(parsed.lastFree, 1);
   // The chargeable days form one range after printed free time only when there is at least one and none was
   // charged before the printed start. Otherwise no range is printed, so none can end before it starts.
-  const range = parsed.chargeable !== null && parsed.chargeable > 0 && chargeableStart <= parsed.chargedTo && parsed.before === null;
+  const charged = chargeableDays(finding, lines, parsed.lastFree);
+  const range = parsed.chargeable !== null && parsed.chargeable > 0 && charged.length > 0 && parsed.before === null;
   const contract = parsed.uncovered ? "The contract terms on file do not cover these dates." : "No contract terms were on file.";
   // A charge kept pending review stays in the balance: it is what remains.
   const unresolved = isUnresolved(parsed);
@@ -1312,7 +1397,7 @@ function printedR3Card(
     : parsed.chargeable === 0
     ? NO_CHARGEABLE_DAY
     : range && parsed.method === "tiers"
-    ? `Only ${longDate(chargeableStart)} to ${monthDay(parsed.chargedTo)} are chargeable, at the rate tiers printed on the invoice${overlap === null ? `, expected ${m(parsed.expected)}` : ""}.`
+    ? `${chargedFrom <= parsed.lastFree ? "Only " : "Of the days billed, "}${chargeableWords(charged)} chargeable, at the rate tiers printed on the invoice${overlap === null ? `, expected ${m(parsed.expected)}` : ""}.`
     : `Only the days charged inside that free time are removed, at the rates billed for them${overlap === null ? `, leaving ${m(parsed.expected)}` : ""}.`;
   const before = parsed.before === null
     ? ""
@@ -1323,7 +1408,7 @@ function printedR3Card(
   const early = parsed.early === null
     ? ""
     : ` The printed free time starts ${longDate(parsed.early.start)}, before the container was available on ${longDate(parsed.early.availability)}. That start date is flagged for review${parsed.chargedTo > parsed.lastFree ? EARLY_MAY_BE_FREE : ""}.`;
-  const body = `Based on the free time printed on the invoice, free time ends ${longDate(parsed.lastFree)}, yet charges begin ${longDate(chargedFrom)}. ${contract} ${[method, ...(split === null ? [] : splitSentences(split, m))].join(" ")}${before}${dayZero}${early}${cites}`;
+  const body = `Based on the free time printed on the invoice, free time ends ${longDate(parsed.lastFree)}${chargedFrom <= parsed.lastFree ? ", yet charges begin" : ". Charges begin"} ${longDate(chargedFrom)}. ${contract} ${[method, ...(split === null ? [] : splitSentences(split, m))].join(" ")}${before}${dayZero}${early}${cites}`;
   const billedDays = billedDayCount(finding.actual);
   const needles = [parsed.lastFree, parsed.chargedTo, chargedFrom].map(date);
   // The free time's start is part of the finding when the explanation rests on it.
@@ -1346,7 +1431,7 @@ function printedR3Card(
           ? `${REMAINING_LABEL} · ${parsed.method === "tiers" ? "printed rate tiers" : "billed rates"}`
           : parsed.chargeable === 0
           ? `Correct · ${NO_CHARGEABLE_LABEL}`
-          : `Correct${range ? ` ${shortRange(chargeableStart, parsed.chargedTo)}` : ""} · ${parsed.method === "tiers" ? "printed rate tiers" : "billed rates"}`,
+          : `Correct${range ? ` ${shortRuns(charged)}` : ""} · ${parsed.method === "tiers" ? "printed rate tiers" : "billed rates"}`,
         value: m(parsed.expected),
         tag: false,
       }]),
@@ -1360,7 +1445,7 @@ function printedR3Card(
     requiredTotal: false,
     correctTotal: false,
     extraInvoices: [],
-    split: split === null ? null : { text: joinParts(splitWords(split, m)), rate: split.later > 0 },
+    split: split === null ? null : { text: joinParts(splitWords(split, m)), rate: split.later > 0, free: split.free > 0 },
   };
 }
 

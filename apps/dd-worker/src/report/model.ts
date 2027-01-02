@@ -50,6 +50,7 @@ import {
   heldText,
   heldTitle,
   emptyFindingsText,
+  freeTimeIsLineError,
   checksNote,
   notCheckedReason,
   notCheckedText,
@@ -563,7 +564,7 @@ export function buildReport(input: {
             invoice: card.invoice,
             title: card.title,
             // The parts of an amount that has more than one, as the findings table prints them.
-            detail: amountRules(findingsByInvoice.get(card.id) ?? []).length > 1 || splitById.has(card.id) ? rows.find((_row, at) => cards[at]?.id === card.id)?.detail ?? null : null,
+            detail: amountRules(findingsByInvoice.get(card.id) ?? [], invoices.get(card.id)?.lines ?? []).length > 1 || splitById.has(card.id) ? rows.find((_row, at) => cards[at]?.id === card.id)?.detail ?? null : null,
             amount: card.dispute,
             why: null,
             notice: [card.oldNotice, ...problemNotes(card.id)].filter((note) => note !== null).join(" ") || null,
@@ -630,7 +631,7 @@ export function buildReport(input: {
         label: currencies.length > 1 ? `Largest in ${currencies[0] ?? ""}` : "Largest",
         value: lead === undefined ? "—" : invoices.get(lead.id)?.number ?? lead.invoice,
         unit: "",
-        note: lead === undefined ? "None" : largestNote(amountRules(leadFindings).flatMap((rule) => (rule === "R3" && splitById.get(lead.id)?.rate === true ? [ruleLabel(rule), RATE_LABEL] : [ruleLabel(rule)])), lead.dispute, labels.company(lead.id)),
+        note: lead === undefined ? "None" : largestNote(amountRules(leadFindings, invoices.get(lead.id)?.lines ?? []).flatMap((rule) => (rule === "R3" ? freeTimeLabels(splitById.get(lead.id)) : [ruleLabel(rule)])), lead.dispute, labels.company(lead.id)),
         mono: lead !== undefined,
       },
     ],
@@ -685,7 +686,9 @@ export function buildReport(input: {
       nameOf,
       findings: chosen.findings.filter((finding) => {
         const amount = chosenAmount.get(finding.invoiceId);
-        return amount !== undefined && !amount.doNotPursue && amount.supersededBy === "" && cents(amount.disputable) > 0;
+        if (amount === undefined || amount.doNotPursue || amount.supersededBy !== "" || cents(amount.disputable) <= 0) return false;
+        // A free-time finding that is all a math error on a line is listed as the math error it is.
+        return finding.rule !== "R3" || !freeTimeIsLineError(findingsByInvoice.get(finding.invoiceId) ?? [], invoices.get(finding.invoiceId)?.lines ?? []);
       }),
     }),
   };
@@ -737,23 +740,26 @@ export function csvFrom(input: {
   const lines = [csvCell(input.coverage), header.join(",")];
   // One row for each invoice, so adding up an amount column counts each amount once. The row holds every check that
   // found something on it and every citation. The carrier and the date tell two invoices with the same number apart.
-  type Row = { checks: string[]; citations: string[]; dayOne: string; dayZero: string; notes: string[] };
+  type Row = { checks: string[]; citations: string[]; notes: string[] };
   const rows = new Map<string, Row>();
-  const add = (id: string, checks: readonly string[], citations: readonly string[], note: string, amounts?: { dayOne: string; dayZero: string }) => {
-    const row = rows.get(id) ?? { checks: [], citations: [], dayOne: "", dayZero: "", notes: [] };
+  const add = (id: string, checks: readonly string[], citations: readonly string[], note: string) => {
+    const row = rows.get(id) ?? { checks: [], citations: [], notes: [] };
     for (const check of checks) if (!row.checks.includes(check)) row.checks.push(check);
     for (const citation of citations) if (!row.citations.includes(citation)) row.citations.push(citation);
     if (note !== "" && !row.notes.includes(note)) row.notes.push(note);
-    if (amounts !== undefined) Object.assign(row, amounts);
     rows.set(id, row);
   };
+  // Each count's own amount, when that count has one: what that count's total in the PDF adds up. An amount that is
+  // unknown, held, not pursued or on a replaced invoice is blank, never 0.00, and so is a count that finds nothing.
+  const counted = (amount: ReportInvoiceAmount | undefined): string =>
+    amount === undefined || amount.doNotPursue || amount.supersededBy !== "" || (amount.held ?? []).length > 0 || cents(amount.disputable) <= 0 ? "" : amount.disputable;
   const ordered = [...input.findings].sort((left, right) => byName(left.invoiceId, right.invoiceId) || left.rule.localeCompare(right.rule));
   for (const finding of ordered) {
     const stored1 = day1.get(finding.invoiceId);
     if (stored1?.doNotPursue || stored1?.supersededBy) continue;
-    add(finding.invoiceId, [ruleLabel(finding.rule)], finding.citations, "", { dayOne: stored1?.disputable ?? "", dayZero: day0.get(finding.invoiceId)?.disputable ?? "" });
+    add(finding.invoiceId, [ruleLabel(finding.rule)], finding.citations, "");
   }
-  // A problem in no amount, an unconfirmed one and a held one: the amounts are blank, never 0.00, with the reason in the note.
+  // A problem in no amount, an unconfirmed one and a held one: the reason is in the note.
   for (const id of [...input.problems.keys()].sort(byName)) {
     for (const problem of input.problems.get(id) ?? []) add(id, problem.rules.map(ruleLabel), [], problem.text);
   }
@@ -768,7 +774,7 @@ export function csvFrom(input: {
     const invoice = invoices.get(id);
     const cells = [
       invoice?.number ?? "", invoice?.carrier ?? "", invoice?.container ?? "", row.checks.join("; "), row.citations.join("; "), invoice?.currency ?? "",
-      invoice?.billed ?? notShown(), row.dayOne, row.dayZero, invoice?.invoiceDate ?? "", row.notes.join(" · "),
+      invoice?.billed ?? notShown(), counted(day1.get(id)), counted(day0.get(id)), invoice?.invoiceDate ?? "", row.notes.join(" · "),
     ];
     lines.push(cells.map(csvCell).join(","));
   }
@@ -1190,6 +1196,13 @@ function bandsFor(
 
 /** The "Largest" tile's name for a free-time amount that is partly a higher rate billed after the free days. */
 const RATE_LABEL = "Rate";
+
+/** What the tile calls a free-time amount: only the parts with dollars behind them. */
+function freeTimeLabels(split: CardCopy["split"] | undefined): string[] {
+  if (split === undefined || split === null) return [ruleLabel("R3")];
+  const labels = [...(split.free ? [ruleLabel("R3")] : []), ...(split.rate ? [RATE_LABEL] : [])];
+  return labels.length === 0 ? [ruleLabel("R4")] : labels;
+}
 
 export const NOT_AUDITED_TITLE = "Not audited";
 export const NOT_AUDITED_NOTE =

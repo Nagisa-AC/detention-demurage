@@ -53,7 +53,7 @@ export async function clipInvoicePage(
   must: readonly Needle[] = [],
 ): Promise<Clip | null> {
   const page = await readPage(pdf, pageNumber);
-  return page === null ? null : clipOf(page, pageNumber, needles, required, rates, [], certain([page.lines], must));
+  return page === null ? null : clipOf(page, pageNumber, needles, required, rates, [], must, certain([page.lines], must));
 }
 
 /**
@@ -90,7 +90,7 @@ export async function picturesOf(pdf: PDFDocument, sources: readonly ExhibitClip
     // A page of the invoice that can't be shown may be the one that prints what is looked for.
     const own = sources.flatMap((other, at) => (other.invoiceId === source.invoiceId ? [pages[at] ?? null] : []));
     const sure = !own.includes(null) && certain(own.flatMap((item) => (item === null ? [] : [item.lines])), source.must);
-    const clip = clipOf(page, source.page, source.needles, source.required, source.rates, others, sure);
+    const clip = clipOf(page, source.page, source.needles, source.required, source.rates, others, source.must, sure);
     pictures.push({ page: await embedClip(pdf, source.pdf, clip), clip });
   }
   return pictures;
@@ -268,6 +268,8 @@ function clipOf(
   required: ExhibitClip["required"],
   rates: readonly string[],
   others: readonly (readonly PrintedLine[])[],
+  /** What the picture must show. Every place one is printed on this page is kept inside the picture. */
+  must: readonly Needle[],
   /** False when something the picture must show was not found with certainty: the whole page is shown. */
   sure: boolean,
 ): Clip {
@@ -276,7 +278,8 @@ function clipOf(
   const whole: Clip = { page: pageNumber, whole: true, left: page.left, bottom: page.bottom, right: page.right, top: page.top, turn: page.turn, boxes };
   const charges = required === null ? null : certainCharges(page.lines, required, rates);
   if (!sure || matches.length === 0 || page.turn !== 0 || charges === null) return whole;
-  const areas = [...matches, ...charges].map(hitOf);
+  // Found is not enough: a date at the top of the page and the charges near the bottom are both in the picture.
+  const areas = [...matches, ...findOnPage(page.lines, must, others, required ?? []), ...charges].map(hitOf);
   const bottom = Math.max(page.bottom, Math.min(...areas.map((area) => area.y)) - CLIP_MARGIN);
   const top = Math.min(page.top, Math.max(...areas.map((area) => area.y + area.h)) + CLIP_MARGIN);
   return top - bottom < 1 ? whole : { ...whole, whole: false, bottom, top };

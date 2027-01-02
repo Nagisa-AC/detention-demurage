@@ -76,14 +76,26 @@ function amountsIn(lines: readonly PrintedLine[]): Printed[] {
       const cents = /^(?:\d+|\d{1,3}(?:,\d{3})+)\.\d{2}$/.test(number);
       const grouped = /^\d{1,3}(?:,\d{3})+$/.test(number);
       if (!cents && !grouped && !(dollar > 0 && /^\d+$/.test(number))) continue;
-      // A credit, or digits that belong to a reference such as INV-3,450.
-      if (/[-\u2212#/]$/.test(before.slice(0, before.length - dollar)) || (/\($/.test(before.slice(0, before.length - dollar)) && line.text.charAt(to) === ")")) continue;
-      if (/[A-Za-z]$/.test(before) && !CURRENCIES.has(/(?:^|[^A-Za-z])([A-Z]{3})$/.exec(before)?.[1] ?? "")) continue;
-      if (/^(?:-|%| ?CR\b)/.test(line.text.slice(to))) continue;
+      if (notACharge(before.slice(0, before.length - dollar), line.text.slice(to))) continue;
       found.push({ line, from: match.index - dollar, to, digits: number.replaceAll(",", ""), cents });
     }
   }
   return found;
+}
+
+/**
+ * True for a number that is a credit or part of a reference, from the text before it (and before its "$") and after
+ * it: "- 250.00", "(250.00)", "( $250.00 )", "250.00-", "250.00 CR", "INV-3,450", "REF3450.00" and "250.00XYZ".
+ * "USD 250.00", "USD250.00" and "250.00USD" are amounts.
+ */
+function notACharge(before: string, after: string): boolean {
+  const lead = before.trimEnd();
+  if (/[-\u2212#/]$/.test(lead)) return true;
+  if (/\($/.test(lead) && /^\s*\)/.test(after)) return true;
+  if (/[A-Za-z]$/.test(before) && !CURRENCIES.has(/(?:^|[^A-Za-z])([A-Z]{3})$/.exec(before)?.[1] ?? "")) return true;
+  const letters = /^[A-Za-z]+/.exec(after)?.[0] ?? "";
+  if (letters !== "" && !CURRENCIES.has(letters)) return true;
+  return /^(?:[-\u2212]|%| ?CR\b)/.test(after);
 }
 
 /**
@@ -109,7 +121,9 @@ function numbersIn(lines: readonly PrintedLine[]): { line: PrintedLine; from: nu
       const plain = /^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(text)
         ? text.replaceAll(",", "")
         : /^(?:\d+|\d{1,3}(?:\.\d{3})+)(?:,\d{1,2})?$/.test(text) ? text.replaceAll(".", "").replace(",", ".") : null;
-      if (plain === null) return [];
+      // A credit or a reference is not a charge, so it is not one of the numbers that could be the charge.
+      const dollar = /\$ ?$/.exec(line.text.slice(0, match.index))?.[0].length ?? 0;
+      if (plain === null || notACharge(line.text.slice(0, match.index - dollar), line.text.slice(match.index + text.length))) return [];
       const [whole = "", cents = ""] = plain.split(".");
       return [{ line, from: match.index, to: match.index + text.length, value: `${whole}.${cents.padEnd(2, "0")}` }];
     }),

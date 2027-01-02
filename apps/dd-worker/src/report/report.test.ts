@@ -27,11 +27,14 @@ import {
   type StitchedInvoice,
 } from "dd-core";
 import { decodeSampleSummary, encodeSampleSummary, readSampleSummary } from "dd-core/sample-summary";
+import { PDFDocument } from "pdf-lib";
 import { describe, expect, it } from "vitest";
 import { renderReport } from "./assemble.js";
 import { renderFront, renderScope } from "./pdf.js";
-import { drawInvoice } from "./drawn-invoice.testing.js";
-import { clipInvoicePage, renderClip } from "./exhibits.js";
+import { drawInvoice, type Cell } from "./drawn-invoice.testing.js";
+import { clipInvoicePage, picturesOf, renderClip } from "./exhibits.js";
+import { findOnPage } from "./find.js";
+import { printedLines } from "./page-text.js";
 import { printableText } from "./fonts.js";
 import { moneyInText, sumAmounts } from "./format.js";
 import { runOutcomes } from "./load.js";
@@ -591,7 +594,7 @@ describe("sample report fixes", () => {
       explain: "Availability 2026-02-10, 5 free days, last free day 2026-02-14. Charged through 2026-02-14 is 0 chargeable days, expected 0.00 USD. Billed 300.00 USD.",
       evidence: [],
     }], lines, [{ fromDay: 1, toDay: 4, perDay: "150.00" }, { fromDay: 5, perDay: "250.00" }], () => "", "USD");
-    expect(contract.body).toBe("The invoice states free time ending February 14, 2026, yet charges begin February 13, 2026. None of the charged days is chargeable.");
+    expect(contract.body).toBe("Under the contract terms on file, free time ends February 14, 2026, yet charges begin February 13, 2026. None of the charged days is chargeable.");
     expect(contract.calc.map((item) => item.label)).toContain("Correct · no chargeable days");
     for (const copy of [printed, contract]) {
       expect(`${copy.body} ${copy.calc.map((item) => item.label).join(" ")}`).not.toMatch(reversed);
@@ -1411,7 +1414,11 @@ describe("a problem found is never called clean", () => {
     expect(model.letter[0]).toContain("On one invoice, the amount depends on how free days are counted, so this report does not count it.");
     // The parts explain the other total.
     expect(model.scopeNote).toContain("Otherwise SYN-1004 is $250.00 and the total $850.00.");
-    expect(parseCsv(model.csv).slice(2).map((row) => [row[0], row[7], row[8], row[10]])).toEqual([["SYN-1007", "600.00", "600.00", ""], ["SYN-1004", "", "", text]]);
+    expect(parseCsv(model.csv).slice(2).map((row) => [row[0], row[7], row[8], row[10]])).toEqual([["SYN-1007", "600.00", "600.00", ""], ["SYN-1004", "", "250.00", text]]);
+    // Each count's column adds up to that count's total in the PDF: $600.00 counted this way, $850.00 the other way.
+    expect(model.convention).toBe("day1");
+    expect(plain(sumAmounts([...csvInvoiceTotals(model.csv, "potential overcharge (day 1)").values()].filter((cell) => cell !== "")))).toBe("600.00");
+    expect(plain(sumAmounts([...csvInvoiceTotals(model.csv, "potential overcharge (day 0)").values()].filter((cell) => cell !== "")))).toBe("850.00");
     expect(model.summary?.findings[1]).toMatchObject({ invoice: "SYN-1004", title: text, amount: null, why: "days" });
     expect(await wordsOf(model)).toContain(text);
     const alone = harborReport(["free_time_overbill"], { sample: true }, [], [], { printedWindow: { "SYN-1004": WINDOW } });
@@ -1711,6 +1718,365 @@ describe("review round 3", () => {
   }, 120_000);
 });
 
+describe("free-time wording", () => {
+  const only = (extra: NonNullable<Parameters<typeof harborReport>[4]>) => {
+    const model = harborReport(["free_time_overbill"], { sample: true }, [], [], extra);
+    const card = model.cards.find((item) => item.invoice === "SYN-1004");
+    if (card === undefined) throw new Error("no card");
+    const row = model.rows.find((item) => item.invoice === "SYN-1004");
+    const csv = parseCsv(model.csv).slice(2).find((item) => item[0] === "SYN-1004");
+    const everywhere = [card.title, card.body, ...card.calc.map((item) => item.label), row?.title ?? "", row?.detail ?? "", model.stats[3]?.note ?? "", ...model.letter, csv?.[3] ?? ""].join(" | ");
+    return { model, card, row, csv, everywhere };
+  };
+
+  it("says the free time comes from the contract when it does, and from the invoice only when it is printed there", () => {
+    const contract = only({});
+    expect(contract.card.body).toMatch(/^Under the contract terms on file, free time ends February 14, 2026, yet charges begin February 13, 2026\./);
+    expect(contract.everywhere).not.toContain("The invoice states");
+    const printed = only({ noContract: true });
+    expect(printed.card.body).toMatch(/^Based on the free time printed on the invoice, free time ends February 14, 2026, yet charges begin February 13, 2026\. No contract terms were on file\./);
+    expect(printed.everywhere).not.toContain("contract terms on file, free time");
+  });
+
+  it("names the days actually billed when billing starts after free time ends", () => {
+    // Free time ends February 14. Only February 17 and 18 are billed, at $250.00 where $150.00 applies.
+    const { card, everywhere, model } = only({ lines: { "SYN-1004": [{ from: "2026-02-17", to: "2026-02-18", rate: "250.00" }] } });
+    expect(card.body).toBe(
+      "Under the contract terms on file, free time ends February 14, 2026. Charges begin February 17, 2026. Of the days billed, February 17, 2026 to February 18 are chargeable, at $150.00 per day.¹ $200.00 is added because days were billed at a higher rate than the one that applies: February 17 to 18 were billed at $250.00 a day and should be $150.00.",
+    );
+    expect(card.calc.map((item) => `${item.label} = ${item.value}`)).toContain("Correct Feb 17–18 · 2 × $150.00 = $300.00");
+    // February 15 and 16 were not billed and are not free: nothing names them.
+    expect(everywhere).not.toMatch(/Feb(ruary)? 1[56]/);
+    expect(everywhere).not.toContain("yet charges begin");
+    expect(card.title).toBe("Days billed at a higher rate than the one that applies");
+    expect(card.amount).toBe("$200.00");
+    expect(model.stats[3]?.note).toContain("Rate · $200.00");
+  });
+
+  it("calls a difference that is all a math error on a line that, in the title, the tile, the table, the letter and the CSV", () => {
+    // Four chargeable days at the right rate. The line bills $100.00 more than its days at its rate.
+    const { card, row, csv, everywhere, model } = only({ lines: { "SYN-1004": [{ from: "2026-02-15", to: "2026-02-18", rate: "150.00", over: 100 }] } });
+    expect(card.amount).toBe("$100.00");
+    expect(card.title).toBe("A math error on a line");
+    expect(card.body).toBe("Line 1 bills 4 days at $150.00 as $700.00; four days at that rate is $600.00. ¹");
+    expect([row?.title, row?.detail]).toEqual(["Math error", "A line does not add up"]);
+    expect(model.stats[3]?.note).toContain("Math errors · $100.00");
+    expect(model.letter[1]).toContain("The largest item is $100.00 on SYN-1004, where a charge is more than its days times its daily rate.");
+    expect(csv?.[3]).toBe("Math errors");
+    expect(everywhere).not.toMatch(/during free time|Free time ·|Free time \$|for .* free days?/i);
+  });
+});
+
+describe("every combination", () => {
+  const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+  const cents = (value: string): number => {
+    const found = /-?[\d,]+\.\d{2}/.exec(value)?.[0];
+    if (found === undefined) throw new Error(`no amount in ${value}`);
+    return pennies(found.replace("-", "")) * (found.startsWith("-") ? -1 : 1);
+  };
+  const amountsIn = (text: string): number[] => [...text.matchAll(/(less )?(?:\$|[A-Z]{3} )([\d,]+\.\d{2})/g)].map((match) => pennies(match[2] ?? "") * (match[1] === undefined ? 1 : -1));
+  const iso = (month: number, day: number) => `2026-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  const between = (from: string, to: string): string[] => {
+    const days: string[] = [];
+    for (let day = from; day <= to && days.length < 400; day = addDays(day, 1)) days.push(day);
+    return days;
+  };
+  /** Every day a text names, ranges included: "February 13, 2026 to February 20", "February 17 to 18", "Feb 13–20", "2026-02-13". */
+  const daysNamed = (text: string): string[] => {
+    const name = `(${MONTHS.join("|")}|${MONTHS.map((month) => month.slice(0, 3)).join("|")})`;
+    const month = (word: string) => MONTHS.findIndex((item) => item.startsWith(word.slice(0, 3))) + 1;
+    const days: string[] = [];
+    for (const match of text.matchAll(new RegExp(`${name}\\.? (\\d{1,2})(?!\\d)(?:, \\d{4})?(?:(?: to |–)(?:${name}\\.? )?(\\d{1,2})(?!\\d))?`, "g"))) {
+      const [, first = "", day = "", second, last] = match;
+      const from = iso(month(first), Number(day));
+      days.push(...(last === undefined ? [from] : between(from, iso(month(second ?? first), Number(last)))));
+    }
+    for (const match of text.matchAll(/\d{4}-\d{2}-\d{2}/g)) days.push(match[0]);
+    return days;
+  };
+  const present = (element: { state: string; value?: string; text?: string }): string | null => (element.state === "present" ? element.value ?? element.text ?? null : null);
+
+  /** The invoice as a page: its dates at the top, its charge lines and total at the very bottom. */
+  async function drawRun(invoice: RunInvoice): Promise<Uint8Array> {
+    const { elements } = invoice;
+    const top: [string, string | null][] = [
+      ["Invoice date", present(elements.invoice_date)],
+      ["Free-time start date", present(elements.free_time_start)],
+      ["Free-time end date", present(elements.free_time_end)],
+      ["Container availability date", present(elements.container_availability_date)],
+      ["Allowed free time", present(elements.free_time_days)],
+    ];
+    const cells: Cell[] = [{ text: `Invoice ${invoice.invoice_number}`, x: 50, y: 750, size: 14 }];
+    top.forEach(([label, value], at) => {
+      if (value !== null) cells.push({ text: `${label}: ${value}`, x: 50, y: 725 - at * 16 });
+    });
+    invoice.lines.forEach((line, at) => {
+      cells.push({ text: `${line.container}   ${line.charge}   ${line.charged_from}   ${line.charged_to}   ${line.days} days   ${line.rate} a day   ${line.amount}`, x: 50, y: 90 + (invoice.lines.length - at) * 16 });
+    });
+    const total = present(elements.total_due);
+    if (total !== null) cells.push({ text: `Total amount due: ${total} ${invoice.currency}`, x: 50, y: 70 });
+    return (await drawInvoice([cells])).pdf;
+  }
+
+  type Model = ReturnType<typeof harborReport>;
+
+  /** What the checks found wrong, each with the report it was in. Every report is checked before the test fails. */
+  const problems: string[] = [];
+  const holds = (ok: boolean, at: string): void => {
+    if (!ok) problems.push(at);
+  };
+  const same = (got: unknown, want: unknown, at: string): void => holds(JSON.stringify(got) === JSON.stringify(want), `${at}: ${JSON.stringify(got)}, not ${JSON.stringify(want)}`);
+
+  /** The steps of a card add up: the parts come to each amount below them, and billed less the amount is what is left. */
+  /** "Billed Feb 13–20 · 8 days": the row that gives what the lines bill. */
+  const isBilled = (label: string): boolean => /^Billed [A-Z][a-z]{2} \d/.test(label);
+
+  function stepsAddUp(card: Model["cards"][number], where: string): void {
+    let billed: number | null = null;
+    let parts = 0;
+    let closed: number | null = null;
+    const twice: { days: number | null; rate: number | null } = { days: null, rate: null };
+    for (const row of card.calc) {
+      const at = `${where}: ${row.label} = ${row.value}`;
+      if (isBilled(row.label)) billed = cents(row.value);
+      else if (row.label === "Days billed twice") twice.days = Number(/· (\d+)$/.exec(row.value)?.[1] ?? NaN);
+      else if (row.label === "Daily rate") twice.rate = cents(row.value);
+      else if (row.label === "Overcharge" || row.label === "Amount for this invoice") {
+        if (twice.days !== null && twice.rate !== null) same(twice.days * twice.rate, cents(row.value), at);
+        else if (parts !== 0) same(parts, cents(row.value), at);
+        else if (billed !== null && closed !== null) same(billed - closed, cents(row.value), at);
+        // What follows is added to this amount.
+        parts = cents(row.value);
+        if (row.label === "Amount for this invoice") same(cents(row.value), cents(card.amount), at);
+      } else if (/^(Correct|Remaining)/.test(row.label)) {
+        closed = cents(row.value);
+        // Billed less what is wrong is what is right.
+        if (billed !== null && row.label !== "Correct total") holds(closed <= billed, at);
+      } else if (/^(Line \d|Expected|Actual|Last day charged|Invoice date|Days between|Free time|Certification)/.test(row.label) || !/\d\.\d{2}/.test(row.value)) continue;
+      else {
+        parts += cents(row.value);
+        // The lines' sum is the billed row. What the printed total adds to it is billed too.
+        if (row.label === "Total above the charges listed" && billed !== null) billed += cents(row.value);
+      }
+    }
+    // One balance: the card's own, the last balance row of the steps, and billed less the amount.
+    if (billed !== null && closed !== null) {
+      same(billed - cents(card.amount), closed, `${where}: billed less the amount`);
+      same(cents(card.correct), closed, `${where}: the card's balance`);
+    }
+  }
+
+  /** The text never says the same thing twice. */
+  function textAgreesWithItself(card: Model["cards"][number], where: string): void {
+    // No sentence twice.
+    const sentences = card.body.split(/(?<=[.!?])\s+/).map((sentence) => sentence.replace(/[¹²³⁴⁵⁶⁷⁸⁹⁰ ]+$/, "")).filter((sentence) => sentence.length > 12);
+    same(new Set(sentences).size, sentences.length, `${where}: a sentence is repeated`);
+  }
+
+  /** A title names only what has dollars in the steps. */
+  function titleHasDollars(card: Model["cards"][number], where: string): void {
+    const title = card.title.toLowerCase();
+    const row = (test: (label: string) => boolean) => card.calc.some((item) => test(item.label) && /\d\.\d{2}/.test(item.value) && cents(item.value) > 0);
+    const split = row((label) => /^(Free days|Later days|Billed above|Math error on a line)/.test(label));
+    if (title.includes("during free time")) same(row((label) => label.startsWith("Free days") || label === "Charged during free time") || (!split && row((label) => label === "Overcharge")), true, `${where}: free time in "${card.title}"`);
+    if (title.includes("higher rate")) same(row((label) => label.startsWith("Later days at the lower rate") || label.startsWith("Billed above the rate")), true, `${where}: rate in "${card.title}"`);
+    if (title.includes("already billed")) same(row((label) => label.startsWith("Still charged on days already billed") || label.startsWith("Already billed on")) || card.calc.some((item) => item.label === "Days billed twice"), true, `${where}: billed twice in "${card.title}"`);
+    if (title.includes("on the total") || title.includes("and the total")) same(row((label) => label === "Total above the charges listed") || /^(a )?math error/.test(title), true, `${where}: total in "${card.title}"`);
+    if (title.includes("on a line")) same(row((label) => label === "Math error on a line") || card.calc.some((item) => /^Line \d+ corrected/.test(item.label)), true, `${where}: line in "${card.title}"`);
+  }
+
+  const lineCache = new Map<Uint8Array, Promise<Awaited<ReturnType<typeof printedLines>>>>();
+  const linesOf = (pdf: Uint8Array) => {
+    const known = lineCache.get(pdf) ?? printedLines(pdf, 1);
+    lineCache.set(pdf, known);
+    return known;
+  };
+
+  /** Everything a picture must show is inside it, or the page is shown whole. */
+  async function picturesHold(model: Model, where: string): Promise<{ whole: number; cut: number }> {
+    const count = { whole: 0, cut: 0 };
+    for (const exhibit of model.exhibits) {
+      const pictures = await picturesOf(await PDFDocument.create(), exhibit.clips);
+      same(pictures.length, exhibit.clips.length, `${where}: a picture for every page`);
+      for (const [at, source] of exhibit.clips.entries()) {
+        const clip = pictures[at]?.clip;
+        if (clip !== undefined) count[clip.whole ? "whole" : "cut"] += 1;
+        if (clip === undefined || clip.whole) continue;
+        const lines = await linesOf(source.pdf);
+        for (const must of source.must) {
+          const found = findOnPage(lines, [must]);
+          holds(found.length > 0, `${where}: ${must.value} is on the page of ${source.invoiceId}`);
+          for (const match of found) {
+            const chars = match.line.chars.slice(match.from, match.to).flatMap((char) => (char === null ? [] : [char]));
+            holds(Math.min(...chars.map((char) => char.y0)) >= clip.bottom, `${where}: ${must.value} inside the picture of ${source.invoiceId}`);
+            holds(Math.max(...chars.map((char) => char.y1)) <= clip.top, `${where}: ${must.value} inside the picture of ${source.invoiceId}`);
+          }
+        }
+      }
+    }
+    return count;
+  }
+
+  function check(model: Model, run: readonly RunInvoice[], where: string): void {
+    // The days the invoices bill, their free time (to the day after its printed end, for the other way of counting),
+    // and their own dates. A report names no other day.
+    const allowed = new Set<string>();
+    for (const invoice of run) {
+      for (const line of invoice.lines) for (const day of between(line.charged_from, line.charged_to)) allowed.add(day);
+      const { elements } = invoice;
+      const [start, end, available, dated] = [present(elements.free_time_start), present(elements.free_time_end), present(elements.container_availability_date), present(elements.invoice_date)];
+      const from = [start, available].filter((day): day is string => day !== null).sort()[0];
+      if (from !== undefined && end !== null) for (const day of between(from, addDays(end, 1))) allowed.add(day);
+      for (const day of [start, available, dated]) if (day !== null) allowed.add(day);
+    }
+    const found = new Map<string, number>();
+    for (const [at, card] of model.cards.entries()) {
+      const here = `${where} · ${card.invoice}`;
+      const row = model.rows[at];
+      stepsAddUp(card, here);
+      textAgreesWithItself(card, here);
+      titleHasDollars(card, here);
+      // The table, the card and the sample page agree.
+      same([row?.invoice, row?.dispute, row?.billed], [card.invoice, card.amount, card.billed], `${here}: table`);
+      same(card.dispute, card.amount, `${here}: card`);
+      same(row?.correct, card.correct, `${here}: balance`);
+      const listed = model.summary?.findings.find((finding) => finding.invoice === card.invoice);
+      same([listed?.title, listed?.amount], [card.title, card.amount], `${here}: sample page`);
+      if (listed?.detail !== null && listed?.detail !== undefined) same(listed.detail, row?.detail, `${here}: sample page detail`);
+      // Parts named in a line of the table come to the amount.
+      const parts = amountsIn(row?.detail ?? "");
+      if (parts.length > 1) same(parts.reduce((sum, part) => sum + part, 0), cents(card.amount), `${here}: table parts in "${row?.detail ?? ""}"`);
+      for (const text of [card.body, row?.detail ?? "", ...card.calc.map((item) => `${item.label} ${item.value}`)]) {
+        for (const day of daysNamed(text)) same(allowed.has(day), true, `${here}: ${day} is not billed and not free time, in "${text}"`);
+      }
+      const currency = /^[A-Z]{3}/.exec(card.amount)?.[0] ?? "USD";
+      found.set(currency, (found.get(currency) ?? 0) + cents(card.amount));
+    }
+    for (const exhibit of model.exhibits) for (const day of daysNamed(exhibit.caption)) same(allowed.has(day), true, `${where}: ${day} in "${exhibit.caption}"`);
+    // The findings come to the report's total, in each currency.
+    for (const total of model.headline) same(found.get(total.currency) ?? 0, pennies(total.amount), `${where}: findings in ${total.currency}`);
+    same(model.totals.length, found.size, `${where}: a total row for each currency`);
+    // The letter's largest item is the first card's, and its parts come to it.
+    const [lead] = model.cards;
+    if (lead !== undefined && model.headline.length === 1) {
+      const sentence = /The largest item is [^]*?\.(?= Each finding)/.exec(model.letter.join(" "))?.[0] ?? "";
+      holds(sentence.includes(lead.invoice), `${where}: letter`);
+      const [first, ...rest] = amountsIn(sentence);
+      if (first !== undefined) same(first, cents(lead.amount), `${where}: letter "${sentence}"`);
+      if (rest.length > 1) same(rest.reduce((sum, part) => sum + part, 0), cents(lead.amount), `${where}: letter parts "${sentence}"`);
+      holds(model.stats[3]?.note.includes(lead.amount) === true, `${where}: tile`);
+      same(model.stats[3]?.value, lead.invoice, `${where}: tile`);
+    }
+    // Each CSV column comes to the PDF's total for that count, in each currency.
+    const [, header = [], ...rows] = parseCsv(model.csv);
+    for (const [column, totals] of [["potential overcharge (day 1)", model.convention === "day1" ? model.headline : model.other], ["potential overcharge (day 0)", model.convention === "day0" ? model.headline : model.other]] as const) {
+      const sums = new Map<string, number>();
+      for (const cells of rows) {
+        const cell = cells[header.indexOf(column)] ?? "";
+        if (cell !== "") sums.set(cells[header.indexOf("currency")] ?? "", (sums.get(cells[header.indexOf("currency")] ?? "") ?? 0) + pennies(cell));
+      }
+      for (const total of totals) same(sums.get(total.currency) ?? 0, pennies(total.amount), `${where}: CSV ${column} in ${total.currency}`);
+      for (const [currency, sum] of sums) same(pennies(totals.find((total) => total.currency === currency)?.amount ?? "0.00"), sum, `${where}: PDF total in ${currency} for ${column}`);
+    }
+  }
+
+  const STARTS = { "inside free time": "2026-02-13", "the day after free time": "2026-02-15", "after a gap": "2026-02-17" };
+  const RATES = {
+    "rate change": (from: string) => [{ from, to: addDays(from, 3), rate: "150.00" }, { from: addDays(from, 4), to: addDays(from, 7), rate: "250.00" }],
+    "high rate": (from: string) => [{ from, to: addDays(from, 3), rate: "250.00" }],
+    "low rate": (from: string) => [{ from, to: addDays(from, 5), rate: "150.00" }],
+  };
+
+  const combinations = Object.entries(STARTS).flatMap(([startName, start]) =>
+    Object.entries(RATES).flatMap(([rateName, rates]) =>
+      [false, true].flatMap((lineError) =>
+        (["printed", "over", "absent"] as const).flatMap((total) =>
+          [false, true].flatMap((noContract) =>
+            [false, true].flatMap((twice) =>
+              [false, true].flatMap((second) =>
+                [false, true].flatMap((expired) => [false, true].map((otherCount) => ({
+                  name: [otherCount ? "free days counted the other way" : "", noContract ? "printed free time" : "contract", `billed ${startName}`, rateName, lineError ? "line error" : "", `total ${total}`, twice ? "days billed twice" : "", second ? "two currencies" : "", expired ? "time limit passed" : ""].filter((part) => part !== "").join(", "),
+                  start, rates, lineError, total, noContract, twice, second, expired, otherCount,
+                }))))))))));
+
+  function build(combination: (typeof combinations)[number], pdfs?: ReadonlyMap<string, Uint8Array>): { model: Model; run: readonly RunInvoice[] } {
+    const lines = combination.rates(combination.start).map((line, at, all) => (combination.lineError && at === all.length - 1 ? { ...line, over: 100 } : line));
+    const last = lines[lines.length - 1];
+    const sum = lines.reduce((value, line) => value + pennies(line.rate) * dayCount(line.from, line.to, "day1") + ("over" in line ? 10000 : 0), 0);
+    let run: readonly RunInvoice[] = [];
+    const model = harborReport(
+      [...(combination.twice ? ["clean" as const] : []), ...(combination.second ? ["late_37" as const] : []), "free_time_overbill"],
+      { sample: true, ...(combination.expired ? { timeLimitPolicy: "time-limits-v1" } : {}) },
+      [],
+      combination.total === "absent" ? ["SYN-1004"] : [],
+      {
+        lines: { "SYN-1004": lines },
+        ...(combination.total === "over" ? { totals: { "SYN-1004": money(sum + 10000) } } : {}),
+        ...(combination.noContract ? { noContract: true } : {}),
+        // The earlier invoice billed the last two days, at the rate this one bills them.
+        ...(combination.twice && last !== undefined ? { billedBefore: { from: addDays(last.to, -1), to: last.to, rate: last.rate } } : {}),
+        ...(combination.second ? { currency: { "SYN-1003": "EUR" } } : {}),
+        ...(combination.expired ? { timeLimits: { "SYN-1004": "expired" } } : {}),
+        ...(pdfs === undefined ? {} : { pdfs }),
+        ...(combination.otherCount ? { otherCount: true } : {}),
+        seen: (invoices) => { run = invoices; },
+      },
+    );
+    return { model, run };
+  }
+
+  it("builds many reports and checks each one's arithmetic, agreement, dates, titles, CSV and pictures", async () => {
+    expect(combinations.length).toBe(1728);
+    const seen = { cards: 0, printed: 0, twice: 0, rate: 0, gap: 0, line: 0, total: 0, currencies: 0, problems: 0, unknown: 0, whole: 0, cut: 0 };
+    const drawn = new Map<string, Promise<Uint8Array>>();
+    for (const combination of combinations) {
+      const first = build(combination);
+      // Each invoice is drawn as it was given to the checks, so a picture can be cut from it.
+      const pdfs = new Map<string, Uint8Array>();
+      for (const invoice of first.run) {
+        const key = JSON.stringify([invoice.invoice_number, invoice.lines, invoice.elements, invoice.currency]);
+        const page = drawn.get(key) ?? drawRun(invoice);
+        drawn.set(key, page);
+        pdfs.set(invoice.invoice_number, await page);
+      }
+      const { model, run } = build(combination, pdfs);
+      check(model, run, combination.name);
+      // Where the free time comes from is said as it is: the contract on file, or the invoice's own print.
+      for (const card of model.cards) {
+        if (!/free time ends/.test(card.body)) continue;
+        same(/^Under the contract terms on file, /.test(card.body), !combination.noContract, `${combination.name} · ${card.invoice}: the free time's source in "${card.body.slice(0, 60)}"`);
+        holds(!card.body.includes("The invoice states"), `${combination.name} · ${card.invoice}: "The invoice states"`);
+      }
+      const pictures = await picturesHold(model, combination.name);
+      seen.whole += pictures.whole;
+      seen.cut += pictures.cut;
+      seen.cards += model.cards.length;
+      const titles = model.cards.map((card) => card.title.toLowerCase()).join(" | ");
+      if (model.cards.some((card) => card.body.startsWith("Based on the free time printed"))) seen.printed += 1;
+      if (titles.includes("already billed")) seen.twice += 1;
+      if (titles.includes("higher rate")) seen.rate += 1;
+      if (model.cards.some((card) => card.body.includes("Of the days billed,"))) seen.gap += 1;
+      if (titles.includes("on a line")) seen.line += 1;
+      if (titles.includes("on the total")) seen.total += 1;
+      if (model.headline.length > 1) seen.currencies += 1;
+      if (model.summary?.findings.some((finding) => finding.why !== null) === true) seen.problems += 1;
+      if (model.scope.some((row) => row.billed === "Not shown")) seen.unknown += 1;
+    }
+    // The combinations reach what they are meant to: no kind of report is left out by accident.
+    // Each kind of problem once, with how many reports have it and the first of them.
+    const kinds = new Map<string, { count: number; first: string }>();
+    for (const problem of problems) {
+      const kind = problem.replace(/^.*? · /, "").replace(/[\d,]+\.\d{2}|\d{4}-\d{2}-\d{2}|\d+/g, "#").slice(0, 90);
+      const known = kinds.get(kind) ?? { count: 0, first: problem };
+      kinds.set(kind, { count: known.count + 1, first: known.first });
+    }
+    expect([...kinds.values()].map((kind) => `${kind.count} × ${kind.first}`)).toEqual([]);
+    // The combinations reach what they are meant to: no kind of report is left out by accident.
+    expect(seen.cards).toBeGreaterThan(800);
+    for (const [kind, count] of Object.entries(seen)) expect(count, kind).toBeGreaterThan(0);
+  }, 600_000);
+});
+
 /** SYN-1001 as reviewed, printing its free time in business days, so its free-time check cannot run. */
 function reviewedBusinessDays(): RunInvoice {
   const { invoice } = load("clean");
@@ -1790,6 +2156,17 @@ function harborReport(
     timeLimits?: Readonly<Record<string, string>>;
     /** Invoices given to runRules in another currency. */
     currency?: Readonly<Record<string, string>>;
+    /**
+     * Invoices given to runRules with these charge lines in place of their own, for the same container. Each amount is
+     * its days at its rate, plus `over`. The printed total is their sum and the dates charged are their first to last day.
+     */
+    lines?: Readonly<Record<string, readonly { from: string; to: string; rate: string; over?: number }[]>>;
+    /** Gives each count the other's run, so the report explains the findings of the count it would not choose. */
+    otherCount?: boolean;
+    /** Receives the invoices as given to runRules. */
+    seen?: (invoices: readonly RunInvoice[]) => void;
+    /** The PDF of an invoice, in place of its fixture file. */
+    pdfs?: ReadonlyMap<string, Uint8Array>;
   } = {},
 ) {
   const loadedConfig = recordedCarriers(loadCustomerConfig(harborPath));
@@ -1828,6 +2205,26 @@ function harborReport(
           free_time_start: { ...start, value: window.start, text: window.start },
           free_time_days: { ...days, text: window.days },
           charged_dates: { ...charged, text: `${lines[0]?.charged_from ?? ""} through ${lines[lines.length - 1]?.charged_to ?? ""}` },
+        },
+      };
+    }
+    const replaced = extra.lines?.[invoice.invoice_number];
+    if (replaced !== undefined) {
+      const [first] = invoice.lines;
+      const charged = invoice.elements.charged_dates;
+      if (first === undefined || charged.state !== "present") throw new Error("the fixture has a line and prints its dates charged");
+      const lines = replaced.map((item, at) => {
+        const days = dayCount(item.from, item.to, "day1");
+        return { ...first, id: `ln_${at + 1}`, charged_from: item.from, charged_to: item.to, days: String(days), rate: item.rate, amount: money(pennies(item.rate) * days + (item.over ?? 0) * 100) };
+      });
+      const total = money(lines.reduce((sum, line) => sum + pennies(line.amount), 0));
+      invoice = {
+        ...invoice,
+        lines,
+        elements: {
+          ...invoice.elements,
+          total_due: invoice.elements.total_due.state === "present" ? printed(invoice.elements.total_due, total) : invoice.elements.total_due,
+          charged_dates: { ...charged, text: `${replaced[0]?.from ?? ""} through ${replaced[replaced.length - 1]?.to ?? ""}` },
         },
       };
     }
@@ -1900,6 +2297,7 @@ function harborReport(
     return invoice;
   };
   const invoices = loaded.map(reviewed);
+  extra.seen?.(invoices);
   const parties = Object.fromEntries(invoices.map((invoice) => [invoice.invoice_number, extra.parties?.[invoice.invoice_number]?.id ?? "sample_line"]));
   const catalog = catalogFromConfig(config);
   const day1 = runRules(invoices, config, "day1", parties, [], catalog);
@@ -1937,8 +2335,8 @@ function harborReport(
     coveredAt: "2026-11-18T18:35:00.000Z",
     feeLabel: "25%",
     rates,
-    day0: stamped(withOutcomes(convention(day0), stored)),
-    day1: stamped(withOutcomes(convention(day1), stored)),
+    day0: stamped(withOutcomes(convention(extra.otherCount === true ? day1 : day0), stored)),
+    day1: stamped(withOutcomes(convention(extra.otherCount === true ? day0 : day1), stored)),
     invoices: loaded.map((entry) => {
       const source = sourceInvoice(reviewed(entry), entry.truth.billing_party);
       const party = extra.parties?.[source.id];
@@ -1947,6 +2345,7 @@ function harborReport(
         number: numberOf(source.id),
         ...(party === undefined ? {} : { carrier: party.name, partyId: party.id }),
         ...(source.id === "SYN-1005" && extra.charges !== undefined ? { pdf: extra.charges.pdf } : {}),
+        ...(extra.pdfs?.has(source.id) === true ? { pdf: extra.pdfs.get(source.id) ?? null } : {}),
       };
     }),
     ...overrides,
@@ -2163,6 +2562,16 @@ function pagesFromTruth(truth: FixtureTruth): PageExtraction[] {
 /** PDF text with runs of spaces collapsed: monospaced tags come out of the extractor with wide gaps. */
 function needle(kind: Needle["kind"], value: string): Needle {
   return { kind, value };
+}
+
+/** Test only: "150.00" as 15000, and back. Whole cents, so no fraction is ever rounded. */
+function pennies(amount: string): number {
+  const [whole = "0", part = ""] = amount.replace(/[$,]/g, "").split(".");
+  return Number(whole) * 100 + Number(part.padEnd(2, "0").slice(0, 2));
+}
+
+function money(value: number): string {
+  return `${Math.trunc(value / 100)}.${String(value % 100).padStart(2, "0")}`;
 }
 
 function squash(text: string): string {
