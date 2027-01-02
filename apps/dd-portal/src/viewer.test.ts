@@ -205,6 +205,7 @@ describe("back links", () => {
             chargedTo: null,
             asideReason: null,
             needsContract: false,
+            contractOnly: false,
             mayNotOwe: { kind: "unknown" },
           },
           findings: [],

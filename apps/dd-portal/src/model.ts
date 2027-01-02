@@ -1,9 +1,7 @@
 import { Decimal } from "decimal.js";
 import {
-  containerOf,
   isInvoiceId,
-  loadPortalContainer,
-  loadPortalContainers,
+  loadPortalContainerPage,
   loadPortalInvoicePage,
   loadPortalWorkspace,
   withPortalDisputes,
@@ -11,23 +9,30 @@ import {
   withPortalQuery,
   withPortalUploads,
   type Agreed,
-  type BilledTotal,
+  type Billed,
   type BillerType,
   type ContainerRecord,
   type ContainerRow,
+  type DisputePackageList,
   type DisputePackageSummary,
+  type InvoiceFindings,
   type InvoiceOpenMoney,
   type PortalAccount,
   type PortalInvoiceFinding,
   type PortalOverview,
   type WorkspaceInvoice,
 } from "portal";
+import { sendByText } from "portal/dispute-deadline";
 import {
   anyAboveZero,
+  easternYear,
+  NO_CONTRACT_ISSUES,
+  NO_ISSUES,
   countOf,
   findingStatus,
   invoiceHref,
   shortMoneyList,
+  type ApprovalTask,
   type BillerGroup,
   type ContainerCard,
   type InvoiceRow,
@@ -37,7 +42,7 @@ import {
 } from "./records";
 
 export { anyAboveZero, containerHref, formatMoney, formatMoneyList, invoiceHref, isBillerFilter, isStatusFilter } from "./records";
-export type { BillerFilter, BillerGroup, InvoiceRow, StatusFilter } from "./records";
+export type { ApprovalTask, BillerFilter, BillerGroup, InvoiceRow, StatusFilter } from "./records";
 
 export type FindingRow = {
   title: string;
@@ -63,25 +68,18 @@ export type Together = { kind: "amount"; amount: string; currency: string } | { 
 
 export type InvoiceDetail = { invoice: InvoiceRow; findings: FindingRow[]; together: Together[] };
 
-/** One dispute email waiting for this approver's decision. Only an approver ever gets one. */
-export type ApprovalTask = {
-  id: string;
-  carrier: string;
-  invoiceNumber: string;
-  reference: string;
-  /** Null when the email asks for a review without a dollar amount. */
-  requested: Money | null;
-  /** "Jan 6": the last day the email can be sent, in Eastern time. Null when the package has no cutoff. */
-  sendBy: string | null;
-};
-
-/** approver false: the database gave this user no dispute package, so none of their content is here. */
-export type Approvals = { approver: boolean; waiting: ApprovalTask[]; count: number };
+/**
+ * approver false: the database gave this user no dispute package, so none of their content is here.
+ * waiting: every waiting request the database returned, soonest expiry first.
+ * cutOff: the database returns only its newest packages. When it returned a full page, older requests may be
+ * waiting that are not in `waiting`, so the page may not say "caught up" or give a definite count.
+ */
+export type Approvals = { approver: boolean; waiting: ApprovalTask[]; cutOff: boolean };
 
 export type OverviewModel = {
   displayName: string | null;
   overview: PortalOverview;
-  billed: BilledTotal[];
+  billed: Billed;
   /** The five most recently received invoices. */
   recent: InvoiceRow[];
   invoices: number;
@@ -90,8 +88,11 @@ export type OverviewModel = {
   firstDay: { uploads: number; acceptsUploads: boolean } | null;
 };
 
-/** How many waiting emails the Overview reads in full for their send-by date. The count still covers all of them. */
-const TASK_LIMIT = 20;
+/** How many waiting requests the Overview lists before "Show more". */
+export const TASK_LIMIT = 20;
+
+/** portal_dispute_packages returns the newest 200 packages and no more. A full page may have left some out. */
+export const PACKAGE_LIMIT = 200;
 
 export async function loadOverview(account: PortalAccount): Promise<OverviewModel> {
   const workspace = await loadPortalWorkspace(account, { containers: false });
@@ -120,35 +121,37 @@ export async function loadOverview(account: PortalAccount): Promise<OverviewMode
  * for anyone else the list comes back empty with approver false, and nothing about a dispute is read.
  */
 export async function loadApprovals(account: PortalAccount): Promise<Approvals> {
-  return withPortalDisputes(account, async (disputes) => {
-    const list = await disputes.list();
-    if (!list.approver) return { approver: false, waiting: [], count: 0 };
-    const waiting = list.packages.filter((item) => item.state.state === "awaiting_approval");
-    const tasks: { task: ApprovalTask; cutoff: number }[] = [];
-    for (const item of waiting.slice(0, TASK_LIMIT)) {
-      const detail = await disputes.get(item.id);
-      const cutoff = detail === null || detail.deadline.cutoffAt === null ? Number.NaN : new Date(detail.deadline.cutoffAt).getTime();
-      tasks.push({ task: toTask(item, Number.isNaN(cutoff) ? null : sendByDay(cutoff)), cutoff: Number.isNaN(cutoff) ? Number.POSITIVE_INFINITY : cutoff });
-    }
-    tasks.sort((left, right) => left.cutoff - right.cutoff);
-    return { approver: true, waiting: tasks.map((item) => item.task), count: waiting.length };
-  });
+  return withPortalDisputes(account, async (disputes) => approvalsOf(await disputes.list()));
 }
 
-function toTask(item: DisputePackageSummary, sendBy: string | null): ApprovalTask {
+/**
+ * Every waiting request, sorted by when its approval expires before anything is cut, so the one due first is
+ * first however recently the others were prepared. A request with no readable expiry goes last.
+ */
+export function approvalsOf(list: DisputePackageList): Approvals {
+  if (!list.approver) return { approver: false, waiting: [], cutOff: false };
+  const waiting = list.packages
+    .filter((item) => item.state.state === "awaiting_approval")
+    .map((item) => ({ item, expires: expiryOf(item) }))
+    .sort((left, right) => left.expires - right.expires || left.item.preparedAt.localeCompare(right.item.preparedAt) || left.item.id.localeCompare(right.item.id));
+  return { approver: true, waiting: waiting.map(({ item }) => toTask(item)), cutOff: list.packages.length >= PACKAGE_LIMIT };
+}
+
+function expiryOf(item: DisputePackageSummary): number {
+  const at = item.state.expiresAt === null ? Number.NaN : Date.parse(item.state.expiresAt);
+  return Number.isNaN(at) ? Number.POSITIVE_INFINITY : at;
+}
+
+function toTask(item: DisputePackageSummary): ApprovalTask {
   return {
     id: item.id,
     carrier: item.carrier,
     invoiceNumber: item.invoiceNumber,
     reference: item.reference,
     requested: item.amountState === "established" && item.requestedAmount !== null ? { currency: item.currency, amount: item.requestedAmount } : null,
-    sendBy,
+    reviewBy: sendByText(item.state.expiresAt),
+    late: item.late,
   };
-}
-
-/** The day of the last minute before the cutoff, in Eastern time, as the dispute page states it in full. */
-export function sendByDay(cutoff: number): string {
-  return new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", month: "short", day: "numeric" }).format(new Date(cutoff - 60_000));
 }
 
 export async function loadInvoiceList(account: PortalAccount): Promise<InvoiceRow[]> {
@@ -179,7 +182,7 @@ export async function loadInvoice(
  */
 export async function loadSearchIndex(account: PortalAccount): Promise<SearchIndex> {
   const workspace = await loadPortalWorkspace(account, { containers: true });
-  return { invoices: workspace.invoices.map(toRow), containers: (workspace.containers?.rows ?? []).map(toCard) };
+  return { invoices: workspace.invoices.map(toRow), containers: (workspace.containers?.rows ?? []).map(toCard), year: easternYear() };
 }
 
 export function toRow(invoice: WorkspaceInvoice): InvoiceRow {
@@ -201,6 +204,7 @@ export function toRow(invoice: WorkspaceInvoice): InvoiceRow {
     chargedTo: invoice.charged_to,
     asideReason: invoice.aside_reason,
     needsContract: invoice.needs_contract === true,
+    contractOnly: invoice.from_kind === "trucker" || invoice.from_kind === "chassis_provider",
     mayNotOwe: invoice.may_not_owe,
   };
 }
@@ -293,24 +297,51 @@ function moneyList(value: unknown): Money[] {
   });
 }
 
-/** The Containers list. Built on the portal server; only the results reach the page. */
-export async function loadContainerList(account: PortalAccount): Promise<{ cards: ContainerCard[]; notAudited: number; unplaced: number }> {
-  const list = await loadPortalContainers(account);
-  return { cards: list.rows.map(toCard), notAudited: list.notAudited, unplaced: list.unplaced };
+/**
+ * The Containers list. Built on the portal server; only the results reach the page. `invoices` is how many
+ * invoices the account has at all, so the page can still explain itself when none of them is on a container.
+ */
+export async function loadContainerList(account: PortalAccount): Promise<{ cards: ContainerCard[]; notAudited: number; unplaced: number; invoices: number }> {
+  const workspace = await loadPortalWorkspace(account, { containers: true });
+  const list = workspace.containers;
+  return { cards: (list?.rows ?? []).map(toCard), notAudited: list?.notAudited ?? 0, unplaced: list?.unplaced ?? 0, invoices: workspace.invoices.length };
 }
 
 export type ContainerPage = { record: ContainerRecord; invoices: InvoiceRow[] };
 
-/** Null when the number does not parse or is on none of this customer's approved invoices. */
+/**
+ * Null when the number does not parse or is on none of this customer's approved invoices. The record and the
+ * invoice rows come from one database snapshot.
+ */
 export async function loadContainer(account: PortalAccount, param: string): Promise<ContainerPage | null> {
-  const container = containerOf(param);
-  if (container === null) return null;
-  const record = await loadPortalContainer(account, container);
-  if (record === null) return null;
-  // The same rows as the Invoices page, for the invoices on this container only.
-  const ids = new Set(record.invoices.map((invoice) => invoice.id));
-  const rows = (await loadPortalWorkspace(account, { containers: false })).invoices.filter((invoice) => ids.has(invoice.invoice_id));
-  return { record, invoices: rows.map(toRow) };
+  const page = await loadPortalContainerPage(account, param);
+  return page === null ? null : { record: page.record, invoices: page.invoices.map(toRow) };
+}
+
+const OPEN_LABELS: readonly string[] = ["Validated", "Approved", "Under dispute"];
+
+/**
+ * The amount a container's page may print beside one invoice's findings, or null when the page must point to
+ * the invoice's page instead. An amount is placed on a container only when all of this holds:
+ * - the whole invoice is on this container, so an invoice-wide amount is never repeated on a second container;
+ * - the invoice has exactly one finding, found on the invoice as it stands now. A finding from an earlier
+ *   version of the invoice never carries money here, and two findings can cover the same day;
+ * - for an open finding, the amount is the invoice's own counted amount, the same one its page and the list show.
+ */
+export function containerFindingValue(group: InvoiceFindings, invoice: InvoiceRow | undefined): FindingValue | null {
+  const current = [...group.onLines, ...group.invoiceWide];
+  const [only] = current;
+  if (group.shared || invoice === undefined || invoice.id !== group.invoiceId) return null;
+  if (only === undefined || current.length !== 1 || group.acrossContainers.length > 0 || group.earlier.length > 0) return null;
+  if (OPEN_LABELS.includes(only.status)) {
+    const open = invoice.mayNotOwe;
+    return open.kind === "amount" ? { kind: "amount", amount: open.amount, currency: open.currency } : { kind: "unknown" };
+  }
+  if (only.status === "Recovered" || only.status === "Partially recovered") {
+    return anyAboveZero(only.recovered) ? { kind: "confirmed", list: only.recovered } : { kind: "none" };
+  }
+  if (only.status === "Accepted" && only.amount !== null && only.currency !== null) return { kind: "amount", amount: only.amount, currency: only.currency };
+  return { kind: "none" };
 }
 
 const BILLER_LABELS: readonly { type: BillerType; label: string }[] = [
@@ -321,11 +352,11 @@ const BILLER_LABELS: readonly { type: BillerType; label: string }[] = [
   { type: "unclassified", label: "Other" },
 ];
 
-/** A container's leading status, in the invoice list's words. */
-export function containerStatus(primary: string): StatusView {
-  if (primary === "With findings") return findingStatus("Validated");
+/** A container's leading status, in the invoice list's words. Only contract checks run on trucker and chassis bills. */
+export function containerStatus(primary: string, contractChecksOnly = false, preparing = false): StatusView {
+  if (primary === "With findings") return findingStatus(preparing ? "Approved" : "Validated");
   if (primary === "In dispute") return findingStatus("Under dispute");
-  if (primary === "No issues found") return { label: "Correct bill", tone: "" };
+  if (primary === "No issues found") return { label: contractChecksOnly ? NO_CONTRACT_ISSUES : NO_ISSUES, tone: "" };
   return findingStatus(primary);
 }
 
@@ -335,9 +366,12 @@ export function toCard(row: ContainerRow): ContainerCard {
   if (row.shared > 0) notes.push(`${countOf(row.shared, "shared invoice")} not in totals`);
   return {
     container: row.container,
-    line: [agreedText(row.carriers, "Multiple carriers"), agreedText(row.ports, "Multiple ports")].filter((part) => part !== "").join(" · "),
+    // A container number on more than one shipment keeps each bill of lading it has.
+    line: [agreedText(row.carriers, "Multiple carriers"), agreedText(row.ports, "Multiple ports"), row.bls.length > 1 ? `B/L ${row.bls.join(", ")}` : ""]
+      .filter((part) => part !== "")
+      .join(" · "),
     invoices: row.invoices,
-    status: containerStatus(row.status.primary),
+    status: containerStatus(row.status.primary, row.status.contractChecksOnly, row.status.preparing),
     notes,
     billed: BILLER_LABELS.flatMap(({ type, label }) => {
       const cell = row.billed[type];

@@ -182,8 +182,8 @@ describe("portal overview totals", () => {
     );
     expect(staff.rows[0]).toEqual({ usd: "75.00", eur: "30.00" });
     const headline = render(w, overview);
-    // Each currency by itself, never added: the "Money back & lower bills" figure.
-    expect(headline).toContain('<dt>Money back &amp; lower bills</dt><dd class="w-amount w-green w-words">$75 · EUR 30</dd><dd>Confirmed savings only</dd>');
+    // Each currency by itself, never added: the "Confirmed savings" figure.
+    expect(headline).toContain('<dt>Confirmed savings</dt><dd class="w-amount w-green w-words">$75 · EUR 30</dd><dd>Backed by proof</dd>');
   });
 
   it("never shows a replaced original in any list, detail, finding or total; the replacement shows", async () => {
@@ -924,8 +924,8 @@ describe("portal overview totals", () => {
 
   function render(w: World, overview: PortalOverview): string {
     // The page's money comes from `overview`; the invoice rows and dispute approvals have their own tests.
-    const model = { displayName: `Overview ${w.configId}`, overview, billed: [], recent: [], invoices: 1, approvals: { approver: false, waiting: [], count: 0 }, firstDay: null };
-    return renderToStaticMarkup(createElement(OverviewView, { model, hour: 9 }));
+    const model = { displayName: `Overview ${w.configId}`, overview, billed: { totals: [], missing: 0 }, recent: [], invoices: 1, approvals: { approver: false, waiting: [], cutOff: false }, firstDay: null };
+    return renderToStaticMarkup(createElement(OverviewView, { model, hour: 9, year: 2026 }));
   }
 
   async function revision(invoiceId: string): Promise<string> {

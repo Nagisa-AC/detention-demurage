@@ -12,9 +12,16 @@ export type BillerGroup = "carrier" | "terminal" | "trucker";
 /**
  * The open amount in question on one invoice, from the portal server's existing per-invoice calculation.
  * none: every check finished and found nothing. excluded: not audited. answered: the carrier has answered.
- * unknown: there is no single safe amount to show.
+ * not_assessed: no amount was worked out (not pursued, replaced, or not checked to the end yet).
+ * unknown: findings are open and there is no single safe amount to show.
  */
-export type MayNotOwe = { kind: "amount"; amount: string; currency: string } | { kind: "none" } | { kind: "excluded" } | { kind: "answered" } | { kind: "unknown" };
+export type MayNotOwe =
+  | { kind: "amount"; amount: string; currency: string }
+  | { kind: "none" }
+  | { kind: "excluded" }
+  | { kind: "answered" }
+  | { kind: "not_assessed" }
+  | { kind: "unknown" };
 
 /** One invoice as the portal shows it. Values read from the invoice are null until it is approved. */
 export type InvoiceRow = {
@@ -36,8 +43,10 @@ export type InvoiceRow = {
   chargedTo: string | null;
   /** The reason staff recorded when the invoice is Not audited. */
   asideReason: string | null;
-  /** Checked, and a correct bill but for a free-time check that has no contract to read. */
+  /** Checked, with nothing found, but a free-time check had no contract to read. */
   needsContract: boolean;
+  /** A trucker or chassis bill: only the contract checks run on it. */
+  contractOnly: boolean;
   mayNotOwe: MayNotOwe;
 };
 
@@ -64,16 +73,38 @@ export type ContainerCard = {
   carriers: string[];
 };
 
-/** Everything the search at the top looks through: this customer's own invoices and containers. */
-export type SearchIndex = { invoices: InvoiceRow[]; containers: ContainerCard[] };
+/** One dispute email waiting for this approver's decision. Only an approver ever gets one. */
+export type ApprovalTask = {
+  id: string;
+  carrier: string;
+  invoiceNumber: string;
+  reference: string;
+  /** Null when the email asks for a review without a dollar amount. */
+  requested: Money | null;
+  /**
+   * "Jan 6, 2027, 11:59 PM ET": the last minute this request can still be approved, in Eastern time. It is the
+   * package's own expiry (30 days, the authorization's end or the carrier's cutoff, whichever is first).
+   */
+  reviewBy: string | null;
+  /** A late request: the carrier's dispute window had passed when it was prepared. */
+  late: boolean;
+};
 
-/** What the top search matches on an invoice: its number, its container and who billed it. */
+/** Everything the search at the top looks through: this customer's own invoices and containers. `year` is the current year in Eastern time. */
+export type SearchIndex = { invoices: InvoiceRow[]; containers: ContainerCard[]; year: number };
+
+/**
+ * What the top search matches on an invoice: its number, its container and who billed it. A search with no
+ * letter or digit in it (only punctuation) finds nothing, never everything.
+ */
 export function searchInvoices(rows: readonly InvoiceRow[], needle: string): InvoiceRow[] {
+  if (searchKey(needle) === "") return [];
   return rows.filter((row) => matchesText(needle, [row.invoiceNumber, row.container, row.fromName]));
 }
 
 /** What the top search matches on a container: its number, bills of lading, invoice numbers and carriers. */
 export function searchContainers(cards: readonly ContainerCard[], needle: string): ContainerCard[] {
+  if (searchKey(needle) === "") return [];
   return cards.filter((card) => matchesText(needle, [...card.search, ...card.carriers]));
 }
 
@@ -81,16 +112,24 @@ const NOT_AUDITED = "Not audited";
 
 /**
  * The words the customer sees for each status the database gives an invoice.
- * "Correct bill" needs every check finished with nothing found: the database's No issues found, and the
- * money calculation agreeing that nothing is open. "Confirmed savings" stands for any recovery, because an
+ * "No issues found" needs every check finished with nothing found: the database's No issues found, and the
+ * money calculation agreeing that nothing is open. On a trucker or chassis bill only the contract checks
+ * run, so it reads "No contract issues found". "Confirmed savings" stands for any recovery, because an
  * invoice's total does not say whether it was a refund, a credit or a lower bill.
+ *
+ * The database's Approved means staff recorded the finding as ready to dispute. It does not mean anyone
+ * approved a dispute email, so it reads "Dispute being prepared".
  */
-export function invoiceStatus(row: Pick<InvoiceRow, "status" | "needsContract" | "mayNotOwe">): StatusView {
+export const NO_ISSUES = "No issues found";
+export const NO_CONTRACT_ISSUES = "No contract issues found";
+export const BEING_PREPARED = "Dispute being prepared";
+
+export function invoiceStatus(row: Pick<InvoiceRow, "status" | "needsContract" | "mayNotOwe" | "contractOnly">): StatusView {
   switch (row.status) {
     case "Validated":
       return { label: "May not owe", tone: "gold" };
     case "Approved":
-      return { label: "Approved", tone: "blue" };
+      return { label: BEING_PREPARED, tone: "blue" };
     case "Under dispute":
       return { label: "With the carrier", tone: "blue" };
     case "Accepted":
@@ -102,7 +141,8 @@ export function invoiceStatus(row: Pick<InvoiceRow, "status" | "needsContract" |
     case "Recovered":
       return { label: "Confirmed savings", tone: "teal" };
     case "No issues found":
-      return row.mayNotOwe.kind === "none" ? { label: "Correct bill", tone: "" } : { label: "Being checked", tone: "blue" };
+      if (row.mayNotOwe.kind !== "none") return { label: "Being checked", tone: "blue" };
+      return { label: row.contractOnly ? NO_CONTRACT_ISSUES : NO_ISSUES, tone: "" };
     case "Checked":
       return row.needsContract ? { label: "Checked · Contract missing", tone: "gold" } : { label: "Checked", tone: "" };
     case "Being checked":
@@ -114,7 +154,7 @@ export function invoiceStatus(row: Pick<InvoiceRow, "status" | "needsContract" |
 
 /** A finding's own status, in the same words as its invoice. */
 export function findingStatus(status: string): StatusView {
-  return invoiceStatus({ status, needsContract: false, mayNotOwe: { kind: "unknown" } });
+  return invoiceStatus({ status, needsContract: false, contractOnly: false, mayNotOwe: { kind: "unknown" } });
 }
 
 export type StatusFilter = "findings" | "correct" | "in-progress";
@@ -136,17 +176,22 @@ export const FINDING_LABELS = ["Validated", "Approved", "Under dispute", "Carrie
 
 export function matchesStatus(row: InvoiceRow, filter: StatusFilter): boolean {
   if (filter === "findings") return (FINDING_LABELS as readonly string[]).includes(row.status);
-  if (filter === "correct") return invoiceStatus(row).label === "Correct bill";
-  return row.status === "Received" || row.status === "Being checked";
+  const label = invoiceStatus(row).label;
+  if (filter === "correct") return label === NO_ISSUES || label === NO_CONTRACT_ISSUES;
+  // Everything the list shows as "Being checked", whatever the database calls it, and what has only arrived.
+  return row.status === "Received" || label === "Being checked";
 }
 
 export function isNotAudited(row: Pick<InvoiceRow, "status">): boolean {
   return row.status === NOT_AUDITED;
 }
 
-/** Letters and digits only, lower case, so "nh-1202", "NH 1202" and "NH1202" find the same invoice. */
+/**
+ * Letters and digits only, lower case, so "nh-1202", "NH 1202" and "NH1202" find the same invoice. Letters
+ * of every script are kept, so a name typed in Greek or Chinese is matched as typed and never as nothing.
+ */
 export function searchKey(text: string): string {
-  return text.toLowerCase().replace(/[^a-z0-9]/g, "");
+  return text.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 }
 
 export function matchesText(needle: string, fields: readonly (string | null)[]): boolean {
@@ -203,12 +248,27 @@ export function formatDate(value: string): string {
   return `${formatShortDate(value)}, ${match[1]}`;
 }
 
-/** "Dec 6–11", "Nov 26 – Dec 1", or one day. */
+/** A day in a list: "Dec 22" in the current Eastern year, "Dec 22, 2025" in any other. */
+export function formatListDate(value: string, year: number): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value);
+  if (match === null) return value;
+  return Number(match[1]) === year ? formatShortDate(value) : formatDate(value);
+}
+
+/** The year it is now in Eastern time, for the lists. Run on the server, so the page and the browser agree. */
+export function easternYear(now: Date = new Date()): number {
+  return Number(new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", year: "numeric" }).format(now));
+}
+
+/** Always with the year: "Dec 6–11, 2026", "Nov 26 – Dec 1, 2026", "Dec 28, 2025 – Jan 3, 2026", or one day. */
 export function formatRange(from: string, to: string | null): string {
-  if (to === null || to === from) return formatShortDate(from);
-  const sameMonth = from.slice(0, 7) === to.slice(0, 7);
+  if (to === null || to === from) return formatDate(from);
+  const start = /^(\d{4})-(\d{2})-(\d{2})/.exec(from);
   const end = /^(\d{4})-(\d{2})-(\d{2})/.exec(to);
-  return sameMonth && end !== null ? `${formatShortDate(from)}–${Number(end[3])}` : `${formatShortDate(from)} – ${formatShortDate(to)}`;
+  if (start === null || end === null) return `${formatDate(from)} – ${formatDate(to)}`;
+  if (start[1] !== end[1]) return `${formatDate(from)} – ${formatDate(to)}`;
+  if (start[2] === end[2]) return `${formatShortDate(from)}–${Number(end[3])}, ${end[1]}`;
+  return `${formatShortDate(from)} – ${formatDate(to)}`;
 }
 
 export function countOf(n: number, one: string, many = `${one}s`): string {

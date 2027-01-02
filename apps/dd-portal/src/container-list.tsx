@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { Icon } from "./icons";
+import { useListMemory } from "./list-memory";
 import { Box, ContainerCards, Empty, Pager } from "./records-view";
 import { countOf, matchesText, PAGE_SIZE, type ContainerCard } from "./records";
 import { UPLOAD_HREF } from "./shell-links";
@@ -12,16 +13,25 @@ const FILTERS: readonly { value: Filter; label: string }[] = [
   { value: "", label: "All containers" },
   { value: "findings", label: "With findings" },
   { value: "dispute", label: "With the carrier" },
-  { value: "clean", label: "Correct bills" },
+  { value: "clean", label: "No issues found" },
 ];
 
 const PLACEHOLDER = "Container, bill of lading or invoice";
 
-/** The Containers page. The cards are this customer's own; typing and the filter narrow them in the browser. */
-export function ContainerList({ cards, unplaced }: { cards: readonly ContainerCard[]; unplaced: number }) {
+/**
+ * The Containers page. The cards are this customer's own; typing and the filter narrow them in the browser.
+ * `invoices` is how many invoices the account has: with some and no card, the notes under the list still say
+ * where invoices without a usable container number are.
+ */
+export function ContainerList({ cards, unplaced, invoices }: { cards: readonly ContainerCard[]; unplaced: number; invoices: number }) {
   const [word, setWord] = useState("");
   const [filter, setFilter] = useState<Filter>("");
   const [page, setPage] = useState(1);
+  useListMemory("tm.containers", { word, filter, page }, (saved) => {
+    if (typeof saved.word === "string") setWord(saved.word);
+    if (typeof saved.filter === "string") setFilter(FILTERS.find((item) => item.value === saved.filter)?.value ?? "");
+    if (typeof saved.page === "number" && saved.page >= 1) setPage(saved.page);
+  });
   const shown = cards.filter((card) => matchesText(word, card.search) && (filter === "" || card.filters[filter]));
   const count = countOf(shown.length, "container");
   const first = Math.min(page, Math.max(1, Math.ceil(shown.length / PAGE_SIZE)));
@@ -113,7 +123,7 @@ export function ContainerList({ cards, unplaced }: { cards: readonly ContainerCa
       <div className="w-sr" aria-live="polite">
         {count} found
       </div>
-      {cards.length === 0 ? null : (
+      {cards.length === 0 && invoices === 0 && unplaced === 0 ? null : (
         <div className="w-footnotes">
           <p className="w-note">
             Only verified container numbers appear here.{" "}

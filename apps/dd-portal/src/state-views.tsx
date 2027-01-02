@@ -1,3 +1,4 @@
+import { Button, Notice, PageTitle } from "ui";
 import { Box, Empty } from "./records-view";
 
 /** A record that isn't in this account: a wrong link, or someone else's invoice or container. */
@@ -40,6 +41,28 @@ export function LoadError({ retry }: { retry: string }) {
           </Empty>
         </div>
       </Box>
+    </div>
+  );
+}
+
+type SignOutAction = string | ((formData: FormData) => void | Promise<void>);
+
+/**
+ * The Account page when its details could not be read. Sign out is on this page and nowhere else, so it
+ * stays here: it needs nothing that failed to load.
+ */
+export function AccountError({ signOutAction }: { signOutAction: SignOutAction }) {
+  return (
+    <div className="account">
+      <PageTitle eyebrow="Account" title="Your account" />
+      <Notice tone="error" role="alert" title="We couldn’t load your account.">
+        Your account hasn’t changed. Please try again. You can still sign out.
+      </Notice>
+      <form action={signOutAction} className="account-signout">
+        <Button variant="secondary" type="submit">
+          Sign out
+        </Button>
+      </form>
     </div>
   );
 }

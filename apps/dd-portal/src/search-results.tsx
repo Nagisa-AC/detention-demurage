@@ -65,7 +65,7 @@ export function SearchResults({
             {someContainers.length === 0 ? null : <ContainerCards cards={someContainers} />}
             {someInvoices.length === 0 ? null : (
               <Box title="Invoices">
-                <InvoiceTable rows={someInvoices} />
+                <InvoiceTable rows={someInvoices} year={index.year} />
               </Box>
             )}
             <Pager page={start / PAGE_SIZE + 1} size={PAGE_SIZE} total={total} unit="results" onPage={setPage} />

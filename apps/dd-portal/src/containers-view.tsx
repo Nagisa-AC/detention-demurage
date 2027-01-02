@@ -1,9 +1,9 @@
 import { chargeName } from "portal";
 import type { Agreed, BillerType, ChargeView, ContainerRecord, FindingView, InvoiceFindings, OverviewMoney, StageTotal, TimelineEntry } from "portal";
 import { Icon } from "./icons";
-import type { ContainerPage } from "./model";
+import { containerFindingValue, type ContainerPage, type FindingValue } from "./model";
 import { Badge, Box, InvoiceTable } from "./records-view";
-import { anyAboveZero, containerHref, countOf, findingStatus, formatRange, invoiceHref, shortMoney, shortMoneyList } from "./records";
+import { anyAboveZero, containerHref, countOf, findingStatus, formatRange, invoiceHref, shortMoney, shortMoneyList, type InvoiceRow } from "./records";
 
 /**
  * A container's pages. Every amount here is a result the portal server already built: printed totals and
@@ -33,7 +33,11 @@ export function ContainerRecordView({ page, section }: { page: ContainerPage; se
   const notes = recordNotes(record);
   const found = (
     <Box title="Findings">
-      {record.findings.length === 0 ? <p className="w-pad">No findings on this container.</p> : record.findings.map((group) => <FindingGroup key={group.invoiceId} group={group} />)}
+      {record.findings.length === 0 ? (
+        <p className="w-pad">No findings on this container.</p>
+      ) : (
+        record.findings.map((group) => <FindingGroup key={group.invoiceId} group={group} invoice={page.invoices.find((row) => row.id === group.invoiceId)} />)
+      )}
     </Box>
   );
   return (
@@ -97,7 +101,7 @@ export function ContainerRecordView({ page, section }: { page: ContainerPage; se
       </nav>
       {section === "invoices" ? (
         <Box title="Invoices on this container">
-          <InvoiceTable rows={page.invoices} caption={`Invoices on ${record.container}`} />
+          <InvoiceTable rows={page.invoices} year={null} caption={`Invoices on ${record.container}`} />
         </Box>
       ) : section === "findings" ? (
         found
@@ -175,6 +179,8 @@ function History({ record }: { record: ContainerRecord }) {
     left.entry.date.localeCompare(right.entry.date),
   );
   if (entries.length === 0) return <p className="w-pad">No dates on the approved invoices.</p>;
+  // One container number can be on more than one shipment. Then each entry keeps its own bill of lading.
+  const several = record.bls.length > 1;
   return (
     <ol className="w-timeline">
       {entries.map(({ entry, charged }, index) => {
@@ -195,6 +201,7 @@ function History({ record }: { record: ContainerRecord }) {
                     {entry.invoiceNumber}
                   </a>
                 )}
+                {several && entry.bl !== null ? ` · B/L ${entry.bl}` : ""}
                 {entry.shared ? " · this invoice also covers another container" : ""}
               </small>
             </div>
@@ -267,13 +274,14 @@ function allFindings(group: InvoiceFindings): { finding: FindingView; where: str
 }
 
 /**
- * One invoice's findings. Two findings can cover the same day, so an amount is printed here only when the
- * invoice has a single finding and it sits wholly on this container; otherwise the invoice's page has the
- * amount, counted once.
+ * One invoice's findings. An amount is printed here only when it can safely be placed on this container
+ * (see containerFindingValue): never from an earlier version of the invoice, never for an invoice that also
+ * covers another container, and never for two findings. Otherwise the invoice's page has the amount, once.
  */
-function FindingGroup({ group }: { group: InvoiceFindings }) {
+function FindingGroup({ group, invoice }: { group: InvoiceFindings; invoice: InvoiceRow | undefined }) {
   const list = allFindings(group);
-  const alone = list.length === 1 && group.acrossContainers.length === 0;
+  const value = containerFindingValue(group, invoice);
+  const alone = value !== null;
   return (
     <div className="w-finding-group">
       <div className="w-finding-head">
@@ -292,7 +300,7 @@ function FindingGroup({ group }: { group: InvoiceFindings }) {
             <small>{where}</small>
           </div>
           <div className="w-finding-value">
-            {alone ? <FindingAmount finding={finding} /> : null}
+            {value === null ? null : <FindingAmount value={value} />}
             <Badge status={findingStatus(finding.status)} />
           </div>
         </div>
@@ -301,12 +309,11 @@ function FindingGroup({ group }: { group: InvoiceFindings }) {
   );
 }
 
-function FindingAmount({ finding }: { finding: FindingView }) {
-  if (finding.status === "Recovered" || finding.status === "Partially recovered") {
-    return anyAboveZero(finding.recovered) ? <b className="w-green">{shortMoneyList(finding.recovered)} confirmed</b> : null;
-  }
-  if (finding.amount !== null && finding.currency !== null) return <b className="w-red">{shortMoney(finding.amount, finding.currency)}</b>;
-  return finding.status === "Carrier declined" || finding.status === "Closed" ? null : <b className="w-red">Amount unknown</b>;
+function FindingAmount({ value }: { value: FindingValue }) {
+  if (value.kind === "confirmed") return <b className="w-green">{shortMoneyList(value.list)} confirmed</b>;
+  if (value.kind === "amount") return <b className="w-red">{shortMoney(value.amount, value.currency)}</b>;
+  if (value.kind === "unknown") return <b className="w-red">Amount unknown</b>;
+  return null;
 }
 
 function recordNotes(record: ContainerRecord): string[] {
@@ -323,6 +330,11 @@ function recordNotes(record: ContainerRecord): string[] {
         ? `${shortMoneyList(owed)} agreed by the carrier, still awaiting proof.`
         : `${countOf(record.accepted.findings, "finding")} agreed by the carrier, still awaiting proof.`,
     );
+  }
+  if (record.bls.length > 1) {
+    // Bills of lading that differ are kept, each with the invoice it comes from.
+    const bls = record.invoices.filter((invoice) => invoice.bl !== null).map((invoice) => `${invoice.bl} (invoice ${invoice.number})`);
+    notes.push(`The invoices name different bills of lading: ${bls.join(", ")}.`);
   }
   if (record.ports.kind === "many") {
     // Ports that disagree are shown with the invoice each comes from, never merged into one.

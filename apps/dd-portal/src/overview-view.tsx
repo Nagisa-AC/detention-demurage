@@ -1,29 +1,25 @@
 import type { ReactNode } from "react";
 import type { BillerType, PortalOverview } from "portal";
+import { ApprovalTasks } from "./approval-tasks";
 import { Greeting } from "./greeting";
 import { Icon, type IconName } from "./icons";
-import type { Approvals, OverviewModel } from "./model";
+import { TASK_LIMIT, type Approvals, type OverviewModel } from "./model";
 import { Box, Info, InvoiceTable } from "./records-view";
-import { countOf, greetingAt, shortMoney, shortMoneyList, type Money } from "./records";
+import { countOf, easternYear, greetingAt, shortMoney, shortMoneyList, type Money } from "./records";
 import { UPLOAD_HREF } from "./shell-links";
 
 /**
  * The Overview. Every amount is one the portal server already built, per currency; this file formats them
- * and never adds them. An amount someone may not owe is not shown here as savings: "Money back & lower
- * bills" is confirmed recoveries only.
+ * and never adds them. An amount someone may not owe is not shown here as savings: "Confirmed savings" is
+ * confirmed recoveries only.
  */
-export function OverviewView({ model, hour }: { model: OverviewModel; hour: number }) {
+export function OverviewView({ model, hour, year = easternYear() }: { model: OverviewModel; hour: number; year?: number }) {
   if (model.firstDay !== null) return <FirstDay model={model} firstDay={model.firstDay} hour={hour} />;
   const { overview, approvals } = model;
-  const waiting = approvals.count;
-  const intro = !approvals.approver
-    ? "Here’s where your invoices stand."
-    : waiting > 0
-      ? `${countOf(waiting, "dispute")} ${waiting === 1 ? "needs" : "need"} your OK.`
-      : "No disputes need your OK.";
+  const intro = introOf(approvals);
   const zero = zeroText(model);
   const notes = overviewNotes(overview);
-  const billedInvoices = model.billed.reduce((sum, item) => sum + item.invoices, 0);
+  const billed = billedMetric(model, zero);
   const types = billerFacts(overview);
   return (
     <>
@@ -32,8 +28,8 @@ export function OverviewView({ model, hour }: { model: OverviewModel; hour: numb
         <Tasks approvals={approvals} />
         <dl className="w-metrics">
           <Metric label="With the carrier" value={stageValue(overview, zero)} note={carrierNote(overview)} />
-          <Metric label="Money back & lower bills" value={overview.realized.length === 0 ? zero : shortMoneyList(overview.realized)} note="Confirmed savings only" tone="w-green" />
-          <Metric label="Billed so far" value={model.billed.length === 0 ? zero : shortMoneyList(model.billed)} note={countOf(billedInvoices, "checked invoice")} />
+          <Metric label="Confirmed savings" value={overview.realized.length === 0 ? zero : shortMoneyList(overview.realized)} note="Backed by proof" tone="w-green" />
+          <Metric label="Billed so far" value={billed.value} note={billed.note} />
         </dl>
         {notes.length === 0 ? null : <Info>{notes.join(" ")}</Info>}
         <Box
@@ -44,14 +40,14 @@ export function OverviewView({ model, hour }: { model: OverviewModel; hour: numb
             </a>
           }
         >
-          <InvoiceTable rows={model.recent} showMayNotOwe={false} />
+          <InvoiceTable rows={model.recent} year={year} showMayNotOwe={false} />
         </Box>
         <details className="w-box w-explain">
           <summary>How we count the money</summary>
           <div className="w-pad w-stack">
             <p>“With the carrier” counts amounts already sent for review. Approving an email does not send it.</p>
             <p>
-              “Money back &amp; lower bills” counts confirmed refunds, credits and reductions before payment, less any reversals. A possible overcharge or a
+              “Confirmed savings” counts confirmed refunds, credits and reductions before payment, less any reversals. A possible overcharge or a
               promise from the carrier doesn’t count.
             </p>
             <p>We leave out unaudited bills and keep each currency separate.</p>
@@ -161,33 +157,48 @@ function Tasks({ approvals }: { approvals: Approvals }) {
       </Box>
     );
   }
+  const n = approvals.waiting.length;
+  // A full page from the database may have left older requests out: then no definite count, and never "caught up".
+  const side = approvals.cutOff ? (n > 0 ? <span>At least {n} left</span> : undefined) : <span>{n} left</span>;
   return (
-    <Box title="Needs your OK" side={<span>{approvals.count} left</span>} className="w-tasks">
-      {approvals.waiting.length === 0 ? (
+    <Box title="Needs your OK" side={side} className="w-tasks">
+      {n > 0 ? (
+        <ApprovalTasks tasks={approvals.waiting} limit={TASK_LIMIT} />
+      ) : approvals.cutOff ? null : (
         <div className="w-pad w-done">
           <Icon name="CheckCircle2" size={22} /> You’re all caught up.
         </div>
-      ) : (
-        approvals.waiting.map((task) => (
-          <div className="w-task" key={task.id}>
-            <div className="w-tasktext">
-              <h3>{task.carrier}</h3>
-              <p>
-                Invoice <span className="w-mono">{task.invoiceNumber}</span>
-                <span> · </span>
-                {task.reference}
-              </p>
-            </div>
-            <span className="w-due">{task.sendBy === null ? "" : `Send by ${task.sendBy}`}</span>
-            <strong className="w-amount">{task.requested === null ? <small>Review only</small> : shortMoney(task.requested.amount, task.requested.currency)}</strong>
-            <a className="w-btn" href={`/disputes/${encodeURIComponent(task.id)}`} aria-label={`Review ${task.carrier} dispute for ${task.invoiceNumber}`}>
-              Review
-            </a>
-          </div>
-        ))
       )}
+      {approvals.cutOff ? (
+        <div className="w-pad w-more">
+          This list may be incomplete. Older requests may still be waiting.{" "}
+          <a className="w-text" href="/disputes">
+            See all dispute emails
+          </a>
+        </div>
+      ) : null}
     </Box>
   );
+}
+
+function introOf(approvals: Approvals): string {
+  if (!approvals.approver) return "Here’s where your invoices stand.";
+  const n = approvals.waiting.length;
+  if (approvals.cutOff) return n > 0 ? `At least ${countOf(n, "dispute")} ${n === 1 ? "needs" : "need"} your OK.` : "Some disputes may need your OK.";
+  return n > 0 ? `${countOf(n, "dispute")} ${n === 1 ? "needs" : "need"} your OK.` : "No disputes need your OK.";
+}
+
+/**
+ * "Billed so far". An invoice with no readable total is never counted as $0: the total is called partial and
+ * the invoices it leaves out are counted. A printed total of zero is a real amount and stays.
+ */
+function billedMetric(model: OverviewModel, zero: string): { value: string; note: string } {
+  const { totals, missing } = model.billed;
+  const counted = totals.reduce((sum, item) => sum + item.invoices, 0);
+  if (missing === 0) return { value: totals.length === 0 ? zero : shortMoneyList(totals), note: countOf(counted, "invoice") };
+  const gap = `${missing === 1 ? "1 invoice has" : `${missing} invoices have`} no readable total yet.`;
+  if (totals.length === 0) return { value: "Unknown", note: gap };
+  return { value: shortMoneyList(totals), note: `Partial total of ${countOf(counted, "invoice")}. ${gap}` };
 }
 
 function Metric({ label, value, note, tone }: { label: string; value: string; note: string; tone?: string }) {
@@ -205,7 +216,7 @@ function Metric({ label, value, note, tone }: { label: string; value: string; no
 
 /** "$0" in the customer's one currency. With several currencies there is no single zero to print. */
 function zeroText(model: OverviewModel): string {
-  const currencies = new Set<string>([...model.billed, ...model.overview.dispute, ...model.overview.realized].map((item) => item.currency));
+  const currencies = new Set<string>([...model.billed.totals, ...model.overview.dispute, ...model.overview.realized].map((item) => item.currency));
   if (currencies.size > 1) return "None";
   const [only] = [...currencies];
   return shortMoney("0.00", only ?? "USD");

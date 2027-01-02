@@ -3,7 +3,8 @@ import { Icon, type IconName } from "./icons";
 import {
   containerHref,
   countOf,
-  formatShortDate,
+  formatDate,
+  formatListDate,
   invoiceHref,
   invoiceStatus,
   isNotAudited,
@@ -75,6 +76,8 @@ export function MayNotOweText({ value }: { value: MayNotOwe }) {
           <span className="w-sr">No open amount to dispute</span>
         </>
       );
+    case "not_assessed":
+      return <>Not assessed</>;
     default:
       return <>Unknown</>;
   }
@@ -101,8 +104,22 @@ function underName(row: InvoiceRow): string | null {
   return row.approved ? null : "Awaiting review";
 }
 
-/** Invoices as a table on a wide screen and as stacked rows on a phone. The name opens the invoice. */
-export function InvoiceTable({ rows, showMayNotOwe = true, caption = "Invoice records" }: { rows: readonly InvoiceRow[]; showMayNotOwe?: boolean; caption?: string }) {
+/**
+ * Invoices as a table on a wide screen and as stacked rows on a phone. The name opens the invoice.
+ * `year` is the current year in Eastern time: a date in another year is written with its year. Null writes
+ * the year on every date, as a container's pages do.
+ */
+export function InvoiceTable({
+  rows,
+  year,
+  showMayNotOwe = true,
+  caption = "Invoice records",
+}: {
+  rows: readonly InvoiceRow[];
+  year: number | null;
+  showMayNotOwe?: boolean;
+  caption?: string;
+}) {
   return (
     <table className={showMayNotOwe ? "w-bills w-has-potential" : "w-bills"}>
       <caption className="w-sr">{caption}</caption>
@@ -141,7 +158,7 @@ export function InvoiceTable({ rows, showMayNotOwe = true, caption = "Invoice re
               </td>
               <td>
                 <span className="w-mobile-label">Received </span>
-                {formatShortDate(row.receivedOn)}
+                {year === null ? formatDate(row.receivedOn) : formatListDate(row.receivedOn, year)}
               </td>
               <td className="w-num w-billed">
                 <span className="w-mobile-label">Billed </span>

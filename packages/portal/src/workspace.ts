@@ -33,13 +33,16 @@ export type WorkspaceInvoiceRow = {
  * The open amount in question on one invoice.
  * amount: one stage, counted by the existing calculation, in the invoice's own currency.
  * none: every check finished and found nothing. excluded: the invoice was not audited.
- * answered: the carrier has answered and nothing is open. unknown: no single safe amount.
+ * answered: the carrier has answered and nothing is open. not_assessed: no amount was worked out for this
+ * invoice (not pursued, replaced, or not checked to the end yet). unknown: findings are open and no single
+ * safe amount can be proven.
  */
 export type MayNotOwe =
   | { kind: "amount"; amount: string; currency: string }
   | { kind: "none" }
   | { kind: "excluded" }
   | { kind: "answered" }
+  | { kind: "not_assessed" }
   | { kind: "unknown" };
 
 /** One stage on one invoice: the counted amount, or unknown when the existing calculation could not prove one. */
@@ -62,11 +65,14 @@ export type WorkspaceInvoice = WorkspaceInvoiceRow & {
 /** Valid printed totals of approved, audited invoices in one currency, and how many invoices that is. */
 export type BilledTotal = { currency: string; amount: string; invoices: number };
 
+/** What was billed, per currency, and how many audited invoices have no readable total and so are in none of them. */
+export type Billed = { totals: BilledTotal[]; missing: number };
+
 export type PortalWorkspace = {
   /** Most recent first, as portal_invoices returns them. */
   invoices: WorkspaceInvoice[];
   overview: PortalOverview;
-  billed: BilledTotal[];
+  billed: Billed;
   /** Null unless the container facts and findings were read. */
   containers: ContainerList | null;
 };
@@ -83,6 +89,10 @@ export type WorkspaceInputs = {
 
 const MONEY = /^\d+\.\d{2}$/;
 const ANSWERED: readonly string[] = ["Accepted", "Carrier declined", "Partially recovered", "Recovered", "Closed"];
+/** Statuses with no amount worked out: nothing is open, and nothing was found to be wrong or right to the end. */
+const NOT_ASSESSED: readonly string[] = ["Received", "Being checked", "Checked", "Not pursued", "Replaced"];
+/** Invoices that are in no total on purpose, so a missing total on one is not a gap in "Billed so far". */
+const OUTSIDE_TOTALS: readonly string[] = ["Not audited", "Replaced"];
 
 export function buildWorkspace(inputs: WorkspaceInputs): PortalWorkspace {
   const rows = new Map(inputs.overview.map((row) => [row.invoice_id, row]));
@@ -118,7 +128,7 @@ export function openMoneyOf(
 ): InvoiceOpenMoney {
   if (invoice.status === "Not audited") return { mayNotOwe: { kind: "excluded" }, validated: null, dispute: null };
   if (row === undefined || row.invoice_id !== invoice.invoice_id || row.currency !== invoice.currency || row.status !== invoice.status) {
-    return { mayNotOwe: { kind: "unknown" }, validated: null, dispute: null };
+    return { mayNotOwe: NOT_ASSESSED.includes(invoice.status) ? { kind: "not_assessed" } : { kind: "unknown" }, validated: null, dispute: null };
   }
   const money = invoiceMoneyOf(row);
   const fresh = row.stage === "Checked";
@@ -133,9 +143,10 @@ function mayNotOwe(status: string, fresh: boolean, validated: OpenStage | null, 
   if (validated !== null && dispute !== null) return { kind: "unknown" };
   const open = validated ?? dispute;
   if (open !== null) return open.kind === "counted" ? { kind: "amount", amount: open.amount, currency: open.currency } : { kind: "unknown" };
-  if (status === "No issues found") return fresh && items === 0 ? { kind: "none" } : { kind: "unknown" };
+  // A clean result waits on the latest checks: until they finish, nothing has been assessed.
+  if (status === "No issues found") return fresh && items === 0 ? { kind: "none" } : { kind: "not_assessed" };
   if (ANSWERED.includes(status)) return { kind: "answered" };
-  return { kind: "unknown" };
+  return NOT_ASSESSED.includes(status) ? { kind: "not_assessed" } : { kind: "unknown" };
 }
 
 function stageOf(stage: InvoiceStage, currency: string): OpenStage {
@@ -143,18 +154,26 @@ function stageOf(stage: InvoiceStage, currency: string): OpenStage {
   return { kind: "counted", amount: stage.amount.toFixed(2), currency };
 }
 
-/** Per currency, never across currencies. An invoice without a valid printed total is in no total. */
-function billedOf(rows: readonly OverviewInvoiceRow[]): BilledTotal[] {
+/**
+ * Per currency, never across currencies. An invoice without a valid printed total is in no total: it is
+ * counted as missing, never as zero. A printed total of 0.00 is a real amount and is added.
+ */
+function billedOf(rows: readonly OverviewInvoiceRow[]): Billed {
   const sums = new Map<string, { amount: Decimal; invoices: number }>();
+  let missing = 0;
   for (const row of rows) {
-    if (row.billed === null || !MONEY.test(row.billed)) continue;
+    if (row.billed === null || !MONEY.test(row.billed)) {
+      if (!OUTSIDE_TOTALS.includes(row.status)) missing += 1;
+      continue;
+    }
     const sum = sums.get(row.currency) ?? { amount: new Decimal(0), invoices: 0 };
     sum.amount = sum.amount.plus(row.billed);
     sum.invoices += 1;
     sums.set(row.currency, sum);
   }
-  return [...sums.entries()]
+  const totals = [...sums.entries()]
     .map(([currency, sum]): [string, { amount: Decimal; invoices: number }] => [currency, sum])
     .sort(byCurrencyKey)
     .map(([currency, sum]) => ({ currency, amount: sum.amount.toFixed(2), invoices: sum.invoices }));
+  return { totals, missing };
 }

@@ -4,8 +4,11 @@ import { Badge, Box, ContainerLink } from "./records-view";
 import {
   anyAboveZero,
   findingStatus,
+  BEING_PREPARED,
+  formatDate,
   formatRange,
-  formatShortDate,
+  NO_CONTRACT_ISSUES,
+  NO_ISSUES,
   invoiceStatus,
   isNotAudited,
   shortMoney,
@@ -21,7 +24,7 @@ export function InvoiceDetailView({ detail }: { detail: InvoiceDetail }) {
   const status = invoiceStatus(invoice);
   const hint =
     invoice.fromName === null
-      ? `Received ${formatShortDate(invoice.receivedOn)}`
+      ? `Received ${formatDate(invoice.receivedOn)}`
       : invoice.fromGroup === null
         ? invoice.fromName
         : `${invoice.fromName} · ${GROUPS[invoice.fromGroup]}`;
@@ -53,9 +56,9 @@ export function InvoiceDetailView({ detail }: { detail: InvoiceDetail }) {
             <Fact label="Container">
               <ContainerLink row={invoice} />
             </Fact>
-            <Fact label="Issued">{invoice.invoiceDate === null ? "—" : formatShortDate(invoice.invoiceDate)}</Fact>
+            <Fact label="Issued">{invoice.invoiceDate === null ? "—" : formatDate(invoice.invoiceDate)}</Fact>
             <Fact label="Charged dates">{invoice.chargedFrom === null ? "—" : formatRange(invoice.chargedFrom, invoice.chargedTo)}</Fact>
-            <Fact label="Received">{formatShortDate(invoice.receivedOn)}</Fact>
+            <Fact label="Received">{formatDate(invoice.receivedOn)}</Fact>
           </dl>
         ) : null}
       </div>
@@ -119,7 +122,11 @@ function TogetherLine({ item }: { item: Together }) {
 export function summary(invoice: InvoiceRow, findings: readonly FindingRow[]): string[] {
   const label = invoiceStatus(invoice).label;
   const only = findings.length === 1 ? findings[0] : undefined;
-  const agreed = only !== undefined && only.amount !== null && only.currency !== null ? shortMoney(only.amount, only.currency) : null;
+  // What the carrier agreed to: the database gives an accepted finding its agreed amount, and nothing else is one.
+  const agreed =
+    only !== undefined && (only.status === "Accepted" || only.status === "Partially recovered") && only.amount !== null && only.currency !== null
+      ? shortMoney(only.amount, only.currency)
+      : null;
   const confirmed = anyAboveZero(invoice.recovered) ? shortMoneyList(invoice.recovered) : null;
   if (isNotAudited(invoice)) {
     const reason = invoice.asideReason?.trim() ?? "";
@@ -130,10 +137,12 @@ export function summary(invoice: InvoiceRow, findings: readonly FindingRow[]): s
       return ["We checked the bill, but we need your contract to verify how many days were free."];
     case "May not owe":
       return ["We found charges to question. No recovery has been confirmed."];
-    case "Approved":
-      return ["An approver gave the OK. Tidemark hasn’t sent the email yet."];
-    case "Correct bill":
+    case BEING_PREPARED:
+      return ["We’re preparing a dispute for this invoice. Nothing is sent to the carrier without an approver’s OK."];
+    case NO_ISSUES:
       return ["We checked the charges and found nothing to dispute."];
+    case NO_CONTRACT_ISSUES:
+      return ["We ran the contract checks on this bill and found nothing to dispute."];
     case "Being checked":
     case "Received":
       return ["We’re checking this invoice. The amounts and carrier details will appear after review."];
@@ -146,8 +155,9 @@ export function summary(invoice: InvoiceRow, findings: readonly FindingRow[]): s
           : `${confirmed} in confirmed savings. Only refunds, credits or reductions backed by proof count here.`,
       ];
     case "Partly recovered":
-      if (confirmed === null) return ["Part of what the carrier agreed is confirmed. The rest is still outstanding."];
-      return [agreed === null ? `${confirmed} is confirmed. The rest is still outstanding.` : `${confirmed} of the ${agreed} agreed is confirmed. The rest is still outstanding.`];
+      // "The rest is outstanding" is said only of an amount the carrier agreed to. Without one, nothing is promised.
+      if (confirmed === null) return ["Part of this dispute is confirmed so far."];
+      return [agreed === null ? `${confirmed} is confirmed so far.` : `${confirmed} of the ${agreed} the carrier agreed to is confirmed. The rest is still outstanding.`];
     case "Carrier declined":
       return ["The carrier said no. No savings have been confirmed."];
     case "Agreed, awaiting proof":

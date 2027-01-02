@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { readSearchIndex } from "./app/search-action";
 import { Icon } from "./icons";
+import { pageChanged } from "./list-memory";
 import { ACCOUNT_HREF, UPLOAD_HREF } from "./shell-links";
 import type { SearchIndex } from "./records";
 import { SearchResults } from "./search-results";
@@ -55,6 +56,7 @@ export function Shell({ company, children }: { company: string; children: ReactN
   const main = useRef<HTMLElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const find = useRef<HTMLButtonElement>(null);
+  const menuButton = useRef<HTMLButtonElement>(null);
   const request = useRef(0);
   const shown = useRef(path);
 
@@ -66,6 +68,8 @@ export function Shell({ company, children }: { company: string; children: ReactN
     setSearching(false);
     setWord("");
     main.current?.focus({ preventScroll: true });
+    // After the new page's own effects: a list reads whether it was reached by Back before this clears it.
+    pageChanged();
   }, [path]);
 
   function load() {
@@ -97,6 +101,15 @@ export function Shell({ company, children }: { company: string; children: ReactN
     find.current?.focus();
   }
 
+  /** A page's link was chosen. The page may be the one already open, so nothing else would close search or the menu. */
+  function chosePage() {
+    request.current += 1;
+    setSearching(false);
+    setWord("");
+    setSaid("");
+    setMenu(false);
+  }
+
   const term = word.trim();
   const results = searching && term !== "";
   const workspace = isWorkspacePath(path);
@@ -111,18 +124,21 @@ export function Shell({ company, children }: { company: string; children: ReactN
         onKeyDown={(event) => {
           if (event.key !== "Escape") return;
           if (searching) closeSearch();
-          else if (menu) setMenu(false);
+          else if (menu) {
+            setMenu(false);
+            menuButton.current?.focus();
+          }
         }}
       >
         <div className="w-bar">
-          <Link href="/" className="w-brand">
+          <Link href="/" className="w-brand" onClick={chosePage}>
             {/* The tab icon, served by this app. */}
             <img src="/icon.svg" width={29} height={29} alt="" />
             Tidemark
           </Link>
           <nav className="w-desk" aria-label="Workspace">
             {links.map((link) => (
-              <Link key={link.href} href={link.href} aria-current={link.current ? "page" : undefined}>
+              <Link key={link.href} href={link.href} aria-current={link.current ? "page" : undefined} onClick={chosePage}>
                 {link.label}
               </Link>
             ))}
@@ -139,18 +155,19 @@ export function Shell({ company, children }: { company: string; children: ReactN
             >
               <Icon name="Search" size={19} />
             </button>
-            <Link href={ACCOUNT_HREF} className="w-company" aria-label={`Account for ${company}`}>
+            <Link href={ACCOUNT_HREF} className="w-company" aria-label={`Account for ${company}`} onClick={chosePage}>
               <span>{company}</span>
             </Link>
-            <Link href={UPLOAD_HREF} className="w-upload" aria-current={path === UPLOAD_HREF ? "page" : undefined}>
+            <Link href={UPLOAD_HREF} className="w-upload" aria-current={path === UPLOAD_HREF ? "page" : undefined} onClick={chosePage}>
               <Icon name="Upload" size={16} />
               Upload
             </Link>
-            <Link href={ACCOUNT_HREF} className="w-profile" aria-label="Account" aria-current={path === ACCOUNT_HREF ? "page" : undefined}>
+            <Link href={ACCOUNT_HREF} className="w-profile" aria-label="Account" aria-current={path === ACCOUNT_HREF ? "page" : undefined} onClick={chosePage}>
               <Icon name="UserRound" size={17} />
               <span>Account</span>
             </Link>
             <button
+              ref={menuButton}
               type="button"
               className="w-icon w-mobnav"
               aria-label="Menu"
@@ -167,11 +184,11 @@ export function Shell({ company, children }: { company: string; children: ReactN
         </div>
         <nav id="w-navlinks" className="w-navlinks" hidden={!menu} aria-label="Workspace pages">
           {links.map((link) => (
-            <Link key={link.href} href={link.href} aria-current={link.current ? "page" : undefined} onClick={() => setMenu(false)}>
+            <Link key={link.href} href={link.href} aria-current={link.current ? "page" : undefined} onClick={chosePage}>
               {link.label}
             </Link>
           ))}
-          <Link href={ACCOUNT_HREF} aria-current={path === ACCOUNT_HREF ? "page" : undefined} onClick={() => setMenu(false)}>
+          <Link href={ACCOUNT_HREF} aria-current={path === ACCOUNT_HREF ? "page" : undefined} onClick={chosePage}>
             Account
           </Link>
         </nav>

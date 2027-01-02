@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { Icon } from "./icons";
+import { useListMemory } from "./list-memory";
 import { Box, Empty, InvoiceTable, Pager } from "./records-view";
 import { countOf, isBillerFilter, isStatusFilter, matchesStatus, matchesText, PAGE_SIZE, type BillerFilter, type InvoiceRow, type StatusFilter } from "./records";
 import { UPLOAD_HREF } from "./shell-links";
@@ -16,7 +17,7 @@ const BILLERS: readonly { value: BillerFilter | ""; label: string }[] = [
 const STATUSES: readonly { value: StatusFilter | ""; label: string }[] = [
   { value: "", label: "All invoices" },
   { value: "findings", label: "With findings" },
-  { value: "correct", label: "Correct bills" },
+  { value: "correct", label: "No issues found" },
   { value: "in-progress", label: "In progress" },
 ];
 
@@ -24,13 +25,20 @@ const PLACEHOLDER = "Invoice or container number";
 
 /**
  * The Invoices page. The rows are this customer's own, sent with the page; typing and the two filters narrow
- * them here, so an invoice number someone types is never put in the page address.
+ * them here, so an invoice number someone types is never put in the page address. `year` is the current year
+ * in Eastern time, from the server.
  */
-export function InvoiceList({ rows }: { rows: readonly InvoiceRow[] }) {
+export function InvoiceList({ rows, year }: { rows: readonly InvoiceRow[]; year: number }) {
   const [word, setWord] = useState("");
   const [biller, setBiller] = useState<BillerFilter | "">("");
   const [status, setStatus] = useState<StatusFilter | "">("");
   const [page, setPage] = useState(1);
+  useListMemory("tm.invoices", { word, biller, status, page }, (saved) => {
+    if (typeof saved.word === "string") setWord(saved.word);
+    if (typeof saved.biller === "string") setBiller(isBillerFilter(saved.biller) ? saved.biller : "");
+    if (typeof saved.status === "string") setStatus(isStatusFilter(saved.status) ? saved.status : "");
+    if (typeof saved.page === "number" && saved.page >= 1) setPage(saved.page);
+  });
   const shown = rows.filter(
     (row) => matchesText(word, [row.invoiceNumber, row.container]) && (biller === "" || row.fromGroup === biller) && (status === "" || matchesStatus(row, status)),
   );
@@ -133,7 +141,7 @@ export function InvoiceList({ rows }: { rows: readonly InvoiceRow[] }) {
           </Box>
         ) : (
           <Box>
-            <InvoiceTable rows={slice} />
+            <InvoiceTable rows={slice} year={year} />
             <Pager page={first} size={PAGE_SIZE} total={shown.length} unit="invoices" onPage={setPage} />
           </Box>
         )}
@@ -142,7 +150,7 @@ export function InvoiceList({ rows }: { rows: readonly InvoiceRow[] }) {
         {count} found
       </div>
       {rows.length === 0 ? null : (
-        <p className="w-note">“May not owe” shows open charges we would question. Each day counts once. A dash means the carrier has answered. Confirmed savings are separate.</p>
+        <p className="w-note">“May not owe” shows open charges we would question. Each day counts once. A dash means the carrier has answered. “Not assessed” means no amount was worked out for that invoice. Confirmed savings are separate.</p>
       )}
     </div>
   );

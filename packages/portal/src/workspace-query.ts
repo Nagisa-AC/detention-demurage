@@ -1,6 +1,6 @@
 import type { Client } from "pg";
 import { isPortalCustomer, type PortalAccount } from "./customer";
-import type { ContainerFactRow, ContainerFindingRow, ContainerLineRow } from "./containers";
+import { buildContainerRecord, containerOf, type ContainerFactRow, type ContainerFindingRow, type ContainerLineRow, type ContainerRecord } from "./containers";
 import type { OverviewInvoiceRow, OverviewMoney } from "./overview";
 import { isInvoiceId, portalClient, type PortalInvoiceFinding } from "./query";
 import { buildWorkspace, openMoneyOf, type InvoiceOpenMoney, type PortalWorkspace, type WorkspaceInvoice, type WorkspaceInvoiceRow } from "./workspace";
@@ -35,20 +35,53 @@ export async function loadPortalWorkspace(account: PortalAccount, parts: { conta
     const overview = (await client.query<OverviewInvoiceRow>(OVERVIEW, [sub])).rows;
     const realized = (await client.query<OverviewMoney>(`SELECT currency, recovered::text AS amount FROM portal_money_totals($1)`, [sub])).rows;
     const lines = (await client.query<ContainerLineRow>(LINES, [sub])).rows;
-    const facts = parts.containers
-      ? (await client.query<ContainerFactRow>(`SELECT invoice_id::text AS invoice_id, fact, value FROM portal_container_facts($1)`, [sub])).rows
-      : null;
-    const findings = parts.containers
-      ? (
-          await client.query<ContainerFindingRow>(
-            `SELECT invoice_id::text AS invoice_id, finding_status_id::text AS finding_status_id, title, rule, rule_version, reason,
-                    status, amount::text AS amount, amount_note, currency, recovered, line_ids, invoice_wide IS TRUE AS invoice_wide
-             FROM portal_container_findings($1)`,
-            [sub],
-          )
-        ).rows
-      : null;
+    const facts = parts.containers ? await readFacts(client, sub) : null;
+    const findings = parts.containers ? await readFindings(client, sub) : null;
     return buildWorkspace({ invoices, overview, realized, lines, facts, findings });
+  });
+}
+
+async function readFacts(client: Client, sub: string): Promise<ContainerFactRow[]> {
+  return (await client.query<ContainerFactRow>(`SELECT invoice_id::text AS invoice_id, fact, value FROM portal_container_facts($1)`, [sub])).rows;
+}
+
+async function readFindings(client: Client, sub: string): Promise<ContainerFindingRow[]> {
+  return (
+    await client.query<ContainerFindingRow>(
+      `SELECT invoice_id::text AS invoice_id, finding_status_id::text AS finding_status_id, title, rule, rule_version, reason,
+              status, amount::text AS amount, amount_note, currency, recovered, line_ids, invoice_wide IS TRUE AS invoice_wide
+       FROM portal_container_findings($1)`,
+      [sub],
+    )
+  ).rows;
+}
+
+export type PortalContainerPage = { record: ContainerRecord; invoices: WorkspaceInvoice[] };
+
+/**
+ * One container's record and the invoice rows beside it, from the same snapshot, so a status or an amount
+ * on the record can never disagree with the row for the same invoice. Null when the number does not parse
+ * or is on none of this customer's approved invoices.
+ */
+export async function loadPortalContainerPage(account: PortalAccount, requested: string): Promise<PortalContainerPage | null> {
+  const container = containerOf(requested);
+  if (container === null || requested.length > 20) return null;
+  return inSnapshot(account, async (client, sub) => {
+    const invoices = (
+      await client.query<WorkspaceInvoiceRow>(
+        `${INVOICES}, i.invoice_id IN (SELECT n.invoice_id FROM portal_invoices_needing_contract($1) n) AS needs_contract FROM portal_invoices($1) i`,
+        [sub],
+      )
+    ).rows;
+    const overview = (await client.query<OverviewInvoiceRow>(OVERVIEW, [sub])).rows;
+    const lines = (await client.query<ContainerLineRow>(LINES, [sub])).rows;
+    const facts = await readFacts(client, sub);
+    const findings = await readFindings(client, sub);
+    const record = buildContainerRecord({ lines, facts, findings, invoices, overview }, container);
+    if (record === null) return null;
+    const ids = new Set(record.invoices.map((invoice) => invoice.id));
+    const rows = buildWorkspace({ invoices, overview, realized: [], lines, facts: null, findings: null }).invoices;
+    return { record, invoices: rows.filter((invoice) => ids.has(invoice.invoice_id)) };
   });
 }
 

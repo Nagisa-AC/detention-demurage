@@ -294,8 +294,8 @@ describe("portal database", () => {
     });
     expect(account).not.toBeNull();
     const home = await loadOverview(account!);
-    const homeHtml = renderToStaticMarkup(createElement(OverviewView, { model: home, hour: 9 }));
-    expect(homeHtml).toContain("Confirmed savings only");
+    const homeHtml = renderToStaticMarkup(createElement(OverviewView, { model: home, hour: 9, year: 2026 }));
+    expect(homeHtml).toContain("<dt>Confirmed savings</dt>");
     // Only this customer's findings reach the totals. Each total is money-v1's counted() per invoice;
     // these test invoices store no printed total, so the Validated total is being confirmed, never summed.
     expect(home.overview.realized).toEqual([]);

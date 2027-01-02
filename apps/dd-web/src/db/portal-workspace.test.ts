@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { ELEMENT_KEYS } from "dd-core";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { loadPortalInvoicePage, loadPortalWorkspace, resolvePortalCustomer, type PortalAccount } from "portal";
+import { loadPortalContainerPage, loadPortalInvoicePage, loadPortalWorkspace, resolvePortalCustomer, type PortalAccount } from "portal";
 import { linkFinding, transitionFinding } from "../finding-status";
 import { recordPublication } from "../publish";
 import { recordApproval, recordBillingParty, type ReviewSql } from "../review-data";
@@ -81,7 +81,7 @@ describe("portal workspace", () => {
     const second = required(workspace.invoices.find((invoice) => invoice.invoice_id === inv(w, 1)));
     expect(second.status).toBe("No issues found");
     expect(second.may_not_owe).toEqual({ kind: "none" });
-    expect(workspace.billed).toEqual([{ currency: "USD", amount: "4100.00", invoices: 2 }]);
+    expect(workspace.billed).toEqual({ totals: [{ currency: "USD", amount: "4100.00", invoices: 2 }], missing: 0 });
     expect(workspace.containers?.rows.map((row) => row.container)).toEqual([A]);
     expect(JSON.stringify(workspace.invoices)).not.toContain("340.00");
 
@@ -91,6 +91,15 @@ describe("portal workspace", () => {
     expect(page.money.validated).toEqual({ kind: "counted", amount: "300.00", currency: "USD" });
     expect(page.money.dispute).toBeNull();
     expect(page.findings.map((finding) => finding.amount).sort()).toEqual(["300.00", "40.00"]);
+
+    // The container's page: its record and its invoices' rows are read together, and agree with the list.
+    const container = required(await loadPortalContainerPage(w.account, A));
+    expect(container.record.container).toBe(A);
+    expect(container.invoices.map((invoice) => invoice.invoice_id).sort()).toEqual(container.record.invoices.map((invoice) => invoice.id).sort());
+    expect(required(container.invoices.find((invoice) => invoice.invoice_id === inv(w, 0))).may_not_owe).toEqual(first.may_not_owe);
+    expect(JSON.stringify(container.invoices)).not.toContain("340.00");
+    expect(await loadPortalContainerPage(w.account, "NBLU7729947")).toBeNull();
+    expect(await loadPortalContainerPage(w.account, "not a container")).toBeNull();
   });
 
   it("says Unknown, never an amount, while checks are stale, and keeps a sent dispute's amount", async () => {
@@ -110,10 +119,11 @@ describe("portal workspace", () => {
     await owner.query(`UPDATE "Customer" SET eligibility_revision = eligibility_revision + 1 WHERE id = $1`, [w.customerId]);
     const stale = await loadPortalWorkspace(w.account, { containers: false });
     expect(of(stale, 0)).toEqual({ kind: "amount", amount: "200.00", currency: "USD" });
-    expect(of(stale, 1)).toEqual({ kind: "unknown" });
+    // The unsent finding waits on the new checks: nothing is assessed until they finish, and the old amount is gone.
+    expect(of(stale, 1)).toEqual({ kind: "not_assessed" });
     expect(JSON.stringify(stale.invoices)).not.toContain("70.00");
     const page = required(await loadPortalInvoicePage(w.account, inv(w, 1)));
-    expect(page.invoice.may_not_owe).toEqual({ kind: "unknown" });
+    expect(page.invoice.may_not_owe).toEqual({ kind: "not_assessed" });
     expect(JSON.stringify(page)).not.toContain("70.00");
   });
 
@@ -130,11 +140,11 @@ describe("portal workspace", () => {
     expect(row(aside).aside_reason).toBe("Pages 2 and 3 are unreadable.");
     expect([row(aside).billed, row(aside).container, row(aside).container_key]).toEqual([null, null, null]);
     expect(row(waiting).approved).toBe(false);
-    expect(row(waiting).may_not_owe).toEqual({ kind: "unknown" });
+    expect(row(waiting).may_not_owe).toEqual({ kind: "not_assessed" });
     expect([row(waiting).billed, row(waiting).container, row(waiting).container_key, row(waiting).from_name]).toEqual([null, null, null, null]);
     expect(row(inv(w, 0)).may_not_owe).toEqual({ kind: "none" });
     // Only the approved, audited invoice is in "Billed so far".
-    expect(workspace.billed).toEqual([{ currency: "USD", amount: "2050.00", invoices: 1 }]);
+    expect(workspace.billed.totals).toEqual([{ currency: "USD", amount: "2050.00", invoices: 1 }]);
     expect(workspace.overview.checking).toBe(1);
   });
 
@@ -142,7 +152,7 @@ describe("portal workspace", () => {
     const w = await world("empty", []);
     const workspace = await loadPortalWorkspace(w.account, { containers: true });
     expect(workspace.invoices).toEqual([]);
-    expect(workspace.billed).toEqual([]);
+    expect(workspace.billed).toEqual({ totals: [], missing: 0 });
     expect(workspace.containers?.rows).toEqual([]);
     expect(workspace.overview.dispute).toEqual([]);
     expect(workspace.overview.realized).toEqual([]);
@@ -164,6 +174,10 @@ describe("portal workspace", () => {
     expect(await loadPortalInvoicePage(a.account, randomUUID())).toBeNull();
     expect(await loadPortalInvoicePage(a.account, "SL-00001")).toBeNull();
     expect(required(await loadPortalInvoicePage(b.account, inv(b, 0))).invoice.invoice_id).toBe(inv(b, 0));
+    // The same container number: each customer's page holds only their own invoices.
+    expect(required(await loadPortalContainerPage(a.account, A)).invoices.map((invoice) => invoice.invoice_id)).toEqual(a.invoices);
+    expect(new Set(required(await loadPortalContainerPage(b.account, A)).invoices.map((invoice) => invoice.invoice_id))).toEqual(new Set(b.invoices));
+    await expectDenied(loadPortalContainerPage({ ...a.account, sub: subOf(b) }, A));
     // A session for A with B's sub, or a sub that is no user, is refused by the database.
     await expectDenied(loadPortalWorkspace({ ...a.account, sub: subOf(b) }, { containers: true }));
     await expectDenied(loadPortalInvoicePage({ ...a.account, sub: subOf(b) }, inv(a, 0)));

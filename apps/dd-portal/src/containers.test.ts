@@ -1,13 +1,18 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { buildContainerList, buildContainerRecord, buildWorkspace, openMoneyOf, type ContainerList as ContainerListData, type ContainerRecord, type WorkspaceInvoiceRow } from "portal";
 import { ContainerList } from "./container-list";
 import { ContainerRecordView } from "./containers-view";
-import { toCard } from "./model";
+import { toCard, toRow } from "./model";
 
 // The builder and the views on hand-made rows, shaped exactly as the five portal functions return them.
 // The database side (who may read what, and from which invoices) is in dd-web's portal-containers test.
+
+const here = path.dirname(fileURLToPath(import.meta.url));
 
 const A = "SLLU0000048";
 const B = "CBLU2201874";
@@ -136,12 +141,39 @@ function html(node: ReactElement): string {
   return renderToStaticMarkup(node).replace(/\b_([A-Za-z]+)_[a-z0-9]+\b/g, "$1");
 }
 
-function recordView(found: ContainerRecord): ReactElement {
-  return createElement(ContainerRecordView, { page: { record: found, invoices: [] }, section: "record" });
+/** The invoice rows beside the records: the same builder the Invoices page uses, on the same inputs. */
+function workspace(specs: Spec[], extra: Partial<WorkspaceInvoiceRow>[] = []) {
+  const built = inputs(specs);
+  const invoices: WorkspaceInvoiceRow[] = built.invoices.map((invoice, index) => {
+    const spec = specs[index];
+    return {
+      ...invoice,
+      received_on: "2026-02-25",
+      currency: spec?.currency ?? "USD",
+      recovered: [],
+      invoice_date: "2026-02-25",
+      from_kind: spec?.kind ?? "ocean_carrier",
+      container: invoice.approved ? (spec?.lines[0]?.container ?? null) : null,
+      billed: invoice.approved ? (spec?.billed === undefined ? "2050.00" : spec.billed) : null,
+      charged_from: null,
+      charged_to: null,
+      aside_reason: null,
+      needs_contract: false,
+      ...extra[index],
+    };
+  });
+  return buildWorkspace({ invoices, overview: built.overview, realized: [], lines: built.lines, facts: built.facts, findings: built.findings });
 }
 
-function listView(list: ContainerListData): ReactElement {
-  return createElement(ContainerList, { cards: list.rows.map(toCard), unplaced: list.unplaced });
+/** A container's page as the portal draws it: the record with its invoices' rows from the same inputs. */
+function recordView(found: ContainerRecord, specs: Spec[] = [], section: "record" | "findings" | "invoices" = "record"): ReactElement {
+  const ids = new Set(found.invoices.map((invoice) => invoice.id));
+  const invoices = specs.length === 0 ? [] : workspace(specs).invoices.filter((invoice) => ids.has(invoice.invoice_id)).map(toRow);
+  return createElement(ContainerRecordView, { page: { record: found, invoices }, section });
+}
+
+function listView(list: ContainerListData, invoices = list.rows.length): ReactElement {
+  return createElement(ContainerList, { cards: list.rows.map(toCard), unplaced: list.unplaced, invoices });
 }
 
 function record(specs: Spec[], container: string): ContainerRecord {
@@ -207,7 +239,7 @@ describe("container money", () => {
     expect(page).toContain("<dt>Carrier</dt><dd>$2,050</dd>");
     expect(page).toContain("<dt>Terminal</dt><dd>$2,050 · EUR 450</dd>");
     expect(page).not.toContain("2,500");
-    const detail = html(recordView(record(specs, A)));
+    const detail = html(recordView(record(specs, A), specs));
     expect(detail).toContain('<dt>May not owe</dt><dd class="w-red">$300</dd>');
     expect(detail).not.toContain("$340");
   });
@@ -218,7 +250,7 @@ describe("container money", () => {
     expect(list.rows[0]?.validated).toEqual([{ currency: "USD", amount: "0.00", invoices: 0, changed: 0, pending: 1 }]);
     const page = html(listView(list));
     expect(page).not.toMatch(/\$0\b/);
-    const detail = html(recordView(record(specs, A)));
+    const detail = html(recordView(record(specs, A), specs));
     expect(detail).toContain('<dt>May not owe</dt><dd class="w-red w-words">Unknown</dd>');
     expect(detail).toContain("Amount unknown");
     // Nothing is with the carrier, which is a true zero; the unproven amount is never one.
@@ -249,7 +281,7 @@ describe("container status", () => {
     const page = html(listView(list));
     expect(page).toContain('<span class="w-badge w-gold">May not owe</span>');
     expect(page).toContain("Contract checks only");
-    expect(html(recordView(record(specs, C)))).toContain("Trucker invoice · contract checks only");
+    expect(html(recordView(record(specs, C), specs))).toContain("Trucker invoice · contract checks only");
   });
 
   it("never shows a container as recovered while another dispute or a check is still open", () => {
@@ -382,6 +414,14 @@ describe("review round 1 regressions", () => {
     expect(page).toContain("stay on the invoice’s page, under Invoices.");
     // The finding itself stays visible, as found on an earlier version, without moving its money to B.
     expect(page).toContain("Found on an earlier version of this invoice");
+    // No money from an earlier version is printed on this container, on the Record or the Findings view.
+    const withRows = html(recordView(found, specs));
+    const findingsView = html(recordView(found, specs, "findings"));
+    for (const markup of [page, withRows, findingsView]) {
+      expect(markup).not.toContain("$90");
+      expect(markup).not.toContain("confirmed</b>");
+    }
+    expect(findingsView).toContain("amounts are on the invoice’s page");
   });
 
   it("keeps accepted money found before a correction and reapproval off the new container", () => {
@@ -439,7 +479,7 @@ describe("review round 1 regressions", () => {
     expect(onB?.onLines).toEqual([]);
     expect(onB?.acrossContainers.map((finding) => finding.amount)).toEqual(["321.00"]);
     for (const container of [A, B]) {
-      const page = html(recordView(record(specs, container)));
+      const page = html(recordView(record(specs, container), specs));
       expect(page).not.toContain("$321");
       expect(page).toContain("On charges for this and other containers");
       expect(page).toContain("amounts are on the invoice’s page");
@@ -498,28 +538,6 @@ describe("review round 1 regressions", () => {
 
 // The rows of the Invoices list, the Overview's recent invoices and search: "May not owe" per invoice.
 describe("may not owe, per invoice", () => {
-  function workspace(specs: Spec[], extra: Partial<WorkspaceInvoiceRow>[] = []) {
-    const built = inputs(specs);
-    const invoices: WorkspaceInvoiceRow[] = built.invoices.map((invoice, index) => {
-      const spec = specs[index];
-      return {
-        ...invoice,
-        received_on: "2026-02-25",
-        currency: spec?.currency ?? "USD",
-        recovered: [],
-        invoice_date: "2026-02-25",
-        from_kind: spec?.kind ?? "ocean_carrier",
-        container: invoice.approved ? (spec?.lines[0]?.container ?? null) : null,
-        billed: invoice.approved ? (spec?.billed === undefined ? "2050.00" : spec.billed) : null,
-        charged_from: null,
-        charged_to: null,
-        aside_reason: null,
-        needs_contract: false,
-        ...extra[index],
-      };
-    });
-    return buildWorkspace({ invoices, overview: built.overview, realized: [], lines: built.lines, facts: built.facts, findings: built.findings });
-  }
   const owe = (specs: Spec[], extra: Partial<WorkspaceInvoiceRow>[] = []) => workspace(specs, extra).invoices.map((invoice) => invoice.may_not_owe);
   const one = (values: Partial<Spec>): Spec => ({ id: "1", lines: [{ id: "ln_1", container: A }], ...values });
 
@@ -563,7 +581,8 @@ describe("may not owe, per invoice", () => {
     expect(owe([one({ status: "Under dispute", currency: "EUR", findings: [{ status: "Under dispute", bucket: "dispute", amount: "200.00", currency: "USD" }] })])).toEqual([{ kind: "unknown" }]);
     // Checks are stale: an unsent finding is not a safe amount, and a clean result is not final.
     expect(owe([one({ status: "Validated", stage: "Being checked", findings: [{ status: "Validated", bucket: "validated", amount: "300.00" }] })])).toEqual([{ kind: "unknown" }]);
-    expect(owe([one({ status: "No issues found", stage: "Being checked" })])).toEqual([{ kind: "unknown" }]);
+    // A clean result whose checks are running again has not been assessed yet. That is not an unknown amount.
+    expect(owe([one({ status: "No issues found", stage: "Being checked" })])).toEqual([{ kind: "not_assessed" }]);
     // A status the money rows don't agree with is never guessed.
     expect(owe([one({ status: "Validated" })], [{ status: "Under dispute" }])).toEqual([{ kind: "unknown" }]);
     expect(openMoneyOf({ invoice_id: "1", currency: "USD", status: "Validated" }, undefined).mayNotOwe).toEqual({ kind: "unknown" });
@@ -571,8 +590,12 @@ describe("may not owe, per invoice", () => {
 
   it("says none only for a finished clean check, a dash once the carrier answered, and excludes what we didn't audit", () => {
     expect(owe([one({ status: "No issues found" })])).toEqual([{ kind: "none" }]);
-    expect(owe([one({ status: "Checked" })], [{ needs_contract: true }])).toEqual([{ kind: "unknown" }]);
-    expect(owe([one({ status: "Not pursued" })])).toEqual([{ kind: "unknown" }]);
+    // No amount was worked out for these: "Not assessed", never "Unknown".
+    expect(owe([one({ status: "Checked" })], [{ needs_contract: true }])).toEqual([{ kind: "not_assessed" }]);
+    for (const status of ["Not pursued", "Replaced", "Being checked", "Received"]) {
+      expect(owe([one({ status })]), status).toEqual([{ kind: "not_assessed" }]);
+      expect(openMoneyOf({ invoice_id: "1", currency: "USD", status }, undefined).mayNotOwe, status).toEqual({ kind: "not_assessed" });
+    }
     for (const status of ["Accepted", "Carrier declined", "Partially recovered", "Recovered", "Closed"]) {
       expect(owe([one({ status })]), status).toEqual([{ kind: "answered" }]);
     }
@@ -604,7 +627,8 @@ describe("may not owe, per invoice", () => {
       findings: [],
     });
     expect(built.invoices.map((invoice) => [invoice.may_not_owe, invoice.container_key])).toEqual([[{ kind: "excluded" }, null]]);
-    expect(built.billed).toEqual([]);
+    // Not audited is outside every total on purpose, so its missing total is not a gap.
+    expect(built.billed).toEqual({ totals: [], missing: 0 });
   });
 
   it("keeps two currencies apart in Billed so far, and leaves out a bill with no valid printed total", () => {
@@ -614,10 +638,21 @@ describe("may not owe, per invoice", () => {
       one({ id: "3", status: "No issues found" }),
       one({ id: "4", status: "No issues found", billed: null }),
     ]);
-    expect(built.billed).toEqual([
-      { currency: "USD", amount: "4100.00", invoices: 2 },
-      { currency: "EUR", amount: "450.00", invoices: 1 },
-    ]);
+    // Invoice 4 has no readable total: it is counted as missing and is never a $0 in the sum.
+    expect(built.billed).toEqual({
+      totals: [
+        { currency: "USD", amount: "4100.00", invoices: 2 },
+        { currency: "EUR", amount: "450.00", invoices: 1 },
+      ],
+      missing: 1,
+    });
+  });
+
+  it("keeps a real zero total as an amount, and never counts a missing one as zero", () => {
+    const built = workspace([one({ id: "1", status: "No issues found", billed: "0.00" }), one({ id: "2", status: "No issues found", billed: null })]);
+    expect(built.billed).toEqual({ totals: [{ currency: "USD", amount: "0.00", invoices: 1 }], missing: 1 });
+    const none = workspace([one({ id: "1", status: "No issues found", billed: null })]);
+    expect(none.billed).toEqual({ totals: [], missing: 1 });
   });
 
   it("links an invoice to a container only when that container has a page and the invoice's own line is on it", () => {
@@ -630,5 +665,157 @@ describe("may not owe, per invoice", () => {
       [{}, {}, {}],
     );
     expect(built.invoices.map((invoice) => invoice.container_key)).toEqual([A, null, null]);
+  });
+});
+
+describe("PR 158 review: what a container's page may print", () => {
+  /** The Findings box alone. The totals at the top of the record are the container's own and are tested above. */
+  const findingsBox = (markup: string): string => markup.slice(markup.indexOf("<h2>Findings</h2>"), markup.indexOf('<div class="w-footnotes">'));
+
+  const wide = (status: string, bucket: "validated" | "dispute"): Spec[] => [
+    {
+      id: "1",
+      status,
+      lines: [{ id: "ln_1", container: A }, { id: "ln_2", container: B }],
+      findings: [{ status, bucket, rule: "R1", lines: [], wide: true, amount: "700.00" }],
+    },
+  ];
+
+  it("never repeats a $700 invoice-wide amount on the two containers the invoice covers", () => {
+    for (const specs of [wide("Validated", "validated"), wide("Under dispute", "dispute")]) {
+      for (const container of [A, B]) {
+        for (const section of ["record", "findings"] as const) {
+          const page = html(recordView(record(specs, container), specs, section));
+          expect(page, `${container} ${section}`).toContain("On the whole invoice");
+          expect(page, `${container} ${section}`).not.toContain("$700");
+          expect(page, `${container} ${section}`).not.toContain("Amount unknown");
+          expect(page, `${container} ${section}`).toContain("also covers another container · amounts are on the invoice’s page");
+        }
+      }
+    }
+  });
+
+  it("prints a single finding's amount when the whole invoice is on this container, as the invoice's own counted amount", () => {
+    const specs: Spec[] = [{ id: "1", status: "Validated", lines: [{ id: "ln_1", container: A }], findings: [{ status: "Validated", bucket: "validated", amount: "300.00" }] }];
+    const page = html(recordView(record(specs, A), specs, "findings"));
+    expect(page).toContain('<b class="w-red">$300</b>');
+    expect(page).not.toContain("amounts are on the invoice’s page");
+    // An invoice-wide finding on an invoice wholly on this container is placed here too, once.
+    const whole: Spec[] = [{ id: "1", status: "Validated", lines: [{ id: "ln_1", container: A }], findings: [{ status: "Validated", bucket: "validated", rule: "R1", lines: [], wide: true, amount: "700.00" }] }];
+    expect(findingsBox(html(recordView(record(whole, A), whole, "findings"))).match(/\$700/g)).toHaveLength(1);
+  });
+
+  it("prints no amount without the invoice's own row, or when a second finding or an earlier one is beside it", () => {
+    const specs: Spec[] = [{ id: "1", status: "Validated", lines: [{ id: "ln_1", container: A }], findings: [{ status: "Validated", bucket: "validated", amount: "300.00" }] }];
+    // No row from the same snapshot: nothing to agree with, so nothing is printed.
+    expect(findingsBox(html(recordView(record(specs, A), [], "findings")))).not.toContain("$300");
+    const withEarlier: Spec[] = [
+      {
+        id: "1",
+        status: "Validated",
+        lines: [{ id: "ln_1", container: A }],
+        findings: [
+          { status: "Validated", bucket: "validated", amount: "300.00" },
+          { status: "Recovered", stale: true, recovered: [{ currency: "USD", amount: "90.00" }] },
+        ],
+      },
+    ];
+    const page = findingsBox(html(recordView(record(withEarlier, A), withEarlier, "findings")));
+    expect(page).not.toContain("$300");
+    expect(page).not.toContain("$90");
+    expect(page).toContain("amounts are on the invoice’s page");
+  });
+
+  it("shows the finding amount an unsent finding's stale checks can't prove as unknown, never the old number", () => {
+    const specs: Spec[] = [{ id: "1", status: "Validated", stage: "Being checked", lines: [{ id: "ln_1", container: A }], findings: [{ status: "Validated", bucket: "validated", amount: "300.00" }] }];
+    const page = findingsBox(html(recordView(record(specs, A), specs, "findings")));
+    expect(page).not.toContain("$300");
+    expect(page).toContain("Amount unknown");
+  });
+});
+
+describe("PR 158 review: one snapshot", () => {
+  it("reads a container's record and its invoice rows in one transaction", () => {
+    const model = readFileSync(path.join(here, "model.ts"), "utf8");
+    const load = model.slice(model.indexOf("export async function loadContainer("), model.indexOf("const OPEN_LABELS"));
+    expect(load).toContain("await loadPortalContainerPage(account, param)");
+    expect(load).not.toMatch(/loadPortalWorkspace|loadPortalContainer\(|withPortal/);
+    const query = readFileSync(path.join(here, "../../../packages/portal/src/workspace-query.ts"), "utf8");
+    const page = query.slice(query.indexOf("export async function loadPortalContainerPage("), query.indexOf("export type PortalInvoicePage"));
+    expect(page.match(/inSnapshot\(/g)).toHaveLength(1);
+    expect(query).toContain('await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");');
+  });
+});
+
+describe("PR 158 review: container statuses, notes and dates", () => {
+  it("says Dispute being prepared for a container whose findings are all recorded as ready, and never Approved", () => {
+    const specs: Spec[] = [{ id: "1", status: "Approved", lines: [{ id: "ln_1", container: A }], findings: [{ status: "Approved", bucket: "validated", amount: "300.00" }] }];
+    const list = buildContainerList(inputs(specs));
+    expect(list.rows[0]?.status).toMatchObject({ primary: "With findings", preparing: true });
+    const page = html(listView(list));
+    expect(page).toContain('<span class="w-badge w-blue">Dispute being prepared</span>');
+    const detail = html(recordView(record(specs, A), specs));
+    expect(detail).toContain("Dispute being prepared");
+    for (const markup of [page, detail]) expect(markup).not.toMatch(/>Approved<|gave the OK/);
+    // One finding still only found keeps the container at "May not owe".
+    const mixed: Spec[] = [{ ...(specs[0] as Spec), findings: [{ status: "Approved", bucket: "validated" }, { status: "Validated", bucket: "validated", rule: "R4" }] }];
+    expect(buildContainerList(inputs(mixed)).rows[0]?.status.preparing).toBe(false);
+    expect(html(listView(buildContainerList(inputs(mixed))))).toContain('<span class="w-badge w-gold">May not owe</span>');
+  });
+
+  it("says No issues found, and No contract issues found where only contract checks ran; never Correct bill", () => {
+    const carrier = html(listView(buildContainerList(inputs([{ id: "1", status: "No issues found", lines: [{ id: "ln_1", container: A }] }]))));
+    expect(carrier).toContain('<span class="w-badge">No issues found</span>');
+    const trucker = html(listView(buildContainerList(inputs([{ id: "1", kind: "trucker", status: "No issues found", lines: [{ id: "ln_1", container: A }] }]))));
+    expect(trucker).toContain('<span class="w-badge">No contract issues found</span>');
+    for (const page of [carrier, trucker]) {
+      expect(page).not.toContain("Correct bill");
+      expect(page).toContain('<option value="clean">No issues found</option>');
+    }
+  });
+
+  it("keeps the note about invoices without a usable container number when there are no container cards", () => {
+    const list = buildContainerList(inputs([{ id: "1", lines: [{ id: "ln_1", container: "NOT-A-BOX" }] }]));
+    expect(list.rows).toHaveLength(0);
+    const page = html(listView(list, 1));
+    expect(page).toContain("<h2>No containers yet</h2>");
+    expect(page).toContain("Only verified container numbers appear here.");
+    expect(page).toContain("includes bills without a valid number and bills we couldn’t audit.");
+    // An account with no invoices at all has nothing to explain.
+    expect(html(listView(list, 0))).not.toContain("Only verified container numbers appear here.");
+  });
+
+  it("keeps each bill of lading when one container number is on two shipments", () => {
+    const specs: Spec[] = [
+      { id: "1", lines: [{ id: "ln_1", container: A }], facts: { bl_number: "SLLB2602114", container_availability_date: "2026-02-10" } },
+      { id: "2", lines: [{ id: "ln_1", container: A, from: "2026-06-01", to: "2026-06-03" }], facts: { bl_number: "SLLB2606001", container_availability_date: "2026-05-28" } },
+    ];
+    const card = html(listView(buildContainerList(inputs(specs))));
+    expect(card).toContain("B/L SLLB2602114, SLLB2606001");
+    const page = html(recordView(record(specs, A), specs));
+    expect(page).toContain("B/L SLLB2602114, SLLB2606001");
+    expect(page).toContain("The invoices name different bills of lading: SLLB2602114 (invoice INV-1), SLLB2606001 (invoice INV-2).");
+    expect(page).toContain(" · B/L SLLB2606001");
+    // One shipment: the bill of lading is in the heading once and is not repeated on every line.
+    const one: Spec[] = [specs[0] as Spec];
+    expect(html(recordView(record(one, A), one))).not.toContain("different bills of lading");
+  });
+
+  it("writes the year on every date of a container's pages, and both years on a range across New Year", () => {
+    const specs: Spec[] = [
+      { id: "1", lines: [{ id: "ln_1", container: A, from: "2025-12-28", to: "2026-01-03" }], facts: { container_availability_date: "2025-12-20" } },
+      { id: "2", lines: [{ id: "ln_1", container: A, from: "2026-02-13", to: "2026-02-16" }] },
+    ];
+    const page = html(recordView(record(specs, A), specs));
+    expect(page).toContain("Dec 28, 2025 – Jan 3, 2026");
+    expect(page).toContain("Feb 13–16, 2026");
+    expect(page).toContain("Dec 20, 2025");
+    const invoices = html(recordView(record(specs, A), specs, "invoices"));
+    expect(invoices).toContain("Feb 25, 2026");
+    // No date on these pages is left without its year.
+    for (const markup of [page, invoices]) {
+      const bare = markup.replace(/<[^>]+>/g, " ").match(/\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2}(?!\d)(?!(–\d{1,2})?, \d{4})(?! – )/g);
+      expect(bare).toBeNull();
+    }
   });
 });
